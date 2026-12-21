@@ -415,6 +415,8 @@ pub struct SessionRunContext {
     pub resume: Option<RunId>,
     /// Where the run holds before nodes start; `None` holds nowhere.
     pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
+    /// Session-layer node overrides (`OverrideLayer::Session`), kept distinct from flow defaults.
+    pub node_overrides: BTreeMap<NodeId, AgentOverride>,
     /// The owners a card may get in each folder, told to Cards and Verdict agents.
     pub owner_routes: Vec<flow_contracts::AvailableRoutesResponse>,
     /// The session's appetite, told to its spec and planning steps.

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentProfile } from '@prometheon/contracts';
+import type {
+  AgentConfigFile,
+  AgentProfile,
+  FallbackEntry,
+  InvocationBudgets,
+  LoopGuardConfig,
+  PluginOverride,
+  ToolPermissions,
+} from '@prometheon/contracts';
 import {
+  defaultDefinitionRegistry,
+  exportAgentProfileJson,
   findSecretPatternMatches,
   loadBuiltInFlowConfigDefinitions,
   loadBuiltInStarterAgents,
@@ -275,6 +285,172 @@ describe('definitionRegistry harness estimate defaults', () => {
         expect(parseHarnessEstimateDefaults(value).m.tokens.max).toBe(9000);
       } else {
         expect(() => parseHarnessEstimateDefaults(value)).toThrow(field);
+      }
+    }
+  });
+});
+
+describe('definitionRegistry default_pins validation', () => {
+  it('accepts optional default_pins and rejects invalid or unknown pin references', () => {
+    const shipped = checkedFlow();
+    const baseObj: unknown = JSON.parse(shipped.rawJson);
+    if (typeof baseObj !== 'object' || baseObj === null) throw new Error('expected flow object');
+
+    // Existing v1 flow without default_pins parses cleanly.
+    const withoutPins = parseAndValidateFlowConfigJson(shipped.rawJson, { knownAgents: shipped.agents });
+    expect(withoutPins.ok).toBe(true);
+    if (withoutPins.ok) expect(withoutPins.config.default_pins).toBeUndefined();
+
+    const cases: readonly (readonly [unknown, string | null])[] = [
+      [
+        [
+          { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
+          { name: 'risks', source: { kind: 'step_output', step_id: 'spec', field_path: 'risks' }, value_kind: 'list' },
+          { name: 'qa_score', source: { kind: 'node_output', node_id: 'agent-qa', field_path: '/score' } },
+        ],
+        null,
+      ],
+      [[{ name: '  ', source: { kind: 'kpi', kpi_name: 'x' } }], 'default_pins[0].name must not be empty'],
+      [
+        [
+          { name: 'dup', source: { kind: 'kpi', kpi_name: 'a' } },
+          { name: 'dup', source: { kind: 'kpi', kpi_name: 'b' } },
+        ],
+        'Duplicate default_pins name "dup"',
+      ],
+      [[{ name: 'k', label: ' ', source: { kind: 'kpi', kpi_name: 'k' } }], 'label must not be empty'],
+      [[{ name: 'k', unit: '', source: { kind: 'kpi', kpi_name: 'k' } }], 'unit must not be empty'],
+      [[{ name: 'k', source: { kind: 'kpi', kpi_name: '' } }], 'source.kpi_name must not be empty'],
+      [[{ name: 's', source: { kind: 'step_output', step_id: 'ghost', field_path: 'x' } }], 'unknown step_id "ghost"'],
+      [[{ name: 'n', source: { kind: 'node_output', node_id: 'end', field_path: 'x' } }], 'unknown node_id "end"'],
+      [[{ name: 'n', source: { kind: 'node_output', node_id: 'agent-qa', field_path: '  ' } }], 'source.field_path must not be empty'],
+      [[{ name: 'k', source: { kind: 'bogus' } }], 'Invalid FlowConfigFile.default_pins[0].source.kind'],
+    ];
+
+    for (const [pins, expectedError] of cases) {
+      const result = parseAndValidateFlowConfigJson(
+        JSON.stringify({ ...baseObj, default_pins: pins }),
+        { knownAgents: shipped.agents },
+      );
+      if (expectedError === null) {
+        expect(result.ok, JSON.stringify(pins)).toBe(true);
+        if (result.ok) {
+          expect(result.config.default_pins).toHaveLength(3);
+          expect(result.graph.ui_meta?.default_pins).toEqual(result.config.default_pins);
+        }
+      } else {
+        expect(result.ok ? '' : result.errors.join(' '), expectedError).toContain(expectedError);
+      }
+    }
+  });
+});
+
+// Keys of `AgentConfigFile` that the daemon's CLI-harness export (`export_agent_config_file`)
+// leaves `None` because a CLI-harness `AgentProfile` does not carry them. Any other field added
+// to `AgentConfigFile` becomes required on `CliProfileAgentFile` below and fails compilation.
+const NON_CLI_PROFILE_AGENT_FILE_KEYS = [
+  'definition_version', 'runtime_kind', 'source_path', 'approved_hash', 'recognized_framework',
+  'custom_program_enabled', 'library_item_id', 'entry_rel_path', 'declared_env_names',
+  'declared_timeout_secs', 'model_hint', 'declaration_hash', 'declared_inputs', 'declared_outputs',
+] as const satisfies readonly (keyof AgentConfigFile)[];
+
+type CliProfileAgentFile = Required<
+  Omit<AgentConfigFile, (typeof NON_CLI_PROFILE_AGENT_FILE_KEYS)[number]>
+>;
+
+describe('definitionRegistry agent config import/export round-trip', () => {
+  const fallback = { harness_id: 'Codex', model: 'gpt-5.4', effort: 'low' } satisfies Required<FallbackEntry>;
+  const pluginOverride = { enabled: false, settings: { depth: 2, label: 'notes' }, context_providers: ['recent'] } satisfies Required<PluginOverride>;
+  const loopGuardOff = { enabled: false, repeat_threshold: 4 } satisfies Required<LoopGuardConfig>;
+  const budgets = { timeout_secs: 300, max_turns: 12, max_consults: 3 } satisfies Required<InvocationBudgets>;
+  const tools = { read: true, edit: true, shell: false, web: true, library_item_ids: ['lib_a'] } satisfies Required<ToolPermissions>;
+
+  const fullCliAgent = {
+    schema_version: 1,
+    agent_id: 'agt_full_roundtrip',
+    name: 'Full Roundtrip Agent',
+    role: 'Verifies every contract field survives UI import and export',
+    category: 'Dev',
+    backing_kind: 'ConfigFile',
+    harness_class: 'ClaudeCodeHarness',
+    provider: 'ClaudeCode',
+    model: 'claude-sonnet-4-6',
+    effort: 'high',
+    system_prompt: 'Be concise.',
+    main_prompt: 'Implement {{brief}}.',
+    output_contract: { kind: 'text', expected_files: ['docs/spec.md'] },
+    tools,
+    fallback_models: ['claude-haiku-4-5'],
+    fallback_when_judging: true,
+    fallbacks: [fallback],
+    capabilities: ['mcp'],
+    budgets,
+    icon_glyph: 'FR',
+    icon_color: 'amber',
+    context_mode: 'resume',
+    env_names: ['HOME', 'OPENAI_API_KEY'],
+    sort_index: 4,
+    brain_write: true,
+    loop_guard: loopGuardOff,
+    plugins: { plg_notes: pluginOverride },
+  } satisfies CliProfileAgentFile;
+
+  it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index', () => {
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullCliAgent), 1);
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+
+    expect(imported.profile.loop_guard).toEqual(loopGuardOff);
+    expect(imported.profile.ui_meta).toMatchObject({
+      fallbacks: [fallback],
+      plugins: { plg_notes: pluginOverride },
+      brain_write: true,
+      context_mode: 'resume',
+      env_names: ['HOME', 'OPENAI_API_KEY'],
+      sort_index: 4,
+    });
+
+    const exportedFromProfile = exportAgentProfileJson(imported.profile);
+    expect(exportedFromProfile).not.toBeNull();
+    expect(defaultDefinitionRegistry.exportAgentJson(imported.profile)).toBe(exportedFromProfile);
+    if (exportedFromProfile === null) return;
+
+    const exportedObj: unknown = JSON.parse(exportedFromProfile);
+    expect(typeof exportedObj === 'object' && exportedObj !== null).toBe(true);
+    if (typeof exportedObj !== 'object' || exportedObj === null) return;
+
+    expect(Object.keys(exportedObj).sort()).toEqual(Object.keys(fullCliAgent).sort());
+    expect(exportedObj).toEqual(fullCliAgent);
+
+    const reimported = parseAndValidateAgentConfigJson(exportedFromProfile, 1);
+    expect(reimported.ok).toBe(true);
+    if (reimported.ok) expect(reimported.profile).toEqual(imported.profile);
+  });
+
+  it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
+    const {
+      fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
+      env_names: _en, sort_index: _si, brain_write: _bw, ...minimal
+    } = fullCliAgent;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write'] as const;
+    const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
+
+    for (const [label, input] of [
+      ['omitted', minimal],
+      ['brain_write false', { ...minimal, brain_write: false }],
+      ['explicit nulls', { ...minimal, ...nulls }],
+    ] as const) {
+      const imported = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);
+      expect(imported.ok, label).toBe(true);
+      if (!imported.ok) continue;
+      const exportedJson = exportAgentProfileJson(imported.profile);
+      expect(exportedJson, label).not.toBeNull();
+      if (exportedJson === null) continue;
+      const parsed: unknown = JSON.parse(exportedJson);
+      expect(typeof parsed === 'object' && parsed !== null, label).toBe(true);
+      if (typeof parsed !== 'object' || parsed === null) continue;
+      for (const key of omittedKeys) {
+        expect(key in parsed, `${label}: ${key}`).toBe(false);
       }
     }
   });

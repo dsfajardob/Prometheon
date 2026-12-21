@@ -2119,12 +2119,18 @@ pub(crate) async fn save_agent(
             Ok((saved, rev))
         }
         None => {
-            // The global save records its version itself, so the original is recorded first.
-            if first_change && let Some(before) = state.db.get_agent(&profile.id).await? {
-                let original = agent_history_value(&before, registry);
-                let original = with_global_definition_version(state, &profile.id, original).await;
-                record_original(&history, original).await;
-            }
+            // The global save records the original baseline only after the write succeeds.
+            let original_before = if first_change {
+                match state.db.get_agent(&profile.id).await? {
+                    Some(before) => {
+                        let original = agent_history_value(&before, registry);
+                        Some(with_global_definition_version(state, &profile.id, original).await)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
             persist_global_agent_profile_with_origin(
                 &state.db,
                 &state.data_dir,
@@ -2133,6 +2139,7 @@ pub(crate) async fn save_agent(
                 is_update,
                 restored_from,
                 origin,
+                original_before,
             )
             .await
         }

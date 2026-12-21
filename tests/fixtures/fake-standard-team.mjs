@@ -27,6 +27,11 @@
 // - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
 //   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
+// - In `5 Integration`, the fixers leave the repository untouched unless QA reported
+//   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
+//   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
+//   rejects every round when it holds INTEGRATION_REJECT_ALWAYS, and emits a JSON verdict with
+//   `follow_ups` when the prompt holds `INTEGRATION_FOLLOW_UP: <title> | <brief>[ | <folder_id>]`.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -44,6 +49,12 @@ const CANNOT_BUILD = 'The developer cannot build this card.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
 const ASK_ARCHITECT = 'Ask the architect before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
+const INTEGRATION_ASK_FIX = 'Integration QA asks for a fix once.';
+const INTEGRATION_REJECT_ALWAYS = 'Integration QA rejects every round.';
+const INTEGRATION_REJECT_ROUND_ONE = 'Integration QA rejects round 1.';
+const INTEGRATION_SECRET_FINDING = 'Integration QA leaks a secret finding.';
+const INTEGRATION_FINDING = 'The note list and the store disagree on the note id.';
+const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -139,7 +150,10 @@ function commitWork(prompt) {
     }
     write('shared.txt', 'resolved\n');
   } else {
-    const shared = prompt.match(/Write shared\.txt with: ([^\n]+)/);
+    const intShared =
+      prompt.includes('Integrate the approved cards of ') &&
+      prompt.match(/Integration writes shared\.txt with: ([^\n]+)/);
+    const shared = intShared || prompt.match(/Write shared\.txt with: ([^\n]+)/);
     if (shared) {
       write('shared.txt', `${shared[1].trim()}\n`);
     }
@@ -167,6 +181,33 @@ function sentBackBefore() {
   if (fs.existsSync(marker)) return true;
   fs.writeFileSync(marker, QA_FINDING, 'utf8');
   return false;
+}
+
+function isIntegrationCardPrompt(prompt) {
+  return (
+    prompt.includes('Verify and integrate the approved work of round ') &&
+    !prompt.includes('Integration did not pass.') &&
+    !prompt.includes('Integration ended without approval.')
+  );
+}
+
+function integrationFollowUps(prompt) {
+  return prompt
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith(INTEGRATION_FOLLOW_UP))
+    .map((l) => {
+      const [title = '', brief = '', folderId = ''] = l
+        .slice(INTEGRATION_FOLLOW_UP.length)
+        .split('|')
+        .map((p) => p.trim());
+      return {
+        title,
+        brief,
+        ...(folderId ? { folder_id: folderId } : {}),
+      };
+    })
+    .filter((item) => item.title.length > 0);
 }
 
 function specification(revised) {
@@ -247,6 +288,31 @@ async function play(prompt) {
     if (prompt.includes('Present verified card diffs')) {
       return 'approved\nReady for human review.';
     }
+    if (isIntegrationCardPrompt(prompt)) {
+      const followUps = integrationFollowUps(prompt);
+      const rejectRoundOne =
+        prompt.includes(INTEGRATION_REJECT_ROUND_ONE) &&
+        prompt.includes('Verify and integrate the approved work of round 1.');
+      const reject =
+        prompt.includes(INTEGRATION_REJECT_ALWAYS) ||
+        rejectRoundOne ||
+        (prompt.includes(INTEGRATION_ASK_FIX) &&
+          !prompt.includes('## Feedback from the person') &&
+          !sentBackBefore());
+      const finding = prompt.includes(INTEGRATION_SECRET_FINDING)
+        ? `Leaked key ${['sk-', 'ant-api03-'].join('')}${'a1'.repeat(12)}`
+        : INTEGRATION_FINDING;
+      if (followUps.length > 0) {
+        return JSON.stringify(
+          reject
+            ? { approved: false, finding, follow_ups: followUps }
+            : { approved: true, summary: 'Every integrated check holds.', follow_ups: followUps },
+        );
+      }
+      return reject
+        ? `rejected\n${finding}`
+        : 'approved\nEvery integrated check holds.\n\nFollow-ups\n- None.';
+    }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;
     }
@@ -254,6 +320,17 @@ async function play(prompt) {
   }
   if (prompt.includes(CANNOT_BUILD)) {
     throw new Error(CANNOT_BUILD);
+  }
+  if (prompt.includes('Integrate the approved cards of ')) {
+    if (
+      prompt.includes(INTEGRATION_FINDING) ||
+      prompt.includes('## Feedback from the person') ||
+      prompt.includes('Bring prometheon/session-')
+    ) {
+      commitWork(prompt);
+      return 'Fixed what broke where the approved cards meet, and the project checks pass.';
+    }
+    return 'All integration checks pass; nothing needed fixing.';
   }
   commitWork(prompt);
   const reply = ['Done: the card is implemented and the project checks pass.'];

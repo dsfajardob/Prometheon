@@ -60,6 +60,7 @@ import type {
   HarnessConfigApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
+  StorageApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
   WorkerApiClient,
@@ -91,6 +92,8 @@ export interface FlowWorkbenchProps {
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
   readonly workerClient?: WorkerApiClient | null | undefined;
+  /** Storage usage, backup, restore and daily backup settings (`/api/storage`), injected by `main.tsx`. */
+  readonly storageClient?: StorageApiClient | null | undefined;
   /** Session artifacts, injected by `main.tsx`. Without one nothing is fetched. */
   readonly artifactsClient?: ArtifactsApiClient | null | undefined;
   /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
@@ -155,6 +158,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     disclaimerClient,
     catalogClient,
     workerClient,
+    storageClient,
     artifactsClient,
     invocationsClient,
     limitsClient,
@@ -1291,6 +1295,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
                 workerClient={workerClient ?? undefined}
+                storageClient={storageClient}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}

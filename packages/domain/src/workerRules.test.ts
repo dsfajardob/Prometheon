@@ -84,7 +84,7 @@ describe('workerApiClient settings & avatar routes', () => {
       {
         ...baseWire, id: 'agt_v2', name: 'V2',
         output_contract: { kind: 'data', json_schema: null, fields: [{ name: 'score', field_type: 'number', required: true, description: 'Score' }] },
-        ui_meta: { ...baseUiMeta, context_mode: 'fresh', env_names: ['NODE_ENV', 'RUST_LOG'], sort_index: 3, avatar_file: 'agt_v2.avatar.png' },
+        ui_meta: { ...baseUiMeta, context_mode: 'fresh', env_names: ['NODE_ENV', 'RUST_LOG'], sort_index: 3, avatar_file: 'agt_v2.avatar.png', fallbacks: [{ harness_id: 'claude', model: 'opus' }], plugins: { plg_notes: { enabled: false } } },
       },
       { ...baseWire, id: 'agt_v1', name: 'V1', output_contract: { kind: 'data', json_schema: null }, ui_meta: baseUiMeta },
     ]), { status: 200, headers: { 'Content-Type': 'application/json' } })));
@@ -96,9 +96,11 @@ describe('workerApiClient settings & avatar routes', () => {
     });
     expect(withV2?.ui_meta).toMatchObject({
       context_mode: 'fresh', env_names: ['NODE_ENV', 'RUST_LOG'], sort_index: 3, avatar_file: 'agt_v2.avatar.png',
+      // Read from the daemon too, or an export of the agent that was read loses them (WORK-12).
+      fallbacks: [{ harness_id: 'claude', model: 'opus' }], plugins: { plg_notes: { enabled: false } },
     });
     expect('fields' in (withoutV2?.output_contract ?? {})).toBe(false);
-    for (const key of ['context_mode', 'env_names', 'sort_index', 'avatar_file']) {
+    for (const key of ['context_mode', 'env_names', 'sort_index', 'avatar_file', 'fallbacks', 'plugins']) {
       expect(key in (withoutV2?.ui_meta ?? {})).toBe(false);
     }
   });

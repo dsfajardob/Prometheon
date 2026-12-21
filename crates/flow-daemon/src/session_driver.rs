@@ -15,13 +15,13 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardMoveReason,
-    CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver,
-    DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore,
-    FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
-    FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
-    HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
+    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
+    CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
+    DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
+    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
+    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
+    NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
     OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
     RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
@@ -34,7 +34,7 @@ use flow_contracts::{
     session_short_hash,
 };
 use flow_engine::{
-    CodeOutputCheck, PathChange,
+    CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
@@ -43,15 +43,20 @@ use flow_engine::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move},
+        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
-            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_left, select_fix_card,
+            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_integrated_trigger,
+            round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
+        integration::{
+            FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_card, follow_ups, integration_card,
+            integration_due, integration_end, integration_step, regression_of,
+        },
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         routing::{
@@ -87,6 +92,7 @@ use crate::{
         HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
     },
     db::WorkspaceDb,
+    definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
@@ -95,8 +101,9 @@ use crate::{
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
-        apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
-        make_turn_activity_item, next_card_code,
+        apply_turn_status_transition, card_gate_closed_by, compute_session_status,
+        finished_by_user, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     sessions_routes::{
         apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
@@ -343,6 +350,18 @@ impl SessionDrivers {
     /// Whether a driver task is alive for `sid`: it settles a pause or a finish itself.
     pub fn driving(&self, sid: &SessionId) -> bool {
         self.lock().contains_key(sid)
+    }
+
+    /// Chosen-not-started cards taken out of `round` without a `CardMoved` event. Read-only.
+    pub(crate) fn unselected_in_round(&self, sid: &SessionId, round: u32) -> BTreeSet<CardId> {
+        let map = self
+            .unselected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(sid)
+            .filter(|(r, _)| *r == round)
+            .map(|(_, cards)| cards.clone())
+            .unwrap_or_default()
     }
 
     /// The lock under which a route records a pause or an end and a driver starts a run: no
@@ -1530,10 +1549,10 @@ impl Driver {
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
         let db = store.db();
-        let Some(session) = db.get_session(sid, None).await? else {
+        let Some(mut session) = db.get_session(sid, None).await? else {
             return Ok(None);
         };
-        let Some(snap) = session.launch_snapshot else {
+        let Some(snap) = session.launch_snapshot.take() else {
             return Ok(None);
         };
         // Nodes off for this session never run: their downstream is handed what they would
@@ -1569,6 +1588,7 @@ impl Driver {
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
         let mut state = SessionState::new(planned, max_rounds);
+        state.set_integration_from_graph(&graph);
         state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
         // delivered (absent but satisfied): it never blocks a later step that requires it.
@@ -1617,15 +1637,34 @@ impl Driver {
             }
         }
         state.cards = session.cards.iter().map(engine_card).collect();
+        let mut linked = BTreeMap::new();
+        for c in &session.cards {
+            if c.kind == Some(CardKind::Integration) && c.round > 0 {
+                linked.insert(c.round, c.id.clone());
+            }
+        }
+        for event in &log {
+            if let SessionEvent::IntegrationCardAdded { card_id, round, .. } = event {
+                linked.insert(*round, card_id.clone());
+            }
+        }
+        for (round, card_id) in linked {
+            let link = EngineEvent::IntegrationCardLinked { round, card_id };
+            if let Ok(next) = flow_engine::session_engine::state::apply(state.clone(), &link) {
+                state = next;
+            }
+        }
         // Each gate comes back in the round it opened in, with its decisions, before the
         // checkpoints: a send back's next attempt is already one of them (a pending one).
         let mut opened_in = BTreeMap::new();
         let mut card_gates_seen: BTreeMap<(u32, CardId), Vec<GateId>> = BTreeMap::new();
         let mut spent_gates: BTreeMap<GateId, String> = BTreeMap::new();
+        let mut fix_notes: BTreeMap<CardId, String> = BTreeMap::new();
         let mut round = 0;
         for event in &log {
             if let SessionEvent::RoundStarted { round: r } = event {
                 round = *r;
+                fix_notes.clear();
             } else if let SessionEvent::GateOpened {
                 gate_id,
                 kind,
@@ -1655,12 +1694,19 @@ impl Driver {
                         spent_gates.insert(gate_id, note.clone());
                     }
                 }
+                if !note.is_empty() {
+                    fix_notes.insert(card_id.clone(), note);
+                }
+            } else if let SessionEvent::CardMoved { card_id, .. } = event {
+                fix_notes.remove(card_id);
             }
         }
         let decisions = db.list_gate_decisions(sid).await?;
-        // A gate closed because its turn or session went away is not one the engine waits on.
+        // A gate closed because its turn, card or session went away is not one the engine waits on.
         let gates = db.list_gates(Some(sid)).await?.into_iter();
-        for (mut gate, _) in gates.filter(|(g, _)| g.closed_note.is_none()) {
+        for (mut gate, _) in gates.filter(|(g, open)| {
+            g.closed_note.is_none() && (!*open || gate_closed_by(&session, g).is_none())
+        }) {
             state.round = opened_in
                 .get(&gate.gate_id)
                 .copied()
@@ -1681,12 +1727,15 @@ impl Driver {
             }
         }
         // An approval spent by a merge refusal (`SentBackToFix`) no longer approves the card
-        // and carries its conflict brief to the rework through `feedback`; the stored `Approve`
+        // and carries its rework reason to the rework through `feedback`; the stored `Approve`
         // row in `session_gate_decisions` stays untouched.
         for g in &mut state.gates {
             if g.decision == Some(GateDecision::Approve)
                 && let Some(note) = spent_gates.get(&g.gate.gate_id)
             {
+                if let Some(card_id) = &g.gate.card_id {
+                    fix_notes.remove(card_id);
+                }
                 g.decision = Some(GateDecision::SendBack { note: note.clone() });
             }
         }
@@ -1695,6 +1744,32 @@ impl Driver {
             match select_fix_card(state.clone(), &card_id) {
                 Ok(next) => state = next,
                 Err(err) => tracing::warn!(session = %sid, ?err, "a fix card was left out"),
+            }
+        }
+        // A regression card goes on selected, whatever a selection before it chose, keeping
+        // the column currently stored on the session.
+        for card_id in regression_cards_to_select(&log) {
+            let stored_col = session
+                .cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .map(|c| c.column);
+            let became = EngineEvent::CardBecameRegression {
+                card_id: card_id.clone(),
+            };
+            match flow_engine::session_engine::state::apply(state.clone(), &became) {
+                Ok(mut next) => {
+                    if let Some(to) = stored_col.filter(|c| *c != BoardColumn::Backlog)
+                        && let Ok(aligned) = flow_engine::session_engine::state::apply(
+                            next.clone(),
+                            &EngineEvent::CardMoved { card_id, to },
+                        )
+                    {
+                        next = aligned;
+                    }
+                    state = next;
+                }
+                Err(err) => tracing::warn!(session = %sid, ?err, "a regression card was left out"),
             }
         }
         state.round = logged.round;
@@ -1748,6 +1823,23 @@ impl Driver {
                 previous.insert(slot, before);
             }
         }
+        let mut merge_repairs = BTreeMap::new();
+        for (card_id, note) in fix_notes {
+            let first = state
+                .turns
+                .iter()
+                .filter(|t| t.per_card())
+                .filter_map(|t| {
+                    let slot = (t.turn_id.clone(), Some(card_id.clone()));
+                    let unit = state.units.get(&slot)?;
+                    (unit.round == state.round && unit.phase == UnitPhase::Retry)
+                        .then_some((t.step.order_index, slot))
+                })
+                .min_by_key(|(order, _)| *order);
+            if let Some((_, slot)) = first {
+                merge_repairs.insert(slot, note);
+            }
+        }
         let mut driver = Self {
             store: Arc::clone(store),
             runs: Arc::clone(runs),
@@ -1778,7 +1870,7 @@ impl Driver {
             branches: BTreeMap::new(),
             merge_held: false,
             replan: false,
-            merge_repairs: BTreeMap::new(),
+            merge_repairs,
             asks: Arc::clone(asks),
             reopened_at,
             phases: BTreeMap::new(),
@@ -1883,6 +1975,26 @@ impl Driver {
                 (details.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
             Box::pin(driver.end_card_loop(&key, ended)).await?;
         }
+        if let Some(int_turn) = driver.state.integration_turn.clone()
+            && !driver.state.completed_this_round(&int_turn)
+            && let Some(cp) = latest
+                .get(&(int_turn.clone(), None))
+                .filter(|cp| cp.state == Cp::Succeeded && cp.round == Some(driver.state.round))
+        {
+            let key = UnitKey {
+                turn_id: int_turn,
+                card_id: None,
+                attempt: cp.attempt,
+            };
+            let details = match &cp.run_id {
+                Some(run_id) => match runs.get_run_details(run_id).await.ok().flatten() {
+                    Some(d) => Some(d),
+                    None => db.get_run_details(run_id).await.ok().flatten(),
+                },
+                None => None,
+            };
+            Box::pin(driver.end_integration_unit(&key, details.as_ref())).await?;
+        }
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -1942,7 +2054,8 @@ impl Driver {
     fn await_run(&mut self, key: UnitKey, run_id: RunId) {
         let step = self.state.turn(&key.turn_id).map(|t| &t.step.id);
         let looped = step.and_then(|step| card_loop(&self.graph, step));
-        if let Some(card_loop) = looped.filter(|_| key.card_id.is_some()) {
+        let has_card = self.unit_card_id(&key).is_some();
+        if let Some(card_loop) = looped.filter(|_| has_card) {
             let (seen, iteration) = (0, 1);
             let watch = CardRun {
                 key: key.clone(),
@@ -2003,8 +2116,9 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
-            Box::pin(self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }]))
-                .await;
+            Box::pin(self.record_round_dashboard(round.saturating_sub(1))).await;
+            let round_end = round_integrated_trigger(&self.state);
+            Box::pin(self.deliver_when_due(&[round_end])).await;
         }
         self.pick_up_requeued().await?;
         self.phases = BTreeMap::new();
@@ -2043,6 +2157,9 @@ impl Driver {
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
+                if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
+                    Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
+                }
                 self.apply(EngineEvent::TurnStarted { key: key.clone() })?;
                 let turn_id = key.turn_id.clone();
                 let event = SessionEvent::TurnStarted {
@@ -2185,9 +2302,10 @@ impl Driver {
                         }
                     })
                     .await?;
+                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
-                    let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
+                    let round_end = round_integrated_trigger(&self.state);
                     Box::pin(
                         self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted]),
                     )
@@ -2203,14 +2321,20 @@ impl Driver {
     /// the session branch: its `CardMerged` is committed with the move, then the AfterCard
     /// delivery runs. A merge only the user can unblock leaves it in Blocked ("Needs you"), not
     /// Done, not rejected and with no run started; the merge is tried again on the next pass.
-    /// One its agent must fix (a conflict once, or a forbidden file) sends the card back to
-    /// work; a second conflict moves it to Blocked without repeating Conflict events on later
-    /// passes.
+    /// One its agent can fix (a conflict, a forbidden file, a locked document) sends the card
+    /// back to work once; a second refusal moves it to Blocked without repeating Conflict events
+    /// on later passes.
     async fn finish_card(&mut self, card_id: &CardId) -> Result<bool, DaemonError> {
         let found = self.state.cards.iter().find(|c| &c.id == card_id);
-        let Some(from) = found.map(|c| c.column) else {
+        let Some((from, kind)) = found.map(|c| (c.column, c.kind)) else {
             return Ok(false);
         };
+        if self.clean_integration_card(card_id) {
+            Box::pin(self.remove_card_worktrees(card_id)).await?;
+            let finished = CardMoveReason::Finished;
+            let moved = self.move_card(card_id, finished, Mover::Run, None, None, |_| {});
+            return Ok(moved_or_gone(moved.await)? == Some(true));
+        }
         let reviewed = if from == BoardColumn::HumanReview && self.card_approved_at_gate(card_id) {
             self.card_branch_heads(card_id).await?
         } else {
@@ -2223,7 +2347,7 @@ impl Driver {
                 .and_then(|c| c.conflict_retry_used)
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
-            let may_retry = refusal.agents && (!is_conflict || !retry_used);
+            let may_retry = refusal.agents && !retry_used;
             if may_retry
                 && Box::pin(self.send_card_back(card_id, &refusal, &merges, &reviewed)).await?
             {
@@ -2263,7 +2387,9 @@ impl Driver {
             along,
         );
         if moved.await?.is_ok() {
-            let merged = DeliveryTrigger::CardMerged { regression: false };
+            let merged = DeliveryTrigger::CardMerged {
+                regression: kind == CardKind::Regression,
+            };
             Box::pin(self.deliver_when_due(&[merged])).await;
         }
         Ok(true)
@@ -2341,6 +2467,31 @@ impl Driver {
             written.await?;
         }
         self.apply(EngineEvent::GateOpened { gate })
+    }
+
+    /// Extracts and persists Round Dashboard pin snapshots and unpinned KPIs when `round` ends.
+    /// A failure is logged and never stops the session driver.
+    async fn record_round_dashboard(&self, round: u32) {
+        if let Err(err) = self.try_record_round_dashboard(round).await {
+            tracing::warn!(
+                session = %self.sid,
+                round,
+                error = %err,
+                "round dashboard snapshot not recorded"
+            );
+        }
+    }
+
+    async fn try_record_round_dashboard(&self, round: u32) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        crate::dashboard_recorder::record_completed_round_dashboard(
+            self.store.db(),
+            &session,
+            &self.graph,
+            &self.state.turns,
+            round,
+        )
+        .await
     }
 
     /// Delivers each writable Git folder whose timing calls for it after `triggers`
@@ -2560,7 +2711,8 @@ impl Driver {
             return Ok(Ok(()));
         }
         let returned = CardMoveReason::Returned;
-        if let Err(refused) = check_move(returned, Mover::Person, card.column) {
+        let kind = card.kind.unwrap_or_default();
+        if let Err(refused) = check_move_for(kind, returned, Mover::Person, card.column) {
             return Ok(Err(("card_not_returned", refused.to_string())));
         }
         let cut = Box::pin(self.cut_card_runs(card_id, RETURNED_CUT)).await?;
@@ -2967,6 +3119,7 @@ impl Driver {
         for card in session.cards.iter().filter(|c| {
             c.column == BoardColumn::Done
                 && c.taken_back_delivery_id.is_none()
+                && carries_merged_work(c)
                 && c.folder_id.as_ref().is_none_or(|f| f == &folder.id)
         }) {
             let Some(branch) = &card.branch_name else {
@@ -3734,9 +3887,10 @@ impl Driver {
         let (brief, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
+        let unit_card_id = self.unit_card_id(&key);
         let card = cards
             .into_iter()
-            .find(|c| Some(&c.id) == key.card_id.as_ref());
+            .find(|c| Some(&c.id) == unit_card_id.as_ref());
         let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
             (Some(note), Some(session), Some(card)) => {
                 let comments = self
@@ -3805,6 +3959,11 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
+            node_overrides: self
+                .overrides
+                .iter()
+                .map(|ov| (ov.node_id.clone(), ov.changes.clone()))
+                .collect(),
             owner_routes: match session.as_ref() {
                 Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
                 None => Vec::new(),
@@ -4011,7 +4170,8 @@ impl Driver {
     /// gate of its own turn, a review gate its turn feeds, or its card's own review gate at
     /// any step (it runs every unit of the card again, each told why).
     fn feedback(&self, key: &UnitKey) -> Option<String> {
-        let card = key.card_id.as_ref();
+        let unit_card = self.unit_card_id(key);
+        let card = unit_card.as_ref();
         let latest = self.state.gates.iter().rev().find(|g| {
             let gate = &g.gate;
             let covers = (gate.card_id.as_ref()).is_none_or(|c| card.is_none_or(|k| k == c));
@@ -4068,20 +4228,24 @@ impl Driver {
             .map(|c| c.id.clone())
             .collect();
         for card_id in review_cards {
-            let mut retries: Vec<(u32, TurnId, NonZeroU32)> = (self.state.units.iter())
-                .filter(|((_, c), u)| {
-                    c.as_ref() == Some(&card_id) && u.round == round && u.phase == UnitPhase::Retry
-                })
-                .filter_map(|((t, _), u)| {
-                    let turn = self.state.turn(t)?;
-                    Some((turn.step.order_index, t.clone(), u.attempt))
-                })
-                .collect();
-            retries.sort_by_key(|(order, _, _)| *order);
-            let found = retries.iter().find_map(|(_, turn_id, attempt)| {
+            let mut retries: Vec<(u32, TurnId, Option<CardId>, NonZeroU32)> =
+                (self.state.units.iter())
+                    .filter(|((t, c), u)| {
+                        let matches_card = c.as_ref() == Some(&card_id)
+                            || (c.is_none()
+                                && self.integration_card_id(t).as_ref() == Some(&card_id));
+                        matches_card && u.round == round && u.phase == UnitPhase::Retry
+                    })
+                    .filter_map(|((t, c), u)| {
+                        let turn = self.state.turn(t)?;
+                        Some((turn.step.order_index, t.clone(), c.clone(), u.attempt))
+                    })
+                    .collect();
+            retries.sort_by_key(|(order, _, _, _)| *order);
+            let found = retries.iter().find_map(|(_, turn_id, slot_card, attempt)| {
                 let key = UnitKey {
                     turn_id: turn_id.clone(),
-                    card_id: Some(card_id.clone()),
+                    card_id: slot_card.clone(),
                     attempt: *attempt,
                 };
                 Some((turn_id.clone(), self.feedback(&key)?))
@@ -4173,7 +4337,16 @@ impl Driver {
             };
             let l = &run.card_loop;
             let member = l.checkers.contains(node_id) || l.writers.contains(node_id);
-            let card_id = run.key.card_id.clone().filter(|_| member);
+            let card_id = run
+                .key
+                .card_id
+                .clone()
+                .or_else(|| {
+                    (self.state.integration_turn.as_ref() == Some(&run.key.turn_id))
+                        .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
+                        .flatten()
+                })
+                .filter(|_| member);
             let card = card_id.and_then(|id| self.state.cards.iter().find(|c| c.id == id));
             let Some(card) = card else {
                 return Ok(());
@@ -4428,6 +4601,8 @@ impl Driver {
                 .and_then(|m| m.turn_id.as_ref())
                 == Some(&step.id)
         };
+        let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
+        let unit_card_id = self.unit_card_id(&key);
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let turn_id = key.turn_id.clone();
@@ -4438,7 +4613,7 @@ impl Driver {
             };
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
-            if let Some(card_id) = &key.card_id {
+            if let Some(card_id) = &unit_card_id {
                 Box::pin(self.record_card_run(card_id, &run_id)).await;
             }
             self.event(event, Some(run_id)).await?;
@@ -4587,7 +4762,7 @@ impl Driver {
         // agent must fix (forbidden files, conflicts) fails the check, so it never reaches Done
         // (a verdict waits for give_verdict). One only the user can unblock passes and waits
         // in Blocked when it would go Done (see `merge_before_done`).
-        if ok.is_some() && found.passed() && verdict.is_none() {
+        if ok.is_some() && found.passed() && verdict.is_none() && !is_integration {
             let record = OutputValidationRecord {
                 expected_kind: kind,
                 delivered_kind: value.as_ref().map(|_| kind),
@@ -4640,7 +4815,8 @@ impl Driver {
             key: key.clone(),
             record: record.clone(),
         })?;
-        if let Some(approved) = verdict
+        if !is_integration
+            && let Some(approved) = verdict
             && self.state.succeeded(&key.turn_id, key.card_id.as_ref())
         {
             let finding = (!approved)
@@ -4682,13 +4858,16 @@ impl Driver {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
-            Box::pin(self.end_card_loop(&key, ended)).await?;
+            if is_integration {
+                Box::pin(self.end_integration_unit(&key, ok)).await?;
+            } else {
+                Box::pin(self.end_card_loop(&key, ended)).await?;
+            }
         }
         let (Some(value), Cp::Succeeded) = (value, state) else {
             return self.event(checked, None).await;
         };
-        let card = key
-            .card_id
+        let card = unit_card_id
             .as_ref()
             .and_then(|id| self.state.cards.iter().find(|c| &c.id == id));
         let card_code = card.map(|c| c.code.clone());
@@ -4702,7 +4881,11 @@ impl Driver {
                     format!("{value:?}")
                 }
             };
-            let summary = text.chars().take(280).collect();
+            let summary = if is_integration && ensure_no_secret(&text).is_err() {
+                SECRET_FINDING_REPLACEMENT.to_owned()
+            } else {
+                text.chars().take(280).collect()
+            };
             let id = generate_prefixed_ulid("out");
             t.outputs.push(TurnOutputRecord {
                 id,
@@ -5071,11 +5254,12 @@ impl Driver {
     }
 
     /// Sends an approved card whose work its agent must fix back to work: in one store write
-    /// moves it to In progress (`sent_back_to_fix`), marks `conflict_retry_used` when it was a
-    /// conflict, reopens its per-card turns, and commits the merge events. Spends the round's
-    /// card-gate approval in engine state (so a new card gate opens once its steps pass again,
-    /// while the stored gate decision stays closed) and gives the conflict brief to its builder
-    /// through `feedback`. `false` when it has no per-card unit to rerun.
+    /// moves it to In progress (`sent_back_to_fix`) with the rework reason as its comment,
+    /// marks `conflict_retry_used`, reopens its per-card turns, and commits the merge events.
+    /// Spends the round's card-gate approval in engine state (so a new card gate opens once its
+    /// steps pass again, while the stored gate decision stays closed) and gives the rework
+    /// reason to its builder through `feedback` (or `merge_repairs` without a card gate).
+    /// `false` when it has no per-card unit to rerun.
     async fn send_card_back(
         &mut self,
         card_id: &CardId,
@@ -5085,11 +5269,16 @@ impl Driver {
     ) -> Result<bool, DaemonError> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
-            .filter(|((_, c), u)| {
-                c.as_ref() == Some(card_id) && u.round == round && u.phase == UnitPhase::Succeeded
+            .filter(|((t, c), u)| {
+                let matches_card = c.as_ref() == Some(card_id)
+                    || (c.is_none() && self.integration_card_id(t).as_ref() == Some(card_id));
+                matches_card && u.round == round && u.phase == UnitPhase::Succeeded
             })
             .filter_map(|((t, c), _)| {
-                let turn = self.state.turn(t).filter(|p| p.per_card())?;
+                let turn = self
+                    .state
+                    .turn(t)
+                    .filter(|p| p.per_card() || self.state.is_integration_turn(p))?;
                 Some((turn.step.order_index, (t.clone(), c.clone())))
             })
             .collect();
@@ -5097,12 +5286,15 @@ impl Driver {
         let Some((_, first)) = slots.first().cloned() else {
             return Ok(false);
         };
-        let is_conflict = !refusal.conflicts.is_empty();
-        let brief = is_conflict.then(|| conflict_brief(&refusal.conflicts));
         let text = format!(
             "{}. Its agent is asked to fix that: the card runs again",
             refusal.why
         );
+        let brief = if refusal.conflicts.is_empty() {
+            text.clone()
+        } else {
+            conflict_brief(&refusal.conflicts)
+        };
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
         let sid = &self.sid;
         let along = Along {
@@ -5114,9 +5306,7 @@ impl Driver {
         let update = |s: &mut Session| {
             let now = now_utc_ms();
             if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
-                if is_conflict {
-                    card.conflict_retry_used = Some(true);
-                }
+                card.conflict_retry_used = Some(true);
                 record_folder_commits(card, reviewed, &[]);
             }
             for turn_id in &reopened {
@@ -5132,7 +5322,14 @@ impl Driver {
         };
         let back = CardMoveReason::SentBackToFix;
         let moved = self
-            .move_card_with(card_id, back, Mover::Run, brief.clone(), update, along)
+            .move_card_with(
+                card_id,
+                back,
+                Mover::Run,
+                Some(brief.clone()),
+                update,
+                along,
+            )
             .await?;
         if moved.is_err() && merges.is_empty() {
             self.edit(update).await?;
@@ -5148,17 +5345,13 @@ impl Driver {
                 && g.decision == Some(GateDecision::Approve)
             {
                 g.decision = Some(GateDecision::SendBack {
-                    note: brief.clone().unwrap_or_default(),
+                    note: brief.clone(),
                 });
                 spent_gate = true;
             }
         }
-        if let Some(brief) = brief {
-            if !spent_gate {
-                self.merge_repairs.insert(first.clone(), brief);
-            }
-        } else {
-            self.merge_repairs.insert(first.clone(), text);
+        if !spent_gate {
+            self.merge_repairs.insert(first.clone(), brief);
         }
         for (_, slot) in slots {
             self.next_attempt(slot).await?;
@@ -5185,6 +5378,7 @@ impl Driver {
                  when the session goes on"
             ),
         };
+        let comment = Some(comment.unwrap_or(why));
         let sid = &self.sid;
         let along = Along {
             events: (events.into_iter())
@@ -5278,7 +5472,10 @@ impl Driver {
     fn card_turn(&self, card_id: &CardId, session: &Session) -> Option<TurnId> {
         let units = self.state.units.iter();
         let latest = units
-            .filter(|((_, c), _)| c.as_ref() == Some(card_id))
+            .filter(|((t, c), _)| {
+                c.as_ref() == Some(card_id)
+                    || (c.is_none() && self.integration_card_id(t).as_ref() == Some(card_id))
+            })
             .max_by_key(|(_, u)| u.seq)
             .map(|((t, _), _)| t.clone());
         latest.or_else(|| session.turns.first().map(|t| t.id.clone()))
@@ -5338,8 +5535,8 @@ impl Driver {
     /// Work on cards done again (sent back or retried): their earlier QA result no longer
     /// stands, so YOLO does not approve them on it.
     async fn clear_qa(&self, key: &UnitKey) -> Result<(), DaemonError> {
-        let redone: Vec<CardId> = match &key.card_id {
-            Some(card_id) => vec![card_id.clone()],
+        let redone: Vec<CardId> = match self.unit_card_id(key) {
+            Some(card_id) => vec![card_id],
             None => {
                 let turn = self.state.turn(&key.turn_id);
                 let covered = |c: &&EngineCard| turn.is_some_and(|t| self.state.covered(t, &c.id));
@@ -5579,7 +5776,8 @@ impl Driver {
             })
             .collect();
         let turn_id = &key.turn_id;
-        let card_id = key.card_id.as_ref();
+        let unit_card = self.unit_card_id(key);
+        let card_id = unit_card.as_ref();
         self.edit(|s| {
             let card_code = (s.cards.iter())
                 .find(|c| Some(&c.id) == card_id)
@@ -5813,6 +6011,19 @@ impl Driver {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             return Ok(None);
         };
+        self.state
+            .gates
+            .retain(|g| g.decision.is_some() || card_gate_closed_by(&session, &g.gate).is_none());
+        if let Some(blocked) = &mut self.blocked {
+            blocked.retain(|id| {
+                session.cards.iter().any(|c| {
+                    &c.id == id && !matches!(c.column, BoardColumn::Backlog | BoardColumn::Done)
+                })
+            });
+            if blocked.is_empty() {
+                self.blocked = None;
+            }
+        }
         for card in &session.cards {
             let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
             if let Some(known) = known {
@@ -5902,13 +6113,14 @@ impl Driver {
                     return Ok(anyway.then(|| along.events.clone()));
                 };
                 let from = card.column;
+                let kind = card.kind.unwrap_or_default();
                 // A requeue holds only for a card whose delivery is still marked taken back.
                 let unmarked =
                     reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
                 let moved = if unmarked {
                     Err(MoveRefused::WrongColumn { reason, from })
                 } else {
-                    check_move(reason, by, from)
+                    check_move_for(kind, reason, by, from)
                 };
                 outcome = Some((from, moved));
                 let Ok(to) = moved else {
@@ -5952,6 +6164,415 @@ impl Driver {
     fn step(&self, turn_id: &TurnId) -> Result<FlowTurnDef, DaemonError> {
         let step = self.state.turn(turn_id).map(|t| t.step.clone());
         step.ok_or_else(|| DaemonError::NotFound(format!("Turn '{turn_id}'")))
+    }
+
+    fn integration_card_id(&self, turn_id: &TurnId) -> Option<CardId> {
+        (self.state.integration_turn.as_ref() == Some(turn_id))
+            .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
+            .flatten()
+    }
+
+    fn unit_card_id(&self, key: &UnitKey) -> Option<CardId> {
+        key.card_id
+            .clone()
+            .or_else(|| self.integration_card_id(&key.turn_id))
+    }
+
+    fn clean_integration_card(&self, card_id: &CardId) -> bool {
+        let Some(turn_id) = self.state.integration_turn.as_ref() else {
+            return false;
+        };
+        let is_round_card = self
+            .state
+            .round_integration_card()
+            .is_some_and(|c| &c.id == card_id && c.kind == CardKind::Integration);
+        is_round_card
+            && matches!(
+                self.state.integration_end_for(turn_id),
+                Some(IntegrationEnd::Clean)
+            )
+    }
+
+    async fn ensure_integration_card(
+        &mut self,
+        turn_id: &TurnId,
+        round: u32,
+    ) -> Result<(), DaemonError> {
+        let linked_id = self.state.integration_cards.get(&round).cloned();
+        let is_round_int = |c: &SessionCard| {
+            c.round == round
+                && (c.kind == Some(CardKind::Integration) || Some(&c.id) == linked_id.as_ref())
+        };
+        let session = self.session().await?;
+        if let Some(existing) = session.cards.iter().find(|c| is_round_int(c)).cloned() {
+            if !self.state.cards.iter().any(|c| c.id == existing.id) {
+                self.apply(EngineEvent::CardAdded {
+                    card: engine_card(&existing),
+                })?;
+            }
+            if self.state.integration_cards.get(&round) != Some(&existing.id) {
+                self.apply(EngineEvent::IntegrationCardLinked {
+                    round,
+                    card_id: existing.id,
+                })?;
+            }
+            return Ok(());
+        }
+        let related = integration_due(&self.state).unwrap_or_default();
+        let step = self.step(turn_id)?;
+        let limit = card_loop(&self.graph, &step.id).map_or(1, |l| l.max_iterations);
+        let issued = self.store.db().card_code_high(&self.sid).await?;
+        let (mut chosen, mut added) = (None, false);
+        edit_session_logged(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            (!self.finished, None),
+            |s| {
+                if let Some(existing) = s.cards.iter().find(|c| is_round_int(c)).cloned() {
+                    chosen = Some(existing);
+                    added = false;
+                    return Ok(None);
+                }
+                let code = next_card_code(&s.cards, issued);
+                let card = integration_card(
+                    s.id.clone(),
+                    round,
+                    code.clone(),
+                    related.clone(),
+                    limit,
+                    now_utc_ms(),
+                );
+                let created = SessionEvent::CardCreated {
+                    card_id: card.id.clone(),
+                    turn_id: turn_id.clone(),
+                    code,
+                    draft: card_draft(&card),
+                };
+                let int_added = SessionEvent::IntegrationCardAdded {
+                    card_id: card.id.clone(),
+                    round,
+                    related_card_ids: related.clone(),
+                };
+                let events = [created, int_added]
+                    .into_iter()
+                    .map(|e| NewEvent::session(s.id.clone(), None, e))
+                    .collect();
+                s.cards.push(card.clone());
+                chosen = Some(card);
+                added = true;
+                Ok(Some(events))
+            },
+        )
+        .await?;
+        if let Some(card) = chosen {
+            if !self.state.cards.iter().any(|c| c.id == card.id) {
+                self.apply(EngineEvent::CardAdded {
+                    card: engine_card(&card),
+                })?;
+            }
+            if self.state.integration_cards.get(&round) != Some(&card.id) {
+                self.apply(EngineEvent::IntegrationCardLinked {
+                    round,
+                    card_id: card.id.clone(),
+                })?;
+            }
+            if added {
+                Box::pin(self.refresh_estimate()).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn card_changed(&self, card_id: &CardId) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id) else {
+            return Ok(false);
+        };
+        let Some(branch) = own_card_branch(&self.sid, card) else {
+            return Ok(false);
+        };
+        let delivery = self.runs.delivery_driver();
+        for r in card_repos(&self.store, &session).await? {
+            let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+            if delivery
+                .card_commits(&r.repo, &branch, &bases)
+                .await?
+                .is_some_and(|(_, count)| count > 0)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn end_integration_unit(
+        &mut self,
+        key: &UnitKey,
+        details: Option<&RunDetailsResponse>,
+    ) -> Result<(), DaemonError> {
+        let step = self.step(&key.turn_id)?;
+        let (outcome, last_verdict, drafts) = match (details, card_loop(&self.graph, &step.id)) {
+            (Some(d), Some(l)) => {
+                let checker_values: Vec<FlowValue> = d
+                    .nodes
+                    .iter()
+                    .filter(|n| l.checkers.contains(&n.node_id) && !n.outputs.is_empty())
+                    .filter_map(|n| step_value(OutputKind::Verdict, &n.outputs))
+                    .collect();
+                let drafts: Vec<FollowUp> = checker_values
+                    .iter()
+                    .flat_map(follow_ups)
+                    .take(MAX_FOLLOW_UPS)
+                    .collect();
+                let last = checker_values
+                    .iter()
+                    .rev()
+                    .find(|v| read_verdict(Some(*v)) == Ok(false))
+                    .or_else(|| checker_values.last())
+                    .cloned();
+                (loop_outcome(&l, &d.nodes), last, drafts)
+            }
+            (Some(_) | None, Some(_) | None) => (LoopOutcome::NoChecker, None, Vec::new()),
+        };
+        let card_id = self.integration_card_id(&key.turn_id);
+        if let Some(id) = &card_id
+            && !drafts.is_empty()
+            && let Err(err) = Box::pin(self.ensure_follow_up_cards(&key.turn_id, id, &drafts)).await
+        {
+            tracing::warn!(session = %self.sid, card = %id, error = %err, "follow-up cards not added");
+        }
+        let changed = match &card_id {
+            Some(id) => self.card_changed(id).await?,
+            None => false,
+        };
+        let mut end = integration_end(&outcome, changed, last_verdict.as_ref());
+        if let IntegrationEnd::NotFixed { finding } = &mut end {
+            *finding = sanitize_integration_finding(finding.take());
+        }
+        let mut unroutable = None;
+        if let Some(id) = &card_id {
+            match &end {
+                IntegrationEnd::Clean | IntegrationEnd::FixesToReview => {
+                    self.edit(|s| {
+                        if let Some(c) = s.cards.iter_mut().find(|c| &c.id == id) {
+                            loop_fields(c, &outcome);
+                        }
+                    })
+                    .await?;
+                }
+                IntegrationEnd::NotFixed { finding } => {
+                    unroutable =
+                        Box::pin(self.turn_into_regression_card(id, &outcome, finding.as_deref()))
+                            .await?;
+                }
+            }
+        }
+        self.apply(EngineEvent::IntegrationEnded {
+            key: key.clone(),
+            end,
+        })?;
+        if let (Some(id), Some(why)) = (&card_id, unroutable) {
+            let (turn_id, note) = (key.turn_id.clone(), why.clone());
+            let moved = self.move_card(
+                id,
+                CardMoveReason::Failed,
+                Mover::Run,
+                Some(why),
+                None,
+                |s| {
+                    if let Some(t) = s.turns.iter_mut().find(|t| t.id == turn_id) {
+                        t.activity
+                            .push(make_turn_activity_item(note.clone(), now_utc_ms()));
+                    }
+                },
+            );
+            let _ = moved_or_gone(Box::pin(moved).await)?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_follow_up_cards(
+        &mut self,
+        turn_id: &TurnId,
+        source_id: &CardId,
+        drafts: &[FollowUp],
+    ) -> Result<(), DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?;
+        let mut created_by_id: BTreeMap<CardId, (String, Option<String>)> = BTreeMap::new();
+        let mut existing_keys: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+        for stored in log {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::CardCreated { card_id, draft, .. } = event {
+                created_by_id.insert(card_id, (draft.title, draft.folder_id));
+            } else if let SessionEvent::FollowUpCardAdded {
+                card_id,
+                from_card_id,
+            } = event
+                && &from_card_id == source_id
+                && let Some(key) = created_by_id.get(&card_id)
+            {
+                existing_keys.insert(key.clone());
+            }
+        }
+        let issued = self.store.db().card_code_high(&self.sid).await?;
+        let mut added_cards = Vec::new();
+        edit_session_logged(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            (!self.finished, None),
+            |s| {
+                added_cards.clear();
+                let Some(source) = s.cards.iter().find(|c| &c.id == source_id).cloned() else {
+                    return Ok(None);
+                };
+                let mut seen = existing_keys.clone();
+                for c in &s.cards {
+                    if c.kind == Some(CardKind::FollowUp)
+                        && c.related_card_ids
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(source_id))
+                    {
+                        seen.insert((c.title.clone(), c.folder_id.clone()));
+                    }
+                }
+                let (now, mut events) = (now_utc_ms(), Vec::new());
+                for draft in drafts {
+                    if ensure_no_secret(&draft.title).is_err()
+                        || ensure_no_secret(&draft.brief).is_err()
+                    {
+                        continue;
+                    }
+                    let probe = follow_up_card(&source, String::new(), draft, now);
+                    if !seen.insert((probe.title.clone(), probe.folder_id.clone())) {
+                        continue;
+                    }
+                    let code = next_card_code(&s.cards, issued);
+                    let card = SessionCard {
+                        code: code.clone(),
+                        ..probe
+                    };
+                    let created = SessionEvent::CardCreated {
+                        card_id: card.id.clone(),
+                        turn_id: turn_id.clone(),
+                        code,
+                        draft: card_draft(&card),
+                    };
+                    let fu_added = SessionEvent::FollowUpCardAdded {
+                        card_id: card.id.clone(),
+                        from_card_id: source_id.clone(),
+                    };
+                    events.extend(
+                        [created, fu_added].map(|e| NewEvent::session(s.id.clone(), None, e)),
+                    );
+                    s.cards.push(card.clone());
+                    added_cards.push(card);
+                }
+                Ok((!events.is_empty()).then_some(events))
+            },
+        )
+        .await?;
+        if !added_cards.is_empty() {
+            for card in &added_cards {
+                if !self.state.cards.iter().any(|c| c.id == card.id) {
+                    self.apply(EngineEvent::CardAdded {
+                        card: engine_card(card),
+                    })?;
+                }
+            }
+            Box::pin(self.refresh_estimate()).await;
+        }
+        Ok(())
+    }
+
+    /// Converts the current round's Integration card `id` into a preselected `Backlog`
+    /// `Regression` card and logs `CardBecameRegression` in the same transaction as its
+    /// `NextRound` move. Returns `Some(why)` when no active agent of the per-card line can take
+    /// the regression card so the caller moves it to `Blocked`.
+    async fn turn_into_regression_card(
+        &mut self,
+        id: &CardId,
+        outcome: &LoopOutcome,
+        finding: Option<&str>,
+    ) -> Result<Option<String>, DaemonError> {
+        let session = self.session().await?;
+        let Some(stored) = session.cards.iter().find(|c| &c.id == id) else {
+            return Ok(None);
+        };
+        if stored.kind != Some(CardKind::Integration) {
+            return Ok(None);
+        }
+        let routing = resolve_regression_routing(&session, stored, &self.state, &self.graph);
+        let event_finding = finding
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Integration ended without approval.")
+            .to_owned();
+        let became = SessionEvent::CardBecameRegression {
+            card_id: id.clone(),
+            round: self.state.round,
+            finding: event_finding,
+        };
+        let along = Along {
+            events: vec![NewEvent::session(self.sid.clone(), None, became)],
+            ..Along::default()
+        };
+        let (owner_tag, resolved_folder, blocked_why) = match routing {
+            Ok((tag, folder)) => (tag, folder, None),
+            Err((folder, why)) => (None, folder, Some(why)),
+        };
+        let moved = self.move_card_with(
+            id,
+            CardMoveReason::NextRound,
+            Mover::Run,
+            finding.map(str::to_owned),
+            |s| {
+                if let Some(c) = s
+                    .cards
+                    .iter_mut()
+                    .find(|c| &c.id == id && c.kind == Some(CardKind::Integration))
+                {
+                    loop_fields(c, outcome);
+                    let reg = regression_of(c, finding);
+                    c.kind = reg.kind;
+                    c.preselected = reg.preselected;
+                    c.brief = reg.brief;
+                    c.owner_tag.clone_from(&owner_tag);
+                    if c.folder_id.is_none() {
+                        c.folder_id.clone_from(&resolved_folder);
+                    }
+                }
+            },
+            along,
+        );
+        moved_or_gone(Box::pin(moved).await)?;
+        Ok(blocked_why)
+    }
+
+    async fn remove_card_worktrees(&self, card_id: &CardId) -> Result<(), DaemonError> {
+        let Some((merges, _, _)) = self.card_merges(std::slice::from_ref(card_id)).await? else {
+            return Ok(());
+        };
+        let delivery = self.runs.delivery_driver();
+        for m in merges {
+            let _ =
+                remove_clean_card_worktree(&delivery, &m.repo, &m.worktree, &m.card_branch).await;
+        }
+        Ok(())
     }
 
     fn apply(&mut self, event: EngineEvent) -> Result<(), DaemonError> {
@@ -6308,6 +6929,7 @@ impl Driver {
             no_send_back: BTreeSet::new(),
             resume: None,
             breakpoints: None,
+            node_overrides: BTreeMap::new(),
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),
@@ -7481,27 +8103,64 @@ pub(crate) fn delivery_view(
     folder_id: &str,
     completing: bool,
 ) -> DeliveryView {
+    let has_integration = session
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snap| session_run_graph(snap).ok().map(|g| (g, &snap.flow.turns)))
+        .is_some_and(|(graph, steps)| {
+            let steps: Vec<FlowTurnDef> = turn_steps(&session.turns, steps)
+                .into_iter()
+                .filter_map(|(t, s)| (t.status != TurnStatus::Skipped).then_some(s).flatten())
+                .cloned()
+                .collect();
+            integration_step(&graph, &steps).is_some()
+        });
+    let verified_by = |card: &SessionCard| {
+        session.cards.iter().any(|int_card| {
+            int_card.kind == Some(CardKind::Integration)
+                && int_card.column == BoardColumn::Done
+                && int_card.round >= card.round
+                && (int_card.id == card.id
+                    || int_card
+                        .related_card_ids
+                        .iter()
+                        .flatten()
+                        .any(|id| id == &card.id))
+        })
+    };
     let delivered = delivered_cards(records, folder_id);
-    let cards = done_cards(session).map(|id| DeliveryCard {
-        delivered: delivered.contains(&id),
-        id,
-        regression: false,
-        verified: false,
+    let cards = done_cards(session).map(|card| DeliveryCard {
+        delivered: delivered.contains(&card.id),
+        id: card.id.clone(),
+        regression: card.kind == Some(CardKind::Regression),
+        verified: verified_by(card),
     });
     DeliveryView {
         policy: session.delivery_policy,
         cards: cards.collect(),
         last_outcome: last.get(folder_id).cloned(),
-        has_integration: false,
+        has_integration,
         completed: completing || session.status == SessionStatus::Completed,
     }
 }
 
-/// The session's `Done` cards whose work is on the session branch (taken-back cards are not).
-fn done_cards(session: &Session) -> impl Iterator<Item = CardId> + '_ {
-    (session.cards.iter())
-        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
-        .map(|c| c.id.clone())
+fn carries_merged_work(card: &SessionCard) -> bool {
+    card.kind != Some(CardKind::Integration)
+        || card
+            .folder_commits
+            .iter()
+            .flatten()
+            .any(|fc| fc.merged_head_sha.is_some())
+}
+
+/// The session's `Done` cards whose work is on the session branch (taken-back cards and clean
+/// Integration cards with no merged commits of their own are not).
+fn done_cards(session: &Session) -> impl Iterator<Item = &SessionCard> + '_ {
+    (session.cards.iter()).filter(|c| {
+        c.column == BoardColumn::Done
+            && c.taken_back_delivery_id.is_none()
+            && carries_merged_work(c)
+    })
 }
 
 /// The cards whose work a delivery not taken back brought into the folder's target.
@@ -7664,6 +8323,9 @@ async fn add_fix_card(
             preselected: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: Some(CardKind::ConflictFix),
+            related_card_ids: None,
+            chosen_for_round: None,
         });
         Ok(true)
     })
@@ -7711,6 +8373,7 @@ async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
 }
 
 fn engine_card(card: &SessionCard) -> EngineCard {
+    let kind = card.kind.unwrap_or_default();
     let (id, code, depends_on_codes) = (
         card.id.clone(),
         card.code.clone(),
@@ -7721,8 +8384,167 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         code,
         depends_on_codes,
         column: card.column,
-        selected: true,
+        selected: !matches!(kind, CardKind::Integration | CardKind::FollowUp),
+        kind,
     }
+}
+
+const SECRET_FINDING_REPLACEMENT: &str =
+    "The verifier's finding was withheld because it looked like a secret.";
+
+fn sanitize_integration_finding(finding: Option<String>) -> Option<String> {
+    finding.map(|raw| match ensure_no_secret(&raw) {
+        Ok(()) => raw,
+        Err(_) => SECRET_FINDING_REPLACEMENT.to_owned(),
+    })
+}
+
+fn regression_cards_to_select(log: &[SessionEvent]) -> Vec<CardId> {
+    let (mut selection_gates, mut cards) = (Vec::new(), Vec::new());
+    for event in log {
+        if let SessionEvent::GateOpened {
+            gate_id,
+            kind: GateKind::SelectItems,
+            ..
+        } = event
+        {
+            selection_gates.push(gate_id);
+        } else if let SessionEvent::GateResolved { gate_id, .. } = event
+            && selection_gates.contains(&gate_id)
+        {
+            cards.clear();
+        } else if let SessionEvent::CardBecameRegression { card_id, .. } = event
+            && !cards.contains(card_id)
+        {
+            cards.push(card_id.clone());
+        }
+    }
+    cards
+}
+
+fn card_draft(card: &SessionCard) -> StructuredCardDraft {
+    StructuredCardDraft {
+        code: Some(card.code.clone()),
+        title: card.title.clone(),
+        brief: card.brief.clone(),
+        acceptance_criteria: None,
+        tags: Vec::new(),
+        depends_on_codes: Vec::new(),
+        assigned_agent_name: None,
+        group_name: None,
+        folder_id: card.folder_id.clone(),
+        group_id: None,
+        size: Some(card.size),
+        later: None,
+    }
+}
+
+type RegressionRouting = Result<(Option<String>, Option<String>), (Option<String>, String)>;
+
+/// Resolves `(owner_tag, resolved_folder)` for an Integration card turning into a Regression
+/// card so the next round's per-card line can build it, or `Err((resolved_folder, sentence))`
+/// when `resolve_fix_card_owner` finds no owner or the resolved owner is switched off.
+fn resolve_regression_routing(
+    session: &Session,
+    card: &SessionCard,
+    state: &SessionState,
+    run_graph: &FlowGraph,
+) -> RegressionRouting {
+    let line = state.card_line();
+    let related_ids = card.related_card_ids.as_deref().unwrap_or_default();
+    let round_cards: Vec<SessionCard> = session
+        .cards
+        .iter()
+        .filter(|c| {
+            if related_ids.is_empty() {
+                c.id != card.id
+                    && !matches!(c.kind, Some(CardKind::Integration | CardKind::FollowUp))
+            } else {
+                related_ids.contains(&c.id)
+            }
+        })
+        .cloned()
+        .collect();
+    let resolved_folder = card.folder_id.clone().or_else(|| {
+        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for (idx, c) in round_cards.iter().enumerate() {
+            if let Some(fid) = c.folder_id.as_deref() {
+                counts.entry(fid).or_insert((0, idx)).0 += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .max_by(|a, b| a.1.0.cmp(&b.1.0).then(b.1.1.cmp(&a.1.1)))
+            .map(|(fid, _)| fid.to_owned())
+    });
+    let folder = resolved_folder.as_deref();
+    let blocked = |why: String| Err((resolved_folder.clone(), why));
+    if line.is_empty() {
+        return blocked(format!(
+            "No active per-card step can take regression card {}.",
+            card.code
+        ));
+    }
+    let compiled = session
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snap| TurnRoundFlowEngine.compile_config_to_graph(&snap.flow).ok())
+        .unwrap_or_else(|| run_graph.clone());
+    let active: BTreeSet<&NodeId> = run_graph.nodes.iter().map(|n| &n.id).collect();
+    for turn in line.iter().filter(|t| !t.gates_cards()) {
+        let step_id = &turn.step.id;
+        let has_agent = run_graph.nodes.iter().any(|n| {
+            matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. })
+                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
+        });
+        if !has_agent {
+            return blocked(format!(
+                "No active agent in step '{}' can take regression card {}.",
+                turn.step.title, card.code
+            ));
+        }
+        if !checks_owners(&compiled, step_id) {
+            let owners = route_of(&compiled, step_id, None, folder);
+            if !owners.is_empty() && !owners.iter().any(|o| active.contains(&o.node_id)) {
+                return blocked(format!(
+                    "No active agent in step '{}' can take regression card {}: {} is switched off.",
+                    turn.step.title, card.code, owners[0].agent_name
+                ));
+            }
+        }
+    }
+    let checked: Vec<StepId> = line
+        .iter()
+        .map(|t| t.step.id.clone())
+        .filter(|id| checks_owners(&compiled, id))
+        .collect();
+    let mut owner_tag = None;
+    if !checked.is_empty() {
+        let Some(owner) = resolve_fix_card_owner(&compiled, &checked, folder, &round_cards) else {
+            return blocked(format!(
+                "No agent in the per-card steps can take regression card {}.",
+                card.code
+            ));
+        };
+        let tag = owner.tag.as_deref();
+        for step_id in &checked {
+            let targets = route_of(&compiled, step_id, tag, folder);
+            let any_active = targets.iter().any(|t| active.contains(&t.node_id));
+            let run_ok = !checks_owners(run_graph, step_id)
+                || !route_of(run_graph, step_id, tag, folder).is_empty();
+            if !active.contains(&owner.node_id) || !any_active || !run_ok {
+                let who = targets
+                    .first()
+                    .map_or(owner.agent_name.as_str(), |t| &t.agent_name);
+                return blocked(format!(
+                    "No active agent can take regression card {}: {who} is switched off.",
+                    card.code
+                ));
+            }
+        }
+        owner_tag = owner.tag;
+    }
+    Ok((owner_tag, resolved_folder))
 }
 
 fn add_tokens(total: &mut TokenUsage, used: TokenUsage) {
@@ -7992,6 +8814,13 @@ async fn move_unit_branch(
     };
     if target == base {
         return Ok(None);
+    }
+    if unit.worktree.is_some() {
+        let base_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await;
+        let target_tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await;
+        if matches!((base_tree, target_tree), (Ok(a), Ok(b)) if a == b) {
+            return Ok(None);
+        }
     }
     let full = format!("refs/heads/{name}");
     if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
@@ -9368,6 +10197,170 @@ mod merge_tests {
                 assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn integration_regression_helpers_scrub_secrets_replay_selection_and_block_unroutable_owners()
+    -> Res {
+        use std::collections::BTreeSet;
+        use std::num::NonZeroU32;
+
+        use flow_contracts::{
+            Actor, CardId, CardKind, FlowConfigFile, FlowEngineBackend as _, GateDecision, GateId,
+            GateKind, NodeId, Session, SessionEvent, SessionId, SessionLaunchSnapshot, TurnId,
+        };
+        use flow_engine::{
+            TurnRoundFlowEngine, bypass_disabled_nodes,
+            session_engine::{
+                integration::integration_card,
+                state::{PlannedTurn, SessionState},
+            },
+        };
+
+        use super::{
+            SECRET_FINDING_REPLACEMENT, regression_cards_to_select, resolve_regression_routing,
+            sanitize_integration_finding,
+        };
+
+        // 1. Secret scan on integration findings.
+        assert_eq!(sanitize_integration_finding(None), None);
+        assert_eq!(
+            sanitize_integration_finding(Some("Checkout 500.".to_owned())),
+            Some("Checkout 500.".to_owned())
+        );
+        let leaked = format!("Found {}{} in logs", "sk-ant-api03-", "a1".repeat(12));
+        assert_eq!(
+            sanitize_integration_finding(Some(leaked)),
+            Some(SECRET_FINDING_REPLACEMENT.to_owned())
+        );
+
+        // 2. Regression selection replay across selection gates.
+        let (r1, r2) = (CardId::new("crd_r1"), CardId::new("crd_r2"));
+        let g1 = GateId::new("gat_sel_1");
+        let log = [
+            SessionEvent::GateOpened {
+                gate_id: g1.clone(),
+                kind: GateKind::SelectItems,
+                turn_id: None,
+                card_id: None,
+                prompt: String::new(),
+            },
+            SessionEvent::CardBecameRegression {
+                card_id: r1.clone(),
+                round: 1,
+                finding: "f1".to_owned(),
+            },
+            SessionEvent::GateResolved {
+                gate_id: g1,
+                decision: GateDecision::Select {
+                    item_ids: Vec::new(),
+                },
+                by: Actor::User,
+                turn_id: None,
+                version: Some(NonZeroU32::MIN),
+            },
+            SessionEvent::CardBecameRegression {
+                card_id: r2.clone(),
+                round: 2,
+                finding: "f2".to_owned(),
+            },
+        ];
+        assert_eq!(regression_cards_to_select(&log), vec![r2]);
+
+        // 3. Owner routing for Regression cards: active owner, switched-off owner, and no route.
+        let raw = include_str!("../../../definitions/flows/tpl_software_factory.json");
+        let mut flow: FlowConfigFile = serde_json::from_str(raw)?;
+        let compiled = TurnRoundFlowEngine
+            .compile_config_to_graph(&flow)
+            .map_err(|e| format!("{e:?}"))?;
+        let planned: Vec<PlannedTurn> = flow
+            .turns
+            .iter()
+            .map(|s| PlannedTurn {
+                turn_id: TurnId::new(format!("trn_{}", s.id)),
+                step: s.clone(),
+            })
+            .collect();
+        let state = SessionState::new(planned.clone(), NonZeroU32::MIN);
+        let sid = SessionId::new("ses_1");
+        let mut work_a = integration_card(sid.clone(), 1, "A".to_owned(), Vec::new(), 3, 0);
+        work_a.kind = Some(CardKind::Work);
+        work_a.owner_tag = Some("backend".to_owned());
+        work_a.folder_id = Some("fld_1".to_owned());
+        let int_card = integration_card(
+            sid.clone(),
+            1,
+            "INT-1".to_owned(),
+            vec![work_a.id.clone()],
+            3,
+            0,
+        );
+        let make_session = |f: &FlowConfigFile,
+                            off: Option<Vec<NodeId>>|
+         -> Result<Session, Box<dyn std::error::Error>> {
+            let mut s: Session = serde_json::from_value(serde_json::json!({
+                "id": "ses_1", "project_id": null, "project_name": "P", "title": "T", "brief": "",
+                "status": "Running", "yolo_enabled": false, "delivered_round": 0,
+                "current_round": 1, "delivery_policy": "Manual",
+                "commit_author_mode": "KeepAgentName", "active_turn_id": null,
+                "linked_run_id": null, "turns": [],
+                "cards": [work_a.clone(), int_card.clone()], "assets": [], "timeline": [],
+                "created_at_utc_ms": 0, "updated_at_utc_ms": 0
+            }))?;
+            s.launch_snapshot = Some(serde_json::from_value::<SessionLaunchSnapshot>(
+                serde_json::json!({
+                    "flow": f,
+                    "skipped_step_ids": [],
+                    "disabled_node_ids": off,
+                    "launched_at_utc_ms": 0,
+                }),
+            )?);
+            Ok(s)
+        };
+
+        // Active owner -> Ok((Some("backend"), Some("fld_1"))).
+        let ok_sess = make_session(&flow, None)?;
+        assert_eq!(
+            resolve_regression_routing(&ok_sess, &int_card, &state, &compiled),
+            Ok((Some("backend".to_owned()), Some("fld_1".to_owned())))
+        );
+
+        // Switched-off owner (Backend Dev disabled, even though bypass connects router -> QA) -> Err.
+        let off = BTreeSet::from([NodeId::from("agent-backend-dev")]);
+        let bypassed = bypass_disabled_nodes(&compiled, &off);
+        let off_sess = make_session(&flow, Some(off.into_iter().collect()))?;
+        let err = resolve_regression_routing(&off_sess, &int_card, &state, &bypassed)
+            .err()
+            .ok_or("expected switched-off owner to block")?;
+        assert_eq!(err.0.as_deref(), Some("fld_1"));
+        assert!(
+            err.1.contains("switched off"),
+            "unexpected reason: {}",
+            err.1
+        );
+
+        // Router with no matching route (`resolve_fix_card_owner` gives None) -> Err.
+        if let Some(routers) = flow.routers.as_mut()
+            && let Some(r) = routers.first_mut()
+        {
+            for rule in &mut r.routes {
+                rule.is_default = false;
+            }
+        }
+        let strict_graph = TurnRoundFlowEngine
+            .compile_config_to_graph(&flow)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut strict_sess = make_session(&flow, None)?;
+        strict_sess.cards[0].owner_tag = Some("docs".to_owned());
+        let none_err = resolve_regression_routing(&strict_sess, &int_card, &state, &strict_graph)
+            .err()
+            .ok_or("expected unroutable tag to block")?;
+        assert!(
+            none_err.1.contains("No agent in the per-card steps"),
+            "unexpected reason: {}",
+            none_err.1
+        );
         Ok(())
     }
 }

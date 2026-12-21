@@ -121,6 +121,15 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!({ "agent_id": string, "question": string, "conversation_id": string }),
             json!(["agent_id", "question"]),
         ),
+        AgentToolName::ReportKpi => (
+            "Report a named KPI value for the current session round; may be called any number of times.",
+            json!({
+                "name": string,
+                "value": {},
+                "unit": string
+            }),
+            json!(["name", "value"]),
+        ),
         AgentToolName::AskUser
         | AgentToolName::StateGet
         | AgentToolName::StateSet

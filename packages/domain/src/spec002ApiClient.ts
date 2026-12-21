@@ -73,7 +73,7 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
-import { parseGateKind } from './apiClient';
+import { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './apiClient';
 import {
   expectArray,
   expectBoolean,
@@ -259,6 +259,7 @@ function parseRunStatus(value: unknown, field: string): RunStatus {
     case 'Succeeded':
     case 'Failed':
     case 'Cancelled':
+    case 'Interrupted':
       return value;
     default:
       throw new Error(`Invalid RunStatus for ${field}`);
@@ -1001,6 +1002,8 @@ function parseAgentUiMetadata(
     ...(rec['context_mode'] !== undefined ? { context_mode: parseContextMode(rec['context_mode'], `${field}.context_mode`) } : {}),
     ...(rec['env_names'] !== undefined ? { env_names: rec['env_names'] === null ? null : expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
     ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
+    ...(rec['fallbacks'] !== undefined ? { fallbacks: rec['fallbacks'] === null ? null : expectArray(rec['fallbacks'], `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`)) } : {}),
+    ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
     ...(rec['avatar_file'] !== undefined ? { avatar_file: expectNullableString(rec['avatar_file'], `${field}.avatar_file`) } : {}),
   };
 }

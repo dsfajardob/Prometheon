@@ -10,6 +10,17 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   dependency, a renamed test variable, a static field on a test class): no behavior changes.
   It is on `dev` as dca8105a (cherry-pick of e67c8e0d), so your next `dev` sync merges it
   without a conflict. `dev` now lints clean. Nothing more is needed from Line B on this.
+- **Q2 (three `react(exhaustive-effect-dependencies)` warnings after merging `dev`), answered
+  2026-12-20:** confirmed and fixed on `dev` at c1210a39 (commit cf3d7f12): the three effects in
+  `EstimateRanges.tsx`, `PlanDependencyOverlay.tsx` and `PlanView.tsx` keep their dependency (it
+  is the point: read or measure again) and carry the project's one-line exception with its
+  reason; the two `no-shadow` warnings in `scripts/sync-definitions.mjs` are fixed by a rename.
+  `oxlint --type-aware -f default` now says 0 warnings on `dev` and on the EPC-008 epic. Merge
+  `dev` again; nothing to change on `lane-b`.
+  Why Line A's gate did not show them: under Claude Code the linter prints one line per warning
+  and no `Found N warnings` line, which is what `gate.sh` read. Since 1be985a0 on `dev` the gate
+  runs the linter with `--deny-warnings`: a branch from before c1210a39 fails on these three
+  until it merges `dev`.
 
 ## Standing rulings (2026-12-19)
 - **No shipped prices (FND-12):** `definitions/harnesses/*.json` carry no `price_per_mtok`; a
@@ -41,7 +52,9 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 - **EPC-007 is on `dev` (2026-12-20, a5c678f4).** What it changes for Line B at its next merge
   of `dev`:
   - `WORKSPACE_SCHEMA_VERSION` is **31** (30 is the Prompt Lab column, 31 the card run
-    intervals). A step added on `lane-b` takes 32 or later.
+    intervals). Line A's EPC-008 takes 32 (`card_file_views`, DIFF-01, on the epic branch from
+    2026-12-20); a step added on `lane-b` is numbered above whatever is on `dev` when it merges,
+    as the rule above says.
   - The fix of the UI parsers named above (TEAM-11) is now on `dev`: no cherry-pick is needed.
   - `persist_flow_file_with_settings` (`crates/flow-daemon/src/flow_configs.rs`) takes
     `source: Option<FlowFileSource>` (settings, appetite policy, definition version) and then
@@ -58,3 +71,23 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 
 ## Checkpoint findings
 - (none yet)
+
+## Shared machine rules for Line B (2026-12-20, user directive; `RULES.md` has the section)
+To paste into Line B's session:
+
+> Line A changed the shared build setup on `dev` (user directive 2026-12-20). It holds for Line B from now on:
+> 1. Run every gate as `/Users/davsatu313/Documents/Prometheon/scripts/orchestration/gate.sh <worktree> [--rust | --fast --task <ID>]`: the main checkout's copy, never a worktree's copy. It takes a lock: one full gate at a time across both lines (a second one prints `full gate lock: waiting for ...` and waits: do not stop it and do not start another), and at most two fast gates. Never set `GATE_NO_LOCK`.
+> 2. Start one full gate at a time yourself; a sub-agent never starts a full gate.
+> 3. Set no `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` or `GOMAXPROCS` for a gate: `gate.sh` caps its own threads (a full gate 8, a fast gate 4).
+> 4. Dispatch sub-agents only through the main checkout's `scripts/orchestration/dispatch.sh` or `agy-run.sh`: they run every Antigravity run niced, with 4 build jobs, from a target folder seeded with compiled third-party crates. `dispatch.sh` adds `scripts/orchestration/agy-shared-machine.md` to every brief; in a prompt you write by hand, paste that file with `{ROOT}` = `/Users/davsatu313/Documents/Prometheon` and `{TASK}` = the worktree's folder name.
+> 5. Sub-agents verify narrowly (their own test files and crates) and never run `gate.sh` or a workspace-wide `cargo` or `vitest` command; you run the gate.
+> 6. Keep `target/wt-<worktree folder name>` as `CARGO_TARGET_DIR` (the default of `gate.sh` and `agy-run.sh`). Never delete `target/wt-SEED`, never run `cargo clean`, never share one target folder between worktrees.
+> 7. Your next merge of `dev` into `lane-b` brings the same scripts into your worktree; rule 1 holds before and after it.
+
+## Checkpoint M1 is merged into `dev` (2026-12-20, asked by the user)
+- **Merged:** `dev` is at `a1bccaea` = `dev` + `lane-b@9efa0b1b`: B0 to B3 with M1 FIX-1 (`1382f1ba`), the cleanups that followed (`b8113de9`, `4d0aee28`) and the `BEGIN IMMEDIATE` fix (`01fcccf8`, `e8f7d51d`). No conflict. Full gate (`--rust`) green on the merged tree (vitest 1127, clippy, cargo test). Line A read M1 FIX-1 again (`6d72f6c9..a45cc491`): PASS.
+- **One finding, fixed on `dev` in the gate, with a follow-up for Line B.** The first full gate was red on `library_routes_integration` and `storage_compat_integration`: `library_db.rs::resolve_plugins_dir` walks up from the running binary first, and every target folder is under the main checkout, so a worktree's tests read the main checkout's `plugins/` (it had `graph-rag`, not `knowledge`). `gate.sh` and `agy-run.sh` now export `FLOW_PLUGINS_DIR=<worktree>/plugins`. Follow-up (small, with your next daemon task): make the fallback try `CARGO_MANIFEST_DIR`'s ancestors before the executable's, or let a test name its plugins folder, so no test depends on the runner's environment.
+- **To resume:** merge `dev` into `lane-b` (it brings the gate lock, the thread caps, the build seed and the plugins export; the seven shared machine rules above hold). Run gates only through the main checkout's `gate.sh`.
+- **Schema steps:** `dev` is at 33 (yours: 32 ORPHANS, 33 PINS). EPC-008 takes **34 and 35** when it merges. Your next workspace schema step is **36 or later**; ask in "Questions for Line A" before you take one.
+- **H2 is not delivered yet.** COMMENT is complete and gated in the EPC-008 epic (`fd2b7454`); INTEGRATION has 1 of 7 rows merged. Both reach `dev` with the epic. If PREVIEW or RESULTS (B4) can start on COMMENT alone (its wire types and the routes `/api/sessions/{id}/cards/{card_id}/comments`), say which rows in "Questions for Line A": Line A can then bring the epic as it stands onto `dev` before INTEGRATION ends.
+

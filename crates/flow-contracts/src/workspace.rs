@@ -281,8 +281,8 @@ mod tests {
             Some(PathBuf::from("/work/shop/.prometheon/library/lsrc_1"))
         );
         assert_eq!(
-            paths.plugin_data_dir("graph-rag"),
-            Some(PathBuf::from("/work/shop/.prometheon/plugins/graph-rag"))
+            paths.plugin_data_dir("knowledge"),
+            Some(PathBuf::from("/work/shop/.prometheon/plugins/knowledge"))
         );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");

@@ -5,12 +5,12 @@
 //! ([`UnknownKeys`]), so a file written by a newer version survives a read and write by an older
 //! one. The map is Rust-only (`#[specta(skip)]`): the UI never sees or edits unknown keys.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::AppSettings;
+use crate::{AppSettings, Blake3Hash, ProjectId};
 
 /// The `schema_version` of a flow file (`flows/<id>.json`, `flow-templates/<id>.json`) this app
 /// reads and writes.
@@ -23,6 +23,10 @@ pub const SESSION_TEMPLATE_FILE_SCHEMA_VERSION: u32 = 1;
 pub const PROJECT_SETTINGS_SCHEMA_VERSION: u32 = 1;
 /// The `schema_version` of the app settings file (`{data_dir}/settings.json`).
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+/// Current format version of a single-file workspace backup archive.
+pub const BACKUP_ARCHIVE_VERSION: u32 = 1;
+/// Interval between opt-in daily workspace backups (24 hours in milliseconds).
+pub const DAILY_BACKUP_INTERVAL_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// Keys of a stored JSON object that this version of the app does not know, kept as they were.
 pub type UnknownKeys = BTreeMap<String, serde_json::Value>;
@@ -57,11 +61,222 @@ pub struct DaemonSettingsFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub triggers_held_since_utc_ms: Option<i64>,
+    /// Opt-in daily workspace backup schedule (`enabled` defaults to `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_backup: Option<DailyBackupSchedule>,
     #[serde(flatten)]
     pub settings: AppSettings,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(skip)]
     pub extra: UnknownKeys,
+}
+
+/// High-level bucket of files stored inside `<workspace>/.prometheon/`.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageUsageCategory {
+    Database,
+    Assets,
+    Runs,
+    Worktrees,
+    Documents,
+    Backups,
+    Other,
+}
+
+/// Disk usage for one category inside a workspace's `.prometheon` folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageUsageCategoryEntry {
+    pub category: StorageUsageCategory,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub file_count: u64,
+}
+
+/// Disk usage summary for one workspace's `.prometheon` folder.
+///
+/// Workspace-scoped (HC8) and strictly credential-free (HC2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageUsageBreakdown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub workspace_root: PathBuf,
+    #[specta(type = specta_typescript::Number)]
+    pub total_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub total_files: u64,
+    pub categories: Vec<StorageUsageCategoryEntry>,
+    #[specta(type = specta_typescript::Number)]
+    pub measured_at_utc_ms: i64,
+}
+
+/// Logical counts of records captured in a workspace backup or present in a workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BackupContentCounts {
+    pub sessions: u32,
+    pub runs: u32,
+    pub cards: u32,
+    pub agents: u32,
+    pub documents: u32,
+    pub assets: u32,
+}
+
+/// One file entry inside a single-file BLAKE3-verified workspace backup archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BackupArchiveEntry {
+    /// Relative path inside `<workspace>/.prometheon/` (e.g. `store.db`, `settings.json`).
+    pub path: String,
+    pub category: StorageUsageCategory,
+    pub blake3_hash: Blake3Hash,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+}
+
+/// Manifest header embedded in a single-file credential-free workspace backup archive (HC2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BackupArchiveManifest {
+    /// Backup bundle format version ([`BACKUP_ARCHIVE_VERSION`]).
+    pub archive_version: u32,
+    /// Workspace SQLite `store.db` schema version (`PRAGMA user_version`) at backup time.
+    pub schema_version: u32,
+    /// Prometheon version that created this backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    /// BLAKE3 digest covering the archive payload bytes.
+    pub payload_blake3: Blake3Hash,
+    /// Total uncompressed bytes across all entries.
+    #[specta(type = specta_typescript::Number)]
+    pub total_bytes: u64,
+    /// Domain record counts captured inside the backup.
+    pub counts: BackupContentCounts,
+    /// Files packed into the archive, relative to `<workspace>/.prometheon/`.
+    pub entries: Vec<BackupArchiveEntry>,
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    #[specta(skip)]
+    pub extra: UnknownKeys,
+}
+
+/// Exact file- and record-level replacement counts computed when previewing a backup restore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestoreReplacementCounts {
+    /// Existing workspace records that will be replaced by the restore.
+    pub replaced: BackupContentCounts,
+    /// Records from the backup archive that will be restored.
+    pub incoming: BackupContentCounts,
+    /// Existing `.prometheon/` files whose path also exists in the backup (overwritten).
+    pub files_replaced: u32,
+    /// Files in the backup that do not currently exist in `.prometheon/` (created).
+    pub files_added: u32,
+    /// Current `.prometheon/` files absent from the backup (removed on restore).
+    pub files_removed: u32,
+}
+
+/// Pure, side-effect-free preview of what restoring a verified backup archive will replace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestorePreview {
+    pub archive_version: u32,
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    pub payload_blake3: Blake3Hash,
+    #[specta(type = specta_typescript::Number)]
+    pub total_bytes: u64,
+    /// `true` when `schema_version` is older than the app's current workspace schema and will
+    /// be upgraded on the next write open.
+    pub needs_schema_upgrade: bool,
+    /// A safety fallback snapshot of the current workspace is taken before replacing files.
+    pub creates_fallback_snapshot: bool,
+    pub replacements: RestoreReplacementCounts,
+}
+
+/// Opt-in daily workspace backup schedule state.
+///
+/// Disabled by default (`enabled: false`): no automatic backup runs until the user turns it on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DailyBackupSchedule {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_backup_at_utc_ms: Option<i64>,
+}
+
+/// Aggregated and per-workspace disk usage returned by `GET /api/storage/usage`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageUsageResponse {
+    #[specta(type = specta_typescript::Number)]
+    pub total_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub total_files: u64,
+    pub categories: Vec<StorageUsageCategoryEntry>,
+    pub workspaces: Vec<StorageUsageBreakdown>,
+    pub daily_backup: DailyBackupSchedule,
+    #[specta(type = specta_typescript::Number)]
+    pub measured_at_utc_ms: i64,
+}
+
+/// Request body for `POST /api/storage/backup`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<PathBuf>,
+}
+
+/// Response body for `POST /api/storage/backup`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateBackupResponse {
+    pub archive_path: PathBuf,
+    pub manifest: BackupArchiveManifest,
+}
+
+/// Request body for `POST /api/storage/restore/preview` and `POST /api/storage/restore`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestoreBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+    pub archive_path: PathBuf,
+}
+
+/// Response body for `POST /api/storage/restore`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestoreBackupResponse {
+    pub preview: RestorePreview,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_backup_path: Option<PathBuf>,
+}
+
+/// Request body for `PATCH /api/storage/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateStorageSettingsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_backup_enabled: Option<bool>,
+}
+
+/// Response body for `PATCH /api/storage/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageSettingsResponse {
+    pub daily_backup: DailyBackupSchedule,
 }
 
 #[cfg(test)]
@@ -97,6 +312,7 @@ mod tests {
             json!({}),
             json!({ "schema_version": 2, "app_version": "0.4.0", "stall_warn_minutes": 7 }),
             json!({ "stall_stop_minutes": 30, "future_key": { "a": 1 }, "other": "x" }),
+            json!({ "daily_backup": { "enabled": true, "last_backup_at_utc_ms": 42 }, "future_key": 9 }),
         ];
         for raw in cases {
             assert_eq!(round_trip::<DaemonSettingsFile>(&raw)?, raw, "{raw}");
@@ -133,6 +349,74 @@ mod tests {
             let back = round(&raw)?;
             assert_eq!(back.get("future_key"), raw.get("future_key"), "{name}");
             assert_eq!(round(&back)?, back, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn backup_contracts_round_trip_and_export_without_secret_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let counts = json!({
+            "sessions": 2, "runs": 4, "cards": 6, "agents": 1, "documents": 2, "assets": 3
+        });
+        let manifest = json!({
+            "archive_version": BACKUP_ARCHIVE_VERSION, "schema_version": 32, "app_version": "0.4.0",
+            "created_at_utc_ms": 1_700_000_000_000_i64, "project_id": "prj_1", "workspace_name": "demo",
+            "payload_blake3": "abcd1234", "total_bytes": 512, "counts": counts,
+            "entries": [{ "path": "store.db", "category": "database", "blake3_hash": "deadbeef", "size_bytes": 512 }],
+            "future_key": "kept"
+        });
+        let preview = json!({
+            "archive_version": BACKUP_ARCHIVE_VERSION, "schema_version": 32,
+            "created_at_utc_ms": 1_700_000_000_000_i64, "payload_blake3": "abcd1234",
+            "total_bytes": 512, "needs_schema_upgrade": false, "creates_fallback_snapshot": true,
+            "replacements": {
+                "replaced": { "sessions": 1, "runs": 1, "cards": 1, "agents": 0, "documents": 0, "assets": 0 },
+                "incoming": counts, "files_replaced": 1, "files_added": 2, "files_removed": 0
+            }
+        });
+        let usage = json!({
+            "project_id": "prj_1", "workspace_root": "/work/demo", "total_bytes": 1024, "total_files": 4,
+            "categories": [
+                { "category": "database", "bytes": 512, "file_count": 1 },
+                { "category": "assets", "bytes": 512, "file_count": 3 }
+            ],
+            "measured_at_utc_ms": 1_700_000_000_000_i64
+        });
+        let cases: [(&str, Value, RoundTrip); 3] = [
+            ("manifest", manifest, round_trip::<BackupArchiveManifest>),
+            ("preview", preview, round_trip::<RestorePreview>),
+            ("usage", usage, round_trip::<StorageUsageBreakdown>),
+        ];
+        for (name, raw, round) in cases {
+            assert_eq!(round(&raw)?, raw, "{name}");
+        }
+
+        let default_schedule: DailyBackupSchedule = serde_json::from_str("{}")?;
+        assert!(!default_schedule.enabled);
+        assert_eq!(default_schedule.last_backup_at_utc_ms, None);
+
+        let ts = crate::export::render_typescript()?;
+        for ty in [
+            "export type BackupArchiveManifest =",
+            "export type RestorePreview =",
+            "export type StorageUsageBreakdown =",
+            "export type DailyBackupSchedule =",
+        ] {
+            let start = ts.find(ty).ok_or_else(|| format!("missing {ty}"))?;
+            let end = ts[start..].find(";\n").map_or(ts.len(), |n| start + n);
+            let body = ts[start..end].to_ascii_lowercase();
+            for bad in [
+                "secret",
+                "api_key",
+                "token",
+                "password",
+                "credential",
+                "env_value",
+                "env:",
+            ] {
+                assert!(!body.contains(bad), "{ty} must not expose {bad}: {body}");
+            }
         }
         Ok(())
     }

@@ -1,4 +1,11 @@
-import type { FlowGraph, FlowNode, FlowTurnDef, OutputKind, StepId } from '@prometheon/contracts';
+import type {
+  FlowGraph,
+  FlowNode,
+  FlowNodeUiMeta,
+  FlowTurnDef,
+  OutputKind,
+  StepId,
+} from '@prometheon/contracts';
 
 function findStep(graph: FlowGraph, stepId: StepId): FlowTurnDef | undefined {
   return graph.ui_meta?.turns.find((turn) => turn.id === stepId);
@@ -80,4 +87,38 @@ export function mayCarryStopsYolo(graph: FlowGraph, node: FlowNode): boolean {
     return false;
   }
   return hasAdviserShape(node, step) && !checksTheLoop(graph, node, step);
+}
+
+function dropStopsYolo(node: FlowNode): FlowNode {
+  const meta = node.ui_meta;
+  if (meta === undefined || meta === null || !Object.hasOwn(meta, 'stops_yolo')) {
+    return node;
+  }
+  const rest: FlowNodeUiMeta = { ...meta };
+  delete rest.stops_yolo;
+  return {
+    ...node,
+    ui_meta: rest,
+  };
+}
+
+/**
+ * Returns `graph` with `stops_yolo` removed from every node that may not carry it
+ * (per {@link mayCarryStopsYolo}). Qualifying advisers — including switched-off ones — keep
+ * their switch; when nothing changes, `graph` is returned unchanged.
+ */
+export function stripInvalidStopsYolo(graph: FlowGraph): FlowGraph {
+  let changed = false;
+  const nextNodes = graph.nodes.map((node) => {
+    const meta = node.ui_meta;
+    if (meta === undefined || meta === null || !Object.hasOwn(meta, 'stops_yolo')) {
+      return node;
+    }
+    if (mayCarryStopsYolo(graph, node)) {
+      return node;
+    }
+    changed = true;
+    return dropStopsYolo(node);
+  });
+  return changed ? { ...graph, nodes: nextNodes } : graph;
 }

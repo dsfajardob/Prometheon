@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   CommitAuthorMode,
   DeliveryPolicy,
+  FallbackEntry,
   FlowConfigFile,
   FlowGraph,
   HarnessCommandDef,
@@ -13,8 +14,10 @@ import type {
   HarnessId,
   HarnessModelDef,
   EstimateRange,
+  LoopGuardConfig,
   SizeEstimateDefault,
   OutputContract,
+  PluginOverride,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTemplateTurnDef,
@@ -208,6 +211,50 @@ function cloneOutputContract(contract: OutputContract): OutputContract {
   }
 }
 
+function cloneFallbackEntry(entry: FallbackEntry): FallbackEntry {
+  return {
+    harness_id: entry.harness_id,
+    model: entry.model,
+    ...(entry.effort != null ? { effort: entry.effort } : {}),
+  };
+}
+
+function clonePluginOverride(override: PluginOverride): PluginOverride {
+  let settings: Record<string, Value> | undefined;
+  if (override.settings != null) {
+    settings = {};
+    for (const [key, entry] of Object.entries(override.settings)) {
+      settings[key] = cloneJsonValue(entry);
+    }
+  }
+  return {
+    ...(override.enabled != null ? { enabled: override.enabled } : {}),
+    ...(settings !== undefined ? { settings } : {}),
+    ...(override.context_providers != null
+      ? { context_providers: [...override.context_providers] }
+      : {}),
+  };
+}
+
+function clonePluginOverrides(
+  plugins: Readonly<Record<string, PluginOverride>>,
+): Record<string, PluginOverride> {
+  const cloned: Record<string, PluginOverride> = {};
+  for (const [id, override] of Object.entries(plugins)) {
+    cloned[id] = clonePluginOverride(override);
+  }
+  return cloned;
+}
+
+function cloneLoopGuard(loopGuard: LoopGuardConfig): LoopGuardConfig {
+  return {
+    ...(loopGuard.enabled !== undefined ? { enabled: loopGuard.enabled } : {}),
+    ...(loopGuard.repeat_threshold !== undefined
+      ? { repeat_threshold: loopGuard.repeat_threshold }
+      : {}),
+  };
+}
+
 export function agentConfigFileToProfile(
   config: AgentConfigFile,
   tsMs: number = Date.now(),
@@ -252,15 +299,20 @@ export function agentConfigFileToProfile(
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
+      ...(config.fallbacks != null
+        ? { fallbacks: config.fallbacks.map(cloneFallbackEntry) }
+        : {}),
       quota_windows: [],
       backing_kind: backingKind,
       harness_class: config.harness_class,
       config_file_path: isRawCli ? null : `agents/${config.agent_id}.json`,
       capabilities: [...config.capabilities],
-      ...(config.context_mode !== undefined ? { context_mode: config.context_mode } : {}),
-      ...(config.env_names !== undefined ? { env_names: config.env_names === null ? null : [...config.env_names] } : {}),
-      ...(config.sort_index !== undefined ? { sort_index: config.sort_index } : {}),
+      ...(config.context_mode != null ? { context_mode: config.context_mode } : {}),
+      ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
+      ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
+      ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
     },
+    ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
     created_at_utc_ms: tsMs,
     updated_at_utc_ms: tsMs,
   };
@@ -569,6 +621,7 @@ export function parseAndValidateFlowConfigJson(
     if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
 
+  errors.push(...validateDefaultPins(config, turnIds));
   errors.push(...validateStepTransitionFields(parsed));
   // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
   errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));
@@ -598,6 +651,70 @@ export function parseAndValidateFlowConfigJson(
   }
 
   return { ok: true, config, graph };
+}
+
+function validateDefaultPins(
+  config: FlowConfigFile,
+  turnIds: ReadonlySet<string>,
+): string[] {
+  const pins = config.default_pins;
+  if (pins === undefined || pins === null) {
+    return [];
+  }
+  const producingNodeIds = new Set<string>([
+    ...config.agents.map((a) => a.node_id),
+    ...config.loops.map((l) => l.node_id),
+    ...(config.routers ?? []).map((r) => r.node_id),
+    ...(config.code_nodes ?? []).map((c) => c.node_id),
+  ]);
+  const seenNames = new Set<string>();
+  const errors: string[] = [];
+  for (let i = 0; i < pins.length; i += 1) {
+    const pin = pins[i];
+    if (pin === undefined) continue;
+    const name = pin.name.trim();
+    if (name.length === 0) {
+      errors.push(`default_pins[${String(i)}].name must not be empty.`);
+      continue;
+    }
+    if (seenNames.has(name)) {
+      errors.push(`Duplicate default_pins name "${name}".`);
+    } else {
+      seenNames.add(name);
+    }
+    if (pin.label !== undefined && pin.label !== null && pin.label.trim().length === 0) {
+      errors.push(`default_pins "${name}" label must not be empty.`);
+    }
+    if (pin.unit !== undefined && pin.unit !== null && pin.unit.trim().length === 0) {
+      errors.push(`default_pins "${name}" unit must not be empty.`);
+    }
+    switch (pin.source.kind) {
+      case 'kpi':
+        if (pin.source.kpi_name.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.kpi_name must not be empty.`);
+        }
+        break;
+      case 'step_output':
+        if (!turnIds.has(pin.source.step_id)) {
+          errors.push(`default_pins "${name}" references unknown step_id "${pin.source.step_id}".`);
+        }
+        if (pin.source.field_path.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.field_path must not be empty.`);
+        }
+        break;
+      case 'node_output':
+        if (!producingNodeIds.has(pin.source.node_id)) {
+          errors.push(`default_pins "${name}" references unknown node_id "${pin.source.node_id}".`);
+        }
+        if (pin.source.field_path.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.field_path must not be empty.`);
+        }
+        break;
+      default:
+        throw new Error(`Unexpected default_pins source: ${String(pin.source satisfies never)}`);
+    }
+  }
+  return errors;
 }
 
 // Step transition fields. These rules match `scripts/sync-definitions.mjs` and the
@@ -1380,6 +1497,9 @@ function buildExportableAgentConfigFile(
     },
     fallback_models: [...(agent.ui_meta?.fallback_models ?? [])],
     fallback_when_judging: agent.ui_meta?.fallback_when_judging ?? false,
+    ...(agent.ui_meta?.fallbacks != null
+      ? { fallbacks: agent.ui_meta.fallbacks.map(cloneFallbackEntry) }
+      : {}),
     capabilities,
     budgets: {
       timeout_secs: agent.budgets.timeout_secs,
@@ -1398,6 +1518,10 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
     ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
     ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
+    ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
+    ...(agent.ui_meta?.plugins != null
+      ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }
+      : {}),
   };
 }
 

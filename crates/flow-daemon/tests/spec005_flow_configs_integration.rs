@@ -467,6 +467,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
                 id: StepId::from("turn_exec"),
@@ -507,6 +508,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     };
 
@@ -745,6 +747,7 @@ fn build_single_agent_test_flow(
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
@@ -778,6 +781,7 @@ fn build_single_agent_test_flow(
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     }
 }

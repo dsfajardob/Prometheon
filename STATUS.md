@@ -12,6 +12,12 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 2. **Quota (2026-12-16):** no daily slices; pause only at 90% of a 5-hour window or 95% weekly.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
+5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
+   fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
+   merges (`RULES.md`, the 2026-12-20 section).
+6. **Shared machine (2026-12-20):** one full gate at a time across both lines (lock in
+   `gate.sh`), capped and niced builds, narrow verification in every agy brief (`RULES.md`).
+   **Line B's M1 is on `dev`** (a1bccaea, 2026-12-20; reviewed in tab 3). B4 waits for H2.
 
 ## Line A now
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
@@ -22,18 +28,24 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   checker node inside Spec, loops end on `approved == true`, Integration is an Any step (a
   Verdict step again is carried to EPC-008). A locked document is put back on every finding,
   and a check that cannot be made fails the unit.
-- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`): BOARD,
-  WORK, QA, DIFF, REVIEW, then COMMENT, ADVICE, INTEGRATION (H2 hands COMMENT and INTEGRATION
-  to Line B). The plan's "Carried over" rows from EPC-007 for FTR-WORK, FTR-QA and
-  FTR-INTEGRATION become tasks when their feature opens. First in FTR-WORK: the UI drops
-  about 20 fields of an agent file on import (it loses the user's settings).
+- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`). **Its data
+  model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a card's state stays in the
+  session record; one driver method moves a card and writes the card and `CardMoved` in one
+  transaction; the event log is the move history; only `card_file_views` and `review_comments`
+  become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
+  paragraph); INTEGRATION-06 and 07 still name old ids: rewrite them first.
+- **Feature branches** (epic fd2b7454, part 9 green: BOARD, WORK, QA, DIFF, REVIEW, COMMENT
+  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-02 (01 merged). Next: `dev`
+  (schema 33 with M1) into the epic, whose two schema steps become 34 and 35.
+- **Found on the way, each with its row:** a card gate does not hold a card out of Done with
+  YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
+  (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
+  build (a guard test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
-  (`task-open.sh <id> --note`) are in the session scratchpad only.
+  are in the session scratchpad only. A full gate reads files no fast gate reads.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
   (`tests/fixtures/fake-standard-team.mjs`) plays every role once the driver points the
   `claude` and `codex` shims at it. The scratch workspace keeps its sessions between runs.
-- **A feature's full gate reads files no fast gate reads** (the TypeScript lint of
-  `tests/fixtures/*.mjs` when a task changes no UI package): expect a line or two there.
 
 ## Handoffs to Line B
 - **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
@@ -66,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-351 of 641 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
-In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
+435 of 661 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+In progress: 008 (A), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

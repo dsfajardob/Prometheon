@@ -12,6 +12,7 @@ pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
+pub mod backup_rules;
 pub mod branch_gate;
 pub mod builder_draft;
 pub mod catalog_rules;
@@ -22,6 +23,7 @@ pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
+pub mod dashboard_pins;
 pub mod default_cli;
 pub mod disabled_effects;
 pub mod disclaimer_rules;
@@ -42,6 +44,7 @@ pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
+pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
 pub mod plugin_enablement;
@@ -72,6 +75,9 @@ pub use agent_score::{
 pub use artifact_rules::{
     ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, passive_mime, truncate_for_db_utf8,
     validate_artifact_filter,
+};
+pub use backup_rules::{
+    BackupValidationError, RestoreTargetContext, is_daily_backup_due, validate_backup_manifest,
 };
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
@@ -107,6 +113,13 @@ pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
+};
+pub use dashboard_pins::{
+    DashboardPinError, PinBackfillResult, ROUND_SECONDS_PIN, ROUND_TOKENS_PIN, RetentionResult,
+    RoundExtractionInput, RoundOutputSample, UNPINNED_KPI_RETENTION_ROUNDS,
+    available_unpinned_kpis, extract_round_dashboard_points, infer_value_kind,
+    min_retained_unpinned_round, pin_metric_with_backfill, prune_unpinned_points,
+    resolve_field_path, value_kind_for_data_field,
 };
 pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
@@ -162,6 +175,7 @@ pub use loop_guard::{
     DEFAULT_CYCLE_REPEAT_THRESHOLD, GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker,
     default_polling_tools,
 };
+pub use orphan_reaper::{classify_tracked_process, command_basename};
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,

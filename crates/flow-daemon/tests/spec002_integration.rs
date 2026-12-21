@@ -296,7 +296,10 @@ async fn poll_run_until_terminal(
             send_json(daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
         assert_eq!(status, StatusCode::OK);
         match details.summary.status {
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => return Ok(details),
+            RunStatus::Succeeded
+            | RunStatus::Failed
+            | RunStatus::Cancelled
+            | RunStatus::Interrupted => return Ok(details),
             RunStatus::Queued | RunStatus::Running => {
                 if started.elapsed() > timeout {
                     return Err(format!(
@@ -3943,6 +3946,9 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             stopped_by: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: None,
+            related_card_ids: None,
+            chosen_for_round: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),

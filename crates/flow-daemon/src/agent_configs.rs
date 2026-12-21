@@ -504,6 +504,7 @@ pub(crate) async fn write_agent_config_struct(
 
 /// Writes `{data_dir}/agents/{id}.json` first, upserts the SQLite global-agent index row
 /// (rolling back on DB error), and records an immutable version in `agents/.history/{id}/`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_global_agent_config_file_first(
     db: &DaemonDb,
     data_dir: &Path,
@@ -512,6 +513,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
     is_update: bool,
     restored_from: Option<u32>,
     origin: Option<flow_contracts::VersionOrigin>,
+    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
@@ -580,8 +582,12 @@ pub(crate) async fn persist_global_agent_config_file_first(
             return Err(err);
         }
     };
+    let history = crate::definition_history::agent_history_dir_for(data_dir, None, &saved.id);
+    if let Some(before_val) = original_before {
+        crate::definition_history::record_original(&history, before_val).await;
+    }
     let rev = crate::definition_history::record_version_with_origin(
-        crate::definition_history::agent_history_dir_for(data_dir, None, &saved.id),
+        history,
         serde_json::to_value(config),
         restored_from,
         None,
@@ -609,11 +615,14 @@ pub async fn persist_global_agent_profile_file_first(
         is_update,
         restored_from,
         None,
+        None,
     )
     .await
 }
 
-/// [`persist_global_agent_profile_file_first`] recording where the save comes from.
+/// [`persist_global_agent_profile_file_first`] recording where the save comes from, and optionally
+/// storing `original_before` as the baseline revision only after the save succeeds.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_global_agent_profile_with_origin(
     db: &DaemonDb,
     data_dir: &Path,
@@ -622,6 +631,7 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
     is_update: bool,
     restored_from: Option<u32>,
     origin: Option<flow_contracts::VersionOrigin>,
+    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
@@ -668,6 +678,7 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
         is_update,
         restored_from,
         origin,
+        original_before,
     )
     .await
 }
@@ -692,6 +703,7 @@ pub async fn persist_global_custom_program_file_first(
         &cfg,
         is_update,
         restored_from,
+        None,
         None,
     )
     .await
@@ -1296,6 +1308,7 @@ async fn import_agent_config(
         &profile,
         &normalized_cfg,
         is_update,
+        None,
         None,
         None,
     )

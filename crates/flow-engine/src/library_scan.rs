@@ -417,12 +417,12 @@ mod tests {
                 None,
             ),
             (
-                "https://github.com/prometheon-ai/plugins/tree/main/packages/graph-rag",
+                "https://github.com/prometheon-ai/plugins/tree/main/packages/knowledge",
                 GitHub,
                 Some("https://github.com/prometheon-ai/plugins"),
                 None,
                 Some("main"),
-                Some("packages/graph-rag"),
+                Some("packages/knowledge"),
             ),
             (
                 "git@github.com:prometheon-ai/plugins.git",
@@ -487,15 +487,15 @@ mod tests {
     }
 
     #[test]
-    fn graph_rag_plugin_manifest_and_multi_manifest_deduplication() {
-        let graph_rag_json = r#"{
+    fn knowledge_plugin_manifest_and_multi_manifest_deduplication() {
+        let knowledge_json = r#"{
             "schema_version": 1,
-            "plugin_id": "graph-rag",
-            "name": "Graph RAG & Knowledge Paths",
+            "plugin_id": "knowledge",
+            "name": "Knowledge",
             "version": "1.0.0",
             "description": "Builds traversable knowledge graphs across project files.",
             "capabilities": ["mcp_tools", "skill", "inspector_trace"],
-            "env_names": ["GRAPH_RAG_CACHE_MODE"],
+            "env_names": ["KNOWLEDGE_CACHE_MODE"],
             "settings_schema": [
                 {
                     "key": "max_hops",
@@ -514,22 +514,22 @@ mod tests {
             "skill_file": "SKILL.md",
             "inspector_trace": {
                 "label": "Knowledge Paths",
-                "relative_glob": ".prometheon/plugins/graph-rag/traces/*.json"
+                "relative_glob": ".prometheon/plugins/knowledge/traces/*.json"
             }
         }"#;
 
         let files = vec![
-            entry("plugins/graph-rag/prometheon-plugin.json", graph_rag_json),
+            entry("plugins/knowledge/prometheon-plugin.json", knowledge_json),
             entry(
-                "plugins/graph-rag/SKILL.md",
+                "plugins/knowledge/SKILL.md",
                 "---\nname: Duplicate Skill\n---\n# Graph Skill\nShould deduplicate.",
             ),
             entry(
-                "plugins/graph-rag/.mcp.json",
+                "plugins/knowledge/.mcp.json",
                 r#"{"mcpServers":{"dup":{"command":"node","args":["server.mjs"]}}}"#,
             ),
-            entry("plugins/graph-rag/dist/server.mjs", "console.log('ok');"),
-            entry("plugins/graph-rag/commands/query.md", "# Query\nRun query"),
+            entry("plugins/knowledge/dist/server.mjs", "console.log('ok');"),
+            entry("plugins/knowledge/commands/query.md", "# Query\nRun query"),
         ];
 
         let caps = test_capabilities();
@@ -544,15 +544,15 @@ mod tests {
         );
         let plugin = &items[0];
         assert_eq!(plugin.kind, Plugin);
-        assert_eq!(plugin.name, "Graph RAG & Knowledge Paths");
-        assert_eq!(plugin.env_names, vec!["GRAPH_RAG_CACHE_MODE".to_owned()]);
+        assert_eq!(plugin.name, "Knowledge");
+        assert_eq!(plugin.env_names, vec!["KNOWLEDGE_CACHE_MODE".to_owned()]);
         assert_eq!(plugin.warnings, vec![RunsLocalProcess]);
         assert_eq!(warnings, vec![RunsLocalProcess]);
 
         let manifest = plugin.plugin_manifest.as_ref();
         assert!(manifest.is_some());
         if let Some(m) = manifest {
-            assert_eq!(m.plugin_id, "graph-rag");
+            assert_eq!(m.plugin_id, "knowledge");
             assert_eq!(m.settings_schema.len(), 1);
             assert_eq!(
                 m.settings_schema[0].field_type,
@@ -560,7 +560,7 @@ mod tests {
             );
             assert_eq!(
                 m.mcp_server.as_ref().map(|s| s.args.clone()),
-                Some(vec!["plugins/graph-rag/dist/server.mjs".to_owned()])
+                Some(vec!["plugins/knowledge/dist/server.mjs".to_owned()])
             );
         }
 

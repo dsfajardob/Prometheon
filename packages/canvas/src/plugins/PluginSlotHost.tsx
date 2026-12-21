@@ -85,7 +85,7 @@ async function send(url: string, init: RequestInit): Promise<unknown> {
 
 /** What a surface of one plugin may ask, through the plugin routes, in one project. */
 export function createPluginHostApi(
-  baseUrl: string, pluginId: string, projectId: ProjectId | null, openSurface: (surfaceId: string) => void,
+  baseUrl: string, pluginId: string, projectId: ProjectId | null, openSurface: (surfaceId: string) => void, refreshTick?: number,
 ): PluginHostApi {
   const at = `${baseUrl.replace(/\/+$/, '')}/api/plugins/${encodeURIComponent(pluginId)}`;
   const needProject = (): Promise<never> => Promise.reject(new Error('Open a project to see this.'));
@@ -96,6 +96,21 @@ export function createPluginHostApi(
       const data = parsePluginViewData(await send(`${at}/data/${path}?project_id=${encodeURIComponent(projectId)}`, { method: 'GET' }));
       return data.kind === surface.view ? data : bad();
     },
+    loadJson: async (relPath) => {
+      if (projectId === null) return needProject();
+      const path = relPath.split('/').map(encodeURIComponent).join('/');
+      const res = await fetch(`${at}/data/${path}?project_id=${encodeURIComponent(projectId)}`, { method: 'GET' });
+      if (res.status === 404) return null;
+      const text = await res.text();
+      let body: unknown = null;
+      try { body = text.trim().length > 0 ? JSON.parse(text) : null; } catch { body = null; }
+      if (!res.ok) {
+        const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : '';
+        throw new Error(detail.length > 0 ? detail : `The daemon refused the request (HTTP ${String(res.status)}).`);
+      }
+      return body === null ? null : parseJsonValue(body, relPath);
+    },
+    ...(refreshTick !== undefined ? { refreshTick } : {}),
     runAction: async (actionId, args) => {
       if (projectId === null) return needProject();
       const body = JSON.stringify({ project_id: projectId, arguments: args });

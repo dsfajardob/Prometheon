@@ -5,7 +5,7 @@ import type {
   PluginHostApi, PluginListEntry, PluginOverride, PluginScopeEntry, PluginSettingField, PluginSettingScope, PluginSlot,
   PluginSurfaceScope, PluginSurfaceSource, ProjectId, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, NativeSelect, Panel, PluginSettingsForm } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -89,12 +89,25 @@ export function ScopedPluginSlot(props: {
 }): ReactElement | null {
   const { slot, scope, projectId, entries, className } = props;
   const installed = usePluginsStore((s) => s.installed);
+  const activeRunId = useRunTelemetryStore((s) => s.activeRunId);
+  const runStatus = useRunTelemetryStore((s) => s.runStatus);
+  const isTerminal = runStatus === 'Succeeded' || runStatus === 'Failed' || runStatus === 'Cancelled';
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastTerminalKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isTerminal || activeRunId === null) return;
+    const nextKey = `${activeRunId}\u0000${runStatus}`;
+    if (lastTerminalKey.current !== nextKey) {
+      lastTerminalKey.current = nextKey;
+      setRefreshTick((n) => n + 1);
+    }
+  }, [activeRunId, isTerminal, runStatus]);
   const sources = useMemo<readonly PluginSurfaceSource[]>(
     () => pluginRows(installed, entries).map(({ entry, scope: s }) => ({ entry, effective: s.effective })), [installed, entries],
   );
   const createHost = useCallback(
-    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined),
-    [projectId],
+    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined, refreshTick),
+    [projectId, refreshTick],
   );
   if (selectPluginSurfaces(sources, slot, scope).length === 0) return null;
   return <div className={className}><PluginSlotHost slot={slot} scope={scope} plugins={sources} createHost={createHost} /></div>;

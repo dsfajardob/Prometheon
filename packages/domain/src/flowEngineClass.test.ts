@@ -991,6 +991,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       settings,
       sort_index: 3,
       appetite: { small_minutes: 30, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.25 },
+      default_pins: [
+        { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
+      ],
       definition_version: 2,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);

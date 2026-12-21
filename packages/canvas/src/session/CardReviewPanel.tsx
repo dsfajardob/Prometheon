@@ -53,6 +53,30 @@ function formatActor(by: Actor): string {
   }
 }
 
+interface MergeCommentsDialog {
+  readonly open: number;
+  readonly drafts: number;
+  readonly message: string | null;
+}
+
+function formatMergeDialogTitle(dialog: MergeCommentsDialog): string {
+  const openPart = dialog.open > 0 ? `${String(dialog.open)} open ${dialog.open === 1 ? 'comment' : 'comments'}` : null;
+  const draftPart = dialog.drafts > 0 ? `${String(dialog.drafts)} ${dialog.drafts === 1 ? 'draft comment' : 'draft comments'}` : null;
+  if (openPart !== null && draftPart !== null) return `Merge with ${openPart} and ${draftPart}?`;
+  return `Merge with ${openPart ?? draftPart ?? '0 open comments'}?`;
+}
+
+function formatMergeDialogDescription(dialog: MergeCommentsDialog): string {
+  const openNote = dialog.message
+    ?? (dialog.open > 0 ? `This card still has ${String(dialog.open)} open ${dialog.open === 1 ? 'comment' : 'comments'}.` : null);
+  const draftNote = dialog.drafts === 0
+    ? null
+    : dialog.drafts === 1
+      ? '1 draft comment was never sent and stays as a draft.'
+      : `${String(dialog.drafts)} draft comments were never sent and stay as drafts.`;
+  return [openNote, draftNote].filter((part): part is string => part !== null).join(' ');
+}
+
 /** Review mode of the card diff drawer and full page: Merge/Send back at an open ApproveCard gate, quiet notices, waiting sentence, and history above CardDiffPage. */
 export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const { session, card, folders, client } = props;
@@ -66,7 +90,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const [adviceState, setAdviceState] = useState<{ readonly key: string; readonly items: readonly CardAdvice[] }>({ key: '', items: [] });
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
   const [commentsVersion, setCommentsVersion] = useState<number>(0);
-  const [openCommentsDialog, setOpenCommentsDialog] = useState<{ readonly count: number; readonly message: string } | null>(null);
+  const [openCommentsDialog, setOpenCommentsDialog] = useState<MergeCommentsDialog | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState<boolean | null>(null);
   const [sendBackOpen, setSendBackOpen] = useState<boolean>(false);
   const [note, setNote] = useState<string>('');
@@ -131,11 +155,20 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     return (): void => { cancelled = true; };
   }, [client, identityKey, session.project_id, cardFolderId]);
 
-  const decide = (decision: GateDecision, options?: { readonly confirmOpenComments?: boolean | undefined }): void => {
+  const decide = (
+    decision: GateDecision,
+    options?: { readonly confirmOpenComments?: boolean | undefined; readonly confirmDrafts?: boolean | undefined },
+  ): void => {
     if (openGate === null || busy) return;
+    if (decision.decision === 'approve' && draftCount > 0 && options?.confirmDrafts !== true) {
+      setRefusal(null);
+      setOpenCommentsDialog({ open: openCount, drafts: draftCount, message: null });
+      return;
+    }
     setBusy(true);
     setRefusal(null);
-    void useSessionStore.getState().decideGate(openGate, decision, client ?? undefined, options).then((ok) => {
+    const gateOptions = options?.confirmOpenComments === true ? { confirmOpenComments: true } : undefined;
+    void useSessionStore.getState().decideGate(openGate, decision, client ?? undefined, gateOptions).then((ok) => {
       if (ok) {
         setSendBackOpen(false);
         setNote('');
@@ -150,16 +183,17 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
         const message = st.lastGateError ?? 'This card still has open review comments.';
         const match = /\b(\d+)\s+open\b/i.exec(message);
         const parsed = match?.[1] !== undefined ? Number.parseInt(match[1], 10) : 0;
-        setOpenCommentsDialog({ count: openCount > 0 ? openCount : parsed, message });
+        setOpenCommentsDialog({ open: openCount > 0 ? openCount : parsed, drafts: draftCount, message });
         return;
       }
+      setOpenCommentsDialog(null);
       setRefusal(st.lastGateError ?? st.errorMessage ?? 'The decision could not be saved.');
     }).finally(() => { setBusy(false); });
   };
 
   const notices: { readonly id: string; readonly dotClass: string; readonly text: string }[] = [];
   if (card.qa_not_passed_flag === true || card.qa_passed === false) notices.push({ id: 'qa', dotClass: 'bg-status-error', text: 'QA not passed' });
-  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: 'A merge conflict was already sent back once' });
+  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: 'A refused merge was already sent back once' });
   if (card.column === 'Blocked') {
     const comment = lastMove?.to === 'Blocked' && lastMove.comment != null && lastMove.comment.trim().length > 0 ? lastMove.comment.trim() : null;
     notices.push({ id: 'blocked', dotClass: 'bg-status-error', text: comment !== null ? `Blocked: ${comment}` : 'Blocked' });
@@ -167,7 +201,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const waitingSentence = openGate !== null ? null
     : card.column === 'HumanReview' ? 'Waiting for the review step to finish.'
-      : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a merge conflict.'
+      : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a refused merge.'
         : null;
 
   const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || reviews.length > 0;
@@ -265,17 +299,35 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
         <AlertDialogContent testId="card-review-open-comments-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {openCommentsDialog !== null
-                ? `Merge with ${String(openCommentsDialog.count)} open ${openCommentsDialog.count === 1 ? 'comment' : 'comments'}?`
-                : ''}
+              <span className="tabular-nums">
+                {openCommentsDialog !== null ? formatMergeDialogTitle(openCommentsDialog) : ''}
+              </span>
             </AlertDialogTitle>
-            <AlertDialogDescription>{openCommentsDialog?.message}</AlertDialogDescription>
+            <AlertDialogDescription>
+              <span className="tabular-nums">
+                {openCommentsDialog !== null ? formatMergeDialogDescription(openCommentsDialog) : ''}
+              </span>
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="ghost" size="sm" autoFocus testId="card-review-open-comments-cancel" disabled={busy} onClick={() => { setOpenCommentsDialog(null); }}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" testId="card-review-open-comments-confirm" disabled={busy} onClick={() => { decide({ decision: 'approve' }, { confirmOpenComments: true }); }}>
+            <Button
+              variant="primary"
+              size="sm"
+              testId="card-review-open-comments-confirm"
+              disabled={busy}
+              onClick={() => {
+                decide(
+                  { decision: 'approve' },
+                  {
+                    ...(openCommentsDialog !== null && openCommentsDialog.open > 0 ? { confirmOpenComments: true } : {}),
+                    confirmDrafts: true,
+                  },
+                );
+              }}
+            >
               Merge anyway
             </Button>
           </AlertDialogFooter>

@@ -846,3 +846,330 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
     d.shutdown().await;
     Ok(())
 }
+
+/// Creating, editing, returning and syncing cards refuse secrets, disallowed control characters
+/// and values past the character caps with 422 naming the field, storing and logging nothing.
+#[tokio::test]
+async fn card_text_routes_refuse_secrets_control_chars_and_oversize_values() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
+    let (d, s) = session_with_flow(data.path(), ws.path(), false, Some(false)).await?;
+    let running = wait_for(&d, &s, |r| {
+        r.cards.len() == 2
+            && (r.cards.iter()).any(|c| c.code == "C-1" && c.column == BoardColumn::InProgress)
+    })
+    .await?;
+    let cid = |code: &str| {
+        running
+            .cards
+            .iter()
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
+            .ok_or("no card")
+    };
+    let (c1, c2) = (cid("C-1")?, cid("C-2")?);
+    let plan = (running.turns.iter().find(|t| t.title == "plan"))
+        .ok_or("no plan turn")?
+        .id
+        .clone();
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let (create_u, update_u, return_u, sync_u) = (
+        format!("/api/sessions/{}/cards", s.id),
+        format!("/api/sessions/{}/cards/{c2}", s.id),
+        format!("/api/sessions/{}/cards/{c1}/return", s.id),
+        format!("/api/sessions/{}/turns/{plan}/sync-cards", s.id),
+    );
+    let before_ev = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let before_cards = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("session")?
+        .cards;
+
+    let card_body = |field: &str, val: &str| {
+        let mut obj = json!({
+            "code": "C-2", "title": "Ok", "brief": "", "column": "Backlog",
+            "tags": [], "depends_on_codes": [],
+        });
+        obj[field] = json!(val);
+        obj
+    };
+    let secret = "ghp_123456789012345678901234567890123456";
+    let mut cases: Vec<(Method, &str, Value, String, &str)> = Vec::new();
+    for field in ["title", "brief", "acceptance_criteria"] {
+        let mut c = card_body(field, secret);
+        c.as_object_mut().map(|m| m.remove("code"));
+        cases.push((Method::POST, &create_u, c, field.into(), "forbidden_secret"));
+        cases.push((
+            Method::PATCH,
+            &update_u,
+            json!({ field: secret }),
+            field.into(),
+            "forbidden_secret",
+        ));
+        let sync = json!({"author_name": "Planner", "cards": [card_body(field, secret)]});
+        cases.push((
+            Method::POST,
+            &sync_u,
+            sync,
+            format!("cards.0.{field}"),
+            "forbidden_secret",
+        ));
+    }
+    cases.push((
+        Method::POST,
+        &return_u,
+        json!({"comment": format!("token {secret}")}),
+        "comment".into(),
+        "forbidden_secret",
+    ));
+    // Text the routes store beside those three fields: a group name and a tag.
+    let mut c_group = card_body("group_name", secret);
+    c_group.as_object_mut().map(|m| m.remove("code"));
+    let sync_group = json!({"author_name": "Planner", "cards": [card_body("group_name", secret)]});
+    cases.push((
+        Method::POST,
+        &create_u,
+        c_group,
+        "group_name".into(),
+        "forbidden_secret",
+    ));
+    cases.push((
+        Method::PATCH,
+        &update_u,
+        json!({"tags": [secret]}),
+        "tags[0]".into(),
+        "forbidden_secret",
+    ));
+    cases.push((
+        Method::POST,
+        &sync_u,
+        sync_group,
+        "cards.0.group_name".into(),
+        "forbidden_secret",
+    ));
+    // Disallowed control chars and Unicode character caps across all four routes.
+    let mut c_ctrl = card_body("title", "Bad\u{0007}title");
+    c_ctrl.as_object_mut().map(|m| m.remove("code"));
+    let mut c_len = card_body("title", &"é".repeat(301));
+    c_len.as_object_mut().map(|m| m.remove("code"));
+    cases.extend([
+        (
+            Method::POST,
+            &*create_u,
+            c_ctrl,
+            "title".into(),
+            "control_characters",
+        ),
+        (
+            Method::PATCH,
+            &*update_u,
+            json!({"brief": "Esc\u{001b}x"}),
+            "brief".into(),
+            "control_characters",
+        ),
+        (
+            Method::POST,
+            &*return_u,
+            json!({"comment": "Nul\u{0000}x"}),
+            "comment".into(),
+            "control_characters",
+        ),
+        (
+            Method::POST,
+            &*sync_u,
+            json!({"author_name": "P", "cards": [card_body("brief", "FF\u{000c}x")]}),
+            "cards.0.brief".into(),
+            "control_characters",
+        ),
+        (Method::POST, &*create_u, c_len, "title".into(), "too_long"),
+        (
+            Method::PATCH,
+            &*update_u,
+            json!({"brief": "a".repeat(32_001)}),
+            "brief".into(),
+            "too_long",
+        ),
+        (
+            Method::PATCH,
+            &*update_u,
+            json!({"acceptance_criteria": "a".repeat(32_001)}),
+            "acceptance_criteria".into(),
+            "too_long",
+        ),
+        (
+            Method::POST,
+            &*return_u,
+            json!({"comment": "a".repeat(4_001)}),
+            "comment".into(),
+            "too_long",
+        ),
+        (
+            Method::POST,
+            &*sync_u,
+            json!({"author_name": "P", "cards": [card_body("title", &"a".repeat(301))]}),
+            "cards.0.title".into(),
+            "too_long",
+        ),
+    ]);
+    for (method, uri, payload, field, code) in cases {
+        let (st, body) = send(&d, method, uri, payload).await?;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{uri} {field}: {body}"
+        );
+        let ok = body["fields"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|f| f["field"] == field && f["code"] == code));
+        assert!(ok, "expected ({field}, {code}) in {body}");
+    }
+    let after_ev = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let after_cards = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("session")?
+        .cards;
+    assert_eq!(
+        after_ev.len(),
+        before_ev.len(),
+        "refused write logged event"
+    );
+    assert_eq!(after_cards, before_cards, "refused write mutated cards");
+
+    // Exact caps with line breaks and tabs succeed.
+    let ok_edit = json!({
+        "title": "é".repeat(300),
+        "brief": format!("Line 1\r\n\t{}", "b".repeat(31_991)),
+        "acceptance_criteria": "c".repeat(32_000),
+    });
+    assert_eq!(
+        send(&d, Method::PATCH, &update_u, ok_edit).await?.0,
+        StatusCode::OK
+    );
+    let ok_ret = json!({"comment": format!("Reason\n\t{}", "r".repeat(3_992))});
+    assert_eq!(
+        send(&d, Method::POST, &return_u, ok_ret).await?.0,
+        StatusCode::OK
+    );
+
+    std::fs::remove_file(&hold)?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// After a decided selection gate, only chosen Backlog cards whose work has not started carry
+/// `chosen_for_round`; a card that starts or is taken out loses it, and the stored session JSON
+/// never holds the key.
+#[tokio::test]
+async fn chosen_for_round_marks_only_unstarted_selected_backlog_cards() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
+    let (d, s) = session_with_flow(data.path(), ws.path(), false, Some(true)).await?;
+    wait_for(&d, &s, |r| {
+        r.status == SessionStatus::NeedsYou && r.cards.len() == 2
+    })
+    .await?;
+    add_card(&d, &s, "C-3", &[]).await?;
+    add_card(&d, &s, "C-4", &["C-1"]).await?;
+
+    let ses_uri = format!("/api/sessions/{}", s.id);
+    let (st, body) = send(&d, Method::GET, &ses_uri, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let before: Session = serde_json::from_value(body)?;
+    assert!(before.cards.iter().all(|c| c.chosen_for_round.is_none()));
+    let cid = |code: &str| {
+        before
+            .cards
+            .iter()
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
+            .ok_or("no card")
+    };
+    let (c1, c2, c3, c4) = (cid("C-1")?, cid("C-2")?, cid("C-3")?, cid("C-4")?);
+
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let (gate, _) = (store.db().list_gates(Some(&s.id)).await?)
+        .into_iter()
+        .find(|(_, open)| *open)
+        .ok_or("no open select gate")?;
+    let pick = json!({"expected_version": gate.version, "card_ids": [&c1, &c2, &c4]});
+    let (st, body) = send(
+        &d,
+        Method::POST,
+        &format!("{ses_uri}/gates/{}/select-cards", gate.gate_id),
+        pick,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+
+    let running = wait_for(&d, &s, |r| {
+        r.cards
+            .iter()
+            .any(|c| c.id == c1 && c.column == BoardColumn::InProgress)
+    })
+    .await?;
+    let mark = |ses: &Session, id: &flow_contracts::CardId| {
+        ses.cards
+            .iter()
+            .find(|c| c.id == *id)
+            .and_then(|c| c.chosen_for_round)
+    };
+    assert_eq!(
+        (
+            mark(&running, &c1),
+            mark(&running, &c2),
+            mark(&running, &c3),
+            mark(&running, &c4)
+        ),
+        (None, Some(true), None, Some(true))
+    );
+
+    // Taking C-2 out of the round clears its mark immediately and on fresh GET.
+    let (st, body) = send(
+        &d,
+        Method::POST,
+        &format!("{ses_uri}/cards/{c2}/return"),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let after_ret: Session = serde_json::from_value(body)?;
+    assert_eq!(
+        (mark(&after_ret, &c2), mark(&after_ret, &c4)),
+        (None, Some(true))
+    );
+    let (st, body) = send(&d, Method::GET, &ses_uri, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let after_get: Session = serde_json::from_value(body)?;
+    assert_eq!(
+        (mark(&after_get, &c2), mark(&after_get, &c4)),
+        (None, Some(true))
+    );
+
+    let raw: String = sqlx::query_scalar("SELECT session_json FROM sessions WHERE id = ?1")
+        .bind(s.id.as_str())
+        .fetch_one(store.db().pool())
+        .await?;
+    assert!(!raw.contains("chosen_for_round"), "{raw}");
+
+    std::fs::remove_file(&hold)?;
+    let ended = wait_for(&d, &s, |r| {
+        matches!(
+            r.status,
+            SessionStatus::Completed | SessionStatus::StoppedAtLimit
+        )
+    })
+    .await?;
+    assert!(ended.cards.iter().all(|c| c.chosen_for_round.is_none()));
+    d.shutdown().await;
+    Ok(())
+}
