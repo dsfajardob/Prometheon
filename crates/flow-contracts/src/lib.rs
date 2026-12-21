@@ -21,6 +21,7 @@ pub mod preferences;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod run_keys;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -125,6 +126,7 @@ pub use projects_agents::{
     generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
