@@ -51,6 +51,8 @@ import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
 import { ToolCallsPanel } from './ToolCallsPanel';
+import { LiveActivitySection } from './LiveActivitySection';
+import type { LiveActivityView } from './LiveActivitySection';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -62,6 +64,8 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
   /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+  /** The live picture of the node's running invocation, when the host follows it. */
+  readonly live?: LiveActivityView | null | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -411,6 +415,7 @@ export function NodeInspectorDrawer(
     invocationId,
     loadInvocation,
     onInspectInvocation,
+    live,
   } = props;
   const loadedInvocation = useInvocationRecord(
     givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
@@ -589,6 +594,7 @@ export function NodeInspectorDrawer(
             className="space-y-3"
           >
             {renderTelemetryHeader()}
+            {live != null ? <LiveActivitySection live={live} testId="inspector-live-activity" /> : null}
             {runtime !== undefined &&
             runtime.error !== null &&
             runtime.error.length > 0 ? (

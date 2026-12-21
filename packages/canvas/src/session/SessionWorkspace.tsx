@@ -76,6 +76,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
+import { useLiveActivity } from './LiveNodeBadge';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -416,6 +417,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
     refreshKey: session.updated_at_utc_ms,
   });
+  const liveActivity = useLiveActivity(session.id, inspectedInvocationId, resolvedInvocations);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -1019,7 +1021,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <LazyInvocationInspectorDrawer
               key={inspectedInvocationId} invocationId={inspectedInvocationId}
               loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation}
+              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={liveActivity}
               onClose={(): void => { setInspectedInvocation(null); }}
             />
           </Suspense>
