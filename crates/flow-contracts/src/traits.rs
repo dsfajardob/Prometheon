@@ -866,8 +866,9 @@ pub trait CliHarnessBackend: Send + Sync {
     }
 
     /// Pure. Reads one line of the session record that `session_record_locator` names. It
-    /// returns token counts (`Usage` with scope `Total`) and plan windows (`Quota`) and
-    /// nothing else: the prompts and answers in the record are never read out.
+    /// returns token counts (`Usage` with scope `Total`: the session's count as the record
+    /// states it) and plan windows (`Quota`) and nothing else: the prompts and answers in the
+    /// record are never read out.
     fn parse_session_record_line(&self, _line: &str) -> Vec<HarnessStreamEvent> {
         Vec::new()
     }

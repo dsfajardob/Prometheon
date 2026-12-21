@@ -3389,7 +3389,7 @@ export type InvocationProgressEvent = {
 	reported_tokens?: TokenUsage | null,
 	/**
 	 *  The last thing the worker did, in one line of at most [`LIVE_LINE_MAX_CHARS`]
-	 *  characters with secrets removed. `None`: nothing yet.
+	 *  characters. `None`: nothing yet.
 	 */
 	last_action?: string | null,
 	/**
@@ -3941,7 +3941,7 @@ export type LiveToolCall = {
 	seq: number,
 	/**  The tool's name as the CLI gives it. */
 	name: string,
-	/**  One line about the call (at most [`LIVE_LINE_MAX_CHARS`] characters), secrets removed. */
+	/**  One line about the call, at most [`LIVE_LINE_MAX_CHARS`] characters. */
 	summary?: string | null,
 	/**  How it ended. `None`: still running, or the CLI reports no result for its tools. */
 	ok?: boolean | null,
@@ -6953,7 +6953,7 @@ export type TalkLineStepOverride = {
 export type TaskProgressToolArgs = {
 	/**  What the program is doing. [`LiveWorkerState::Stuck`] is not taken from a program. */
 	state?: LiveWorkerState | null,
-	/**  Its last action, in one line. The daemon shortens it and removes secrets. */
+	/**  Its last action, in one line. The daemon shortens it with [`live_line`]. */
 	last_action?: string | null,
 	/**
 	 *  Tokens used so far in this run: the running total, not what was used since the call

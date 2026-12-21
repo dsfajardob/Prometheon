@@ -100,7 +100,8 @@ impl LiveWorkerState {
 
 /// The last action a stream event stands for, in one line: a tool call reads as its name and
 /// the class's own summary (`Read docs/architecture.md`). `None` for every other event. The
-/// daemon removes secrets from the line before it sends it, as it does for log lines.
+/// line is text of the CLI's own output: whatever is done to a log line of the run before it
+/// leaves the daemon is done to this line too.
 #[must_use]
 pub fn live_last_action(event: &HarnessStreamEvent) -> Option<String> {
     if let HarnessStreamEvent::ToolCall { name, summary, .. } = event {
@@ -238,7 +239,7 @@ pub struct LiveToolCall {
     pub seq: u32,
     /// The tool's name as the CLI gives it.
     pub name: String,
-    /// One line about the call (at most [`LIVE_LINE_MAX_CHARS`] characters), secrets removed.
+    /// One line about the call, at most [`LIVE_LINE_MAX_CHARS`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// How it ended. `None`: still running, or the CLI reports no result for its tools.
@@ -264,7 +265,7 @@ pub struct InvocationProgressEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_tokens: Option<TokenUsage>,
     /// The last thing the worker did, in one line of at most [`LIVE_LINE_MAX_CHARS`]
-    /// characters with secrets removed. `None`: nothing yet.
+    /// characters. `None`: nothing yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
     /// Milliseconds since the invocation started, on the daemon's clock, when the frame was
@@ -316,7 +317,7 @@ pub struct TaskProgressToolArgs {
     /// What the program is doing. [`LiveWorkerState::Stuck`] is not taken from a program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<LiveWorkerState>,
-    /// Its last action, in one line. The daemon shortens it and removes secrets.
+    /// Its last action, in one line. The daemon shortens it with [`live_line`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
     /// Tokens used so far in this run: the running total, not what was used since the call
@@ -335,8 +336,10 @@ pub struct TaskProgressToolArgs {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HarnessTelemetryNote {
     /// Events that did not come from the CLI's stream: what
-    /// `CliHarnessBackend::parse_session_record_line` read from the session record. The
-    /// consumer folds them exactly like events of the stream.
+    /// `CliHarnessBackend::parse_session_record_line` read from the session record. Their
+    /// usage is interim: the consumer keeps it apart, shows it while the CLI's own stream has
+    /// reported none and keeps it when the run is cut. Usage of the stream replaces it and is
+    /// never added to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<HarnessStreamEvent>,
     /// Set in the last note of a run that was cancelled, timed out or cut, when at least one
