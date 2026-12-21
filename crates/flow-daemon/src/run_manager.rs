@@ -12,16 +12,16 @@ use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetStore,
     AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
-    ContractResult, ConversationMode, EventPayload, EventStore, FieldValidationError,
-    FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter,
-    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef, LibraryItemKind,
-    LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile, LocalServerProbe, LogStream,
-    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState, Project,
-    ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
-    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage,
-    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError,
-    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
+    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
+    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef,
+    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
+    LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
+    Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
+    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
+    StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
+    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -68,7 +68,7 @@ use crate::{
     concurrency_pool::GlobalConcurrencyPool,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
-    event_store::WorkspaceEventStore,
+    event_store::{CompletedInvocationStream, WorkspaceEventStore},
     flow_configs::read_disabled_nodes_for_flow,
     folder_probe::{inspect_workspace_folder, probe_existing_workspace_folder},
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
@@ -2429,6 +2429,60 @@ impl RunManager {
             broadcast_rx,
             done_rx: None,
         }))
+    }
+
+    /// Resolves the [`WorkspaceEventStore`] for an active or persisted run.
+    pub async fn event_store_for_run(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<Arc<WorkspaceEventStore>>, DaemonError> {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            return Ok(Some(Arc::clone(h.workspace_db.event_store())));
+        }
+        Ok(self
+            .find_store_with_run(run_id)
+            .await?
+            .map(|s| Arc::clone(s.db().event_store())))
+    }
+
+    /// Buffers an ephemeral invocation delta/log (`seq = 0`) in memory without writing DB `events`.
+    pub async fn publish_invocation_ephemeral(
+        &self,
+        run_id: &RunId,
+        mut event: EphemeralEvent,
+    ) -> Result<bool, DaemonError> {
+        event.run_id.get_or_insert_with(|| run_id.clone());
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            if event.session_id.is_none() {
+                event.session_id.clone_from(&h.session_id);
+            }
+            h.workspace_db.event_store().publish_ephemeral(event);
+            return Ok(true);
+        }
+        let Some(store) = self.find_store_with_run(run_id).await? else {
+            return Ok(false);
+        };
+        store.db().event_store().publish_ephemeral(event);
+        Ok(true)
+    }
+
+    /// Seals an active invocation stream, writing raw logs only to CAS `log_blob`.
+    pub async fn finish_invocation_stream(
+        &self,
+        run_id: &RunId,
+        invocation_id: &str,
+        node_id: &NodeId,
+    ) -> Result<Option<CompletedInvocationStream>, DaemonError> {
+        let Some(store) = self.find_store_with_run(run_id).await? else {
+            return Ok(None);
+        };
+        let raw_assets = store.asset_store().without_on_saved();
+        store
+            .db()
+            .event_store()
+            .finish_invocation_stream(invocation_id, Some((&raw_assets, node_id)))
+            .await
+            .map_err(DaemonError::Contract)
     }
 
     /// Evicts completed in-memory run handles belonging to `raw_root` so a removed workspace
