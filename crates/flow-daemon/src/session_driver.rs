@@ -21,15 +21,15 @@ use flow_contracts::{
     FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
     FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
     HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
-    OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StoredEvent,
-    StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark,
-    TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
+    OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
+    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
+    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
+    StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -1212,7 +1212,7 @@ impl Driver {
                 .and_then(|cp| cp.run_id),
         };
         let details = match run_id {
-            Some(run_id) => self.runs.get_run_details(&run_id).await.ok().flatten(),
+            Some(run_id) => self.runs.get_run_details(&run_id).await?,
             None => None,
         };
         let advice = crate::card_reviews_routes::read_step_advice(
@@ -4532,7 +4532,24 @@ impl Driver {
             value: value.clone(),
             evidence,
         };
-        let mut found = output_check_for(kind).check(&context);
+        // On a card-gating step an adviser's unreadable answer never fails the unit's output
+        // check or spends a repair attempt: it reaches the gate as that adviser's rejection.
+        let adviser_out = self
+            .state
+            .turn(&key.turn_id)
+            .is_some_and(PlannedTurn::gates_cards)
+            && {
+                let list = advisers(&self.graph, &step.id);
+                match &out {
+                    Some(n) => list.iter().any(|a| a.node_id == n.node_id),
+                    None => !list.is_empty() && kind == OutputKind::Verdict,
+                }
+            };
+        let mut found = if adviser_out {
+            OutputCheckResult::default()
+        } else {
+            output_check_for(kind).check(&context)
+        };
         if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
             let on = (branch, card_worktree.as_deref());
             let locked = self.locked_on_branch(&key, &step.id, on);
@@ -4549,6 +4566,7 @@ impl Driver {
         if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
                 Ok(approved) => verdict = Some(approved),
+                Err(_) if adviser_out => verdict = Some(false),
                 Err(finding) => found.findings.push(finding),
             }
         }
