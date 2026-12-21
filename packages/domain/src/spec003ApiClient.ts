@@ -96,6 +96,12 @@ import type {
   SpecCheckAttempt,
   SpecDiffLine,
   SyncTurnCardsRequest,
+  TestCaseEntry,
+  TestCaseState,
+  TestIterationDelta,
+  TestResultsResponse,
+  TestRunReport,
+  TestRunnerFormat,
   TimelineSpanKind,
   TokenUsage,
   TriggerConfig,
@@ -409,6 +415,10 @@ export interface Spec003ApiClient {
   getSessionDashboard?: (sessionId: SessionId) => Promise<SessionDashboardResponse>;
   /** Pins or unpins metrics on the session's Round Dashboard (`PUT /api/sessions/{id}/pins`). */
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
+  /** A card's persisted check-command test runs (`GET /api/sessions/{id}/cards/{card_id}/test-results`). */
+  getCardTestResults?: ((sessionId: SessionId, cardId: CardId) => Promise<TestResultsResponse>) | undefined;
+  /** All persisted check-command test runs for a session (`GET /api/sessions/{id}/test-results`). */
+  getSessionTestResults?: ((sessionId: SessionId) => Promise<TestResultsResponse>) | undefined;
 }
 
 /** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
@@ -2008,6 +2018,73 @@ export function parseSessionDashboardResponse(value: unknown, field: string = 'S
   };
 }
 
+const TEST_CASE_STATES: readonly TestCaseState[] = ['failed', 'passed', 'skipped'];
+const TEST_RUNNER_FORMATS: readonly TestRunnerFormat[] = ['junit_xml', 'pytest', 'vitest', 'jest', 'go_test', 'cargo_test'];
+
+function parseTestCaseState(value: unknown, field: string): TestCaseState {
+  const matched = TEST_CASE_STATES.find((s) => s === value);
+  if (matched === undefined) throw new Error(`Invalid TestCaseState for ${field}`);
+  return matched;
+}
+
+function parseTestRunnerFormat(value: unknown, field: string): TestRunnerFormat {
+  const matched = TEST_RUNNER_FORMATS.find((f) => f === value);
+  if (matched === undefined) throw new Error(`Invalid TestRunnerFormat for ${field}`);
+  return matched;
+}
+
+function parseTestIterationDelta(value: unknown, field: string): TestIterationDelta {
+  const rec = expectRecord(value, field);
+  return {
+    fixed: expectNumber(rec['fixed'], `${field}.fixed`),
+    broken: expectNumber(rec['broken'], `${field}.broken`),
+  };
+}
+
+function parseTestCaseEntry(value: unknown, field: string): TestCaseEntry {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    state: parseTestCaseState(rec['state'], `${field}.state`),
+    ...(rec['duration_ms'] !== undefined ? { duration_ms: expectNullableNumber(rec['duration_ms'], `${field}.duration_ms`) } : {}),
+    ...(rec['message'] !== undefined ? { message: expectNullableString(rec['message'], `${field}.message`) } : {}),
+  };
+}
+
+function parseTestRunReport(value: unknown, field: string): TestRunReport {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    run_id: expectString(rec['run_id'], `${field}.run_id`),
+    ...(rec['card_id'] !== undefined ? { card_id: expectNullableString(rec['card_id'], `${field}.card_id`) } : {}),
+    turn_id: expectString(rec['turn_id'], `${field}.turn_id`),
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    iteration: expectNumber(rec['iteration'], `${field}.iteration`),
+    command: expectString(rec['command'], `${field}.command`),
+    ...(rec['runner_format'] !== undefined ? { runner_format: rec['runner_format'] === null ? null : parseTestRunnerFormat(rec['runner_format'], `${field}.runner_format`) } : {}),
+    ...(rec['exit_code'] !== undefined ? { exit_code: expectNullableNumber(rec['exit_code'], `${field}.exit_code`) } : {}),
+    passed: expectBoolean(rec['passed'], `${field}.passed`),
+    parsed: expectBoolean(rec['parsed'], `${field}.parsed`),
+    total_count: expectNumber(rec['total_count'], `${field}.total_count`),
+    passed_count: expectNumber(rec['passed_count'], `${field}.passed_count`),
+    failed_count: expectNumber(rec['failed_count'], `${field}.failed_count`),
+    skipped_count: expectNumber(rec['skipped_count'], `${field}.skipped_count`),
+    ...(rec['delta'] !== undefined ? { delta: rec['delta'] === null ? null : parseTestIterationDelta(rec['delta'], `${field}.delta`) } : {}),
+    ...(rec['raw_output_hash'] !== undefined ? { raw_output_hash: expectNullableString(rec['raw_output_hash'], `${field}.raw_output_hash`) } : {}),
+    ...(rec['raw_output'] !== undefined ? { raw_output: expectNullableString(rec['raw_output'], `${field}.raw_output`) } : {}),
+    entries: expectArray(rec['entries'], `${field}.entries`).map((item, i) => parseTestCaseEntry(item, `${field}.entries[${String(i)}]`)),
+    recorded_at_utc_ms: expectNumber(rec['recorded_at_utc_ms'], `${field}.recorded_at_utc_ms`),
+  };
+}
+
+export function parseTestResultsResponse(value: unknown, field: string = 'TestResultsResponse'): TestResultsResponse {
+  const rec = expectRecord(value, field);
+  return {
+    runs: expectArray(rec['runs'], `${field}.runs`).map((item, i) => parseTestRunReport(item, `${field}.runs[${String(i)}]`)),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2594,6 +2671,14 @@ export function createSpec003ApiClient(
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
         parseSessionDashboardResponse,
       );
+    },
+
+    getCardTestResults(sessionId: SessionId, cardId: CardId): Promise<TestResultsResponse> {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
+    },
+
+    getSessionTestResults(sessionId: SessionId): Promise<TestResultsResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
     },
   };
 }

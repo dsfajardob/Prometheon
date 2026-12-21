@@ -154,6 +154,7 @@ export function linkedFolderToInput(folder: LinkedFolder): LinkedFolderInput {
     id: folder.id, path: folder.path, label: folder.label, is_primary_output: folder.is_primary_output, access: folder.access, description: folder.description,
     ...(folder.default_target_branch !== undefined ? { default_target_branch: folder.default_target_branch } : {}),
     ...(folder.check_command !== undefined ? { check_command: folder.check_command } : {}),
+    ...(folder.junit_report_path !== undefined ? { junit_report_path: folder.junit_report_path } : {}),
     ...(folder.hooks_enabled !== undefined ? { hooks_enabled: folder.hooks_enabled } : {}),
     ...(folder.allow_submodule_commits !== undefined ? { allow_submodule_commits: folder.allow_submodule_commits } : {}),
     ...(folder.ignored_files_to_copy !== undefined ? { ignored_files_to_copy: folder.ignored_files_to_copy } : {}),

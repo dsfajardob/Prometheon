@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import type { Session, SessionCard, SessionViewProps, TestRunReport } from '@prometheon/contracts';
 import { Spec002ApiError, cardDeletable, useSessionStore } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
@@ -188,6 +189,18 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
+  const client = useSessionStore((state) => state.client);
+  const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: string; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, session.id, session.updated_at_utc_ms]);
+  const testRuns = testRunsState.sessionId === session.id ? testRunsState.runs : [];
   const actuals = useSessionActuals(session);
 
   const ended = isSessionEnded(session.status);
@@ -356,6 +369,13 @@ export function SummaryView(props: SessionViewProps): ReactElement {
 
       {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
         <RoundDashboardView sessionId={session.id} />
+      ) : null}
+
+      {testRuns.length > 0 ? (
+        <section data-testid="summary-test-results" className="space-y-2">
+          <SectionHeading title="Test results" count={testRuns.length} />
+          <TestResultsPanel runs={testRuns} testIdPrefix="summary-tests" />
+        </section>
       ) : null}
 
       <section className="space-y-2">
