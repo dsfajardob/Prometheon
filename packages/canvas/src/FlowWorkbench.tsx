@@ -26,6 +26,7 @@ import type {
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
+  createChatApiClient,
   createDisclaimerApiClient,
   createEstimateApiClient,
   createFlowApiClient,
@@ -203,6 +204,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const chatClient = useMemo(() => createChatApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const chatStreamClient = useMemo(() => resolvedApiClient.eventStreamClient?.() ?? null, [resolvedApiClient]);
 
   const resolvedArtifactsClient = artifactsClient ?? null;
 
@@ -1172,10 +1175,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onBackToHome={closeSession}
         documentsClient={resolvedIdentityClient}
         estimateClient={estimateClient}
+        chatClient={chatClient}
+        eventStreamClient={chatStreamClient}
       />
     ),
     [
       activeSessionTab,
+      chatClient,
+      chatStreamClient,
       closeSession,
       estimateClient,
       knownFlows,
