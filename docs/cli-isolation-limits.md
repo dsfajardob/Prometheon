@@ -26,7 +26,7 @@ a CLI that cannot be found at all fails with a message that says the run has no 
 A CLI's definition file can name the variables it reads to find your sign-in (passed on to that
 CLI's runs, in a strict project too) and the variables that make it bill another account than
 your plan (held back from every run unless the project ticks them, and then passed on only to
-the runs of a CLI that names them). The billing variables are exactly the API key and account
+the runs of a CLI that declares them). The billing variables are exactly the API key and account
 token variables that the CLI's own `--help` names, read on 2026-12-21. A variable the help shows
 only as an example piped into a command is not one of them.
 
@@ -36,8 +36,8 @@ only as an example piped into a command is not one of them.
   variables of the providers Pi can use, from `ANTHROPIC_AUTH_TOKEN` to
   `AWS_BEARER_TOKEN_BEDROCK`; all of them change who pays, in the order the help lists them.
   `ANTHROPIC_OAUTH_TOKEN` ("OAuth token, alternative to API key") is its sign-in variable. The
-  names of that list that are not a key or a token (addresses, regions, versions, account,
-  resource and gateway ids, `AWS_PROFILE`, Pi's own `PI_*` settings) are not declared.
+  names of that list that are not a key or a token (addresses, regions, versions, names, ids
+  and a deployment map, `AWS_PROFILE`, Pi's own `PI_*` settings) are not declared.
 - Codex (`codex --help`, `codex exec --help`, `codex login --help`, codex-cli 0.179.0): its help
   names no such variable. `codex login --help` shows `OPENAI_API_KEY` and `CODEX_ACCESS_TOKEN`
   only as examples piped into `codex login`, not as variables a run reads, and
