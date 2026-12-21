@@ -1241,12 +1241,14 @@ async fn persist(
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
     let work = plan.kind == InvocationKind::Work;
+    let mut sealed_log = None;
     if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
         let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
         match put.await {
             Ok(log_asset) => {
+                sealed_log = Some(log_asset.clone());
                 let event = RunEvent::NodeLogSealed {
                     run_id: run_id.clone(),
                     node_id: node_id.clone(),
@@ -1258,10 +1260,19 @@ async fn persist(
             Err(err) => tracing::warn!(error = %err, "invocation log not stored"),
         }
     }
-    if let Err(err) = store.db().record_invocation(plan, result).await {
+    if let Err(err) = store
+        .db()
+        .record_invocation_with_assets(
+            Some(&store.paths().assets),
+            sealed_log.as_ref(),
+            plan,
+            result,
+        )
+        .await
+    {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
     }
-    let a_store = (session.is_some() || req.publish_node_events)
+    let a_store = (sealed_log.is_none() && (session.is_some() || req.publish_node_events))
         .then(|| (store.asset_store().as_ref() as &dyn AssetStore, node_id));
     let _ = store
         .db()

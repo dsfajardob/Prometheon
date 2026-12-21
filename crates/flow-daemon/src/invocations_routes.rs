@@ -8,14 +8,21 @@
 //! `GET /api/invocations/{id}` and `GET /api/runs/{id}/invocations`: the invocation records of
 //! every known workspace store, read-only.
 
+use std::collections::BTreeMap;
+
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, State},
     routing::get,
 };
-use flow_contracts::RunId;
+use flow_contracts::{
+    AgentConfigFile, AgentDefinitionSnapshot, AgentId, ArtifactFilter, Blake3Hash, CardId,
+    ComposedPromptBundle, InvocationDetailResponse, PromptPartRecord, RunId, SessionId, TurnId,
+    session_runtime::{InspectableBlobRef, InvocationKind},
+};
+use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config};
 
-use crate::{error::DaemonError, routes::AppState, workspace_stores::WorkspaceLookup};
+use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores::WorkspaceLookup};
 
 pub fn invocations_router() -> Router<AppState> {
     Router::new()
@@ -169,15 +176,238 @@ async fn invocations_everywhere(
     Ok(known.then_some(out))
 }
 
+fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
+    InspectableBlobRef {
+        download_url: format!("/api/assets/{hash}"),
+        blake3_hash: Blake3Hash::new(hash),
+        size_bytes,
+        mime: mime.to_owned(),
+        truncated: size_bytes > u64::try_from(ARTIFACT_DB_MAX_BYTES).unwrap_or(65_536),
+    }
+}
+
+fn snapshot_from_cols(
+    agent_id: &AgentId,
+    def_json: Option<String>,
+    legacy_json: Option<String>,
+) -> Option<AgentDefinitionSnapshot> {
+    def_json
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .or_else(|| {
+            legacy_json
+                .and_then(|raw| serde_json::from_str::<AgentConfigFile>(&raw).ok())
+                .map(|cfg| snapshot_from_agent_config(agent_id, &cfg))
+        })
+}
+
+async fn read_invocation_detail(
+    db: &WorkspaceDb,
+    id: &str,
+) -> Result<Option<InvocationDetailResponse>, DaemonError> {
+    use sqlx::Row;
+    let Some(base) = read_invocations(db, InvocationScope::One, id)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT kind, session_id, turn_id, card_id, parent_invocation_id, conversation_id,
+            agent_snapshot_json, final_text, log_blob_hash, log_size_bytes,
+            agent_definition_snapshot_json, prompt_records_json, prompt_blob_hash,
+            prompt_size_bytes, reasoning_blob_hash, reasoning_size_bytes,
+            output_blob_hash, output_size_bytes
+         FROM invocations WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await?;
+
+    let kind: Option<InvocationKind> = row
+        .try_get::<Option<String>, _>("kind")?
+        .and_then(|k| serde_json::from_value(serde_json::Value::String(k)).ok());
+    let text = |c: &str| {
+        Ok::<_, sqlx::Error>(
+            row.try_get::<Option<String>, _>(c)?
+                .filter(|s| !s.is_empty()),
+        )
+    };
+    let (session_id, turn_id, card_id) = (
+        text("session_id")?.map(SessionId::new),
+        text("turn_id")?.map(TurnId::new),
+        text("card_id")?.map(CardId::new),
+    );
+    let parent_invocation_id: Option<String> = row.try_get("parent_invocation_id")?;
+    let conversation_id: Option<String> = row.try_get("conversation_id")?;
+    let snap = snapshot_from_cols(
+        &base.agent_id,
+        row.try_get("agent_definition_snapshot_json")?,
+        row.try_get("agent_snapshot_json")?,
+    );
+    let harness_id = snap
+        .as_ref()
+        .map(|s| s.harness_id.clone())
+        .filter(|h| !h.as_str().is_empty());
+    let model = snap
+        .as_ref()
+        .map(|s| s.model.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            base.usage
+                .first()
+                .map(|u| u.model.clone())
+                .filter(|m| !m.is_empty())
+        });
+    let effort = snap.as_ref().and_then(|s| s.effort.clone());
+
+    let session = match &session_id {
+        Some(sid) => db.get_session(sid, None).await?,
+        None => None,
+    };
+    let card_short_id = session.as_ref().zip(card_id.as_ref()).and_then(|(s, cid)| {
+        s.cards
+            .iter()
+            .find(|c| &c.id == cid)
+            .map(|c| c.code.clone())
+    });
+    let mut session_agent_names = BTreeMap::new();
+    let mut put = |aid: AgentId, name: &str| {
+        if !aid.as_str().trim().is_empty() && !name.trim().is_empty() {
+            session_agent_names.insert(aid, name.trim().to_owned());
+        }
+    };
+    if let Some(s) = &session {
+        let launch_it = s
+            .launch_snapshot
+            .iter()
+            .flat_map(|l| &l.flow.agents)
+            .filter_map(|b| Some((b.agent_id.as_ref()?, b.label.as_str())));
+        let turn_it = s
+            .turns
+            .iter()
+            .flat_map(|t| &t.agents)
+            .filter_map(|a| Some((a.agent_id.as_ref()?, a.agent_name.as_str())));
+        for (aid, name) in launch_it.chain(turn_it) {
+            put(aid.clone(), name);
+        }
+    }
+    let peers: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT agent_id, agent_definition_snapshot_json, agent_snapshot_json FROM invocations
+         WHERE (?1 IS NOT NULL AND session_id = ?1) OR run_id = ?2",
+    )
+    .bind(session_id.as_ref().map(SessionId::as_str))
+    .bind(base.run_id.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    for (aid_raw, def_j, leg_j) in peers {
+        if let Some(p) = snapshot_from_cols(&AgentId::new(aid_raw), def_j, leg_j) {
+            put(p.agent_id, &p.name);
+        }
+    }
+    if let Some(s) = &snap {
+        put(s.agent_id.clone(), &s.name);
+    }
+
+    let stored_parts: Vec<PromptPartRecord> = parse_json(row.try_get("prompt_records_json")?);
+    let blob_col =
+        |hc: &str, sc: &str, mime: &str| -> Result<Option<InspectableBlobRef>, sqlx::Error> {
+            let size = row
+                .try_get::<Option<i64>, _>(sc)?
+                .and_then(|v| u64::try_from(v).ok())
+                .unwrap_or(0);
+            Ok(row
+                .try_get::<Option<String>, _>(hc)?
+                .map(|h| blob_ref(h, size, mime)))
+        };
+    let log_blob = match row.try_get::<Option<String>, _>("log_blob_hash")? {
+        Some(hash) => {
+            let size = match row.try_get::<Option<i64>, _>("log_size_bytes")? {
+                Some(n) => u64::try_from(n).unwrap_or(0),
+                None => db
+                    .get_asset_metadata(&Blake3Hash::new(&hash))
+                    .await?
+                    .map_or(0, |m| m.size_bytes),
+            };
+            Some(blob_ref(hash, size, "text/plain"))
+        }
+        None => None,
+    };
+    let msg_json: Vec<String> = sqlx::query_scalar(
+        "SELECT json_object('id', id, 'conversation_id', conversation_id, 'thread_id', thread_id,
+            'sender', sender, 'recipient', recipient, 'kind', kind, 'content', content,
+            'invocation_id', invocation_id, 'created_at_utc_ms', created_at_utc_ms)
+         FROM agent_messages
+         WHERE invocation_id = ?1
+            OR invocation_id IN (SELECT id FROM invocations WHERE parent_invocation_id = ?1)
+            OR (?2 IS NOT NULL AND conversation_id = ?2
+                AND (invocation_id = ?1 OR (?3 IS NOT NULL AND invocation_id = ?3)))
+         ORDER BY created_at_utc_ms ASC, id ASC",
+    )
+    .bind(&base.id)
+    .bind(conversation_id.as_deref())
+    .bind(parent_invocation_id.as_deref())
+    .fetch_all(db.pool())
+    .await?;
+
+    let mut detail: InvocationDetailResponse =
+        serde_json::from_value(serde_json::to_value(&base)?)?;
+    (
+        detail.kind,
+        detail.session_id,
+        detail.turn_id,
+        detail.card_id,
+    ) = (kind, session_id, turn_id, card_id);
+    (
+        detail.card_short_id,
+        detail.parent_invocation_id,
+        detail.conversation_id,
+    ) = (card_short_id, parent_invocation_id, conversation_id);
+    (detail.harness_id, detail.model, detail.effort) = (harness_id, model, effort);
+    (detail.agent_definition_snapshot, detail.session_agent_names) = (snap, session_agent_names);
+    detail.prompt_parts = if stored_parts.is_empty() {
+        base.prompt
+            .as_ref()
+            .map(ComposedPromptBundle::to_prompt_part_records)
+            .unwrap_or_default()
+    } else {
+        stored_parts
+    };
+    detail.prompt_blob = blob_col("prompt_blob_hash", "prompt_size_bytes", "text/plain")?;
+    detail.reasoning_blob = blob_col("reasoning_blob_hash", "reasoning_size_bytes", "text/plain")?;
+    detail.output_text = row.try_get("final_text")?;
+    detail.output_blob = blob_col("output_blob_hash", "output_size_bytes", "text/markdown")?;
+    detail.log_blob = log_blob;
+    detail.tool_calls = db.list_inspected_tool_calls(&base.id).await?;
+    detail.consultation_messages = msg_json
+        .iter()
+        .filter_map(|raw| serde_json::from_str(raw).ok())
+        .collect();
+    detail.artifacts = db
+        .list_artifacts(&ArtifactFilter {
+            invocation_id: Some(base.id.clone()),
+            ..ArtifactFilter::default()
+        })
+        .await?;
+    Ok(Some(detail))
+}
+
 async fn get_invocation(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<flow_contracts::InvocationRecord>, DaemonError> {
-    let found = invocations_everywhere(&state, InvocationScope::One, &id).await?;
-    let record = found.into_iter().flatten().next();
-    record
-        .map(Json)
-        .ok_or_else(|| DaemonError::NotFound(format!("invocation '{id}' not found")))
+) -> Result<Json<InvocationDetailResponse>, DaemonError> {
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    for entry in workspaces {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
+            && let Some(detail) = read_invocation_detail(store.db(), &id).await?
+        {
+            return Ok(Json(detail));
+        }
+    }
+    Err(DaemonError::NotFound(format!(
+        "invocation '{id}' not found"
+    )))
 }
 
 async fn list_run_invocations(

@@ -82,6 +82,22 @@ pub struct ConsultationService {
     state: Arc<Mutex<State>>,
 }
 
+/// Refusal or failure from `ask_agent`, retaining the peer's invocation id when one ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsultError {
+    pub reason: String,
+    pub invocation_id: Option<String>,
+}
+
+impl From<String> for ConsultError {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            invocation_id: None,
+        }
+    }
+}
+
 /// Keeps a scope registered until dropped.
 pub struct ScopeGuard(ConsultationService, String);
 
@@ -116,16 +132,18 @@ impl ConsultationService {
         ScopeGuard(self.clone(), invocation_id.to_owned())
     }
 
-    /// Answers one `ask_agent` call of `ctx`'s invocation: the answer and its `conv_…` thread.
+    /// Answers one `ask_agent` call of `ctx`'s invocation: the answer, its `conv_…` thread, and
+    /// the peer's consult invocation id.
     ///
     /// # Errors
-    /// The reason the asker reads when the question was refused or got no answer.
+    /// The reason the asker reads when the question was refused or got no answer, plus the
+    /// consult invocation id when one already ran.
     pub async fn ask(
         &self,
         store: &Arc<WorkspaceStore>,
         ctx: &ToolContext,
         args: AskAgentToolArgs,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, String), ConsultError> {
         let key = (ctx.session_id.as_ref()).map_or_else(|| ctx.run_id.to_string(), |s| s.0.clone());
         let (registered, slots) = {
             let mut state = self.lock();
@@ -137,13 +155,14 @@ impl ConsultationService {
             (state.scopes.get(&ctx.invocation_id).cloned(), slots)
         };
         let Some((scope, started)) = registered else {
-            return Err("No one can be consulted in this step.".to_owned());
+            return Err("No one can be consulted in this step.".to_owned().into());
         };
         let Ok(slot) = slots.try_acquire_owned() else {
             return Err(format!(
                 "{MAX_CONCURRENT_CONSULTS} consultations are already running in this session: \
                  decide on your own or ask again later."
-            ));
+            )
+            .into());
         };
         // Claimed before the guard, so parallel asks never both pass `max_consults`.
         let max = scope.max_consults.unwrap_or(DEFAULT_MAX_CONSULTS);
@@ -167,10 +186,10 @@ impl ConsultationService {
         })
         .map_err(|refusal| refusal.message())?;
         if !claim.1 {
-            return Err(ConsultRefusal::InvocationLimit { max }.message());
+            return Err(ConsultRefusal::InvocationLimit { max }.message().into());
         }
         let (Some(line), Some(peer)) = (line, scope.peers.get(&target)) else {
-            return Err(format!("{target} has no agent to consult."));
+            return Err(format!("{target} has no agent to consult.").into());
         };
         let conversation = ConversationRecord {
             id: conversation_id(&ctx.run_id, line),
@@ -188,7 +207,9 @@ impl ConsultationService {
         };
         let reserved = store.db().reserve_message(&conversation).await;
         let Some(used_now) = reserved.map_err(internal)? else {
-            return Err(ConsultRefusal::LimitReached { peer: target }.message());
+            return Err(ConsultRefusal::LimitReached { peer: target }
+                .message()
+                .into());
         };
         let last = used_now >= line.max_messages;
         let (store, ctx, peer) = (Arc::clone(store), ctx.clone(), peer.clone());
@@ -198,13 +219,20 @@ impl ConsultationService {
             let outcome = consult(&store, &ctx, &scope, &peer, &conversation, &args, last).await;
             // A question that got no answer through no fault of the peer's gives its message
             // back, and its consult with it (when `claim` drops).
-            if let Err((true, _)) = &outcome {
+            if let Err((true, _, inv_id)) = &outcome {
+                let inv_id = inv_id.clone();
                 let refunded = store.db().refund_message(&conversation.id).await;
-                refunded.map_err(internal)?;
+                refunded.map_err(|err| ConsultError {
+                    reason: internal(err),
+                    invocation_id: inv_id,
+                })?;
             } else {
                 claim.keep();
             }
-            outcome.map_err(|(_, reason)| reason)
+            outcome.map_err(|(_, reason, invocation_id)| ConsultError {
+                reason,
+                invocation_id,
+            })
         });
         task.await.map_err(internal)?
     }
@@ -237,9 +265,9 @@ async fn consult(
     conversation: &ConversationRecord,
     args: &AskAgentToolArgs,
     last: bool,
-) -> Result<(String, String), (bool, String)> {
+) -> Result<(String, String, String), (bool, String, Option<String>)> {
     let db = store.db();
-    let fail = |err: crate::DaemonError| (true, internal(err));
+    let fail = |err: crate::DaemonError| (true, internal(err), None);
     let (asker, target) = (&conversation.from_node, &conversation.to_node);
     // A follow-up resumes the thread's consult session; a new thread starts a fresh one.
     let mut thread = (format!("conv_{}", uuid::Uuid::new_v4().simple()), None);
@@ -283,7 +311,7 @@ async fn consult(
     };
     crate::event_store::append_ctx(db, ctx, asked)
         .await
-        .map_err(|e| (true, internal(e)))?;
+        .map_err(|e| (true, internal(e), None))?;
 
     let snapshot = &peer.snapshot;
     let backend = scope.runner.harnesses.get(&snapshot.provider);
@@ -372,7 +400,7 @@ async fn consult(
     if let Some(backend) = backend
         && let Err(err) = backend.validate_invocation(&plan.invocation)
     {
-        return Err((true, format!("{target} could not answer: {err}")));
+        return Err((true, format!("{target} could not answer: {err}"), None));
     }
     let request = InvocationRequest {
         plan,
@@ -385,17 +413,20 @@ async fn consult(
     // own, so it never waits in line and records no bypass event (FTR-QUEUE, as designed).
     let result = scope.runner.run(store, request).await;
     let detail = result.error_message.unwrap_or_default();
+    let inv = Some(invocation_id.clone());
     match result.error_class {
         None => {}
-        Some(Class::Cancelled) => return Err((true, CANCELLED_MESSAGE.to_owned())),
+        Some(Class::Cancelled) => return Err((true, CANCELLED_MESSAGE.to_owned(), inv)),
         // The peer spent its time: the message stays spent.
-        Some(Class::Timeout) => return Err((false, format!("{target} did not answer: {detail}"))),
-        Some(_) => return Err((true, format!("{target} could not answer: {detail}"))),
+        Some(Class::Timeout) => {
+            return Err((false, format!("{target} did not answer: {detail}"), inv));
+        }
+        Some(_) => return Err((true, format!("{target} could not answer: {detail}"), inv)),
     }
     let text = result.final_text.unwrap_or_default();
     let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
     // The answer was given: from here on the message is spent even if recording fails.
-    let keep = |err: crate::DaemonError| (false, internal(err));
+    let keep = |err: crate::DaemonError| (false, internal(err), inv.clone());
     let recorded = db.insert_agent_message(&answer, turn, card).await;
     recorded.map_err(keep)?;
     let answered = SessionEvent::ConsultAnswered {
@@ -408,7 +439,7 @@ async fn consult(
     };
     crate::event_store::append_ctx(db, ctx, answered)
         .await
-        .map_err(|e| (false, internal(e)))?;
+        .map_err(|e| (false, internal(e), inv.clone()))?;
     if let (true, Some(session_id)) = (last, &ctx.session_id) {
         let event = SessionEvent::LimitReached {
             kind: LimitKind::Conversation,
@@ -420,7 +451,7 @@ async fn consult(
         };
         let new = NewEvent::session(session_id.clone(), Some(ctx.run_id.clone()), event);
         let stored = db.event_store().append(new).await;
-        stored.map_err(|err| (false, internal(err)))?;
+        stored.map_err(|err| (false, internal(err), inv.clone()))?;
     }
-    Ok((text, thread_id))
+    Ok((text, thread_id, invocation_id))
 }
