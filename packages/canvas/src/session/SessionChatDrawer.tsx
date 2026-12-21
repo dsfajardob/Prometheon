@@ -1,10 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
 import type { ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, SessionId } from '@prometheon/contracts';
-import { selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply, useChatStore, useSessionStore } from '@prometheon/domain';
-import type { ChatApiClient, EventStreamClient } from '@prometheon/domain';
+import { findSecretPatternMatches, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply, useChatStore, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
 import { Button, DrawerShell, FIELD_CLASS, Select, SelectItem, cn, isEditableElementFocused } from '@prometheon/ui';
-import { MessageSquare, Paperclip, X } from 'lucide-react';
+import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
 
 /** Every string the chat shows, in one place for the translation that comes later. */
@@ -12,11 +12,14 @@ const STRINGS = {
   title: 'Chat',
   toggle: 'Chat',
   toggleHint: 'Chat (C)',
-  threads: 'Conversation',
-  newThread: 'New conversation',
+  threads: 'Thread',
+  mainThread: 'Main',
+  newThread: 'New chat',
+  feed: 'Messages',
   loading: 'Loading the conversation…',
   loadFailed: 'The conversation could not be loaded.',
-  createFailed: 'The new conversation could not be started.',
+  createFailed: 'The new chat could not be started.',
+  secret: 'This looks like a key or a password: a message cannot hold one.',
   empty: 'No messages yet.',
   composer: 'Message',
   placeholder: 'Write a message',
@@ -42,14 +45,17 @@ const STRINGS = {
 } as const;
 
 const DRAWER_WIDTH_KEY = 'prometheon.session-chat.drawer-width.v1';
-/** The switcher's value for "start a new conversation"; a chat id never looks like it. */
-const NEW_THREAD = '+new';
 
 const ROLE_SURFACE: Readonly<Record<Exclude<ChatRole, 'system'>, string>> = {
   user: 'ml-10 bg-secondary',
   orchestrator: 'mr-10 bg-card shadow-card',
-  agent: 'mr-10 border-l-2 border-status-accent bg-card shadow-card',
+  agent: 'mr-10 border-l border-status-accent bg-card shadow-card',
 };
+
+/** What was typed and chosen in a session's composer, kept while its drawer is closed. */
+export interface ChatDraft { readonly text: string; readonly files: readonly File[] }
+/** The drafts of the sessions, held above the drawer by whoever opens it. */
+export type ChatDrafts = Map<SessionId, ChatDraft>;
 
 /** Characters as the daemon counts them: Unicode scalar values (`chars().count()`). */
 function charCount(text: string): number {
@@ -65,6 +71,7 @@ function nearLimit(count: number, max: number): boolean {
 function limitProblem(text: string, files: readonly File[], limits: ChatLimits): string | null {
   if (charCount(text) > limits.max_chars) return STRINGS.tooLong(limits.max_chars);
   if (files.length > limits.max_attachments) return STRINGS.tooManyFiles(limits.max_attachments);
+  if (findSecretPatternMatches(text).length > 0) return STRINGS.secret;
   const big = files.find((file) => file.size > limits.max_attachment_bytes);
   return big === undefined ? null : STRINGS.tooBig(big.name, limits.max_attachment_bytes);
 }
@@ -93,18 +100,28 @@ function roleLabel(message: ChatMessage, targets: readonly ChatMentionTarget[]):
   }
 }
 
-interface MessageFile { readonly id: string; readonly name: string; readonly href: string | null }
+interface MessageItemProps {
+  readonly message: ChatMessage;
+  readonly label: string;
+  /** The names of the thread's files known so far, by artifact id. */
+  readonly fileNames: Readonly<Record<string, string>>;
+  readonly artifacts: ArtifactsApiClient | null;
+}
 
-function MessageItem(props: { readonly message: ChatMessage; readonly label: string; readonly files: readonly MessageFile[] }): ReactElement {
-  const { message, label, files } = props;
+/** One message; drawn again only when one of its props changes, not on each keystroke. */
+const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactElement {
+  const { message, label, fileNames, artifacts } = props;
   const time = new Date(message.created_at_utc_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const fileList = files.length === 0 ? null : (
+  const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
-      {files.map((file) => (
-        <li key={file.id} className="truncate">
-          {file.href === null ? file.name : <a href={file.href} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">{file.name}</a>}
-        </li>
-      ))}
+      {message.attachment_ids.map((id) => {
+        const name = fileNames[id] ?? STRINGS.file;
+        return (
+          <li key={id} className="truncate">
+            {artifacts === null ? name : <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">{name}</a>}
+          </li>
+        );
+      })}
     </ul>
   );
   if (message.role === 'system') {
@@ -125,15 +142,22 @@ function MessageItem(props: { readonly message: ChatMessage; readonly label: str
       {fileList}
     </article>
   );
-}
+});
 
-/** The header button that opens and closes the chat; `C` does the same while nobody types. */
+/**
+ * The header button that opens and closes the chat; `C` does the same while nobody types and
+ * no diff line has the key (`c` comments on it there). A chat that closes gives the focus back.
+ */
 export function SessionChatToggle(props: { readonly open: boolean; readonly onToggle: () => void }): ReactElement {
   const { open, onToggle } = props;
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const wasOpen = useRef(open);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
       if (event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
+      const source = event.target instanceof Element ? event.target : document.activeElement;
+      if (source?.closest('[data-diff-new-line]') != null) return;
       if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
       event.preventDefault();
       onToggle();
@@ -141,11 +165,19 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
     window.addEventListener('keydown', onKey);
     return (): void => { window.removeEventListener('keydown', onKey); };
   }, [onToggle]);
+  useEffect(() => {
+    // Only when the focus left with the drawer: a reader who moved it elsewhere keeps it there.
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (wasOpen.current && !open && lost) wrapRef.current?.querySelector('button')?.focus();
+    wasOpen.current = open;
+  }, [open]);
   return (
-    <Button variant="ghost" size="sm" testId="session-chat-toggle" ariaPressed={open} title={STRINGS.toggleHint} onClick={onToggle}>
-      <MessageSquare />
-      {STRINGS.toggle}
-    </Button>
+    <span ref={wrapRef} className="contents">
+      <Button variant="ghost" size="sm" testId="session-chat-toggle" ariaPressed={open} title={STRINGS.toggleHint} onClick={onToggle}>
+        <MessageSquare />
+        {STRINGS.toggle}
+      </Button>
+    </span>
   );
 }
 
@@ -154,6 +186,8 @@ export interface SessionChatDrawerProps {
   readonly client: ChatApiClient;
   /** The session stream the messages arrive on; without one, the session store's. */
   readonly streamClient?: EventStreamClient | null | undefined;
+  /** Where the composer's draft waits while the drawer is closed; without it, it is dropped. */
+  readonly drafts?: ChatDrafts | undefined;
   readonly onClose: () => void;
 }
 
@@ -161,7 +195,7 @@ interface SentMessage { readonly chatId: ChatId; readonly id: ChatMessageId; rea
 
 /** The session's conversation: one thread at a time, its messages, and one composer. */
 export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
-  const { sessionId, client, streamClient, onClose } = props;
+  const { sessionId, client, streamClient, drafts, onClose } = props;
   const storeStream = useSessionStore((s) => s.eventStreamClient);
   const stream = streamClient ?? storeStream;
   const artifacts = useSessionStore((s) => s.artifactsClient);
@@ -171,9 +205,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const chatId = chosenId ?? listing?.chats.find((c) => c.is_default)?.id ?? listing?.chats[0]?.id ?? null;
   const thread = useChatStore(selectChatThread(chatId ?? ''));
   const messages = useChatStore(selectChatMessages(chatId ?? ''));
-  const [draft, setDraft] = useState('');
-  const [caret, setCaret] = useState(0);
-  const [files, setFiles] = useState<readonly File[]>([]);
+  const [draft, setDraft] = useState(() => drafts?.get(sessionId)?.text ?? '');
+  const [caret, setCaret] = useState(draft.length);
+  const [files, setFiles] = useState<readonly File[]>(() => drafts?.get(sessionId)?.files ?? []);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<SentMessage | null>(null);
@@ -194,15 +228,33 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   }, [client, sessionId]);
   useEffect(() => {
     if (stream === null) return undefined;
-    const handle = stream.openSessionStream(sessionId, { onEvent: (frame): void => { useChatStore.getState().applyFrame(frame); } });
+    // After a lag the stream starts again at its tail: once it is back, read what it skipped.
+    let lagged = false;
+    const handle = stream.openSessionStream(sessionId, {
+      onEvent: (frame): void => { useChatStore.getState().applyFrame(frame); },
+      onLagged: (): void => { lagged = true; },
+      onStateChange: (state): void => {
+        if (state !== 'connected' || !lagged) return;
+        lagged = false;
+        useChatStore.getState().markStale(sessionId);
+        void useChatStore.getState().openSession(client, sessionId);
+      },
+    });
     return (): void => { handle.close(); };
-  }, [stream, sessionId]);
+  }, [stream, sessionId, client]);
   useEffect(() => {
     if (chatId !== null && thread?.loaded === false) void useChatStore.getState().loadMessages(client, chatId);
   }, [client, chatId, thread?.loaded]);
   useEffect(() => { composerRef.current?.focus(); }, []);
+  const keptDraft = useRef<ChatDraft>({ text: draft, files });
+  useEffect(() => { keptDraft.current = { text: draft, files }; }, [draft, files]);
+  useEffect(() => {
+    const kept = keptDraft;
+    return (): void => { drafts?.set(sessionId, kept.current); };
+  }, [drafts, sessionId]);
 
-  const feedState = thread?.loaded !== true ? (chat?.error == null ? STRINGS.loading : STRINGS.loadFailed)
+  const feedState = thread?.loaded !== true
+    ? (chat?.error != null ? STRINGS.loadFailed : messages.length === 0 ? STRINGS.loading : null)
     : messages.length === 0 ? STRINGS.empty : null;
   const footer = lastSent?.chatId !== chatId ? null : awaiting ? STRINGS.waiting : lastSent.unanswered ? STRINGS.noReply : null;
   // After each render: follow the newest message only while the reader is at the bottom, and
@@ -285,7 +337,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       const attachments = await Promise.all(files.map(readAttachment));
       const answer = await useChatStore.getState().sendMessage(client, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
       if (answer === null) {
-        setNotice(STRINGS.sendFailed);
+        // The daemon's own sentence when it refused the message (a secret it found, say).
+        setNotice(useChatStore.getState().sessions[sessionId]?.error ?? STRINGS.sendFailed);
         return;
       }
       followRef.current = true;
@@ -337,37 +390,35 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const showChars = limits !== null && nearLimit(chars, limits.max_chars);
   const showFiles = limits !== null && files.length > 0 && nearLimit(files.length, limits.max_attachments);
 
-  const switcher = listing === null ? null : (
-    <Select
-      value={chatId ?? ''}
-      onValueChange={(value) => { if (value === NEW_THREAD) void createThread(); else switchThread(value); }}
-      ariaLabel={STRINGS.threads}
-      testId="chat-thread-switcher"
-      className="w-40"
-    >
-      {listing.chats.map((c) => <SelectItem key={c.id} value={c.id}>{c.title}</SelectItem>)}
-      <SelectItem value={NEW_THREAD}>{STRINGS.newThread}</SelectItem>
-    </Select>
+  // The switcher only once there is a thread to switch to; the default one is named here, so
+  // the header never says "Chat" twice. A new thread comes only from the button.
+  const threadActions = listing === null ? null : (
+    <>
+      {listing.chats.length < 2 ? null : (
+        <Select value={chatId ?? ''} onValueChange={switchThread} ariaLabel={STRINGS.threads} testId="chat-thread-switcher" className="w-40">
+          {listing.chats.map((c) => <SelectItem key={c.id} value={c.id}>{c.is_default ? STRINGS.mainThread : c.title}</SelectItem>)}
+        </Select>
+      )}
+      <Button variant="ghost" size="icon-sm" testId="chat-new-thread" ariaLabel={STRINGS.newThread} title={STRINGS.newThread} onClick={() => { void createThread(); }}>
+        <Plus />
+      </Button>
+    </>
   );
 
   return (
-    <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={switcher} testId="session-chat-drawer" defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
+    <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={threadActions} testId="session-chat-drawer" defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
         <div
           ref={feedRef}
           role="log"
+          aria-label={STRINGS.feed}
           data-testid="chat-feed"
           onScroll={(event) => { const el = event.currentTarget; followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32; }}
           className="min-h-0 flex-1 space-y-3 overflow-y-auto"
         >
           {feedState === null ? null : <p role={feedState === STRINGS.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
           {messages.map((message) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              label={roleLabel(message, targets)}
-              files={message.attachment_ids.map((id) => ({ id, name: fileNames[id] ?? STRINGS.file, href: artifacts?.contentUrl(id) ?? null }))}
-            />
+            <MessageItem key={message.id} message={message} label={roleLabel(message, targets)} fileNames={fileNames} artifacts={artifacts} />
           ))}
           {footer === null ? null : <p role="status" data-testid="chat-reply-state" className="px-1 text-[11px] text-muted-foreground">{footer}</p>}
         </div>

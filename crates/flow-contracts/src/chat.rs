@@ -124,6 +124,12 @@ pub struct ChatMessage {
     /// When the message was stored, in milliseconds since the Unix epoch (UTC).
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    /// Its place in the store's order of messages (`chat_messages.seq`): a later message of a
+    /// thread has a greater one. The daemon sets it on every message it answers or announces;
+    /// a client shows a thread in this order, in order of arrival where it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub seq: Option<i64>,
 }
 
 /// An agent of the session's flow that a message can address with a leading `@`: an agent node
@@ -277,6 +283,7 @@ mod tests {
             in_reply_to: (role != ChatRole::User).then(|| ChatMessageId::from("cmg_0")),
             invocation_id: (role == ChatRole::Agent).then(|| "inv_1".to_owned()),
             created_at_utc_ms: 1_700_000_000_000,
+            seq: Some(7),
         }
     }
 
@@ -309,6 +316,7 @@ mod tests {
             (bare.agent_node_id, bare.in_reply_to, bare.invocation_id),
             (None, None, None)
         );
+        assert_eq!(bare.seq, None);
         assert!(bare.attachment_ids.is_empty());
 
         let thread = ChatThread {

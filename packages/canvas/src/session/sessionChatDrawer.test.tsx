@@ -2,9 +2,9 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage, ChatThread, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse, SessionViewTab } from '@prometheon/contracts';
-import { useChatStore } from '@prometheon/domain';
-import type { ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
+import type { ArtifactRecord, ChatMessage, ChatThread, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse, SessionViewTab } from '@prometheon/contracts';
+import { useChatStore, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { SessionChatDrawer } from './SessionChatDrawer';
 import { SessionWorkspace } from './SessionWorkspace';
@@ -29,18 +29,51 @@ function message(id: string, overrides: Partial<ChatMessage> = {}): ChatMessage 
 
 function fakeClient(answer: (request: PostChatMessageRequest) => PostChatMessageResponse, stored: readonly ChatMessage[][] = []) {
   let lists = 0;
+  let threads: ChatThread[] = LISTING.chats;
   return {
-    listChats: vi.fn(() => Promise.resolve(LISTING)),
-    createChat: vi.fn((sessionId: string) => Promise.resolve<ChatThread>({ id: 'cht_second', session_id: sessionId, title: 'Chat 2', is_default: false, created_at_utc_ms: 2 })),
+    listChats: vi.fn(() => Promise.resolve({ ...LISTING, chats: threads })),
+    createChat: vi.fn((sessionId: string) => {
+      const created: ChatThread = { id: 'cht_second', session_id: sessionId, title: 'Chat 2', is_default: false, created_at_utc_ms: 2 };
+      threads = [...threads, created];
+      return Promise.resolve(created);
+    }),
     listMessages: vi.fn(() => { lists += 1; return Promise.resolve({ messages: stored[lists - 1] ?? [] }); }),
     postMessage: vi.fn((_chatId: string, request: PostChatMessageRequest) => Promise.resolve(answer(request))),
   } satisfies ChatApiClient;
 }
 
-const notDispatched = (request: PostChatMessageRequest): PostChatMessageResponse =>
-  ({ message: message('cmg_sent', { content: request.content }), route: { kind: 'default_responder' }, dispatched: false });
+/** As the daemon answers: the message as stored, its files as attachment ids. */
+const notDispatched = (request: PostChatMessageRequest): PostChatMessageResponse => ({
+  message: message('cmg_sent', { content: request.content, attachment_ids: (request.attachments ?? []).map((_, i) => `art_${String(i)}`) }),
+  route: { kind: 'default_responder' },
+  dispatched: false,
+});
 
-function fakeStream(): { readonly client: EventStreamClient; readonly isOpen: () => boolean; readonly emit: (m: ChatMessage) => void } {
+function artifact(id: string, name: string): ArtifactRecord {
+  return {
+    id, session_id: SESSION_ID, turn_id: '', chat_id: DEFAULT_ID, producer: 'user', iteration: 0, name, relative_path: name,
+    type: 'attachment', mime: 'text/plain', blake3_hash: 'h', size_bytes: 1, created_at_utc_ms: 1,
+  };
+}
+
+/** The content store as the daemon lists it: attachments of the default thread by their names. */
+function fakeArtifacts(names: Readonly<Record<string, string>>): ArtifactsApiClient {
+  return {
+    listArtifacts: () => Promise.resolve(Object.entries(names).map(([id, name]) => artifact(id, name))),
+    contentUrl: (id) => `http://daemon.test/api/artifacts/${id}/content`,
+    loadText: () => Promise.resolve(''),
+  };
+}
+
+interface FakeStream {
+  readonly client: EventStreamClient;
+  readonly isOpen: () => boolean;
+  readonly emit: (m: ChatMessage) => void;
+  /** The daemon closed the socket for lagging; the client is back at the tail. */
+  readonly lagAndReconnect: () => void;
+}
+
+function fakeStream(): FakeStream {
   let listener: EventStreamListener | null = null;
   let seq = 0;
   const client: EventStreamClient = {
@@ -59,13 +92,21 @@ function fakeStream(): { readonly client: EventStreamClient; readonly isOpen: ()
     };
     act(() => { listener?.onEvent?.(frame); });
   };
-  return { client, isOpen: () => listener !== null, emit };
+  const lagAndReconnect = (): void => {
+    act(() => {
+      listener?.onLagged?.(seq);
+      listener?.onStateChange?.('disconnected');
+      listener?.onStateChange?.('connecting');
+      listener?.onStateChange?.('connected');
+    });
+  };
+  return { client, isOpen: () => listener !== null, emit, lagAndReconnect };
 }
 
 async function renderDrawer(client: ChatApiClient, stream: EventStreamClient | null = null) {
   const onClose = vi.fn();
   const view = render(<div style={{ width: 1440, height: 900 }}><SessionChatDrawer sessionId={SESSION_ID} client={client} streamClient={stream} onClose={onClose} /></div>);
-  await screen.findByTestId('chat-thread-switcher');
+  await screen.findByTestId('chat-new-thread');
   return { ...view, onClose };
 }
 
@@ -88,28 +129,51 @@ function selectedThread(): string {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useChatStore.setState({ sessions: {}, threads: {} });
+  useSessionStore.setState({ artifactsClient: null });
 });
 
 describe('Session chat drawer (1440x900)', () => {
-  it('opens on the default thread at 384px with the composer focused, and starts another thread', async () => {
+  it('opens on the default thread at 384px with the composer focused, and starts another thread by its button only', async () => {
     const client = fakeClient(notDispatched);
     const { container } = await renderDrawer(client);
     expect(screen.getByTestId('session-chat-drawer').style.width).toBe('384px');
-    expect(selectedThread()).toBe(DEFAULT_ID);
     expect(document.activeElement).toBe(composer());
     expect(await screen.findByText('No messages yet.')).toBeTruthy();
+    expect(screen.getByRole('log', { name: 'Messages' })).toBeTruthy();
+    // One thread: nothing to switch to, and the header says "Chat" once.
+    expect(screen.queryByTestId('chat-thread-switcher')).toBeNull();
+    expect(screen.getByTestId('session-chat-drawer').querySelector('header')?.textContent).toBe('Chat');
 
-    const newThread = within(screen.getByTestId('chat-thread-switcher')).getByText('New conversation');
-    fireEvent.change(screen.getByTestId('chat-thread-switcher'), { target: { value: newThread.getAttribute('value') } });
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     await waitFor(() => { expect(selectedThread()).toBe('cht_second'); });
     expect(client.createChat).toHaveBeenCalledWith(SESSION_ID, {});
-    expect(within(screen.getByTestId('chat-thread-switcher')).getByText('Chat 2')).toBeTruthy();
+    const switcher = screen.getByTestId('chat-thread-switcher');
+    expect(within(switcher).getAllByRole('option').map((o) => o.textContent)).toEqual(['Main', 'Chat 2']);
+    // Moving through the list only switches threads: it never stores one.
+    fireEvent.change(switcher, { target: { value: DEFAULT_ID } });
+    fireEvent.change(switcher, { target: { value: 'cht_second' } });
+    expect(selectedThread()).toBe('cht_second');
+    expect(client.createChat).toHaveBeenCalledTimes(1);
     expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+  });
+
+  it('refuses a secret in place, and shows the daemon\'s own sentence when it refuses', async () => {
+    const refusal = "Field 'content' contains forbidden secret/API-key pattern (sk-*)";
+    const client = fakeClient(() => { throw new Error(refusal); });
+    await renderDrawer(client);
+    fireEvent.keyDown(type('use sk-live-a1a1a1a1a1a1a1a1a1a1a1a1'), { key: 'Enter' });
+    expect(screen.getByTestId('chat-composer-notice').textContent).toBe('This looks like a key or a password: a message cannot hold one.');
+    expect(client.postMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(type('the daemon knows more shapes'), { key: 'Enter' });
+    await waitFor(() => { expect(screen.getByTestId('chat-composer-notice').textContent).toBe(refusal); });
+    expect(composer().value).toBe('the daemon knows more shapes');
   });
 
   it('counts characters as the daemon does and refuses what is over the listed limits', async () => {
     const client = fakeClient(notDispatched);
+    useSessionStore.setState({ artifactsClient: fakeArtifacts({ art_0: 'shot.png', art_1: 'a.txt' }) });
     await renderDrawer(client);
     type('a'.repeat(35));
     expect(screen.queryByTestId('chat-char-count')).toBeNull();
@@ -119,6 +183,8 @@ describe('Session chat drawer (1440x900)', () => {
     expect(counter.className).toContain('tabular-nums');
     fireEvent.keyDown(type('a'.repeat(41)), { key: 'Enter' });
     expect(screen.getByTestId('chat-composer-notice').textContent).toBe('A message can hold at most 40 characters.');
+    fireEvent.keyDown(type('line one'), { key: 'Enter', shiftKey: true });
+    expect(client.postMessage).not.toHaveBeenCalled();
 
     type('see the files');
     const input = screen.getByTestId('chat-file-input');
@@ -132,11 +198,22 @@ describe('Session chat drawer (1440x900)', () => {
     expect(client.postMessage).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText('Remove b.txt'));
+    fireEvent.click(screen.getByLabelText('Remove a.txt'));
+    fireEvent.change(input, { target: { files: [new File(['x'.repeat(1025)], 'big.bin')] } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    expect(screen.getByTestId('chat-composer-notice').textContent).toMatch(/^big\.bin is larger than .+ MiB\.$/);
+    fireEvent.click(screen.getByLabelText('Remove big.bin'));
+    fireEvent.change(input, { target: { files: [file('a.txt')] } });
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
     const sent = client.postMessage.mock.calls[0]?.[1];
     expect(sent?.content).toBe('see the files');
     expect(sent?.attachments?.map((a) => [a.name, a.kind, a.path.startsWith('data:')])).toEqual([['shot.png', 'Image', true], ['a.txt', 'Text', true]]);
+    // The stored message names its files as the content store lists them, each a link to its bytes.
+    const links = await within(await screen.findByTestId('chat-message-cmg_sent')).findAllByRole('link');
+    expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['shot.png', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
+    ]);
   });
 
   it('completes a leading @mention by keyboard; Escape closes the list first and the drawer second', async () => {
@@ -183,12 +260,35 @@ describe('Session chat drawer (1440x900)', () => {
     expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'agent', 'orchestrator', 'system']);
     expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Developer', 'Orchestrator', 'Note Paused session']);
     expect(new Set(items.map((el) => el.className)).size).toBe(4);
+    expect(items[1]?.className.split(' ')).toContain('border-l');
     expect(items[0]?.querySelector('time')?.className).toContain('tabular-nums');
     expect(screen.queryByTestId('chat-reply-state')).toBeNull();
+    // A keystroke draws the composer again, not every message.
+    const clock = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    type('one more');
+    expect(clock).not.toHaveBeenCalled();
 
     unmount();
     expect(stream.isOpen()).toBe(false);
     expect(useChatStore.getState().sessions[SESSION_ID]).toBeUndefined();
+  });
+
+  it('reads the thread again after the stream lagged: the missed reply shows and the wait ends', async () => {
+    const stream = fakeStream();
+    const sent = message('cmg_1');
+    const missed = message('cmg_2', { role: 'orchestrator', content: 'Missed while lagging.', in_reply_to: 'cmg_1' });
+    const client = fakeClient(() => ({ message: sent, route: { kind: 'default_responder' }, dispatched: true }), [[], [sent, missed]]);
+    await renderDrawer(client, stream.client);
+    await waitFor(() => { expect(client.listMessages).toHaveBeenCalledTimes(1); });
+    fireEvent.keyDown(type('hello there'), { key: 'Enter' });
+    expect((await screen.findByTestId('chat-reply-state')).textContent).toBe('Waiting for a reply…');
+
+    stream.lagAndReconnect();
+    await screen.findByTestId('chat-message-cmg_2');
+    expect(client.listChats).toHaveBeenCalledTimes(2);
+    expect(client.listMessages).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('chat-reply-state')).toBeNull();
+    expect(screen.queryByText('Loading the conversation…')).toBeNull();
   });
 
   it('says once in plain words that nobody will reply, and lets the note answer an unknown mention', async () => {
@@ -206,7 +306,7 @@ describe('Session chat drawer (1440x900)', () => {
     expect(screen.queryByTestId('chat-reply-state')).toBeNull();
   });
 
-  it('opens beside the session views from the header, stays across every view, and C toggles only when nobody types', async () => {
+  it('opens beside the session views from the header, stays across every view, C toggles only when nobody types and off a diff line, and closing keeps the draft', async () => {
     const client = fakeClient(notDispatched);
     function Harness(): ReactElement {
       const [tab, setTab] = useState<SessionViewTab>('summary');
@@ -227,8 +327,29 @@ describe('Session chat drawer (1440x900)', () => {
     }
     fireEvent.keyDown(composer(), { key: 'c' });
     expect(screen.getByTestId('session-chat-drawer')).toBeTruthy();
+    // `c` on a line of a diff comments on it: the chat leaves that key alone.
+    const line = document.createElement('div');
+    line.setAttribute('data-diff-new-line', '3');
+    line.tabIndex = 0;
+    document.body.append(line);
+    fireEvent.keyDown(line, { key: 'c' });
+    expect(screen.getByTestId('session-chat-drawer')).toBeTruthy();
+    line.remove();
+
+    type('half a thought');
+    fireEvent.change(screen.getByTestId('chat-file-input'), { target: { files: [new File(['x'], 'notes.txt')] } });
     fireEvent.keyDown(document.body, { key: 'c' });
     expect(screen.queryByTestId('session-chat-drawer')).toBeNull();
     expect(useChatStore.getState().sessions[SESSION_ID]).toBeUndefined();
+    const toggle = screen.getByTestId('session-chat-toggle');
+    expect(document.activeElement).toBe(toggle);
+
+    fireEvent.click(toggle);
+    await screen.findByTestId('session-chat-drawer');
+    expect(composer().value).toBe('half a thought');
+    expect(within(screen.getByTestId('chat-composer-files')).getByText('notes.txt')).toBeTruthy();
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(screen.queryByTestId('session-chat-drawer')).toBeNull();
+    expect(document.activeElement).toBe(toggle);
   });
 });
