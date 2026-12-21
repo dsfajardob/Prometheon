@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  LinkedFolder,
   OpenGate,
   OutputKind,
   ReviseSessionSpecRequest,
@@ -20,6 +21,7 @@ import {
   specCheckWaits,
   parseStructuredCardsPayload,
   useAppSettingsStore,
+  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
@@ -29,6 +31,7 @@ import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
+import { PreviewControlsPanel } from './PreviewControlsPanel';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -37,6 +40,8 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+
+const NO_FOLDERS: readonly LinkedFolder[] = [];
 
 /** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
 function recordedName(): string {
@@ -230,6 +235,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [retryError, setRetryError] = useState<string | null>(null);
   const allGates = useSessionStore((state) => state.gates);
   const client = useSessionStore((state) => state.client);
+  const projectFolders = useProjectStore((state) =>
+    session.project_id == null
+      ? NO_FOLDERS
+      : (state.projects.find((p) => p.id === session.project_id)?.linked_folders ?? NO_FOLDERS),
+  );
+  const showPreview = projectFolders.length > 0 && client?.startPreview !== undefined && turn.status !== 'Pending';
   const [sessionTestRunsState, setSessionTestRunsState] = useState<{ readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ updatedAt: 0, runs: [] });
   useEffect(() => {
     const getTests = client?.getSessionTestResults;
@@ -851,6 +862,21 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <section data-testid="turn-test-results" className="space-y-2">
           <SectionHeading title="Test results" count={turnTestRuns.length} />
           <TestResultsPanel runs={turnTestRuns} testIdPrefix="turn-tests" />
+        </section>
+      ) : null}
+
+      {showPreview ? (
+        <section data-testid="turn-preview-section" className="space-y-2">
+          <SectionHeading title="Preview" />
+          <PreviewControlsPanel
+            folders={projectFolders} sessionId={session.id} client={client} testIdPrefix="turn-preview"
+            onSubmitComment={async (body) => {
+              await onUpdateTurn(turn.id, {
+                add_conversation: { id: `conv_${String(Date.now())}`, speaker: recordedName(), role: 'Reviewer', text: body, timestamp_utc_ms: Date.now() },
+                add_activity: `Reviewer posted preview note in ${turn.title}`,
+              });
+            }}
+          />
         </section>
       ) : null}
 

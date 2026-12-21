@@ -52,12 +52,15 @@ import type {
   HeldBreakpoint,
   IdentityOverview,
   LimitKind,
+  LinkedFolder,
   MergeOutcome,
   NewReviewComment,
   NodeId,
   OpenGate,
   PauseReason,
   PinDashboardMetricRequest,
+  PreviewInstance,
+  PreviewLogResponse,
   ProjectId,
   RecoveryBannerSummary,
   ReviewComment,
@@ -95,6 +98,7 @@ import type {
   SetBreakpointsRequest,
   SpecCheckAttempt,
   SpecDiffLine,
+  StartPreviewRequest,
   SyncTurnCardsRequest,
   TestCaseEntry,
   TestCaseState,
@@ -136,6 +140,8 @@ import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseDiffKind, parseDiffStatus } from './spec002ApiClient';
+import { createPreviewApiClient } from './previewApiClient';
+import type { PreviewListQuery } from './previewApiClient';
 import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -419,6 +425,12 @@ export interface Spec003ApiClient {
   getCardTestResults?: ((sessionId: SessionId, cardId: CardId) => Promise<TestResultsResponse>) | undefined;
   /** All persisted check-command test runs for a session (`GET /api/sessions/{id}/test-results`). */
   getSessionTestResults?: ((sessionId: SessionId) => Promise<TestResultsResponse>) | undefined;
+  listPreviews?: ((query?: PreviewListQuery) => Promise<PreviewInstance[]>) | undefined;
+  startPreview?: ((request: StartPreviewRequest) => Promise<PreviewInstance>) | undefined;
+  openPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  stopPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  getPreviewLogs?: ((previewId: string) => Promise<PreviewLogResponse>) | undefined;
+  acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
 }
 
 /** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
@@ -2090,6 +2102,7 @@ export function createSpec003ApiClient(
   options?: Spec003ApiClientOptions,
 ): Spec003ApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
+  const previewClient = createPreviewApiClient(normalizedBase);
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const socketFactory =
     options?.webSocketFactory ?? ((url: string): BuilderWebSocketLike => new WebSocket(url));
@@ -2680,5 +2693,12 @@ export function createSpec003ApiClient(
     getSessionTestResults(sessionId: SessionId): Promise<TestResultsResponse> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
     },
+
+    listPreviews: previewClient.listPreviews,
+    startPreview: previewClient.startPreview,
+    openPreview: previewClient.openPreview,
+    stopPreview: previewClient.stopPreview,
+    getPreviewLogs: previewClient.getPreviewLogs,
+    acceptFolderPreview: previewClient.acceptFolderPreview,
   };
 }
