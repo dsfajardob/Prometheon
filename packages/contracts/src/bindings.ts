@@ -1984,7 +1984,7 @@ export type EphemeralEvent = {
 };
 
 /**  High-frequency live payloads sent over WebSocket without being written to SQLite. */
-export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "reasoning_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "log"; stream: LogStream; line: string }) & { active_subagents?: never; text?: never } | 
+export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { line?: never; stream?: never } | ({ type: "reasoning_delta"; text: string }) & { line?: never; stream?: never } | ({ type: "log"; stream: LogStream; line: string }) & { text?: never } | 
 /**
  *  The live picture of the invocation (the spec's `invocation.progress`): at most two a
  *  second per invocation, never stored. On the wire its fields sit next to `type`, so a
@@ -1992,7 +1992,15 @@ export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active
  */
 {
 	type: "progress",
-} & InvocationProgressEvent | ({ type: "inside_changed"; active_subagents: number }) & { line?: never; stream?: never; text?: never };
+} & InvocationProgressEvent | 
+/**
+ *  The inside of the invocation changed (the spec's `inside.changed`): a sub-agent started,
+ *  moved or ended, or a process was kept. Never stored. On the wire its fields sit next to
+ *  `type`.
+ */
+{
+	type: "inside_changed",
+} & InsideChangedEvent;
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
@@ -2938,6 +2946,11 @@ export type HarnessDefinitionFile = {
 	 *  harness have no default estimate.
 	 */
 	estimate_defaults?: HarnessEstimateDefaults | null,
+	/**
+	 *  How this CLI's total for a run stands to its sub-agents' tokens. Left out, it is
+	 *  `NotReported`.
+	 */
+	sub_agent_token_accounting?: SubAgentTokenAccounting | null,
 };
 
 /**
@@ -3163,6 +3176,22 @@ export type ImportQuarantineReport = {
 	missing_env_names?: string[] | null,
 };
 
+/**
+ *  The body of the ephemeral frame `inside.changed` (`EphemeralPayload::InsideChanged`): the
+ *  inside of the frame's invocation changed, and this is its live picture. A screen that
+ *  shows the tree reads it again ([`InvocationInsideResponse`]) and lays `working` over it.
+ *  Never stored. Build one from `InsideChangedEvent::default()`.
+ */
+export type InsideChangedEvent = {
+	/**  Sub-agents at work now, at every depth. */
+	active_subagents: number,
+	/**
+	 *  The sub-agents at work, the one that started first first, at most
+	 *  [`INSIDE_LIVE_WINDOW`].
+	 */
+	working?: SubRunLive[],
+};
+
 /**  Pointer to an oversized CAS-backed text or log blob served lazily by the inspector. */
 export type InspectableBlobRef = {
 	blake3_hash: Blake3Hash,
@@ -3296,6 +3325,36 @@ export type InvocationDetailResponse = {
 	output_blob?: InspectableBlobRef | null,
 	log_blob?: InspectableBlobRef | null,
 	artifacts?: ArtifactRecord[],
+};
+
+/**  The inside of one invocation (`GET /api/invocations/{id}/inside`). */
+export type InvocationInsideResponse = {
+	invocation_id: string,
+	/**
+	 *  False for a run from before its inside was recorded: empty lists then mean "not
+	 *  recorded", not "nothing happened".
+	 */
+	recorded: boolean,
+	/**
+	 *  False when the run's CLI says nothing about its sub-agents
+	 *  (`CliHarnessBackend::reports_sub_agents`).
+	 */
+	cli_reports_sub_agents: boolean,
+	/**  True when the agent's sub-agents setting was off and it started one all the same. */
+	started_while_off: boolean,
+	/**  Every sub-agent of the invocation, parents before children, without prompt and result. */
+	sub_runs?: SubRunRecord[],
+	/**  `None`: not recorded, or no sub-agent was seen. */
+	usage?: InvocationSubAgentUsage | null,
+	/**
+	 *  The questions this invocation asked other agents: each is an invocation of its own,
+	 *  read with `GET /api/invocations/{id}`.
+	 */
+	consult_invocation_ids?: string[],
+	/**  The kept processes, the one seen first first. */
+	processes?: RunProcessRecord[],
+	/**  Processes worth keeping that were over the limit and are not listed. */
+	processes_more: number,
 };
 
 /**
@@ -3484,6 +3543,29 @@ export type InvocationResult = {
 	cut_patch_artifact_id?: string | null,
 	/**  Why the guard stopped it, when `error_class` is `Stuck`. */
 	stuck?: StuckDetails | null,
+};
+
+/**
+ *  How one invocation's usage stands to its sub-agents: what a usage screen reads so that no
+ *  token is counted twice. Kept with the invocation when it is written.
+ */
+export type InvocationSubAgentUsage = {
+	/**  Sub-agents seen in the invocation, at every depth. */
+	sub_agents: number,
+	/**  Those of them whose tokens the CLI reported. */
+	reported: number,
+	/**
+	 *  How the invocation's usage stands to them. It starts as what the CLI's definition file
+	 *  declares and falls back to `NotReported` when a sub-agent of an `AddedSeparately` run
+	 *  reported nothing: then that sub-agent's tokens are in no figure.
+	 */
+	accounting: SubAgentTokenAccounting,
+	/**
+	 *  The sum over the reported ones ("of which sub-agents"). A part of the invocation's
+	 *  usage under `IncludedInParent` and `AddedSeparately`; never added to it by a reader.
+	 *  `None`: none reported.
+	 */
+	tokens?: SubRunTokens | null,
 };
 
 export type JudgeOutcome = { kind: "winner"; arm: LabArm } | { kind: "tie" } | 
@@ -4915,6 +4997,36 @@ export type PreviewLibrarySourceRequest = {
 	location: string,
 };
 
+/**  What ended a watched process that did not end by itself. */
+export type ProcessEndedBy = 
+/**  The cleanup of its own run, which ends the run's whole process group. */
+"run" | 
+/**  The pass that ends processes no run owns any more. */
+"orphan_cleanup";
+
+/**  What kind of program a watched process is, told from its program name alone. */
+export type ProcessKind = 
+/**  The run's own CLI. */
+"cli" | "tool_server" | "shell" | "git" | "tests" | "package_manager" | "build" | "server" | 
+/**  Anything else. */
+"program";
+
+/**
+ *  How a run's processes are watched (`settings.json`, key `process_watch`). A missing field
+ *  takes its default, so `{}` is a valid value.
+ */
+export type ProcessWatchSettings = {
+	/**  Seconds between two looks at the run's processes. 2 by default. */
+	poll_secs?: number,
+	/**
+	 *  A process is kept when it lived at least this many seconds, or was left running. 5 by
+	 *  default.
+	 */
+	min_duration_secs?: number,
+	/**  The most processes kept for one run; further ones are counted only. 200 by default. */
+	max_per_run?: number,
+};
+
 export type Project = {
 	id: ProjectId,
 	name: string,
@@ -5610,6 +5722,33 @@ export type RunOverrideAudit = {
 /**  What the user changed about one run at a breakpoint. */
 export type RunOverrideKind = "edited_brief" | "edited_inputs" | "manual_output";
 
+/**
+ *  One process that ran below a run's CLI and was kept: a row of `run_processes` in the
+ *  workspace store. One row is one process: `pid` together with `first_seen_utc_ms`.
+ */
+export type RunProcessRecord = {
+	pid: number,
+	parent_pid?: number | null,
+	/**
+	 *  The OS's mark of when the process was created (`OsProcessIdentity::start_token`), which
+	 *  tells it from a later process with the same pid. Nothing ends a process without it.
+	 */
+	start_token?: string | null,
+	kind: ProcessKind,
+	/**
+	 *  What is kept of its command line: at most [`PROCESS_COMMAND_MAX_CHARS`] characters, with
+	 *  every secret replaced by the name of the pattern it matched, or the program's name alone
+	 *  where the OS gives no more. Never a value of its environment (hard constraint 2).
+	 */
+	command: string,
+	first_seen_utc_ms: number,
+	last_seen_utc_ms: number,
+	/**  It was still alive when its run ended. */
+	left_running: boolean,
+	/**  `None`: it ended by itself, or it still runs. */
+	ended_by?: ProcessEndedBy | null,
+};
+
 export type RunProjectFlowRequest = {
 	brief: string,
 	spec_id?: SpecId | null,
@@ -6256,7 +6395,20 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | 
+/**
+ *  A CLI started a sub-agent inside the invocation `parent_invocation_id` (FTR-INSIDE).
+ *  `subagent_id` is its `SubRunId` and `label` its name.
+ */
+{ type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null; 
+/**  The sub-agent as it stood when the event was written, without prompt and result. */
+sub_run?: SubRunRecord | null } | 
+/**  A sub-agent ended, or its run ended while it was at work (`sub_run.state` says which). */
+{ type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null; 
+/**  The sub-agent as it ended, without prompt and result. */
+sub_run?: SubRunRecord | null } | 
+/**  A process that ran below the invocation's CLI was still alive when the run ended. */
+{ type: "process_left_running"; invocation_id: string; process: RunProcessRecord } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -6843,6 +6995,169 @@ export type StuckDetails = {
 
 /**  What made the guard step in: the same tool calls repeated without progress, or silence. */
 export type StuckReason = "repeated_calls" | "silence";
+
+/**
+ *  The end of a sub-agent, as a harness class read it or as a program said it through
+ *  [`TASK_SUB_ENDED_TOOL_NAME`].
+ */
+export type SubAgentEnd = {
+	cli_ref: string,
+	/**  `Some(false)`: it failed. `None`: it ended and the CLI does not say how, read as done. */
+	ok?: boolean | null,
+	/**  What it gave back. */
+	result?: string | null,
+	/**  Its whole usage as the CLI states it at its end. It replaces what its activity summed. */
+	tokens?: SubRunTokens | null,
+	model?: string | null,
+};
+
+/**
+ *  The start of a sub-agent, as a harness class read it or as a program said it through
+ *  [`TASK_SUB_STARTED_TOOL_NAME`]. A second start with a known `cli_ref` fills in what the
+ *  first left out.
+ */
+export type SubAgentStart = {
+	/**  The CLI's own id for the sub-agent, unique within the invocation. */
+	cli_ref: string,
+	/**  The `cli_ref` of the sub-agent that started it. `None`: the run's own agent did. */
+	parent_cli_ref?: string | null,
+	kind?: string | null,
+	name?: string | null,
+	/**  What it is asked to do, in short. The daemon makes one line of it. */
+	task?: string | null,
+	prompt?: string | null,
+	/**  `None`: the CLI does not say, which is read as [`SubRunMode::Sync`]. */
+	mode?: SubRunMode | null,
+	model?: string | null,
+};
+
+/**
+ *  How a CLI's own total for a run stands to the tokens of the sub-agents it started. Data of
+ *  the CLI's definition file, set only once a recorded stream of that CLI shows it: a wrong
+ *  `AddedSeparately` counts tokens twice.
+ */
+export type SubAgentTokenAccounting = 
+/**
+ *  The run's total already has its sub-agents' tokens. Theirs are shown as a part of it
+ *  ("of which sub-agents") and added nowhere.
+ */
+"included_in_parent" | 
+/**
+ *  The run's total leaves its sub-agents out. Each sub-agent's reported tokens are added to
+ *  the run once ("with its sub-agents").
+ */
+"added_separately" | 
+/**
+ *  The CLI does not say, or nobody has checked. Nothing is added and the run says
+ *  "sub-agents not reported".
+ */
+"not_reported";
+
+/**
+ *  One sub-agent in full (`GET /api/sub-runs/{id}`). A text over the inline size is cut in
+ *  place and comes whole through its blob, as on the invocation inspector.
+ */
+export type SubRunDetailResponse = {
+	/**  The record with its prompt and result. */
+	sub_run: SubRunRecord,
+	prompt_blob?: InspectableBlobRef | null,
+	result_blob?: InspectableBlobRef | null,
+	/**  Its tool calls, oldest first. */
+	tool_calls?: LiveToolCall[],
+	/**  What it wrote and thought, in order. `None`: the CLI does not show it. */
+	transcript?: string | null,
+	transcript_blob?: InspectableBlobRef | null,
+};
+
+/**  One sub-agent of one invocation, as the store names it. */
+export type SubRunId = string;
+
+/**  One sub-agent at work, in the live picture. */
+export type SubRunLive = {
+	sub_run_id: SubRunId,
+	/**  What it is doing now. */
+	state: LiveWorkerState,
+	/**  The last thing it did, in one line (`live_line`). */
+	last_action?: string | null,
+};
+
+/**  Whether the agent that started a sub-agent waited for it. */
+export type SubRunMode = 
+/**  The starter waited for its answer. Also what a CLI that does not say is taken to mean. */
+"sync" | 
+/**  It ran beside its starter. */
+"background";
+
+/**
+ *  One sub-agent a CLI started inside an invocation: a row of `sub_runs` in the workspace
+ *  store. Build one from [`SubRunRecord::started`], so a field added later breaks no caller.
+ */
+export type SubRunRecord = {
+	id: SubRunId,
+	/**  The invocation (one run of a CLI) it ran inside. */
+	invocation_id: string,
+	/**  The sub-agent that started it. `None`: the run's own agent did. */
+	parent_sub_run_id?: SubRunId | null,
+	/**  1 when the run's own agent started it, 2 when a sub-agent of depth 1 did, and so on. */
+	depth: number,
+	/**  The CLI's own id for it, unique within its invocation. */
+	cli_ref?: string | null,
+	/**  Its kind as the CLI names it (`Explore`, `general-purpose`). */
+	kind?: string | null,
+	/**  Its name as the CLI gives it. */
+	name?: string | null,
+	/**  The Library item its kind or name stands for, when exactly one matches. */
+	library_item_id?: LibraryItemId | null,
+	/**  What it was asked to do, in one line (`live_line`). */
+	task?: string | null,
+	/**
+	 *  The whole prompt it was given. Left out of lists and events; [`SubRunDetailResponse`]
+	 *  has it.
+	 */
+	prompt?: string | null,
+	/**  What it gave back. Left out of lists and events. */
+	result?: string | null,
+	state: SubRunState,
+	mode: SubRunMode,
+	started_at_utc_ms: number,
+	ended_at_utc_ms?: number | null,
+	/**  `None`: the CLI reported no tokens for it ("not reported"), which is not zero. */
+	tokens?: SubRunTokens | null,
+	/**  True when it was cut before its last report: `tokens` is what was seen until then. */
+	tokens_incomplete: boolean,
+	model?: string | null,
+	/**  Tool calls it made. `None`: the CLI does not show a sub-agent's tool calls. */
+	tool_calls?: number | null,
+};
+
+/**  Where a sub-agent stands, as stored. */
+export type SubRunState = 
+/**  Its start was seen and nothing of its work yet. */
+"starting" | 
+/**  Thinking, writing or calling a tool. What exactly is in the live picture only. */
+"working" | "done" | "failed" | 
+/**
+ *  It was at work when its run was cancelled, timed out or cut ("stopped with its run").
+ *  The tokens seen until then are kept and marked incomplete.
+ */
+"stopped_with_run" | 
+/**  Its run ended by itself and the CLI never said that this sub-agent ended. */
+"end_not_reported";
+
+/**
+ *  What a CLI said one sub-agent used. A count the CLI did not give is `None`, never 0. Each
+ *  count means what the same count means in the CLI's own usage reports
+ *  (`HarnessStreamEvent::Usage`), so the daemon can add them field by field.
+ */
+export type SubRunTokens = {
+	input_tokens?: number | null,
+	output_tokens?: number | null,
+	cached_input_tokens?: number | null,
+	cache_write_tokens?: number | null,
+	reasoning_tokens?: number | null,
+	/**  The one figure of a CLI that gives a sub-agent's total and no split. */
+	total_tokens?: number | null,
+};
 
 /**  What an agent hands in through the `submit_output` tool. */
 export type SubmitOutputPayload = {

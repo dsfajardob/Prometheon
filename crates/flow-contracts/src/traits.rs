@@ -329,6 +329,25 @@ pub trait ProcessRegistrySink: Send + Sync {
     async fn remove(&self, process_id: &str) -> ContractResult<()>;
 }
 
+/// What the process watch of a run may keep, handed by the daemon to the adapter that runs
+/// CLIs. An adapter that was given none watches nothing and starts no task. Nothing the watch
+/// read of a process leaves the adapter before it went through `describe`.
+pub trait ProcessWatchPolicy: Send + Sync {
+    /// The settings in force for a run that starts now.
+    fn settings(&self) -> crate::inside::ProcessWatchSettings;
+
+    /// Pure. The kind of a process, told from `program` (its program name without a folder),
+    /// and the text kept for it: `command_line` cut at
+    /// [`crate::inside::PROCESS_COMMAND_MAX_CHARS`] characters with every secret replaced, or
+    /// `program` alone when the OS gave no command line. `is_run_cli`: it is the run's own CLI.
+    fn describe(
+        &self,
+        program: &str,
+        command_line: Option<&str>,
+        is_run_cli: bool,
+    ) -> (crate::inside::ProcessKind, String);
+}
+
 /// What a node asks of the [`ExecutionPermitPool`] before its agent invocation starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionPermitRequest {
@@ -872,6 +891,24 @@ pub trait CliHarnessBackend: Send + Sync {
     fn parse_session_record_line(&self, _line: &str) -> Vec<HarnessStreamEvent> {
         Vec::new()
     }
+
+    /// Whether this class reads its CLI's sub-agents at all. `false` (the default): the CLI
+    /// says nothing about them that the class understands, and a run of it shows "This CLI
+    /// does not report its sub-agents" where their tree would be.
+    fn reports_sub_agents(&self) -> bool {
+        false
+    }
+
+    /// Pure. What one line this CLI printed says about its sub-agents: their start, what they
+    /// do and their end. It is called on the same lines as `parse_stream_line`, whose result
+    /// it never changes: the run's own events, turns and usage are read there as before.
+    fn parse_sub_agent_line(
+        &self,
+        _line: &str,
+        _source: StreamSource,
+    ) -> Vec<crate::inside::SubAgentStreamEvent> {
+        Vec::new()
+    }
 }
 
 /// The single source of harnesses. Built once from the harness classes and their definition
@@ -900,6 +937,13 @@ pub trait HarnessRegistry: Send + Sync {
         _id: &HarnessId,
     ) -> Option<crate::catalog::HarnessEstimateDefaults> {
         None
+    }
+
+    /// `sub_agent_token_accounting` of this harness's definition file: how the CLI's total for
+    /// a run stands to its sub-agents' tokens. `NotReported` when the file does not say. Data
+    /// of the file, so no caller asks which harness it is.
+    fn sub_agent_token_accounting(&self, _id: &HarnessId) -> crate::SubAgentTokenAccounting {
+        crate::SubAgentTokenAccounting::NotReported
     }
 }
 
