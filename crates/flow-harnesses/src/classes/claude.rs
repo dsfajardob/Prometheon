@@ -1,4 +1,7 @@
-use std::path::{Component, Path};
+use std::{
+    collections::BTreeMap,
+    path::{Component, Path},
+};
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
@@ -27,6 +30,16 @@ const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 /// shell tool (`Bash`) can still write there. A folder the rule syntax cannot hold exactly fails
 /// closed: `validate_invocation` refuses it by name, and `build_invocation` drops `Edit` and
 /// `Write` rather than run without its deny rule.
+///
+/// Clean runs: `--setting-sources ""` loads none of the user, project and local settings files,
+/// `--strict-mcp-config` keeps every MCP server but the run's own out, `--disable-slash-commands`
+/// turns skills and commands off (all three read in `claude --help` 2.1.352), and every run and
+/// personalized command gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (`clean_run_env`; a variable,
+/// so the help cannot confirm it). What `--setting-sources ""` does not stop: settings the user's
+/// organization manages (not one of the three sources), and possibly `CLAUDE.md` files in the
+/// working folder and above it, whose discovery the help says only `--bare` and `--safe-mode`
+/// switch off. `--bare` is not used: it never reads the plan sign-in. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeCodeHarness;
 
@@ -73,6 +86,16 @@ impl_cli_harness_backend! {
                 web_tools: true,
                 permission_rules: true,
                 ..HarnessCapabilities::default()
+            }
+        }
+
+        fn clean_run_env(&self) -> EnvChanges {
+            EnvChanges {
+                set: BTreeMap::from([(
+                    "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_owned(),
+                    "1".to_owned(),
+                )]),
+                ..EnvChanges::default()
             }
         }
 

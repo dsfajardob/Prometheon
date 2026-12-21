@@ -17,6 +17,11 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// Read-only folders (`read_only_dirs`) are not passed: `agy --help` shows no write-deny form at the
 /// checked version, so the class does not advertise read-only folders. Even with one, a shell tool
 /// could still write there.
+///
+/// Clean runs: no switch is passed. `agy --help` (1.6.1) shows none that keeps the CLI's memory,
+/// the user's own settings or instruction files out of a run, so they may all reach it; its
+/// `--disable-slash-commands` (skill expansion off) is not passed yet. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AntigravityHarness;
 
