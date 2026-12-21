@@ -844,6 +844,33 @@ pub trait CliHarnessBackend: Send + Sync {
     fn parse_login_probe(&self, _output: &HarnessCommandOutput) -> LoginState {
         LoginState::Unknown
     }
+
+    /// How this CLI reports token usage while a run is going on, before any report has come:
+    /// `Reported` when its stream carries usage as it goes, `NotReportedUntilEnd` when usage
+    /// comes only with the end, `Unreported` (the default) when it never comes. A class never
+    /// answers `Incomplete`. Everything else about a live run (state, last action, text and
+    /// reasoning, tool calls, tokens) is reported through `parse_stream_line`.
+    fn live_usage_reporting(&self) -> crate::live::TelemetryReportingState {
+        crate::live::TelemetryReportingState::Unreported
+    }
+
+    /// Pure. Where this CLI keeps its own record of the session `session_id` (the id of its
+    /// `SessionStarted` event), when that record gets token counts the stream does not carry.
+    /// `None` (the default): there is no such record. The class describes the place; the
+    /// adapter finds and follows the file.
+    fn session_record_locator(
+        &self,
+        _session_id: &str,
+    ) -> Option<crate::live::SessionRecordLocator> {
+        None
+    }
+
+    /// Pure. Reads one line of the session record that `session_record_locator` names. It
+    /// returns token counts (`Usage` with scope `Total`) and plan windows (`Quota`) and
+    /// nothing else: the prompts and answers in the record are never read out.
+    fn parse_session_record_line(&self, _line: &str) -> Vec<HarnessStreamEvent> {
+        Vec::new()
+    }
 }
 
 /// The single source of harnesses. Built once from the harness classes and their definition
