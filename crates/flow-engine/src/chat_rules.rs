@@ -164,11 +164,17 @@ pub fn resolve_chat_route(
         }
     }
     match best {
-        Some((target, end)) => ChatRoute::DirectConsult {
-            node_id: target.node_id.clone(),
-            agent_id: target.agent_id.clone(),
-            question: mention.get(end..).unwrap_or_default().trim().to_owned(),
-        },
+        Some((target, end)) => {
+            // "@Dev: fix it" and "@Dev, fix it" ask "fix it": a `:` or `,` right after the
+            // name belongs to the address, not to the question.
+            let rest = mention.get(end..).unwrap_or_default();
+            let rest = rest.strip_prefix([':', ',']).unwrap_or(rest);
+            ChatRoute::DirectConsult {
+                node_id: target.node_id.clone(),
+                agent_id: target.agent_id.clone(),
+                question: rest.trim().to_owned(),
+            }
+        }
         None => ChatRoute::UnknownMention {
             available_names: targets.iter().map(|target| target.name.clone()).collect(),
         },
@@ -339,6 +345,9 @@ mod tests {
             ("@DEV fix it", to("dev", "fix it")),
             ("  @Dev\n", to("dev", "")),
             ("@dev", to("dev", "")),
+            ("@Dev: fix it", to("dev", "fix it")),
+            ("@dev lead, fix it", to("lead", "fix it")),
+            ("@dev :shrug:", to("dev", ":shrug:")),
             ("@developer, hi", unknown()),
             ("@dev-ops hi", unknown()),
             // A node id and another node's name tie: the earlier node wins.
