@@ -33,6 +33,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
+  createSettingsApiClient,
   computeLast30DaysOverview,
   computeSessionUsage,
   describeSessionStand,
@@ -48,6 +49,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
+import { resolveApiBaseUrl } from '../origin';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -58,6 +60,7 @@ import type {
   HarnessConfigApiClient,
   LibraryApiClient,
   ProjectWorkspaceTab,
+  SettingsApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
   StorageApiClient,
@@ -1094,6 +1097,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
   useEffect((): void => {
     if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
   }, [catalogClient]);
+  const settingsApiClient = useMemo<SettingsApiClient>(() => createSettingsApiClient(resolveApiBaseUrl()), []);
 
   switch (activePage) {
     case 'home':
@@ -1167,6 +1171,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           onCreateDirectory={onCreateDirectory}
           spec003Client={spec003Client}
           spec002Client={spec002Client}
+          settingsApiClient={settingsApiClient}
           registry={registry}
         />
       );
