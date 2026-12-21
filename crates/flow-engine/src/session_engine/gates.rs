@@ -424,6 +424,7 @@ mod tests {
                 depends_on_codes: Vec::new(),
                 column: BoardColumn::Backlog,
                 selected: true,
+                kind: flow_contracts::CardKind::Work,
             },
         };
         let opened = EngineEvent::GateOpened {

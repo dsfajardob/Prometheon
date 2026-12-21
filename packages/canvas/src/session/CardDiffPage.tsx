@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
   Blake3Hash,
@@ -13,7 +13,7 @@ import type {
   Session,
   SessionCard,
 } from '@prometheon/contracts';
-import { diffRefusal, useSessionStore } from '@prometheon/domain';
+import { cardKindLabel, diffRefusal, relatedCards, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { DiffSide } from '@prometheon/inspectors';
@@ -57,8 +57,10 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const commentsReq = useRef(0);
   const onCommentsChangeRef = useRef(onCommentsChange);
   useEffect(() => { onCommentsChangeRef.current = onCommentsChange; }, [onCommentsChange]);
+  const openCardDiff = useSessionStore((s) => s.openCardDiff);
   const expandCardDiff = useSessionStore((s) => s.expandCardDiff);
   const closeCardDiff = useSessionStore((s) => s.closeCardDiff);
+  const storeCards = useSessionStore((s) => s.sessions.find((item) => item.id === session.id)?.cards);
   // Per path, the last mark the daemon confirmed (or loaded): a failed change goes back to it.
   const confirmed = useRef(new Map<string, boolean>());
 
@@ -194,8 +196,16 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     ? comments.filter((c) => c.folder_id === shownFolder)
     : comments;
 
+  const kindLabel = cardKindLabel(card.kind);
+  const related = relatedCards(card, session.cards.length > 0 ? session.cards : (storeCards ?? session.cards));
+  const openRelated = (relatedId: SessionCard['id']): void => {
+    openCardDiff(session.id, relatedId);
+    if (expanded) expandCardDiff(true);
+  };
+
   const controls = (
     <>
+      {kindLabel !== null ? <Badge tone="neutral" testId="card-diff-kind">{kindLabel}</Badge> : null}
       {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">QA not passed</Badge>
         : card.qa_passed === true ? <Badge tone="success" testId="card-diff-verdict">QA passed</Badge> : null}
       {folders.length > 1 ? (
@@ -206,9 +216,31 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     </>
   );
 
+  const relatedLine = related.length === 0 ? null : (
+    <p data-testid="card-diff-related" className="text-xs text-muted-foreground">
+      Related:{' '}
+      {related.map((rel, index) => (
+        <Fragment key={rel.id}>
+          {index > 0 ? ', ' : null}
+          <Button
+            variant="link"
+            size="xs"
+            testId={`card-diff-related-${rel.code}`}
+            title={rel.title}
+            onClick={() => { openRelated(rel.id); }}
+            className="h-auto px-0 font-mono tabular-nums"
+          >
+            {rel.code}
+          </Button>
+        </Fragment>
+      ))}
+    </p>
+  );
+
   const quiet = 'text-xs text-muted-foreground';
   const body = (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2">
+      {relatedLine}
       {topBar ?? null}
       {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
       {diff === null ? (notice === null ? <p className={quiet}>Loading the changes…</p> : null) : (
