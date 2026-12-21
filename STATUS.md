@@ -20,7 +20,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   **workspace schema 37**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
 - **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; all tasks merged, feature
   reviews running), `CHAT` (reviewed twice, third full gate), `ORCHESTRATOR`, `QUESTIONS` (011), `COACH` (014),
-  `ENVIRONMENT` (018); contracts and pre-flight notes for `ATTENTION` (011), `INSIDE` (012), `KEYS`, `CUSTOM` (006).
+  `ENVIRONMENT` (018), `INSIDE` (012; contract merged, split into 22 rows, cut from LIVE); contracts and
+  pre-flight notes for `ATTENTION` (011), `KEYS`, `CUSTOM` (006).
   The 011 features are stacked: ORCHESTRATOR and QUESTIONS hold CHAT-05 (merged in by the orchestrator).
 - Per feature: rulings in `.worktrees/_orchestration/recheck/<FEATURE>.md`, reviews in `reviews/`, the agents'
   rulebooks `briefs/_line-a-implementer.md` and `_line-a-contract-agent.md` (none tracked by Git).
@@ -43,6 +44,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
    Keep it so (recommended), let Resume cancel a pending pause, or let the coordinator answer when paused.
 8. A project settings file that cannot be read refuses the run (ruled); or run under the strictest defaults.
 9. Builder and API keys (ENVIRONMENT-06): an app-level tick storing the variable's NAME (planned), or a documented limit.
+10. INSIDE: recorded sub-agent runs of each CLI (extends 6; blocks INSIDE-03, 03B, 03C, 04), and whether the
+   process watch keeps command lines (the spec) or the program name only (ruled, hard constraint 2).
 
 ## Line A backlog (small, not in the plan rows)
 - `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
@@ -74,5 +77,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-495 of 694 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+497 of 708 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
