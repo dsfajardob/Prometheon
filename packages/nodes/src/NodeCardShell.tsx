@@ -65,6 +65,40 @@ export interface NodeCardShellProps {
   readonly disabled?: boolean | undefined;
   readonly zoomTier?: ZoomDetailTier | undefined;
   readonly middleSlot?: ReactNode | undefined;
+  /** What a running node does now, from its live picture; missing: nothing live to show. */
+  readonly live?: NodeCardLive | undefined;
+}
+
+/** The live state of a running node, as plain values from the host. */
+export interface NodeCardLive {
+  /** The state in words; `null`: not known, nothing is shown. */
+  readonly stateLabel: string | null;
+  /** How far the tightest limit is used, 0 to 1; `null`: no ring. */
+  readonly limitRatio: number | null;
+  /** Which limit the ring is about, in words (`Time limit`). */
+  readonly limitLabel: string;
+}
+
+// From this share of a limit the ring warns, and from the second it reads as reached.
+const LIMIT_RING_WARNING_RATIO = 0.8;
+const LIMIT_RING_ERROR_RATIO = 0.95;
+
+/** A small ring that fills as the tightest limit of a running agent is used. */
+export function LimitRing(props: { readonly ratio: number; readonly label: string; readonly testId?: string | undefined }): ReactElement {
+  const used = Math.min(1, Math.max(0, props.ratio));
+  const tone = used >= LIMIT_RING_ERROR_RATIO ? 'error' : used >= LIMIT_RING_WARNING_RATIO ? 'warning' : 'calm';
+  const title = `${props.label}: ${String(Math.round(used * 100))}% used`;
+  return (
+    <svg
+      viewBox="0 0 16 16" role="img" aria-label={title} data-limit-tone={tone}
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={joinClassNames('size-2 shrink-0 -rotate-90', tone === 'error' ? 'text-status-error' : tone === 'warning' ? 'text-status-warning' : 'text-muted-foreground')}
+    >
+      <title>{title}</title>
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={4} />
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth={4} pathLength={100} strokeDasharray={`${String(used * 100)} 100`} />
+    </svg>
+  );
 }
 
 interface StatusDotPresentation {
@@ -237,6 +271,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     disabled,
     zoomTier = 'near',
     middleSlot,
+    live,
   } = props;
 
   const isDisabled =
@@ -318,6 +353,12 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
             </span>
           ) : null}
           {zoomTier !== 'far' ? headerRight : null}
+          {zoomTier !== 'far' && live?.stateLabel != null ? (
+            <span data-testid={`node-live-state-${nodeId}`} title={live.stateLabel} className="max-w-[88px] truncate text-[11px] leading-none text-muted-foreground">
+              {live.stateLabel}
+            </span>
+          ) : null}
+          {live?.limitRatio != null ? <LimitRing ratio={live.limitRatio} label={live.limitLabel} testId={`node-limit-ring-${nodeId}`} /> : null}
           <span
             aria-hidden="true"
             data-testid={`node-status-dot-${nodeId}`}

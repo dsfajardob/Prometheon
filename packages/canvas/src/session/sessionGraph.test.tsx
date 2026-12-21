@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
   AttemptEnd,
@@ -15,11 +15,13 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import {
+  createEventStreamClient,
   createSpec003ApiClient,
   createStarterAgents,
   parseSession,
   parseSessionEventFrame,
   useAgentRosterStore,
+  useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
@@ -28,6 +30,7 @@ import type {
   DurableEventFrame,
   EventStreamClient,
   EventStreamListener,
+  EventWebSocketLike,
   SessionEventHandlers,
 } from '@prometheon/domain';
 import { ConversationsClientContext } from './ConversationThreadsPanel';
@@ -1360,5 +1363,179 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       invocation_id: 'inv_consult_fail', run_id: 'run_1', node_id: 'agt_starter_frontend', succeeded: false, duration_ms: 300,
     }, 2);
     expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBeNull();
+  });
+});
+
+describe('live activity on graph nodes and in the invocation inspector (LIVE-04B)', () => {
+  const SESSION_ID = 'ses_live_graph';
+  const TOKEN_VIOLATION = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+
+  class FakeSocket implements EventWebSocketLike {
+    readyState = 0;
+    readonly sent: string[] = [];
+    private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+    constructor(readonly url: string) {}
+    send(data: string): void { this.sent.push(data); }
+    close(): void { this.readyState = 3; }
+    addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
+    open(): void { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }
+    emit(frame: unknown): void { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }
+    /** The invocations followed now, from the follow and unfollow commands sent. */
+    followed(): ReadonlySet<string> {
+      const now = new Set<string>();
+      for (const command of this.sent.map((s): unknown => JSON.parse(s))) {
+        if (typeof command !== 'object' || command === null) continue;
+        if ('follow' in command && typeof command.follow === 'string') now.add(command.follow);
+        if ('unfollow' in command && typeof command.unfollow === 'string') now.delete(command.unfollow);
+      }
+      return now;
+    }
+  }
+  let sockets: FakeSocket[] = [];
+  const sessionSocket = (): FakeSocket => {
+    const found = sockets.find((s) => s.url.includes('/ws/sessions/'));
+    if (found === undefined) throw new Error('no session socket');
+    return found;
+  };
+  const send = (frame: unknown): void => { act(() => { sessionSocket().emit(frame); }); };
+  const durable = (seq: number, id: string, event: Readonly<Record<string, unknown>>): unknown =>
+    ({ seq, ts_utc_ms: seq, session_id: SESSION_ID, invocation_id: id, payload: { stream: 'session', event: { invocation_id: id, ...event } } });
+  const started = (seq: number, id: string, agentId: string): unknown => durable(seq, id, { type: 'invocation_started', node_id: agentId, agent_id: agentId });
+  const ephemeral = (id: string, payload: Readonly<Record<string, unknown>>): unknown => ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION_ID, payload });
+  const progress = (id: string, body: Readonly<Record<string, unknown>>): unknown => ephemeral(id, { type: 'progress', ...body });
+  const calls = (from: number, to: number, ok: boolean | null): unknown[] =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ seq: from + i, name: 'Read', summary: `file ${String(from + i)}`, ok }));
+  const toolSeqs = (): string[] => screen.getAllByTestId(/^live-tool-call-/).map((el) => el.getAttribute('data-testid') ?? '');
+
+  function makeLiveSession(): Session {
+    return makeSession({
+      id: SESSION_ID, status: 'Running', linked_run_id: 'run_live', active_turn_id: 'trn_live', cards: [makeCard({ code: 'C-7' })],
+      turns: [makeTurn({
+        id: 'trn_live', session_id: SESSION_ID, order_index: 0, title: '1 Build', status: 'Running',
+        agents: [
+          makeExec({ agent_id: 'agt_arch', agent_name: 'Architect', status: 'Running' }),
+          makeExec({ agent_id: 'agt_be', agent_name: 'Backend Dev', status: 'Running' }),
+        ],
+      })],
+    });
+  }
+
+  beforeEach(() => {
+    sockets = [];
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4310',
+      webSocketFactory: (url): EventWebSocketLike => { const s = new FakeSocket(url); sockets.push(s); return s; },
+    }));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useSessionStore.getState().reset();
+  });
+
+  it('shows state, elapsed time, the tightest-limit ring and the card on each running agent from one shared ticker, and lets go when it leaves', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(100_000);
+    const view = render(<SessionGraphView session={makeLiveSession()} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(started(2, 'inv_be', 'agt_be'));
+    expect(sessionSocket().followed()).toEqual(new Set(['inv_arch', 'inv_be']));
+    expect(screen.queryByTestId('graph-live-badge-inv_arch')).toBeNull();
+
+    send(progress('inv_arch', {
+      state: { kind: 'tool_call', tool_name: 'Bash' }, elapsed_ms: 61_000, tightest_limit_ratio: 0.85, tightest_limit: 'turns',
+      active_card_id: 'crd_C-7', telemetry: 'unreported',
+    }));
+    send(progress('inv_be', { state: { kind: 'thinking' }, elapsed_ms: 5_000 }));
+    expect(screen.getByTestId('graph-live-badge-inv_arch').className).toContain('tabular-nums');
+    expect(screen.getByTestId('graph-live-state-inv_arch').textContent).toBe('Using Bash');
+    expect(screen.getByTestId('graph-live-card-inv_arch').textContent).toBe('C-7');
+    expect(screen.getByTestId('graph-live-ring-inv_arch').getAttribute('data-limit-tone')).toBe('warning');
+    expect(screen.getByTestId('graph-live-ring-inv_arch').getAttribute('aria-label')).toBe('Turn limit: 85% used');
+    expect(screen.queryByTestId('graph-live-ring-inv_be')).toBeNull();
+
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(screen.getByTestId('graph-live-elapsed-inv_arch').textContent).toBe('1:03');
+    expect(screen.getByTestId('graph-live-elapsed-inv_be').textContent).toBe('0:07');
+
+    const states: ReadonlyArray<readonly [Readonly<Record<string, unknown>>, string | null]> = [
+      [{ kind: 'starting' }, 'Starting'], [{ kind: 'writing' }, 'Writing'], [{ kind: 'waiting_answer' }, 'Waiting for an answer'],
+      [{ kind: 'waiting_plan' }, 'Waiting for the plan'], [{ kind: 'checking_output' }, 'Checking the output'], [{ kind: 'stuck' }, 'Stuck'],
+      [{ kind: 'compacting' }, null],
+    ];
+    states.forEach(([state, label], i) => {
+      send(progress('inv_be', { state, elapsed_ms: 8_000 + i * 600, tightest_limit_ratio: 0.96, tightest_limit: 'time' }));
+      expect(screen.queryByTestId('graph-live-state-inv_be')?.textContent ?? null).toBe(label);
+    });
+    expect(screen.getByTestId('graph-live-ring-inv_be').getAttribute('data-limit-tone')).toBe('error');
+
+    expect(screen.queryByTestId('graph-live-overflow')).toBeNull();
+    act(() => { useRunTelemetryStore.setState({ liveOverflow: 2 }); });
+    expect(screen.getAllByTestId('graph-live-overflow').map((el) => el.textContent)).toEqual(['2 more running without live detail']);
+    act(() => { useRunTelemetryStore.setState({ liveOverflow: 0 }); });
+
+    send(durable(3, 'inv_be', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_be', succeeded: true, duration_ms: 9_000 }));
+    expect(screen.queryByTestId('graph-live-badge-inv_be')).toBeNull();
+    expect(useRunTelemetryStore.getState().liveByInvocationId['inv_be']).toBeUndefined();
+    expect(TOKEN_VIOLATION.test(view.container.innerHTML)).toBe(false);
+
+    view.unmount();
+    expect(sessionSocket().followed()).toEqual(new Set());
+    expect(useRunTelemetryStore.getState().liveByInvocationId).toEqual({});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('streams reasoning, the answer and a growing tool list in the inspector with no token number until one is reported, then reads the record of a cut run', async () => {
+    const getInvocationDetail = vi.fn(async (id: string): Promise<InvocationDetailResponse> => ({
+      id, run_id: 'run_live', node_id: 'agt_arch', agent_id: 'agt_arch', iteration: 1, is_demo: false, succeeded: false,
+      started_at_utc_ms: 1, duration_ms: 1_800, input_tokens: 900, output_tokens: 40, incomplete_metrics: true, error_class: 'cancelled',
+    }));
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail };
+    render(
+      <SessionWorkspace
+        session={makeLiveSession()} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    await screen.findByTestId('graph-node-trn_live');
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(progress('inv_arch', {
+      state: { kind: 'tool_call', tool_name: 'Read' }, telemetry: 'not_reported_until_end', elapsed_ms: 1_000,
+      last_action: 'Read src/app.ts', recent_tool_calls: calls(1, 2, null), tool_calls_total: 2,
+    }));
+    fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
+    await screen.findByTestId('live-activity-section');
+    send(ephemeral('inv_arch', { type: 'reasoning_delta', text: 'Check the layout' }));
+    send(ephemeral('inv_arch', { type: 'text_delta', text: 'Hello ' }));
+    send(ephemeral('inv_arch', { type: 'text_delta', text: 'world' }));
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Using Read');
+    expect(screen.getByTestId('live-activity-last-action').textContent).toBe('Read src/app.ts');
+    expect(screen.getByTestId('live-activity-tokens-unreported').textContent).toBe('Tokens not reported');
+    expect(screen.queryByTestId('live-activity-tokens')).toBeNull();
+    expect(screen.getByTestId('live-activity-reasoning').textContent).toBe('Check the layout');
+    expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    expect(toolSeqs()).toEqual(['live-tool-call-1', 'live-tool-call-2']);
+    expect(screen.queryByTestId('live-activity-incomplete')).toBeNull();
+    expect(getInvocationDetail).not.toHaveBeenCalled();
+
+    send(progress('inv_arch', {
+      state: { kind: 'writing' }, telemetry: 'incomplete', reported_tokens: { input_tokens: 900, output_tokens: 40 }, elapsed_ms: 1_600,
+      recent_tool_calls: calls(2, 5, true), tool_calls_total: 5,
+    }));
+    expect(toolSeqs()).toEqual([1, 2, 3, 4, 5].map((n) => `live-tool-call-${String(n)}`));
+    expect(screen.getByTestId('live-activity-tool-total').textContent).toBe('5');
+    expect(screen.getByTestId('live-activity-tokens').textContent).toContain('900');
+    expect(screen.getByTestId('live-activity-incomplete').textContent).toBe('Incomplete');
+
+    send(durable(2, 'inv_arch', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_arch', succeeded: false, error_class: 'cancelled', duration_ms: 1_800 }));
+    expect(await screen.findByTestId('invocation-incomplete-badge')).toBeTruthy();
+    expect(screen.queryByTestId('live-activity-section')).toBeNull();
+    expect(getInvocationDetail).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('invocation-tokens').textContent).toContain('900');
+    expect(useRunTelemetryStore.getState().liveByInvocationId['inv_arch']).toBeUndefined();
+    expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
   });
 });
