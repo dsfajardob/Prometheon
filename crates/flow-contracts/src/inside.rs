@@ -110,7 +110,7 @@ pub enum SubRunMode {
 /// What a CLI said one sub-agent used. A count the CLI did not give is `None`, never 0. Each
 /// count means what the same count means in the CLI's own usage reports
 /// (`HarnessStreamEvent::Usage`), so the daemon can add them field by field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubRunTokens {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
@@ -131,6 +131,11 @@ pub struct SubRunTokens {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub total_tokens: Option<u64>,
+    /// What the CLI says the sub-agent cost, when it says. Never worked out here. It follows
+    /// the tokens: added to the run where they are added, a part of the run's cost otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cost_usd: Option<f64>,
 }
 
 impl SubRunTokens {
@@ -147,7 +152,7 @@ impl SubRunTokens {
 
 /// One sub-agent a CLI started inside an invocation: a row of `sub_runs` in the workspace
 /// store. Build one from [`SubRunRecord::started`], so a field added later breaks no caller.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubRunRecord {
     pub id: SubRunId,
     /// The invocation (one run of a CLI) it ran inside.
@@ -228,7 +233,7 @@ impl SubRunRecord {
 
 /// How one invocation's usage stands to its sub-agents: what a usage screen reads so that no
 /// token is counted twice. Kept with the invocation when it is written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct InvocationSubAgentUsage {
     /// Sub-agents seen in the invocation, at every depth.
     pub sub_agents: u32,
@@ -273,7 +278,7 @@ pub struct SubAgentStart {
 
 /// The end of a sub-agent, as a harness class read it or as a program said it through
 /// [`TASK_SUB_ENDED_TOOL_NAME`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubAgentEnd {
     pub cli_ref: String,
     /// `Some(false)`: it failed. `None`: it ended and the CLI does not say how, read as done.
@@ -459,7 +464,7 @@ pub struct InsideChangedEvent {
 }
 
 /// The inside of one invocation (`GET /api/invocations/{id}/inside`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct InvocationInsideResponse {
     pub invocation_id: String,
     /// False for a run from before its inside was recorded: empty lists then mean "not
@@ -489,7 +494,7 @@ pub struct InvocationInsideResponse {
 
 /// One sub-agent in full (`GET /api/sub-runs/{id}`). A text over the inline size is cut in
 /// place and comes whole through its blob, as on the invocation inspector.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubRunDetailResponse {
     /// The record with its prompt and result.
     pub sub_run: SubRunRecord,

@@ -7157,6 +7157,11 @@ export type SubRunTokens = {
 	reasoning_tokens?: number | null,
 	/**  The one figure of a CLI that gives a sub-agent's total and no split. */
 	total_tokens?: number | null,
+	/**
+	 *  What the CLI says the sub-agent cost, when it says. Never worked out here. It follows
+	 *  the tokens: added to the run where they are added, a part of the run's cost otherwise.
+	 */
+	cost_usd?: number | null,
 };
 
 /**  What an agent hands in through the `submit_output` tool. */
