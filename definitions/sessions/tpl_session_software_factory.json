@@ -85,11 +85,11 @@
       "order_index": 5,
       "round": 1,
       "title": "5 Integration",
-      "requires": "Approved review",
+      "requires": "Approved cards from this round",
       "output_spec": {
         "requirement": "Required",
         "expected_kind": "Any",
-        "description": "Integrated work, checked by QA"
+        "description": "Integrated work checked by QA; fixes come to you for review, and a round QA does not approve leaves a card for the next round."
       },
       "human_gate": false,
       "loop_label": "int-loop",
