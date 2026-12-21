@@ -41,6 +41,8 @@ import type {
   TurnOutputSpec,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
+import { cloneTurnDef } from './flowConfigHelpers';
+import { mayCarryStopsYolo } from './reviewAdvisers';
 import {
   agentConfigFileToProfile,
   exportAgentProfileJson,
@@ -1005,6 +1007,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+
+    // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
+    expect(cloneTurnDef(turn)).toEqual(turn);
+    const reviewGate = graph.nodes.find((n) => n.id === 'agent-review-gate');
+    expect(reviewGate !== undefined && mayCarryStopsYolo(graph, reviewGate)).toBe(true);
   });
 
   // Every nested value Required too, so a key the agent parser drops fails the deep equality.
