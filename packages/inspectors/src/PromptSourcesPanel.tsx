@@ -18,6 +18,7 @@ const ORIGIN_PRESENTATION: Readonly<Record<PromptPartOrigin, { readonly label: s
   MainTemplate: { label: 'Main template', tone: 'info' },
   HandoffBrief: { label: 'Handoff brief', tone: 'success' },
   CardContext: { label: 'Card context', tone: 'neutral' },
+  PeerQuestion: { label: 'Peer question', tone: 'accent' },
   RuntimeFooter: { label: 'Runtime footer', tone: 'neutral' },
 };
 

@@ -26,6 +26,7 @@ const ORIGIN_CASES: readonly { readonly origin: PromptPartOrigin; readonly label
   { origin: 'MainTemplate', label: 'Main template' },
   { origin: 'HandoffBrief', label: 'Handoff brief' },
   { origin: 'CardContext', label: 'Card context' },
+  { origin: 'PeerQuestion', label: 'Peer question' },
   { origin: 'RuntimeFooter', label: 'Runtime footer' },
 ];
 
