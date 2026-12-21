@@ -567,6 +567,8 @@ pub struct AppState {
     pub triggers: Arc<crate::triggers_service::TriggerService>,
     /// The Git commit identities read so far, in memory only (IDENTITY-02).
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
+    /// Active command preview process trees and static preview opener (FTR-PREVIEW).
+    pub previews: Arc<crate::preview_manager::PreviewManager>,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
 }
@@ -605,6 +607,7 @@ pub fn build_router(
         .merge(crate::card_comments_routes::card_comments_router())
         .merge(crate::test_results_db::test_results_router())
         .merge(crate::diff_routes::diff_router())
+        .merge(crate::preview_routes::preview_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(code_routes_router())
