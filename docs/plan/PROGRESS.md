@@ -72,14 +72,14 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35; INTEGRATION-09 critical review fixes `ed0f6cb5`) | — | 2026-12-20 |
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
-| A3 | 012 | LIVE | 5 | 0 | 0% | queued | — | |
-| A4 | 011 | CHAT | 4 | 0 | 0% | queued | — | |
+| A3 | 012 | LIVE | 5 | 0 | 0% | in progress (LIVE-01 contract) | `feature/EPC-012-LIVE` | 2026-12-21 |
+| A4 | 011 | CHAT | 4 | 0 | 0% | in progress (CHAT-01 contract) | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4) | 7 | 0 | 0% | queued | — | |
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | queued | — | |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | queued | — | |
 | A6 | 018 | ENVIRONMENT | 5 | 0 | 0% | queued | — | |
-| A7 | 014 | COACH | 5 | 0 | 0% | queued | — | |
+| A7 | 014 | COACH | 5 | 0 | 0% | in progress (COACH-01 contract) | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | queued | — | |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
 
@@ -124,7 +124,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| *(none — EPC-012 `EVENTS-01..05` and `INSPECT-01..05` merged onto `dev` at `45c6b6da`)* | — | — | — | — | — | 2026-12-21 |
+| LIVE-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/LIVE-01` | 2026-12-21 |
+| CHAT-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/CHAT-01` | 2026-12-21 |
+| COACH-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/COACH-01` | 2026-12-21 |
 
 ## 7. Waiting on the user
 

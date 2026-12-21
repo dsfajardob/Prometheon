@@ -50,8 +50,15 @@ Two lines run in parallel, as `docs/plan/PARALLEL-PLAN.md` sets out (the split, 
 - **Line B, a second harness (Antigravity intended):** its strongest model orchestrates and validates; Neon-class models (or Opus where offered) implement through `dispatch.sh` with `LANE_BASE=lane-b`. Its manual is `docs/plan/LANE-B.md`, its status `docs/plan/LANE-B-STATUS.md`. Line A's answers go in `docs/plan/LANE-ANSWERS.md`.
 - Each line runs at most 3 sub-agents at once and one full gate at a time; Line B's gates run under `nice -n 10`.
 
-## Who implements in Line A until the weekly Claude Code quota resets (user directive 2026-12-20)
-The weekly Claude Code quota stood at about 90% used. Until it resets, this section replaces the one below:
+## Who implements in Line A (user directive 2026-12-21; it ends the 2026-12-20 section below)
+Line A is the priority: it is to finish as soon as its quality allows.
+- **Opus sub-agents at xhigh effort implement** (the `Agent` tool with `model: opus`, `effort: xhigh`), one task each in its worktree, from the brief plus `.worktrees/_orchestration/briefs/_line-a-implementer.md`. Line A does not call `dispatch.sh` or `agy-run.sh`.
+- **Fable challenges, reviews and takes the work that needs the stronger model.** It orchestrates. A Fable agent writes each feature's contract task and its pre-flight notes (`.worktrees/_orchestration/recheck/<FEATURE>.md`, from `_line-a-contract-agent.md`): the re-check against the sources, the frozen contract, binding notes per task, and what can run in parallel. A fresh Fable agent reviews each feature before its merge, and each task that changes core interfaces, the engine or storage.
+- **CPU decides how many run.** At most 3 agents that build at once (each one build at a time, 4 jobs, niced), fewer while the 1-minute load stays above 16. Agents that only read (pre-flight reading, reviews) do not count. An implementer runs the fast gate itself (the lock allows two at a time); the orchestrator runs the full gate once per feature merge.
+- **Features run side by side**, each on its own epic branch cut from `dev`. The orchestrator settles the shared lists at each merge (`lib.rs`, `export.rs`, the migration list, `WORKSPACE_SCHEMA_VERSION`) and regenerates the bindings.
+
+## Ended 2026-12-21: who implemented in Line A while the weekly Claude Code quota was short (user directive 2026-12-20)
+The weekly Claude Code quota stood at about 90% used. While that lasted, this section replaced the one below:
 - **New implementation and new fix runs of Line A go to Antigravity** through `dispatch.sh <task> --note …` (the tier from the row; a fix round with `--fresh --note …`). Up to **4** `agy` sessions at once for Line A, each free to use its own sub-agents. Opus runs that were already in flight finish.
 - **Claude is the quality gate only:** the gate from the shell (`gate.sh`, re-run by the orchestrator on every delivery, whatever the run reports), the orchestrator's own read of every diff, an Opus pass only for the engine, storage or core types, and every merge decision. No implementation on Claude beyond a fix under 25 lines across at most 2 files.
 - A daemon task's run does not run the whole fast gate itself (four of seven such runs hit the print timeout on 2026-12-20 while a build ran): it formats, runs clippy on its crate and its own test file, commits and stops; the orchestrator runs the fast gate. Such a run goes out with `--timeout 2400`.

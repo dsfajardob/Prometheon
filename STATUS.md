@@ -12,9 +12,10 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 2. **Quota (2026-12-16):** no daily slices; pause only at 90% of a 5-hour window or 95% weekly.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
-5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
-   fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
-   merges (`RULES.md`, the 2026-12-20 section).
+5. **Opus xhigh implements, Fable challenges and reviews (2026-12-21):** Line A is the priority.
+   Opus sub-agents at xhigh effort implement; Fable writes contracts and pre-flight notes, reviews,
+   and takes what needs the stronger model. CPU caps it: at most 3 building agents (`RULES.md`,
+   the 2026-12-21 section). This ends the 2026-12-20 directive that sent Line A to Antigravity.
 6. **Shared machine (2026-12-20):** one full gate at a time across both lines (lock in
    `gate.sh`), capped and niced builds, narrow verification in every agy brief (`RULES.md`).
    **Line B's M1 is on `dev`** (a1bccaea, 2026-12-20; reviewed in tab 3). B4 waits for H2.
@@ -23,6 +24,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
 - **EPC-008 Card completion is on `dev`** (`ff6bede5`, 2026-12-20; post-merge fixes through `ee115059`): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered**, schema 35. Line B completed B4 (`RESULTS`, `PREVIEW`) on `lane-b` (`19a61b69`).
 - **EPC-012 `EVENTS` + `INSPECT` are on `dev`** (`45c6b6da`, 2026-12-21; full `--rust` gate green, Vitest 1265/1265, Carbon gateway `SHIP`) — **H3 delivered to Line B**, **workspace schema 37** (36 = event scope/stream columns, 37 = per-iteration invocation snapshots & `>64 KB` CAS blob refs). Next on Line A: `EPC-012 LIVE` (`LIVE-01..05`).
+- **In flight since 2026-12-21:** `LIVE` (012), `CHAT` (011) and `COACH` (014) side by side, each on its
+  epic branch cut from `dev` (`d05b00bb`); `ENVIRONMENT` (018) next, then the rest of 011.
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
 
