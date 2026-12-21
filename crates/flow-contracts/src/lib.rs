@@ -10,6 +10,7 @@ pub mod builder;
 pub mod catalog;
 pub mod delivery;
 pub mod disclaimer;
+pub mod environment;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
@@ -56,6 +57,12 @@ pub use delivery::{
 pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
     DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
+};
+pub use environment::{
+    BillingEnvVar, DaemonHealth, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile,
+    EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope,
+    EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning,
+    StartupWarningKind,
 };
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,

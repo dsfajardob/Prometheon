@@ -14,7 +14,10 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
-use crate::HarnessId;
+use crate::{
+    HarnessId,
+    environment::{BillingEnvVar, HarnessEnvFacts},
+};
 
 /// An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
 /// CLI has its own set and adds to it: the levels a model accepts are listed in its harness
@@ -239,6 +242,39 @@ pub struct HarnessDefinitionFile {
     /// harness have no default estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_defaults: Option<HarnessEstimateDefaults>,
+    /// Names of the environment variables this CLI reads to find the user's own sign-in. Names
+    /// only. Passed on to this CLI's runs in every project, a strict one included. `None`: none
+    /// are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_env_names: Option<Vec<String>>,
+    /// Environment variables that make this CLI bill another account than the user's plan (an
+    /// API key that bills per token). Held back from every process unless the project ticks
+    /// the name. `None`: none are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_env_vars: Option<Vec<BillingEnvVar>>,
+    /// What this CLI cannot be told to leave out of a run (its own memory, instruction files
+    /// above the working folder), one plain sentence each. Shown to the user; the flags and
+    /// variables that do hold something stay in the harness class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_limits: Option<Vec<String>>,
+}
+
+impl HarnessDefinitionFile {
+    /// The file's environment facts as one value. `None` when it declares none of the three.
+    #[must_use]
+    pub fn env_facts(&self) -> Option<HarnessEnvFacts> {
+        if self.login_env_names.is_none()
+            && self.billing_env_vars.is_none()
+            && self.isolation_limits.is_none()
+        {
+            return None;
+        }
+        Some(HarnessEnvFacts {
+            login_env_names: self.login_env_names.clone().unwrap_or_default(),
+            billing_env_vars: self.billing_env_vars.clone().unwrap_or_default(),
+            isolation_limits: self.isolation_limits.clone().unwrap_or_default(),
+        })
+    }
 }
 
 /// What the user's own OpenAI-compatible local model server answered when asked for its models

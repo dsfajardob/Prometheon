@@ -2475,6 +2475,12 @@ pub struct InvocationDetailResponse {
     pub log_blob: Option<InspectableBlobRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<ArtifactRecord>,
+    /// The names of the user's environment variables the invocation's process was given and
+    /// those held back, with the reason; never a value. Of the attempt that ran last. `None`
+    /// for an invocation recorded before the environment filter, or one that started no
+    /// process. Stored as `invocations.env_audit_json` in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_audit: Option<crate::environment::EnvAuditSummary>,
 }
 
 #[cfg(test)]

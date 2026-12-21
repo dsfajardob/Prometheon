@@ -89,6 +89,11 @@ use crate::catalog::{
     CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, MergedHarnessCatalog,
     ModelCatalogOverridesFile, RemovedModelWarning,
 };
+use crate::environment::{
+    BillingEnvVar, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName, EnvHeldBack,
+    EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy,
+    ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
+};
 use crate::invocations::*;
 use crate::library::*;
 use crate::plugins::*;
@@ -763,6 +768,22 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // ENVIRONMENT-01: environment catalog, project policy, invocation audit and route bodies
+        .register::<EnvCatalogFile>()
+        .register::<EnvNameRules>()
+        .register::<ProjectEnvPolicy>()
+        .register::<EnvScope>()
+        .register::<EnvHeldBackReason>()
+        .register::<EnvHeldBack>()
+        .register::<EnvAuditSummary>()
+        .register::<BillingEnvVar>()
+        .register::<HarnessEnvFacts>()
+        .register::<ProjectEnvironmentResponse>()
+        .register::<EnvCliReadName>()
+        .register::<EnvStartPreview>()
+        .register::<StartupWarningKind>()
+        .register::<StartupWarning>()
+        .register::<DaemonHealth>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.
