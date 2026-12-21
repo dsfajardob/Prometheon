@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 686 | 487 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 236 | 136 | 58% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 687 | 488 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 237 | 137 | 58% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -44,7 +44,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 17 | 13 | 76% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
-| 018 Local trust | 29 | 20 | 69% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
+| 018 Local trust | 30 | 21 | 70% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B implementing, then 06) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 20 | 36% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 32 | 8 | 25% | CHAT: full gate green, feature review FIX (6 required), fix task CHAT-05 running; ORCHESTRATOR contract merged, rows 03, 04, 05 split in two each |
@@ -78,7 +78,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | queued | — | |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | queued | — | |
-| A6 | 018 | ENVIRONMENT (01-05, 03B, 04B) | 7 | 5 | 71% | in progress (01, 02, 03, 04, 05 merged; 03B and 04B implementing) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
+| A6 | 018 | ENVIRONMENT (01-06, 03B, 04B) | 8 | 6 | 75% | in progress (01, 02, 03, 03B, 04, 05 merged; 04B implementing; 06 after it: a key that bills is held from the CLI that reads it) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 3 | 43% | in progress (01, 02, 02B merged; 03 implementing; then 03B, 04, 05) | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | queued | — | |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
@@ -151,7 +151,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | COACH-03 | A | implementing (Opus xhigh) | — | — | `task/COACH-03` | 2026-12-21 |
 | ENVIRONMENT-04 | A | merged (`a32defdc`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-04B | A | implementing (Opus xhigh) | — | — | `task/ENVIRONMENT-04B` | 2026-12-21 |
-| ENVIRONMENT-03B | A | implementing (Opus xhigh): the variables that change who pays, as each CLI's help names them | — | — | `task/ENVIRONMENT-03B` | 2026-12-21 |
+| ENVIRONMENT-03B | A | merged (`259f2763`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ORCHESTRATOR-02 | A | implementing (Opus xhigh) | — | — | `task/ORCHESTRATOR-02` | 2026-12-21 |
 | QUESTIONS-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/QUESTIONS-01` | 2026-12-21 |
 

@@ -80,6 +80,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-487 of 686 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+488 of 687 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
