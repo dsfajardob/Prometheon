@@ -177,6 +177,8 @@ export interface FlowGraphStoreState {
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
+  /** Who answers a session chat message that mentions nobody; `null` removes the key (the app's orchestrator answers). */
+  readonly setDefaultResponder: (agentId: AgentId | null) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
@@ -541,6 +543,10 @@ function cloneFlowUiMeta(
   };
 }
 
+function editableFlowUiMeta(uiMeta: FlowGraphUiMeta | null): FlowGraphUiMeta {
+  return cloneFlowUiMeta(uiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null };
+}
+
 function buildFlowGraph(fields: {
   readonly flowId: FlowId;
   readonly name: string;
@@ -761,9 +767,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     setDefaultPins(pins: readonly FlowDefaultPinDef[] | null): void {
       const state = get();
       const snapshot = buildFlowGraph(state);
-      const nextMeta: FlowGraphUiMeta = {
-        ...(cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null }),
-      };
+      const nextMeta = editableFlowUiMeta(state.flowUiMeta);
       if (pins !== null && pins.length > 0) {
         nextMeta.default_pins = pins.map((pin) => ({
           name: pin.name.trim(),
@@ -779,6 +783,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         }));
       } else {
         delete nextMeta.default_pins;
+      }
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
+    setDefaultResponder(agentId: AgentId | null): void {
+      const state = get();
+      const snapshot = buildFlowGraph(state);
+      const nextMeta = editableFlowUiMeta(state.flowUiMeta);
+      if (agentId !== null) {
+        nextMeta.default_responder_agent_id = agentId;
+      } else {
+        delete nextMeta.default_responder_agent_id;
       }
       set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
     },
