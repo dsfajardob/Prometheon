@@ -330,6 +330,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
         }),
     }
 }

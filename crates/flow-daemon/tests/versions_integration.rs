@@ -302,6 +302,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
         }),
     }
 }

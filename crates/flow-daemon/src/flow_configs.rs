@@ -2033,6 +2033,7 @@ pub(crate) fn parse_create_flow_payload(
                 prerequisites: None,
                 sort_index: None,
                 default_pins: None,
+                default_responder_agent_id: None,
             })
         }
     };

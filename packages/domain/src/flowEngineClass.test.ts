@@ -997,6 +997,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
         { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
       ],
       definition_version: 2,
+      default_responder_agent_id: 'agt_lead',
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1007,6 +1008,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+    // And the flow's chat default responder, which a save from the editor writes back to the file.
+    const withResponder = { ...sent, ui_meta: { ...sent.ui_meta, default_responder_agent_id: 'agt_lead' } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withResponder)) as unknown, 'FlowGraph').ui_meta?.default_responder_agent_id).toBe('agt_lead');
 
     // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
     expect(cloneTurnDef(turn)).toEqual(turn);

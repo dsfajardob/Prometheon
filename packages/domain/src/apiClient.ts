@@ -1327,6 +1327,10 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     ...(rec.default_yolo !== undefined
       ? { default_yolo: rec.default_yolo === null ? null : parseYoloConfig(rec.default_yolo, `${field}.default_yolo`) }
       : {}),
+    // Dropped here, saving a flow from the editor would remove the flow's chat default responder.
+    ...(rec.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: expectNullableString(rec.default_responder_agent_id, `${field}.default_responder_agent_id`) }
+      : {}),
     ...(rec.default_pins !== undefined
       ? {
           default_pins:

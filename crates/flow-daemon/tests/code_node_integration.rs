@@ -1117,6 +1117,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
         }),
     };
 
@@ -1297,6 +1298,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
     let import_config = FlowConfigFile {
         appetite: None,
         default_pins: None,
+        default_responder_agent_id: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,
