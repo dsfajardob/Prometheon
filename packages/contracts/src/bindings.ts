@@ -2458,6 +2458,16 @@ export type FlowTurnDef = {
 	conversation_turns?: number | null,
 	/**  The decision this step waits for once its output is in. `None` means it goes on. */
 	gate?: StepGateDef | null,
+	/**
+	 *  "Wait for me": the session waits before this step starts, in every round, until the
+	 *  person says Continue or Stop here. Nothing decides it for them, YOLO included. `None`
+	 *  means no. Read it through [`FlowTurnDef::waits_for_me`].
+	 */
+	wait_for_me?: boolean | null,
+	/**  How much this step takes of each value in its reach. `None` means all of each. */
+	inputs?: StepInputDef[] | null,
+	/**  Whether a node of this step may run another flow. `None` means yes. */
+	allow_subflow?: boolean | null,
 	/**  Steps whose outputs must exist before this one starts, beyond what the graph implies. */
 	requires?: StepId[] | null,
 	/**  The app tools this step's agents may call. `None` means the engine's default set. */
@@ -6593,6 +6603,23 @@ export type StepGateDef = {
 
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
+
+/**
+ *  How much a step takes of one value in its reach (`FlowTurnDef::inputs`). `source` is
+ *  [`FLOW_INPUT_SOURCE`] or the id of a node of an earlier step. An entry narrows a value and
+ *  never brings one in reach: a forward edge into the step does that, and what the session was
+ *  asked is always in reach. A value with no entry is taken whole.
+ */
+export type StepInputDef = 
+/**  The whole value. */
+{ mode: "whole"; source: string } | 
+/**
+ *  Only the named top-level fields of a structured value. A field the value does not have
+ *  is left out; a value that is not structured hands nothing.
+ */
+{ mode: "selected_fields"; source: string; fields: string[] } | 
+/**  Nothing of it. The edge still orders the two steps. */
+{ mode: "none"; source: string };
 
 /**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
 export type StepMode = 

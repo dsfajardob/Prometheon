@@ -255,6 +255,9 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             requested_brain_write_node_ids: None,
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: step_1.clone(),
                     order_index: 1,
@@ -279,6 +282,9 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: step_2.clone(),
                     order_index: 2,
