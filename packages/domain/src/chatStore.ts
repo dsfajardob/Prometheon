@@ -46,6 +46,11 @@ export interface ChatStoreState extends ChatStoreData {
   readonly sendMessage: (client: ChatApiClient, chatId: ChatId, request: PostChatMessageRequest) => Promise<PostChatMessageResponse | null>;
   /** Takes a frame of the session stream: a `chat_message` of a known thread is merged, anything else is ignored. */
   readonly applyFrame: (frame: ChatEventFrame) => void;
+  /**
+   * Marks the session's threads as not listed, keeping what they hold: after the stream lagged
+   * they may miss messages, so each is read again when it is next shown.
+   */
+  readonly markStale: (sessionId: SessionId) => void;
   /** Forgets the session and its threads. */
   readonly closeSession: (sessionId: SessionId) => void;
 }
@@ -195,6 +200,14 @@ export function createChatStore(): UseBoundStore<StoreApi<ChatStoreState>> {
         const message = chatMessageOfFrame(frame);
         if (message === null) return;
         updateThread(message.chat_id, (thread) => settle(thread, mergeMessages(thread.messages, [message]), thread.loaded));
+      },
+
+      markStale: (sessionId) => {
+        set((state) => ({
+          threads: Object.fromEntries(Object.entries(state.threads).map(([id, thread]) => [
+            id, thread.sessionId === sessionId && thread.loaded ? { ...thread, loaded: false } : thread,
+          ])),
+        }));
       },
 
       closeSession: (sessionId) => {

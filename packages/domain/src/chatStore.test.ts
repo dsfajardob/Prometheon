@@ -146,6 +146,22 @@ describe('chatStore', () => {
     expect(waiting()).toBe(after);
   });
 
+  it('marks only the lagged session\'s threads unread, and a new read brings what the stream missed', async () => {
+    const client = fakeClient(() => Promise.resolve(answer(msg('cmg_1'), true)), [msg('cmg_1'), reply('cmg_r', 'cmg_1')]);
+    const store = createChatStore();
+    await store.getState().openSession(client, SESSION);
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'hi' });
+    store.setState((state) => ({ threads: { ...state.threads, cht_other: { sessionId: 'ses_2', messages: [], loaded: true, awaitingReply: [] } } }));
+
+    store.getState().markStale(SESSION);
+    expect(store.getState().threads[DEFAULT_CHAT]).toMatchObject({ loaded: false, awaitingReply: ['cmg_1'] });
+    expect(idsOf(store)).toEqual(['cmg_1']);
+    expect(store.getState().threads['cht_other']?.loaded).toBe(true);
+    await store.getState().loadMessages(client, DEFAULT_CHAT);
+    expect(store.getState().threads[DEFAULT_CHAT]).toMatchObject({ loaded: true, awaitingReply: [] });
+    expect(idsOf(store)).toEqual(['cmg_1', 'cmg_r']);
+  });
+
   it('drops a malformed frame and keeps taking the stream', async () => {
     const store = await openStore(fakeClient(() => Promise.reject(new Error('unused'))));
     const before = store.getState();

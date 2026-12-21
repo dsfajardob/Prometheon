@@ -76,7 +76,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
-import { SessionChatDrawer, SessionChatToggle } from './SessionChatDrawer';
+import { SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -412,6 +412,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const toggleChat = useCallback((): void => { setChatOpen((open) => !open); }, []);
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
+  const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
@@ -991,7 +992,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </main>
       {chatOpen && chatClient !== undefined ? (
         <div data-testid="session-chat-slot" className="flex shrink-0 max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
-          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} onClose={closeChat} />
+          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} onClose={closeChat} />
         </div>
       ) : null}
       </div>
