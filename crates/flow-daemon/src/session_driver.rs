@@ -171,6 +171,7 @@ struct AskQueue {
     asks: Mutex<Vec<Ask>>,
     wake: tokio::sync::Notify,
     next_id: std::sync::atomic::AtomicU64,
+    rebuilt: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl AskQueue {
@@ -180,6 +181,20 @@ impl AskQueue {
 
     fn take(&self) -> Vec<Ask> {
         std::mem::take(&mut *self.lock())
+    }
+
+    fn rebuilding(&self) -> bool {
+        self.rebuilt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn take_rebuilt(&self) -> Option<oneshot::Sender<()>> {
+        self.rebuilt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Takes back the commands `ids` still waiting (no driver took them); returns how many.
@@ -258,7 +273,10 @@ impl SessionDrivers {
                 let mut active = drivers.lock();
                 // Commands asked meanwhile keep the driver going until they are answered.
                 let asked = !asks.lock().is_empty();
-                if runs.stopping() || (!again && !asked && active.get(&sid) != Some(&true)) {
+                let next_ready = asks.take_rebuilt();
+                if runs.stopping()
+                    || (!again && !asked && next_ready.is_none() && active.get(&sid) != Some(&true))
+                {
                     if runs.stopping() {
                         asks.refuse("the app is stopping");
                     }
@@ -268,12 +286,36 @@ impl SessionDrivers {
                     slot.sid = None;
                     break;
                 }
+                if ready.is_none() {
+                    ready = next_ready;
+                }
                 active.insert(sid.clone(), false);
             }
             drop(control);
             drivers.forget_control(&sid);
         });
         let _ = ready_rx.await;
+    }
+
+    /// Drops the live driver pass of `sid` (leaving its runs going) and rebuilds it from the
+    /// store, returning once the rebuilt pass has caught up to its live runs.
+    pub async fn rebuild(&self, store: Arc<WorkspaceStore>, runs: Arc<RunManager>, sid: SessionId) {
+        let queue = self.queue(&sid);
+        let rx = {
+            let mut active = self.lock();
+            active.get_mut(&sid).map(|again| {
+                *again = true;
+                let (tx, rx) = oneshot::channel();
+                *queue.rebuilt.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+                rx
+            })
+        };
+        if let Some(rx) = rx {
+            queue.wake.notify_one();
+            let _ = rx.await;
+        } else {
+            self.ensure(store, runs, sid).await;
+        }
     }
 
     /// Hands delivery commands to the session's driver and waits for its answers, in order.
@@ -593,12 +635,14 @@ struct Along<'a> {
 }
 
 /// A per-card run whose loop moves its card: its unit, the step's loop, the last event of the
-/// run read (its sequence) and the round last written on the card.
+/// run read (its sequence), the round last written on the card and whether that round's
+/// checker already moved it.
 struct CardRun {
     key: UnitKey,
     card_loop: CardLoop,
     seen: u64,
     iteration: u32,
+    checked: bool,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -674,6 +718,9 @@ impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
             Box::pin(self.serve()).await;
+            if self.asks.rebuilding() {
+                return Ok(());
+            }
             self.card_starts().await?;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
@@ -717,7 +764,6 @@ impl Driver {
             // Every run joined so far is recorded and its turn settled: a pausing session
             // with no run left to wait for pauses only now.
             self.drained().await?;
-            ready.take().map(|tx| tx.send(()));
             // A delivery asked for meanwhile is carried out without waiting for the runs.
             // A step checker that ends records its check; the pass ends with no run and no
             // checker left.
@@ -731,6 +777,7 @@ impl Driver {
                 self.rounds = subscribed.map(|s| s.broadcast_rx);
                 Box::pin(self.replay_rounds(None)).await?;
             }
+            ready.take().map(|tx| tx.send(()));
             let joined = tokio::select! {
                 joined = self.running.join_next(), if !waits_check => joined,
                 Some(checked) = self.checking.join_next() => {
@@ -1701,6 +1748,9 @@ impl Driver {
                 fix_notes.remove(card_id);
             }
         }
+        // Read checkpoints before gate decisions: `decide_gate` commits a send-back's pending
+        // next attempts and its decision together, so no retry is seen without its decision.
+        let checkpoints = db.list_checkpoints(sid).await?;
         let decisions = db.list_gate_decisions(sid).await?;
         // A gate closed because its turn, card or session went away is not one the engine waits on.
         let gates = db.list_gates(Some(sid)).await?.into_iter();
@@ -1782,7 +1832,7 @@ impl Driver {
         // The attempt before the latest one of each unit: the run a paused session's restart
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
-        for (seq, mut cp) in (0u64..).zip(db.list_checkpoints(sid).await?) {
+        for (seq, mut cp) in (0u64..).zip(checkpoints) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
@@ -1889,8 +1939,11 @@ impl Driver {
             driver.edit(|s| s.finished_by_user_at_utc_ms = None).await?;
         }
         for (key, run_id, records) in reawait {
+            let at = (driver.unit_card_id(&key)).map_or((1, false), |id| {
+                stored_round(&log, &session.cards, &id, &run_id)
+            });
             driver.records.insert(key.clone(), records);
-            driver.await_run(key, run_id);
+            driver.await_run_from(key, run_id, at);
         }
         // Cards put back from Done on the Backlog in this round wait for the next round
         // ([`Self::pick_up_requeued`]), as they do while the driver lives.
@@ -2005,10 +2058,10 @@ impl Driver {
         let stopped = |g: &OpenGate| {
             (decisions.iter()).any(|d| d.gate_id == g.gate_id && d.decision == GateDecision::Stop)
         };
-        for (slot, cp) in latest {
+        for (slot, cp) in &latest {
             let asked_again = cp.state == Cp::Pending && cp.run_id.is_none();
             let interrupted = if asked_again {
-                match previous.remove(&slot) {
+                match previous.get(slot) {
                     Some(before) if before.attempt.saturating_add(1) == cp.attempt => before,
                     Some(_) | None => continue,
                 }
@@ -2025,7 +2078,7 @@ impl Driver {
             {
                 driver.picks_up.insert(slot.clone(), from);
             }
-            let Some(run_id) = interrupted.run_id.filter(|_| {
+            let Some(run_id) = interrupted.run_id.clone().filter(|_| {
                 interrupted.state == Cp::Failed
                     && gone
                     && interrupted.round == Some(driver.state.round)
@@ -2045,23 +2098,92 @@ impl Driver {
                 // The approval applies to the output the person saw: the nodes the interrupted
                 // run finished are seeded, never run again.
                 driver.picks_up.insert(slot.clone(), run_id.clone());
-                driver.resume.insert(slot, run_id);
+                driver.resume.insert(slot.clone(), run_id);
             }
+        }
+        // A card whose unit failed while the daemon stopped before its failed move makes it now.
+        for cp in latest.values() {
+            let Some(card_id) = cp
+                .card_id
+                .as_ref()
+                .filter(|_| cp.state == Cp::Failed && cp.round == Some(driver.state.round))
+            else {
+                continue;
+            };
+            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            let still_failed =
+                (driver.state.units.get(&slot)).is_some_and(|u| u.phase == UnitPhase::Failed);
+            let other_going = (driver.state.units.iter()).any(|((_, c), u)| {
+                c.as_ref() == Some(card_id)
+                    && u.round == driver.state.round
+                    && matches!(
+                        u.phase,
+                        UnitPhase::Running
+                            | UnitPhase::AwaitingCheck
+                            | UnitPhase::Repairing { .. }
+                            | UnitPhase::Retry
+                    )
+            });
+            let needs_move = still_failed
+                && !other_going
+                && !driver.state.returned.contains(card_id)
+                && (driver.state.cards.iter()).any(|c| {
+                    &c.id == card_id
+                        && c.kind != CardKind::Integration
+                        && !matches!(c.column, BoardColumn::Blocked | BoardColumn::Done)
+                });
+            let sent_back_at_node = cp.run_id.as_ref().is_some_and(|run_id| {
+                gates.iter().any(|(g, _)| {
+                    g.kind == GateKind::NodeHumanReview
+                        && g.run_id.as_ref() == Some(run_id)
+                        && (decisions.iter()).any(|d| {
+                            d.gate_id == g.gate_id
+                                && matches!(d.decision, GateDecision::SendBack { .. })
+                        })
+                })
+            });
+            if !needs_move || sent_back_at_node {
+                continue;
+            }
+            let ran = match &cp.run_id {
+                Some(run_id) => match runs.get_run_details(run_id).await.ok().flatten() {
+                    Some(d) => Some(d.summary.status),
+                    None => db
+                        .get_run_details(run_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|d| d.summary.status),
+                },
+                None => None,
+            };
+            let saved = (cp.output_validation.last()).is_some_and(|r| r.delivered_kind.is_some())
+                || cp.output_validation.len() > 1;
+            let key = UnitKey {
+                turn_id: cp.turn_id.clone(),
+                card_id: cp.card_id.clone(),
+                attempt: cp.attempt,
+            };
+            Box::pin(driver.card_failed(&key, ran, saved)).await?;
         }
         Ok(Some(driver))
     }
 
     fn await_run(&mut self, key: UnitKey, run_id: RunId) {
+        self.await_run_from(key, run_id, (1, false));
+    }
+
+    fn await_run_from(&mut self, key: UnitKey, run_id: RunId, (iteration, checked): (u32, bool)) {
         let step = self.state.turn(&key.turn_id).map(|t| &t.step.id);
         let looped = step.and_then(|step| card_loop(&self.graph, step));
         let has_card = self.unit_card_id(&key).is_some();
         if let Some(card_loop) = looped.filter(|_| has_card) {
-            let (seen, iteration) = (0, 1);
             let watch = CardRun {
                 key: key.clone(),
                 card_loop,
-                seen,
+                seen: 0,
                 iteration,
+                checked,
             };
             self.card_runs.insert(run_id.clone(), watch);
         }
@@ -4336,22 +4458,29 @@ impl Driver {
                 return Ok(());
             };
             let l = &run.card_loop;
-            let member = l.checkers.contains(node_id) || l.writers.contains(node_id);
-            let card_id = run
-                .key
-                .card_id
-                .clone()
-                .or_else(|| {
-                    (self.state.integration_turn.as_ref() == Some(&run.key.turn_id))
-                        .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
-                        .flatten()
-                })
-                .filter(|_| member);
+            let checker = l.checkers.contains(node_id);
+            let writer = l.writers.contains(node_id);
+            let member = checker || writer;
+            if !member || *iteration < run.iteration || (*iteration == run.iteration && run.checked)
+            {
+                return Ok(());
+            }
+            let card_id = run.key.card_id.clone().or_else(|| {
+                (self.state.integration_turn.as_ref() == Some(&run.key.turn_id))
+                    .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
+                    .flatten()
+            });
             let card = card_id.and_then(|id| self.state.cards.iter().find(|c| c.id == id));
             let Some(card) = card else {
                 return Ok(());
             };
             let found = round_move(l, node_id, *iteration, card.column);
+            if found.iteration > run.iteration {
+                run.checked = false;
+            }
+            if checker {
+                run.checked = true;
+            }
             let unchanged =
                 std::mem::replace(&mut run.iteration, found.iteration) == found.iteration;
             (card.id.clone(), found, unchanged)
@@ -9696,6 +9825,50 @@ fn waiting_comment(code: &str, title: Option<&str>) -> String {
     }
 }
 
+/// Where `run_id`'s loop already left `card_id` in the store: the round reached and whether
+/// that round's checker already moved the card (`Checking`). A run with no loop move logged
+/// yet starts from round 1 unchecked (or the stored round of an Integration card, which never
+/// moves on loop rounds).
+fn stored_round(
+    log: &[SessionEvent],
+    cards: &[SessionCard],
+    card_id: &CardId,
+    run_id: &RunId,
+) -> (u32, bool) {
+    let Some(started) = log
+        .iter()
+        .rposition(|e| matches!(e, SessionEvent::StepRunStarted { run_id: r, .. } if r == run_id))
+    else {
+        return (1, false);
+    };
+    let after = log.get(started + 1..).unwrap_or_default();
+    let mut findings = 0_u32;
+    let mut last = None;
+    for event in after {
+        if let SessionEvent::CardMoved {
+            card_id: id,
+            reason: Some(reason @ (CardMoveReason::Checking | CardMoveReason::FindingsReturned)),
+            ..
+        } = event
+            && id == card_id
+        {
+            if *reason == CardMoveReason::FindingsReturned {
+                findings = findings.saturating_add(1);
+            }
+            last = Some(*reason);
+        }
+    }
+    let card = cards.iter().find(|c| &c.id == card_id);
+    if let Some(last) = last {
+        let round = 1_u32.saturating_add(findings);
+        (round, last == CardMoveReason::Checking)
+    } else if card.is_some_and(|c| c.kind == Some(CardKind::Integration)) {
+        (card.map_or(1, |c| c.iteration.max(1)), false)
+    } else {
+        (1, false)
+    }
+}
+
 /// The one plain sentence a failed card's move carries: `unrouted` when no agent of its step
 /// takes it any more, `ran` how its run itself ended (`None` when it never ran), `saved` whether
 /// the work of a run that succeeded reached its branch.
@@ -9803,6 +9976,92 @@ mod card_write_tests {
         for (limit, now, want) in [(Some(3), (2, 3), (1, 3)), (None, (2, 3), (2, 3))] {
             assert_eq!(start_count(limit, now), want, "{limit:?}");
         }
+    }
+
+    /// A re-awaited run resumes watching from the last loop round and checker move logged
+    /// since its `StepRunStarted`, ignoring earlier runs of the same card.
+    #[test]
+    fn stored_round_reads_the_last_logged_round_of_that_run() -> Result<(), String> {
+        use CardMoveReason::{Checking, FindingsReturned, Started};
+        let (cid, t, old, run) = (
+            CardId::new("crd_b"),
+            TurnId::new("trn_3"),
+            RunId::new("run_1"),
+            RunId::new("run_2"),
+        );
+        let started = |r: &RunId| SessionEvent::StepRunStarted {
+            turn_id: t.clone(),
+            run_id: r.clone(),
+        };
+        let mv = |reason| SessionEvent::CardMoved {
+            card_id: cid.clone(),
+            from: BoardColumn::InProgress,
+            to: BoardColumn::ToTest,
+            by: Actor::System,
+            previous_branch_head: None,
+            reason: Some(reason),
+            comment: None,
+        };
+        let card = |iteration: u32, kind: Option<CardKind>| -> Result<SessionCard, String> {
+            serde_json::from_value(serde_json::json!({
+                "id": "crd_b", "session_id": "ses_1", "code": "B", "title": "B",
+                "brief": "", "column": "InProgress", "group_name": null, "tags": [],
+                "depends_on_codes": [], "author_name": "u", "round": 1,
+                "iteration": iteration, "max_iterations": 3, "size": "M",
+                "branch_name": null, "commits_count": 0, "passed_qa_first_try": false,
+                "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 0, "kind": kind,
+            }))
+            .map_err(|e| e.to_string())
+        };
+        let cases = [
+            (vec![], 1, None, (1, false)),
+            (
+                vec![
+                    started(&old),
+                    mv(Checking),
+                    mv(FindingsReturned),
+                    started(&run),
+                    mv(Started),
+                ],
+                1,
+                None,
+                (1, false),
+            ),
+            (vec![started(&run), mv(Checking)], 1, None, (1, true)),
+            (vec![started(&run), mv(Checking)], 3, None, (1, true)),
+            (
+                vec![started(&run), mv(Checking), mv(FindingsReturned)],
+                2,
+                None,
+                (2, false),
+            ),
+            (
+                vec![
+                    started(&run),
+                    mv(Checking),
+                    mv(FindingsReturned),
+                    mv(Checking),
+                ],
+                2,
+                None,
+                (2, true),
+            ),
+            (
+                vec![started(&run)],
+                2,
+                Some(CardKind::Integration),
+                (2, false),
+            ),
+        ];
+        for (log, iter, kind, want) in cases {
+            let cards = [card(iter, kind)?];
+            assert_eq!(
+                stored_round(&log, &cards, &cid, &run),
+                want,
+                "{iter} {kind:?}"
+            );
+        }
+        Ok(())
     }
 }
 
