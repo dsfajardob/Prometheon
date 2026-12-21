@@ -34,9 +34,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 674 | 455 | 68% | 10 epics on `dev` (+ EPC-008 Line A on `dev` ff6bede5) | — |
-| **Line A** | 224 | 104 | 46% | A3 EPC-012 (`EVENTS`, `INSPECT` → H3) in progress on `epic/EPC-012-run-visibility` (cut from `dev@ee115059`) | H3: 012 EVENTS, INSPECT |
-| **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea` + `910e0dce`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`), waiting on H3 | H5: EXPORT and SUMMARY from 012 |
+| **Whole plan** | 674 | 465 | 69% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 224 | 114 | 51% | A3 EPC-012 `EVENTS` + `INSPECT` on `dev` (`45c6b6da`, **H3 delivered**); `LIVE` next | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
 
@@ -46,7 +46,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 15 | 56% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 52 | 4 | 8% | PINS on dev (M1); the rest is B5, after H3 |
+| 012 Run visibility | 52 | 14 | 27% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
@@ -70,8 +70,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | COMMENT (H2) | 5 | 5 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
 | A2 | 008 | ADVICE | 5 | 5 | 100% | on `dev` (`ff6bede5`, schema 35; ADVICE-04 merged `c68e526f`) | — | 2026-12-20 |
 | A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35; INTEGRATION-09 critical review fixes `ed0f6cb5`) | — | 2026-12-20 |
-| A3 | 012 | EVENTS (H3) | 5 | 0 | 0% | implementing | `feature/EPC-012-EVENTS` | 2026-12-21 |
-| A3 | 012 | INSPECT (H3) | 5 | 0 | 0% | queued | `feature/EPC-012-INSPECT` | 2026-12-21 |
+| A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
+| A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE | 5 | 0 | 0% | queued | — | |
 | A4 | 011 | CHAT | 4 | 0 | 0% | queued | — | |
 | A4 | 011 | ORCHESTRATOR (H4) | 7 | 0 | 0% | queued | — | |
@@ -112,7 +112,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|
 | H1 | A → B | EPC-014 on `dev` | delivered | 2026-12-19 |
 | H2 | A → B | 008 COMMENT, INTEGRATION | delivered (`ff6bede5`) | 2026-12-20 |
-| H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | in progress | 2026-12-21 |
+| H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | delivered (`45c6b6da`) | 2026-12-21 |
 | H4 | A → B | 011 ORCHESTRATOR, ATTENTION | waiting | |
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
 | H6 | A → B | 012 INSIDE | waiting | |
@@ -124,7 +124,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| EVENTS-01 | A | implementing (Neon XHigh) | pending | pending | `task/EVENTS-01` (`.worktrees/EVENTS-01`) | 2026-12-21 |
+| *(none — EPC-012 `EVENTS-01..05` and `INSPECT-01..05` merged onto `dev` at `45c6b6da`)* | — | — | — | — | — | 2026-12-21 |
 
 ## 7. Waiting on the user
 
