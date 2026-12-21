@@ -3,8 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **B4 `FTR-RESULTS` (`feature/EPC-008-RESULTS`):** `RESULTS-01..03` merged onto feature branch; running full `--rust` feature gate and fresh-context feature review.
-- Sub-agent: 1 active (`RESULTS` feature reviewer).
+- **B4 `FTR-PREVIEW` (`feature/EPC-008-PREVIEW`):** `FTR-RESULTS` (`RESULTS-01..03`) merged into `lane-b` (`761c32d2`, full `--rust` gate exit 0, vitest 1256/1256, feature review `SHIP`, schema 36). Starting `PREVIEW-01` (Neon XHigh).
+- Sub-agent: preparing `PREVIEW-01` (max 2-3 cap).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -12,18 +12,11 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - `ORPHANS` (`759970da` + `M1 FIX-1` `1382f1ba`, schema `32`): process registry, `Interrupted`, `OrphanReaper` (`reviews/ORPHANS.md`).
 - `BACKUP` (`b0dfd0d8`): BLAKE3 archive, safe restore, 5 storage routes + scheduler, `DataStorageSection.tsx` (`reviews/BACKUP.md`).
 - `PINS` (`78bf065a`, schema `33`): `default_pins`, pure KPI/backfill, `report_kpi`, `RoundDashboardView`, `FlowDefaultPinsDialog` (`reviews/PINS.md`).
+- `RESULTS` (`761c32d2`, schema `36`): `junit_report_path`, pure 6-runner parsers & delta engine, `test_results_db` + CAS raw offload + read-only routes, `TestResultsPanel` across Board/Review/Turn/Summary (`reviews/RESULTS.md`).
 
 ## Ready for Line A review
-- `B0-01`: `antigravity.rs`, `Antigravity.json` (`checked_versions: "1.6.1"`). `B0-04`: `flow-tauri`, `DataStorageSection.tsx`.
-- `B0-03A`: `PluginRefusal::PluginUninstalling` (`plugins.rs`, `bindings.ts`), `{agent_configs,projects_routes,flow_configs,plugin_host_routes}.rs`.
-- `STATE-03`: `FlowGraphUiMeta.requested_brain_write_node_ids`, `PluginHostApi`/`PluginSurfaceScope`, `{plugin_enablement,library_inject,flow_portability,flow_configs,run_manager,plugin_context,agent_executor,session_driver}.rs`.
-- `KNOWUI` (`387e6704`): optional `runId` on `PluginSurfaceScope` (`pluginSurfaces.ts`, `LazyInspectorHost.tsx`).
-- `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
-- `BACKUP` (`b0dfd0d8`, zero new deps): `storage.rs` (`daily_backup`, 16 types), `backup_rules.rs`, `{backup,backup_routes,db,error,lib,routes,settings,storage_compat}.rs`, `storageApiClient.ts`, `DataStorageSection.tsx` + `SettingsClientsContext` wiring.
-- `PINS` (`78bf065a`, schema `33`): `default_pins` / `DashboardPointRecord` / `ReportKpi` (`{lib,sessions_turns,tools,export}.rs`, `bindings.ts`), `dashboard_pins.rs`, `epc012_dashboard_points.sql`, `{dashboard_db,dashboard_routes,db,flow_configs,mcp_routes,routes,sessions_db,sessions_routes,session_driver,tool_service}.rs`, `spec003ApiClient.ts`, `flowGraphStore.ts`, `RoundDashboardView.tsx` (in `SummaryView`), `FlowDefaultPinsDialog.tsx`.
-- **M1 on `dev` (`a1bccaea`):** includes `M1 FIX-1` (`1382f1ba`), JOB 2 `ORPHANS` (`b8113de9`), `PINS` (`4d0aee28`+`e8f7d51d`).
-- **H2 synced (`2992e924`):** EPC-008 on `dev` (`ff6bede5`, schema 35).
-- **Follow-up cleanup (`935192cb`):** `library_db.rs::resolve_plugins_dir` (manifest dir first; worktree tests pass without `FLOW_PLUGINS_DIR`) & `orphan_cleanup_integration.rs` (exited caller-leader guard); `gate.sh --rust` exit 0.
+- *(Merged on `dev` via M1 `a1bccaea` + `910e0dce`: `B0-01..06`, `B1 EPC-010`, `ORPHANS` schema 32, `BACKUP`, `PINS` schema 33, and `935192cb` cleanup; full notes in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.)*
+- **`RESULTS` (`761c32d2`, schema `36`):** additive `junit_report_path` & `TestResultsResponse` (`{projects_agents,sessions_turns,lib,export}.rs`, `bindings.ts`), `test_results.rs`, `epc008_test_results.sql`, `test_results_db.rs`, hooks in `{db,lib,output_probe,projects_db,projects_routes,routes,session_driver}.rs`, `{spec002ApiClient,spec003ApiClient}.ts`, `TestResultsPanel.tsx`, `{FoldersTab,shared,BoardView,CardReviewPanel,TurnView,SummaryView}.tsx` (`reviews/RESULTS.md`).
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
@@ -31,6 +24,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 ## Follow-ups
 - `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
 - `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
+- `CardReviewPanel.tsx:148` live iteration refresh, `TurnView.tsx:233` pending-turn guard, & `test_results_db.rs:235` pre-run JUnit snapshot (`reviews/RESULTS.md`).
 
 ## Line B features (`PROGRESS.md` §4)
 
@@ -40,7 +34,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 3 | 43% | feature gate & review (`FTR-RESULTS`) | H2 | 2026-12-20 |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 3 | 43% | `RESULTS` merged (`761c32d2`); starting `PREVIEW-01` | H2 | 2026-12-21 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
@@ -57,10 +51,11 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| RESULTS-01 | B | merged | PASS (`--fast`, vitest 1253, rust) | SHIP | feature/EPC-008-RESULTS | 2026-12-20 |
-| RESULTS-02 | B | merged | PASS (`--fast`, rust) | SHIP | feature/EPC-008-RESULTS | 2026-12-20 |
-| RESULTS-03 | B | merged | PASS (`--fast`, vitest 928) | pending feature review | feature/EPC-008-RESULTS | 2026-12-20 |
+| RESULTS-01 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
+| RESULTS-02 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
+| RESULTS-03 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
+| PREVIEW-01 | B | implementing | — | — | task/PREVIEW-01 (`.worktrees/PREVIEW-01`) | 2026-12-21 |
 
 ## Ledger
 - 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 5.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 5; `RESULTS-01..03` 1 ea (Neon XHigh + orchestrator <25L trims).
