@@ -26,6 +26,7 @@ import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
 import { BoardView } from './BoardView';
+import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
@@ -2301,5 +2302,40 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(socket().sent.filter((s) => s.includes('inv_k'))).toEqual(['{"follow":"inv_k"}', '{"unfollow":"inv_k"}']);
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_k']).toBeUndefined();
     expect(socket().closeCalls).toEqual([1000]);
+  });
+
+  it('LIVE-06: a view opened in the middle of a run shows its live state at once on the one clock, and every follow and listener ends with the session', () => {
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' })] });
+    const session = makeSession({ id: S, status: 'Running', turns: [turn] });
+    const Screens = (p: { readonly session: Session; readonly graph: boolean }): ReactElement => (
+      <>
+        <TurnView session={p.session} agents={[]} flows={[]} selectedTurnId="trn_live" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />
+        {p.graph ? <SessionGraphView session={p.session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} /> : null}
+      </>
+    );
+    const { rerender, unmount } = render(<Screens session={session} graph={false} />);
+    socket().open();
+    socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
+    socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'unreported', last_action: 'Edit src/app.ts', elapsed_ms: 3_000 }));
+    expect(lineOf('inv_b').textContent).toBe('Writing · 3 s · Edit src/app.ts');
+
+    // The graph opens mid-run on the same socket: no new start and no new frame, yet its badge is there at once.
+    rerender(<Screens session={session} graph />);
+    expect(screen.getByTestId('graph-live-state-inv_b').textContent).toBe('Writing');
+    expect(screen.getByTestId('graph-live-elapsed-inv_b').textContent).toBe('0:03');
+    expect(sockets).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    tick(2_000);
+    expect([lineOf('inv_b').textContent, screen.getByTestId('graph-live-elapsed-inv_b').textContent]).toEqual(['Writing · 5 s · Edit src/app.ts', '0:05']);
+
+    // Another session: the first one's follow and listeners end and its socket closes; the new one starts with nothing running.
+    rerender(<Screens session={makeSession({ id: 'ses_live06_b', status: 'Running', turns: [] })} graph />);
+    expect(socket().sent.filter((s) => s.includes('inv_b'))).toEqual(['{"follow":"inv_b"}', '{"unfollow":"inv_b"}']);
+    expect(socket().closeCalls).toEqual([1000]);
+    expect(screen.queryByTestId('live-activity-inv_b')).toBeNull();
+    unmount();
+    expect(sockets.map((s) => s.closeCalls)).toEqual([[1000], [1000]]);
+    expect(useRunTelemetryStore.getState()).toMatchObject({ liveByInvocationId: {}, liveRunningBySession: {}, liveTextByInvocationId: {}, liveOverflow: 0 });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -24,6 +24,7 @@ import {
   getUnmetCardDependencies,
   hasRoundLeft,
   isWaitingToResume,
+  runningInvocationOf,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -52,7 +53,7 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
-import { LiveActivityLine, runningInvocationOf, useRunningInvocations } from './LiveActivityLine';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */

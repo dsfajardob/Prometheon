@@ -14,7 +14,7 @@ export {
   useZoomDetailTier,
 } from './NodeCardShell';
 export { LimitRing } from './NodeCardShell';
-export type { NodeCardLive, NodeCardShellProps, ZoomDetailTier } from './NodeCardShell';
+export type { NodeCardShellProps, ZoomDetailTier } from './NodeCardShell';
 
 export { LoopPackageContainer } from './LoopPackageContainer';
 export type { LoopPackageContainerProps } from './LoopPackageContainer';

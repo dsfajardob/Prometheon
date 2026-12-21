@@ -1,81 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { AgentId, CardId, SessionId, TurnId } from '@prometheon/contracts';
-import { liveElapsedMs, liveStateLabel, selectLiveInvocation, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
-import type { DurableEventFrame } from '@prometheon/domain';
+import type { SessionId } from '@prometheon/contracts';
+import { liveElapsedMs, liveStateLabel, selectLiveInvocation, selectRunningInvocations, useRunTelemetryStore } from '@prometheon/domain';
+import type { RunningInvocation } from '@prometheon/domain';
 import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
-/** An invocation of the session that started and has not finished yet. */
-export interface RunningInvocation {
-  readonly invocationId: string;
-  readonly turnId: TurnId | null;
-  readonly cardId: CardId | null;
-  readonly agentId: AgentId | null;
-}
-
-const NO_RUNNING: readonly RunningInvocation[] = [];
-
-function textOf(event: Readonly<Record<string, unknown>>, key: string): string | null {
-  const value = event[key];
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-/** `invocation_started` adds the invocation, `invocation_finished` takes it away; any other event changes nothing. */
-export function applyRunningInvocationFrame(
-  running: readonly RunningInvocation[],
-  frame: DurableEventFrame,
-): readonly RunningInvocation[] {
-  const started = frame.eventType === 'invocation_started';
-  if (frame.stream !== 'session' || (!started && frame.eventType !== 'invocation_finished')) return running;
-  const invocationId = textOf(frame.event, 'invocation_id') ?? frame.invocation_id;
-  if (invocationId === null) return running;
-  const rest = running.filter((r) => r.invocationId !== invocationId);
-  if (!started) return rest.length === running.length ? running : rest;
-  return [...rest, {
-    invocationId,
-    turnId: textOf(frame.event, 'turn_id') ?? frame.turn_id,
-    cardId: textOf(frame.event, 'card_id') ?? frame.card_id,
-    agentId: textOf(frame.event, 'agent_id'),
-  }];
-}
-
 /**
- * The session's running invocations, from its shared socket: the session read names none, so
- * the start and end events are the one source. Call it once per screen, not per row.
+ * The session's running invocations, selected from the store's one source; the screen watches the
+ * session while it is mounted. Call it once per screen and pick rows with `runningInvocationOf`.
  */
 export function useRunningInvocations(sessionId: SessionId): readonly RunningInvocation[] {
-  const client = useSessionStore((state) => state.eventStreamClient);
-  const [held, setHeld] = useState<{ readonly sessionId: SessionId; readonly running: readonly RunningInvocation[] }>(
-    () => ({ sessionId, running: NO_RUNNING }),
-  );
-  useEffect(() => {
-    if (client === null) return undefined;
-    const handle = client.openSessionStream(sessionId, {
-      onEvent: (frame): void => {
-        setHeld((prev) => {
-          const running = prev.sessionId === sessionId ? prev.running : NO_RUNNING;
-          const next = applyRunningInvocationFrame(running, frame);
-          return next === running && prev.sessionId === sessionId ? prev : { sessionId, running: next };
-        });
-      },
-      // Events were lost: one that ended in the gap would keep its line, so all are forgotten.
-      onLagged: (): void => { setHeld({ sessionId, running: NO_RUNNING }); },
-    });
-    return (): void => { handle.close(); };
-  }, [client, sessionId]);
-  return held.sessionId === sessionId ? held.running : NO_RUNNING;
-}
-
-/** The newest running invocation of one agent in one turn, or of one card; `null`: none runs. */
-export function runningInvocationOf(
-  running: readonly RunningInvocation[],
-  match: { readonly turnId: TurnId; readonly agentId: AgentId | null | undefined } | { readonly cardId: CardId },
-): string | null {
-  const found = running.findLast((r) => ('cardId' in match
-    ? r.cardId === match.cardId
-    : match.agentId != null && r.turnId === match.turnId && r.agentId === match.agentId));
-  return found?.invocationId ?? null;
+  useEffect(() => useRunTelemetryStore.getState().watchLiveSession(sessionId), [sessionId]);
+  return useRunTelemetryStore(selectRunningInvocations(sessionId));
 }
 
 // Whole seconds: the time moves once a second, so a part of one would only flicker.

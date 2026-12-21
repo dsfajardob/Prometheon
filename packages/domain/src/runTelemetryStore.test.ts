@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  InvocationProgressEvent, LiveToolCall, SessionId, TelemetryReportingState, TokenUsage,
+  InvocationProgressEvent, InvocationRecord, LiveToolCall, SessionId, TelemetryReportingState, TokenUsage,
 } from '@prometheon/contracts';
 import { createEventStreamClient, type EventWebSocketLike } from './eventStreamClient';
-import { MAX_LIVE_FOLLOWS, liveElapsedMs, liveTelemetryAtEnd } from './liveProgress';
-import type { LiveInvocationView } from './liveProgress';
+import { LIVE_TEXT_KEEP_CHARS, MAX_LIVE_FOLLOWS, chooseLiveFollows, liveElapsedMs, liveTelemetryAtEnd, runningInvocationOf } from './liveProgress';
+import type { LiveInvocationView, LiveWatchOrder } from './liveProgress';
 import { useRunTelemetryStore } from './runTelemetryStore';
+import { createSpec003ApiClient } from './spec003ApiClient';
 import { useSessionStore } from './sessionStore';
 
 class FakeSocket implements EventWebSocketLike {
@@ -20,6 +21,8 @@ class FakeSocket implements EventWebSocketLike {
   }
   open(): void { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }
   emit(frame: unknown): void { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }
+  /** The daemon closes the socket, as it does with 1013 when the client lagged. */
+  drop(code: number): void { this.readyState = 3; for (const l of this.listeners.get('close') ?? []) l({ code }); }
   /** The invocations followed now, and the most that were followed at once. */
   follows(): { readonly now: ReadonlySet<string>; readonly peak: number } {
     const now = new Set<string>();
@@ -44,11 +47,25 @@ const watch = (id: string): (() => void) => {
   opened.push(release);
   return release;
 };
+/** The inspector's watch: pinned. */
+const pin = (id: string): (() => void) => {
+  const release = useRunTelemetryStore.getState().watchLiveInvocation(SESSION, id, true);
+  opened.push(release);
+  return release;
+};
 const view = (id: string): LiveInvocationView | undefined => useRunTelemetryStore.getState().liveByInvocationId[id];
 const progress = (id: string, body: InvocationProgressEvent): unknown =>
   ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION, payload: { type: 'progress', ...body } });
 const finished = (seq: number, id: string, body: Readonly<Record<string, unknown>>): unknown =>
   ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_finished', invocation_id: id, run_id: 'run_1', node_id: 'n1', ...body } } });
+const started = (seq: number, id: string, scope: Readonly<Record<string, string>>): unknown =>
+  ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_started', invocation_id: id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', ...scope } } });
+const delta = (id: string, type: 'text_delta' | 'reasoning_delta', text: string): unknown =>
+  ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION, payload: { type, text } });
+const record = (id: string): InvocationRecord => ({
+  id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: 1,
+  duration_ms: 10, input_tokens: 0, output_tokens: 0, incomplete_metrics: false, session_id: SESSION,
+});
 const calls = (from: number, to: number, ok: boolean | null): LiveToolCall[] =>
   Array.from({ length: to - from + 1 }, (_, i) => ({ seq: from + i, name: 'Bash', summary: `step ${String(from + i)}`, ok }));
 const TOKENS: TokenUsage = { input_tokens: 120, output_tokens: 30 };
@@ -161,5 +178,90 @@ describe('useRunTelemetryStore live activity', () => {
     graphB();
     expect(socket().sent.filter((s) => s.startsWith('{"unfollow"'))).toEqual(['{"unfollow":"inv_a"}', '{"unfollow":"inv_b"}']);
     expect(socket().closeCalls).toEqual([1000]);
+  });
+});
+
+describe('useRunTelemetryStore live sources (LIVE-06)', () => {
+  it('puts a pinned watch first, so the invocation open in the inspector always holds one of the follows', () => {
+    const w = (invocationId: string, order: number, pinned = false, ended = false): LiveWatchOrder => ({ invocationId, order, pinned, ended });
+    const cases: ReadonlyArray<readonly [string, readonly LiveWatchOrder[], readonly string[], number]> = [
+      ['the earliest watched win', [w('a', 1), w('b', 2), w('c', 3)], ['a', 'b'], 1],
+      ['a pin beats the order of arrival', [w('a', 1), w('b', 2), w('c', 3, true)], ['c', 'a'], 1],
+      ['an ended pin needs no place', [w('a', 1), w('b', 2), w('c', 3, true, true)], ['a', 'b'], 0],
+    ];
+    for (const [label, watches, followed, overflow] of cases) expect(chooseLiveFollows(watches, 2), label).toEqual({ followed, overflow });
+
+    const ids = Array.from({ length: MAX_LIVE_FOLLOWS }, (_, i) => `inv_${String(i + 1)}`);
+    ids.forEach((id) => watch(id));
+    socket().open();
+    const inspector = pin('inv_13');
+    expect(socket().follows().now.has('inv_13')).toBe(true);
+    expect(socket().follows().now.has('inv_12')).toBe(false);
+    expect(socket().follows().peak).toBe(MAX_LIVE_FOLLOWS);
+    expect(useRunTelemetryStore.getState().liveOverflow).toBe(1);
+    inspector();
+    expect(socket().follows().now).toEqual(new Set(ids));
+  });
+
+  it('folds answer and reasoning of a pinned watch only, keeps the newest 64 K of each, and drops them with the last pinned watch', () => {
+    const graph = watch('inv_a');
+    socket().open();
+    const text = (): unknown => useRunTelemetryStore.getState().liveTextByInvocationId['inv_a'];
+    socket().emit(delta('inv_a', 'text_delta', 'not inspected'));
+    expect(text()).toBeUndefined();
+    const inspector = pin('inv_a');
+    socket().emit(delta('inv_a', 'reasoning_delta', 'Check the layout'));
+    socket().emit(delta('inv_a', 'text_delta', 'x'.repeat(LIVE_TEXT_KEEP_CHARS)));
+    socket().emit(delta('inv_a', 'text_delta', 'END'));
+    const kept = useRunTelemetryStore.getState().liveTextByInvocationId['inv_a'];
+    expect(kept?.reasoning).toBe('Check the layout');
+    expect(kept?.text.length).toBe(LIVE_TEXT_KEEP_CHARS);
+    expect([kept?.text.startsWith('…'), kept?.text.endsWith('xxEND')]).toEqual([true, true]);
+    inspector();
+    expect(text()).toBeUndefined();
+    expect(socket().follows().now).toEqual(new Set(['inv_a']));
+    graph();
+  });
+
+  it('keeps which invocations run by session from its events, reads the list at the first watch and after a lag, and goes on silently without it', async () => {
+    const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [record('inv_old')]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessionInvocations });
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', laggedReconnectDelayMs: 0,
+      webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
+    }));
+    const running = (): readonly string[] => (useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? []).map((r) => r.invocationId);
+    const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
+    opened.push(release);
+    socket().open();
+    socket().emit(started(1, 'inv_old', { turn_id: 'trn_1' }));
+    socket().emit(started(2, 'inv_a', { turn_id: 'trn_1' }));
+    socket().emit(started(3, 'inv_b', { card_id: 'crd_1', node_id: 'n2' }));
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_a', 'inv_b']); });
+    const list = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
+    expect([
+      runningInvocationOf(list, { turnId: 'trn_1', agentId: 'agt_1' }), runningInvocationOf(list, { cardId: 'crd_1' }),
+      runningInvocationOf(list, { turnId: 'trn_9', refs: new Set(['n2']) }), runningInvocationOf(list, { turnId: 'trn_9', agentId: 'agt_1' }),
+    ]).toEqual(['inv_a', 'inv_b', 'inv_b', null]);
+
+    listSessionInvocations.mockResolvedValueOnce([record('inv_old'), record('inv_b')]);
+    socket().drop(1013);
+    expect(running()).toEqual(['inv_a', 'inv_b']);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
+    sockets[1]?.open();
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_a']); });
+    expect(listSessionInvocations).toHaveBeenCalledTimes(2);
+
+    listSessionInvocations.mockRejectedValueOnce(new Error('404'));
+    sockets[1]?.drop(1013);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
+    sockets[2]?.open();
+    sockets[2]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
+    sockets[2]?.emit({ seq: 5, ts_utc_ms: 3, session_id: SESSION, invocation_id: 'inv_a', payload: { stream: 'session', event: { type: 'invocation_finished', invocation_id: 'inv_a', succeeded: true } } });
+    await vi.waitFor(() => { expect(listSessionInvocations).toHaveBeenCalledTimes(3); });
+    expect(running()).toEqual(['inv_c']);
+    release();
+    expect(useRunTelemetryStore.getState().liveRunningBySession).toEqual({});
+    expect(sockets[2]?.closeCalls).toEqual([1000]);
   });
 });
