@@ -102,7 +102,7 @@ fn target_prompt<'a>(agent: &'a AgentProfile, target: &PromptTarget) -> &'a str 
     }
 }
 
-fn is_unsafe_id(id: &str) -> bool {
+pub(crate) fn is_unsafe_id(id: &str) -> bool {
     id.trim_start().starts_with('-') || id.chars().any(char::is_whitespace)
 }
 

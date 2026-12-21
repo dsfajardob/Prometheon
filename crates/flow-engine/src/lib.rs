@@ -238,3 +238,10 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod lab_proposals;
+pub use lab_proposals::{
+    ImpactSample, PatchedDefinition, ProposalDraft, ProposalRefusal, ReviewSnapshot,
+    apply_proposal, compute_proposal_impact, parse_and_validate_proposals, render_proposal_diff,
+    revert_proposal, target_value,
+};
