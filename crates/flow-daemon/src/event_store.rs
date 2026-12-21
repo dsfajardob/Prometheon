@@ -505,7 +505,14 @@ impl WorkspaceEventStore {
 }
 
 pub(crate) fn preview_240(s: &str) -> String {
-    s.trim().chars().take(240).collect()
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if crate::secret_scan::ensure_no_secret(&trimmed).is_err() {
+        return "Preview withheld because it looked like a secret.".to_owned();
+    }
+    trimmed.chars().take(240).collect()
 }
 
 pub(crate) async fn append_ctx(

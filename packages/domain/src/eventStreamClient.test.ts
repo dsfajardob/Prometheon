@@ -172,23 +172,48 @@ describe('createEventStreamClient', () => {
     handle.close();
   });
 
-  it('recovers from close code 1013 lag cutoff with ?since_seq=lastSeq and no duplicates', () => {
+  it('recovers from close code 1013 lag cutoff with onLagged snapshot callback and ?tail=true live resumption', () => {
     vi.useFakeTimers();
     const { sockets, client } = createHarness();
     const seqs: number[] = [];
-    const handle = client.openSessionStream('ses_lag', { onEvent: (f) => seqs.push(f.seq) });
+    const laggedAt: number[] = [];
+    const handle = client.openSessionStream('ses_lag', {
+      onEvent: (f) => seqs.push(f.seq),
+      onLagged: (seq) => laggedAt.push(seq),
+    });
 
     sockets[0]?.emitOpen();
     sockets[0]?.emitMessage(makeDurable(4, 'ses_lag', { type: 'round_started', round: 1 }));
     sockets[0]?.emitClose(WS_CLOSE_CODE_LAGGED, 'lagged');
+    expect(laggedAt).toEqual([4]);
 
     vi.advanceTimersByTime(10);
-    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_lag?since_seq=4');
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_lag?tail=true');
     sockets[1]?.emitOpen();
-    sockets[1]?.emitMessage(makeDurable(4, 'ses_lag', { type: 'round_started', round: 1 }));
-    sockets[1]?.emitMessage(makeDurable(5, 'ses_lag', { type: 'session_paused', reason: { reason: 'user' } }));
-    expect(seqs).toEqual([4, 5]);
+    sockets[1]?.emitMessage(makeDurable(10_010, 'ses_lag', { type: 'session_paused', reason: { reason: 'user' } }));
+    sockets[1]?.emitMessage(makeDurable(10_010, 'ses_lag', { type: 'session_paused', reason: { reason: 'user' } }));
+    expect(seqs).toEqual([4, 10_010]);
     handle.close();
+  });
+
+  it('delivers /ws/global events across multiple workspaces whose local seq counters differ', () => {
+    const { sockets, client } = createHarness();
+    const seen: Array<{ readonly sessionId: string | null; readonly seq: number }> = [];
+    const stop = client.subscribeGlobal({
+      onEvent: (f) => seen.push({ sessionId: f.session_id, seq: f.seq }),
+    });
+
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitMessage(makeDurable(50, 'ses_workspace_a', { type: 'round_started', round: 1 }));
+    sockets[0]?.emitMessage(makeDurable(1, 'ses_workspace_b', { type: 'round_started', round: 1 }));
+    sockets[0]?.emitMessage(makeDurable(1, 'ses_workspace_b', { type: 'round_started', round: 1 }));
+    sockets[0]?.emitMessage(makeDurable(51, 'ses_workspace_a', { type: 'session_paused', reason: { reason: 'user' } }));
+    expect(seen).toEqual([
+      { sessionId: 'ses_workspace_a', seq: 50 },
+      { sessionId: 'ses_workspace_b', seq: 1 },
+      { sessionId: 'ses_workspace_a', seq: 51 },
+    ]);
+    stop();
   });
 
   it('frames follow/unfollow commands and re-sends active follows after reconnect', () => {

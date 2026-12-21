@@ -6583,7 +6583,9 @@ impl Driver {
             IntegrationEnd::FixesToReview => {
                 (true, Some("Integration checks passed after fixes.".into()))
             }
-            IntegrationEnd::NotFixed { finding } => (false, finding.clone()),
+            IntegrationEnd::NotFixed { finding } => {
+                (false, sanitize_integration_finding(finding.clone()))
+            }
         };
         let r_used = match &outcome {
             LoopOutcome::Approved { rounds } | LoopOutcome::NotPassed { rounds, .. } => {

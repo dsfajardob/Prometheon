@@ -1926,6 +1926,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           set((state) => { const patched = applyGlobalSessionEvent(state.sessions, frame); return patched === null ? {} : { sessions: patched }; });
           if (frame.eventType !== 'node_queue_updated') queueGlobalRefresh();
         },
+        onLagged: (): void => {
+          queueGlobalRefresh();
+        },
       });
       globalSessionWatch = { count: 1, stop };
       return release;

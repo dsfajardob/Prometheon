@@ -420,6 +420,13 @@ impl RunProjection {
     }
 }
 
+type SessionUnitScope = (
+    TurnId,
+    Option<flow_contracts::CardId>,
+    FlowGraph,
+    BTreeMap<NodeId, std::collections::BTreeSet<NodeId>>,
+);
+
 /// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
 /// and commit-before-broadcast durable event publishing via [`WorkspaceEventStore`].
 pub struct DaemonEventSink {
@@ -427,7 +434,7 @@ pub struct DaemonEventSink {
     projection: Mutex<RunProjection>,
     publisher: Arc<EventPublisher>,
     deferred_succeeded: AtomicBool,
-    session_unit: Option<(TurnId, Option<flow_contracts::CardId>, FlowGraph)>,
+    session_unit: Option<SessionUnitScope>,
     loop_seen: Mutex<BTreeMap<NodeId, u32>>,
 }
 
@@ -704,11 +711,11 @@ impl RunEventSink for DaemonEventSink {
 
 async fn emit_derived_session(
     p: &EventPublisher,
-    unit: &Option<(TurnId, Option<flow_contracts::CardId>, FlowGraph)>,
+    unit: &Option<SessionUnitScope>,
     loop_seen: &Mutex<BTreeMap<NodeId, u32>>,
     event: &RunEvent,
 ) {
-    let (Some(sid), Some((turn_id, card_id, flow))) = (&p.session_id, unit) else {
+    let (Some(sid), Some((turn_id, card_id, flow, loop_bodies))) = (&p.session_id, unit) else {
         return;
     };
     let kind_of = |id: &NodeId| flow.nodes.iter().find(|n| &n.id == id).map(|n| &n.kind);
@@ -732,7 +739,11 @@ async fn emit_derived_session(
     {
         let mut seen = loop_seen.lock().await;
         for l in &flow.nodes {
-            if let NodeKind::LoopController { policy } = &l.kind {
+            if let NodeKind::LoopController { policy } = &l.kind
+                && loop_bodies
+                    .get(&l.id)
+                    .is_some_and(|body| body.contains(node_id))
+            {
                 let cur = seen.entry(l.id.clone()).or_insert(0);
                 if *iteration > *cur {
                     *cur = *iteration;
@@ -1854,7 +1865,22 @@ impl RunManager {
             .await
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
-        let asset_store = Arc::clone(store.asset_store());
+        let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &session) {
+            (Some(sid), Some(c)) => {
+                Arc::new(store.asset_store().without_on_saved().with_artifact_events(
+                    crate::db::ArtifactEventScope {
+                        session_id: sid.clone(),
+                        run_id: Some(run_id.clone()),
+                        turn_id: c.turn_id.clone(),
+                        card_id: c.card.as_ref().map(|k| k.id.clone()),
+                        invocation_id: None,
+                        iteration: 1,
+                    },
+                ))
+            }
+            _ => Arc::clone(store.asset_store()),
+        };
         let check_assets: Arc<dyn AssetStore> = Arc::clone(&asset_store) as Arc<dyn AssetStore>;
         let worktree_driver = Arc::clone(store.worktree_driver());
 
@@ -1864,7 +1890,6 @@ impl RunManager {
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
         let queue_watch = session_id.clone().map(|sid| {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
             self.permits.watch_run(run_id.clone(), sid, events)
@@ -1879,7 +1904,8 @@ impl RunManager {
         );
         if let Some(c) = &session {
             let cid = c.card.as_ref().map(|k| k.id.clone());
-            sink_val.session_unit = Some((c.turn_id.clone(), cid, flow.clone()));
+            let bodies = flow_engine::loop_body_nodes_map(&flow);
+            sink_val.session_unit = Some((c.turn_id.clone(), cid, flow.clone(), bodies));
         }
         let sink = Arc::new(sink_val);
         sink.set_composed_prompts(composed_prompts.clone()).await;

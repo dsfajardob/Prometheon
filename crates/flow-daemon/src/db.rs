@@ -1614,12 +1614,17 @@ impl PersistingAssetStore {
     }
 
     /// Publishes [`SessionEvent::ArtifactCreated`] to [`WorkspaceEventStore`] whenever an asset saves.
+    /// Sealed raw log blobs ([`AssetKind::Log`]) are excluded so invocation log sealing never emits
+    /// spurious artifact events.
     #[must_use]
     pub fn with_artifact_events(self, scope: ArtifactEventScope) -> Self {
         let events = Arc::clone(self.db.event_store());
         self.with_on_saved(move |h| {
             let (events, s) = (Arc::clone(&events), scope.clone());
             async move {
+                if h.kind == flow_contracts::AssetKind::Log {
+                    return Ok(());
+                }
                 let artifact = ArtifactRecord {
                     id: generate_prefixed_ulid("art"),
                     session_id: s.session_id.clone(),

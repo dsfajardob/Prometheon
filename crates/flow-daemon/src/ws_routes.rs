@@ -43,7 +43,7 @@ use crate::workspace_stores::{WorkspaceLookup, WorkspaceStore};
 
 const REPLAY_PAGE_LIMIT: u32 = 512;
 const STORE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-const GLOBAL_DISCOVERY_INTERVAL: Duration = Duration::from_millis(100);
+const GLOBAL_DISCOVERY_INTERVAL: Duration = Duration::from_millis(200);
 const LAGGED_REASON: &str = "subscriber lagged beyond 10000 events";
 const GLOBAL_SESSION_KINDS: &str = "session_started,settings_changed,session_pausing,\
 session_paused,session_resumed,session_finished,session_reopened,round_started,turn_started,\
@@ -52,8 +52,10 @@ limit_hit,limit_cleared";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct WsCursorQuery {
-    #[serde(default)]
+    #[serde(default, alias = "after_seq")]
     pub since_seq: u64,
+    #[serde(default)]
+    pub tail: bool,
 }
 
 pub fn ws_router() -> Router<AppState> {
@@ -165,14 +167,17 @@ async fn replay_pages(
 async fn collect_open_stores(
     db: &crate::db::DaemonDb,
     workspaces: &crate::workspace_stores::WorkspaceStores,
+    include_registered_on_disk: bool,
 ) -> Vec<Arc<WorkspaceStore>> {
     let mut by_root = HashMap::<PathBuf, Arc<WorkspaceStore>>::new();
     for store in workspaces.open_stores_snapshot().await {
         by_root.insert(store.paths().workspace_root.clone(), store);
     }
-    if let Ok(entries) = db.list_workspaces().await {
+    if include_registered_on_disk && let Ok(entries) = db.list_workspaces().await {
         for e in entries {
-            if let Ok(WorkspaceLookup::Open(s)) = workspaces.lookup(&e.root_path).await {
+            if !by_root.contains_key(&e.root_path)
+                && let Ok(WorkspaceLookup::Open(s)) = workspaces.lookup(&e.root_path).await
+            {
                 by_root.entry(s.paths().workspace_root.clone()).or_insert(s);
             }
         }
@@ -235,6 +240,7 @@ impl SingleStoreMode {
 struct SingleStoreSub {
     mode: SingleStoreMode,
     since_seq: u64,
+    tail: bool,
     snap: Option<Box<InvocationDeltaSnapshot>>,
     event_store: Arc<WorkspaceEventStore>,
     durable_rx: LagAwareReceiver,
@@ -244,7 +250,7 @@ struct SingleStoreSub {
 }
 
 impl SingleStoreSub {
-    fn new(store: &WorkspaceStore, mode: SingleStoreMode, since_seq: u64) -> Self {
+    fn new(store: &WorkspaceStore, mode: SingleStoreMode, query: WsCursorQuery) -> Self {
         let event_store = Arc::clone(store.db().event_store());
         let durable_rx = event_store.subscribe_lag_aware();
         let (snap, ephemeral_rx) = match &mode {
@@ -256,7 +262,8 @@ impl SingleStoreSub {
         };
         Self {
             mode,
-            since_seq,
+            since_seq: query.since_seq,
+            tail: query.tail,
             snap,
             durable_rx,
             ephemeral_rx,
@@ -316,46 +323,61 @@ where
     let Ok(watermark) = sub.event_store.last_seq().await else {
         return;
     };
-    if exceeds_cutoff(watermark, sub.since_seq) {
+    if !sub.tail && exceeds_cutoff(watermark, sub.since_seq) {
         send_close(&mut ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
         return;
     }
 
-    let mut cursor = sub.since_seq;
+    let mut cursor = if sub.tail { watermark } else { sub.since_seq };
     let mut followed = HashSet::<String>::new();
     match &sub.mode {
         SingleStoreMode::Session(sid) => {
-            let f = EventFilter {
-                session_id: Some(sid.clone()),
-                run_id: None,
-            };
-            let scope = ReplayScope::Filtered(&f, |_| true);
-            if replay_pages(
-                &mut ws_tx,
-                &sub.event_store,
-                scope,
-                &mut cursor,
-                Some(watermark),
-            )
-            .await
-            .is_none()
-            {
-                return;
+            if !sub.tail {
+                let f = EventFilter {
+                    session_id: Some(sid.clone()),
+                    run_id: None,
+                };
+                let scope = ReplayScope::Filtered(&f, |_| true);
+                if replay_pages(
+                    &mut ws_tx,
+                    &sub.event_store,
+                    scope,
+                    &mut cursor,
+                    Some(watermark),
+                )
+                .await
+                .is_none()
+                {
+                    return;
+                }
             }
             cursor = cursor.max(watermark);
         }
         SingleStoreMode::Invocation { id, has_inv_row } => {
-            let scope = ReplayScope::Invocation(id);
-            let Some((saw_any, saw_fin)) = replay_pages(
-                &mut ws_tx,
-                &sub.event_store,
-                scope,
-                &mut cursor,
-                Some(watermark),
-            )
-            .await
-            else {
-                return;
+            let (saw_any, saw_fin) = if sub.tail {
+                let fin: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE invocation_id = ?1 \
+                     AND kind = 'session.invocation_finished' LIMIT 1)",
+                )
+                .bind(id)
+                .fetch_one(&sub.pool)
+                .await
+                .unwrap_or(0);
+                (false, fin != 0)
+            } else {
+                let scope = ReplayScope::Invocation(id);
+                let Some(pair) = replay_pages(
+                    &mut ws_tx,
+                    &sub.event_store,
+                    scope,
+                    &mut cursor,
+                    Some(watermark),
+                )
+                .await
+                else {
+                    return;
+                };
+                pair
             };
             cursor = cursor.max(watermark);
             let snapshot = sub.snap.take();
@@ -437,7 +459,7 @@ pub(crate) async fn ws_session_events(
         async move { Ok(s.db().get_session(&sid, None).await?.map(|_| s)) }
     })
     .await?;
-    let sub = SingleStoreSub::new(&store, SingleStoreMode::Session(sid), query.since_seq);
+    let sub = SingleStoreSub::new(&store, SingleStoreMode::Session(sid), query);
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
         drive_single_store_stream(tx, rx, sub)
@@ -468,7 +490,7 @@ async fn ws_invocation_events(
         })
         .await?;
     let mode = SingleStoreMode::Invocation { id, has_inv_row };
-    let sub = SingleStoreSub::new(&store, mode, query.since_seq);
+    let sub = SingleStoreSub::new(&store, mode, query);
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
         drive_single_store_stream(tx, rx, sub)
@@ -477,51 +499,77 @@ async fn ws_invocation_events(
 
 type GlobalBusItem = (PathBuf, Option<Result<Box<StoredEvent>, u16>>);
 
+struct GlobalAttachedStore {
+    weak: std::sync::Weak<WorkspaceStore>,
+    superseded: CancellationToken,
+    pool: SqlitePool,
+    cursor: u64,
+}
+
 struct GlobalHub {
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
     since_seq: u64,
-    attached: HashMap<PathBuf, (Arc<WorkspaceStore>, u64)>,
+    tail: bool,
+    attached: HashMap<PathBuf, GlobalAttachedStore>,
     tx: mpsc::Sender<GlobalBusItem>,
     tasks: JoinSet<()>,
 }
 
 impl GlobalHub {
     async fn sync(&mut self, initial: bool, ws_tx: &mut (impl Sink<Message> + Unpin)) -> bool {
-        for store in collect_open_stores(&self.db, &self.workspaces).await {
+        for store in collect_open_stores(&self.db, &self.workspaces, initial).await {
             let root = store.paths().workspace_root.clone();
-            if let Some((cur, _)) = self.attached.get(&root)
-                && Arc::ptr_eq(cur, &store)
-                && !cur.superseded().is_cancelled()
-                && !cur.db().pool().is_closed()
+            if let Some(cur) = self.attached.get(&root)
+                && cur
+                    .weak
+                    .upgrade()
+                    .is_some_and(|existing| Arc::ptr_eq(&existing, &store))
+                && !cur.superseded.is_cancelled()
+                && !cur.pool.is_closed()
             {
                 continue;
             }
-            let start = self
-                .attached
-                .get(&root)
-                .map_or(if initial { self.since_seq } else { 0 }, |(_, s)| *s);
             let ev_store = store.db().event_store();
             let mut rx = ev_store.subscribe_lag_aware();
             let Ok(wm) = ev_store.last_seq().await else {
                 continue;
             };
-            if exceeds_cutoff(wm, start) {
+            let start = self.attached.get(&root).map_or_else(
+                || {
+                    if self.tail {
+                        wm
+                    } else if initial {
+                        self.since_seq
+                    } else {
+                        0
+                    }
+                },
+                |s| s.cursor,
+            );
+            if !self.tail && exceeds_cutoff(wm, start) {
                 send_close(ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
                 return false;
             }
-            let (mut cursor, f) = (start, EventFilter::default());
-            let scope = ReplayScope::Filtered(&f, is_global_stream_event);
-            if wm > cursor
-                && replay_pages(ws_tx, ev_store, scope, &mut cursor, Some(wm))
+            if !self.tail && wm > start {
+                let (mut cursor, f) = (start, EventFilter::default());
+                let scope = ReplayScope::Filtered(&f, is_global_stream_event);
+                if replay_pages(ws_tx, ev_store, scope, &mut cursor, Some(wm))
                     .await
                     .is_none()
-            {
-                return false;
+                {
+                    return false;
+                }
             }
-            let end_seq = if wm == 0 { 0 } else { start.max(wm) };
-            self.attached
-                .insert(root.clone(), (Arc::clone(&store), end_seq));
+            self.attached.insert(
+                root.clone(),
+                GlobalAttachedStore {
+                    weak: Arc::downgrade(&store),
+                    superseded: store.superseded(),
+                    pool: store.db().pool().clone(),
+                    cursor: wm,
+                },
+            );
             let (tx, superseded) = (self.tx.clone(), store.superseded());
             self.tasks.spawn(async move {
                 loop {
@@ -558,7 +606,7 @@ async fn ws_global_events(
     let (db, workspaces) = (state.db.clone(), Arc::clone(&state.workspaces));
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
-        drive_global_stream(tx, rx, db, workspaces, query.since_seq)
+        drive_global_stream(tx, rx, db, workspaces, query)
     }))
 }
 
@@ -567,7 +615,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     mut ws_rx: Rx,
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
-    since_seq: u64,
+    query: WsCursorQuery,
 ) where
     Tx: Sink<Message, Error = E> + Unpin,
     Rx: Stream<Item = Result<Message, E>> + Unpin,
@@ -576,7 +624,8 @@ async fn drive_global_stream<Tx, Rx, E>(
     let mut hub = GlobalHub {
         db,
         workspaces,
-        since_seq,
+        since_seq: query.since_seq,
+        tail: query.tail,
         attached: HashMap::new(),
         tx,
         tasks: JoinSet::new(),
@@ -594,10 +643,10 @@ async fn drive_global_stream<Tx, Rx, E>(
             },
             item = mpsc_rx.recv() => match item {
                 Some((root, Some(Ok(stored)))) => {
-                    if let Some((_, cur)) = hub.attached.get_mut(&root)
-                        && stored.seq > *cur
+                    if let Some(attached) = hub.attached.get_mut(&root)
+                        && stored.seq > attached.cursor
                     {
-                        *cur = stored.seq;
+                        attached.cursor = stored.seq;
                         if !send_json(&mut ws_tx, &*stored).await {
                             return;
                         }
@@ -721,6 +770,7 @@ mod tests {
         let sub = SingleStoreSub {
             mode: SingleStoreMode::Session(sid.clone()),
             since_seq: 1,
+            tail: false,
             snap: None,
             durable_rx: store.subscribe_lag_aware(),
             ephemeral_rx: store.subscribe_ephemeral(),
@@ -851,6 +901,7 @@ mod tests {
         let lag_sub = SingleStoreSub {
             mode: SingleStoreMode::Session(sid),
             since_seq: 1,
+            tail: false,
             snap: None,
             durable_rx: store.subscribe_lag_aware(),
             ephemeral_rx: store.subscribe_ephemeral(),
@@ -900,6 +951,7 @@ mod tests {
         let sub = SingleStoreSub {
             mode: SingleStoreMode::Session(sid),
             since_seq: 0,
+            tail: false,
             snap: None,
             durable_rx,
             ephemeral_rx: store.subscribe_ephemeral(),
@@ -965,6 +1017,7 @@ mod tests {
                 has_inv_row: false,
             },
             since_seq: 0,
+            tail: false,
             snap: snap.map(Box::new),
             durable_rx,
             ephemeral_rx,
@@ -1129,18 +1182,16 @@ mod tests {
             ChannelStream(in_rx),
             daemon_db.clone(),
             Arc::clone(&workspaces),
-            0,
+            WsCursorQuery {
+                since_seq: 50,
+                tail: false,
+            },
         ));
 
-        let Some(Message::Text(first_txt)) = out_rx.recv().await else {
-            return Err("expected replayed global event from ws_a".into());
-        };
-        let first_ev: StoredEvent = serde_json::from_str(first_txt.as_str())?;
-        assert_eq!(
-            (first_ev.seq, first_ev.session_id),
-            (1, Some(sid_a.clone()))
-        );
-
+        // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:
+        // subsequent live events on ws_a (seq=3) and ws_b (seq=1) still stream cleanly, and
+        // GlobalHub holds only Weak<WorkspaceStore> so writable stores keep strong_count == 2
+        // (WorkspaceStores map + local handle).
         let writable_a = workspaces.open(&ws_a).await?;
         writable_a
             .db()
@@ -1175,12 +1226,13 @@ mod tests {
             ))
             .await?;
         let Some(Message::Text(b_txt)) =
-            tokio::time::timeout(Duration::from_millis(400), out_rx.recv()).await?
+            tokio::time::timeout(Duration::from_millis(500), out_rx.recv()).await?
         else {
             return Err("expected global event from newly opened ws_b".into());
         };
         let b_ev: StoredEvent = serde_json::from_str(b_txt.as_str())?;
         assert_eq!((b_ev.seq, b_ev.session_id), (1, Some(sid_b)));
+        assert_eq!(Arc::strong_count(&store_b), 2);
 
         drop(in_tx);
         driver.await?;

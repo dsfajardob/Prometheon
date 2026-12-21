@@ -44,6 +44,7 @@ export type ParsedEventStreamFrame =
 export interface EventStreamListener {
   readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
   readonly onEphemeral?: ((event: EphemeralEvent) => void) | undefined;
+  readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
 }
@@ -172,16 +173,31 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
   const factory = options.webSocketFactory ?? ((url: string): EventWebSocketLike => new WebSocket(url));
   const baseDelayMs = options.reconnectBaseDelayMs ?? 200;
   const maxDelayMs = options.reconnectMaxDelayMs ?? 5_000;
-  const laggedDelayMs = options.laggedReconnectDelayMs ?? 0;
+  const laggedDelayMs = options.laggedReconnectDelayMs ?? 100;
   const maxAttempts = options.maxReconnectAttempts ?? 12;
 
-  const createSharedSocket = (basePath: string, stopOnNormalClose: boolean, onEmpty: () => void): SharedSocket => {
+  const createSharedSocket = (
+    basePath: string,
+    stopOnNormalClose: boolean,
+    isGlobal: boolean,
+    onEmpty: () => void,
+  ): SharedSocket => {
     const listeners = new Set<EventStreamListener>();
     const follows = new Map<string, number>();
+    const lastSeqBySession = new Map<string, number>();
     let socket: EventWebSocketLike | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let state: WebSocketConnectionState = 'connecting';
-    let lastSeq = 0, attempts = 0, started = false, disposed = false;
+    let lastSeq = 0, attempts = 0, started = false, disposed = false, tailNextOpen = false;
+
+    const reconnectCursor = (): number => {
+      if (!isGlobal || lastSeqBySession.size === 0) return lastSeq;
+      let minSeq = Infinity;
+      for (const seq of lastSeqBySession.values()) {
+        if (seq < minSeq) minSeq = seq;
+      }
+      return Number.isFinite(minSeq) ? minSeq : lastSeq;
+    };
 
     const setState = (next: WebSocketConnectionState): void => {
       state = next;
@@ -194,11 +210,14 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     const open = (): void => {
       if (disposed) return;
       setState('connecting');
-      const current = factory(lastSeq > 0 ? `${basePath}?since_seq=${String(lastSeq)}` : basePath);
+      const since = reconnectCursor();
+      const query = tailNextOpen ? '?tail=true' : (since > 0 ? `?since_seq=${String(since)}` : '');
+      const current = factory(`${basePath}${query}`);
       socket = current;
       current.addEventListener('open', (): void => {
         if (disposed || socket !== current) return;
         attempts = 0;
+        tailNextOpen = false;
         setState('connected');
         for (const [id, count] of follows) {
           if (count > 0 && current.readyState === WS_OPEN) current.send(serializeWsClientCommand({ follow: id } satisfies WsClientCommand));
@@ -209,7 +228,14 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         try {
           const frame = parseEventStreamFrame(JSON.parse(event['data']));
           if (frame.kind === 'ephemeral') { for (const l of [...listeners]) l.onEphemeral?.(frame.event); return; }
-          if (frame.frame.seq <= lastSeq) return;
+          if (isGlobal) {
+            const scopeKey = frame.frame.session_id ?? '';
+            const prev = lastSeqBySession.get(scopeKey) ?? 0;
+            if (frame.frame.seq <= prev) return;
+            lastSeqBySession.set(scopeKey, frame.frame.seq);
+          } else if (frame.frame.seq <= lastSeq) {
+            return;
+          }
           lastSeq = frame.frame.seq;
           for (const l of [...listeners]) l.onEvent?.(frame.frame);
         } catch (err: unknown) {
@@ -230,7 +256,17 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         if (disposed) { setState('disconnected'); return; }
         const code = isRecord(event) && typeof event['code'] === 'number' && Number.isFinite(event['code']) ? event['code'] : null;
         if (stopOnNormalClose && code === WS_NORMAL_CLOSE) { setState('disconnected'); return; }
-        if (code === WS_CLOSE_CODE_LAGGED) { attempts = 0; setState('disconnected'); schedule(laggedDelayMs); return; }
+        if (code === WS_CLOSE_CODE_LAGGED) {
+          const laggedSeq = lastSeq;
+          attempts = 0;
+          lastSeq = 0;
+          lastSeqBySession.clear();
+          tailNextOpen = true;
+          setState('disconnected');
+          for (const l of [...listeners]) l.onLagged?.(laggedSeq);
+          schedule(laggedDelayMs);
+          return;
+        }
         if (attempts >= maxAttempts) { setState('error'); return; }
         const delay = Math.min(baseDelayMs * 2 ** attempts, maxDelayMs);
         attempts += 1;
@@ -296,7 +332,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
       const isNew = entry === undefined;
       if (entry === undefined) {
         const directFollows = new Set<string>();
-        const socket = createSharedSocket(`${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}`, false, (): void => { sessions.delete(sessionId); });
+        const socket = createSharedSocket(`${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}`, false, false, (): void => { sessions.delete(sessionId); });
         for (const id of pendingFollows.get(sessionId) ?? []) { directFollows.add(id); socket.addFollow(id); }
         pendingFollows.delete(sessionId);
         entry = { socket, directFollows };
@@ -342,7 +378,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
 
     subscribeGlobal(listener: EventStreamListener): () => void {
       const isNew = globalSocket === null;
-      globalSocket ??= createSharedSocket(`${wsBase}/ws/global`, false, (): void => { globalSocket = null; });
+      globalSocket ??= createSharedSocket(`${wsBase}/ws/global`, false, true, (): void => { globalSocket = null; });
       const remove = globalSocket.addListener(listener);
       if (isNew) globalSocket.start();
       return remove;
@@ -352,7 +388,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
       let socket = invocations.get(invocationId);
       const isNew = socket === undefined;
       if (socket === undefined) {
-        socket = createSharedSocket(`${wsBase}/ws/invocations/${encodeURIComponent(invocationId)}`, true, (): void => { invocations.delete(invocationId); });
+        socket = createSharedSocket(`${wsBase}/ws/invocations/${encodeURIComponent(invocationId)}`, true, false, (): void => { invocations.delete(invocationId); });
         invocations.set(invocationId, socket);
       }
       const remove = socket.addListener(listener);
