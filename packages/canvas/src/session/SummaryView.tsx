@@ -190,16 +190,17 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
   const client = useSessionStore((state) => state.client);
+  const hasRunWork = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0) || session.turns.some((t) => t.status !== 'Pending');
   const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: string; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
   useEffect(() => {
     const getTests = client?.getSessionTestResults;
-    if (getTests === undefined) return undefined;
+    if (!hasRunWork || getTests === undefined) return undefined;
     let cancelled = false;
     void getTests(session.id).then((res) => {
       if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
     }).catch(() => undefined);
     return (): void => { cancelled = true; };
-  }, [client, session.id, session.updated_at_utc_ms]);
+  }, [client, hasRunWork, session.id, session.updated_at_utc_ms]);
   const testRuns = testRunsState.sessionId === session.id ? testRunsState.runs : [];
   const actuals = useSessionActuals(session);
 
