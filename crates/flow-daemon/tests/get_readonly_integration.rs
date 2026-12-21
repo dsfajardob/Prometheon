@@ -962,6 +962,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/questions",
+            format!("/api/sessions/{}/questions", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/questions",
+            format!("/api/sessions/{}/cards/{}/questions", session.id, card_id),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
             StatusCode::NOT_FOUND,
