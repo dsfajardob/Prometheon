@@ -3,8 +3,8 @@ use std::path::Path;
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ConversationMode, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, ToolPermissions, UsageScope,
-    WorkspacePaths,
+    McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, TelemetryReportingState,
+    ToolPermissions, UsageScope, WorkspacePaths,
 };
 use serde_json::{Map, Value};
 
@@ -193,6 +193,11 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_pi_json)
+        }
+
+        /// Each assistant `message_end` carries the usage of its message (`Delta`).
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::Reported
         }
 
         fn output_parsers(&self) -> &'static [&'static str] {

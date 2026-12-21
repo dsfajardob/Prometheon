@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
     HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
-    LoginState, StreamSource, UsageScope,
+    LoginState, StreamSource, TelemetryReportingState, UsageScope,
 };
 
 use serde_json::{Map, Value};
@@ -176,6 +176,12 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_claude_json)
+        }
+
+        /// Every `assistant` line carries its message's usage (`Delta`) as the run goes; the
+        /// `result` line's total replaces them at the end.
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::Reported
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {
