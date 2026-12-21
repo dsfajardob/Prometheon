@@ -34,10 +34,10 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   transaction; the event log is the move history; only `card_file_views` and `review_comments`
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); INTEGRATION-07 still names old ids: rewrite it first.
-- **Feature branches** (epic a4ae7c51, part 10 green: `dev` with M1 is in it, schema 35).
-  On their branches: ADVICE 3/3, INTEGRATION 01-07, COMMENT 04, 05, DIFF-07, QA-10, 11,
-  WORK-12, REVIEW-06, BOARD-05, 06. On Antigravity: ADVICE-04, 05, INTEGRATION-08 (a real
-  agent's follow-ups are not read). Next: part 11 (full gate), WORK-11 after it.
+- **Feature branches** (epic 1a07c618, part 11 green: every merged row is in it, schema 35).
+  In my gate: ADVICE-05 (second run). On Antigravity: ADVICE-04, INTEGRATION-08 (a real
+  agent's follow-ups are not read), WORK-11. Next: part 12 with those four, the INTEGRATION
+  review, the epic audit, then the epic into `dev` (H2).
 - **Feature reviews:** COMMENT, DIFF, WORK ship; REVIEW, QA, BOARD: fix first (every fix is
   merged); ADVICE: fix first (ADVICE-04, 05); INTEGRATION when 08 is in; then the epic audit.
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard
