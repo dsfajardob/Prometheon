@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     attachment_ids TEXT NOT NULL,
     in_reply_to TEXT,
     invocation_id TEXT,
-    created_at_utc_ms INTEGER NOT NULL
+    created_at_utc_ms INTEGER NOT NULL,
+    -- Who answered (agent, CLI, model): left NULL by chat storage, filled and read by ORCHESTRATOR-04
+    attribution_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_seq ON chat_messages(chat_id, seq);
