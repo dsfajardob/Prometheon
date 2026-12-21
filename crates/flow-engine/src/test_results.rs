@@ -156,16 +156,19 @@ fn flush(cur: &mut Option<(String, Option<String>)>, map: &mut HashMap<String, S
 }
 
 fn attach(entries: &mut [TestCaseEntry], msgs: &HashMap<String, String>, sep: &str) {
-    for e in entries {
-        if e.state == Failed && e.message.is_none() {
-            let suf = format!("{sep}{}", e.name);
-            let m = msgs.get(&e.name).or_else(|| {
+    for e in entries
+        .iter_mut()
+        .filter(|e| e.state == Failed && e.message.is_none())
+    {
+        let suf = format!("{sep}{}", e.name);
+        e.message = msgs
+            .get(&e.name)
+            .or_else(|| {
                 msgs.iter()
-                    .find(|(k, _)| k.ends_with(&suf) || e.name.ends_with(k.as_str()))
+                    .find(|(k, _)| k.ends_with(&suf) || e.name.ends_with(&format!("{sep}{k}")))
                     .map(|(_, v)| v)
-            });
-            e.message = m.cloned();
-        }
+            })
+            .cloned();
     }
 }
 
@@ -207,7 +210,18 @@ fn next_xml<'a>(s: &'a str, tag: &str) -> Option<(&'a str, &'a str, &'a str)> {
         b" \t\n\r>/".contains(s.as_bytes().get(p + pat.len()).unwrap_or(&0))
     };
     let from = &s[s.match_indices(&pat).find(ok)?.0..];
-    let end = from.find('>')?;
+    let mut q = 0_u8;
+    let end = from.bytes().position(|b| {
+        if q == 0 && (b == b'"' || b == b'\'') {
+            q = b;
+            false
+        } else if q == b {
+            q = 0;
+            false
+        } else {
+            q == 0 && b == b'>'
+        }
+    })?;
     let (open, after) = (&from[..=end], &from[end + 1..]);
     if open[..end].trim_end().ends_with('/') {
         return Some((open, "", after));
@@ -260,14 +274,18 @@ fn parse_cargo_test(text: &str) -> Option<Vec<TestCaseEntry>> {
         } else if let Some(r) = t.strip_prefix("test ")
             && let Some((raw, out)) = r.rsplit_once(" ... ")
         {
-            let st = match out.trim().split([' ', ',']).next() {
-                Some("ok") => Passed,
-                Some("FAILED") => Failed,
-                Some("ignored") => Skipped,
+            let st = match out.trim().split([' ', ',']).next().unwrap_or("") {
+                "ok" => Passed,
+                "FAILED" => Failed,
+                "ignored" => Skipped,
                 _ => continue,
             };
-            let n = raw.trim().trim_end_matches(" - should panic");
-            entries.push(mk(n, st, None, None));
+            entries.push(mk(
+                raw.trim().trim_end_matches(" - should panic"),
+                st,
+                None,
+                None,
+            ));
         }
     }
     flush(&mut cur, &mut msgs);
@@ -350,7 +368,7 @@ fn parse_go_test(text: &str) -> Option<Vec<TestCaseEntry>> {
 }
 
 fn parse_pytest(text: &str) -> Option<Vec<TestCaseEntry>> {
-    let (mut entries, mut msgs, mut cur) = (Vec::new(), HashMap::new(), None);
+    let (mut entries, mut msgs, mut cur) = (Vec::<TestCaseEntry>::new(), HashMap::new(), None);
     for line in text.lines() {
         let t = line.trim();
         if let Some(n) = t.strip_prefix("___").and_then(|s| s.strip_suffix("___")) {
@@ -369,7 +387,11 @@ fn parse_pytest(text: &str) -> Option<Vec<TestCaseEntry>> {
             && let Some((id, m)) = r.split_once(" - ")
             && id.contains("::")
         {
-            msgs.insert(id.trim().to_owned(), m.trim().to_owned());
+            let id = id.trim();
+            if !entries.iter().any(|e| e.name == id) {
+                entries.push(mk(id, Failed, None, None));
+            }
+            msgs.insert(id.to_owned(), m.trim().to_owned());
         } else if let Some((id, rest)) = t.split_once(char::is_whitespace)
             && id.contains("::")
         {
@@ -489,7 +511,10 @@ fn vitest_hdr(rest: &str) -> Option<String> {
         after.bytes().take_while(u8::is_ascii_digit).count(),
     );
     let ok = !f.is_empty() && !f.contains(' ') && f.contains(['.', '/']) && d > 0;
-    (ok && " test|)| |".split('|').any(|p| after[d..].starts_with(p))).then(|| f.to_owned())
+    (ok && [" test", ")", " |"]
+        .iter()
+        .any(|p| after[d..].starts_with(p)))
+    .then(|| f.to_owned())
 }
 
 #[cfg(test)]
@@ -590,15 +615,43 @@ mod tests {
             Some("ValueError: bad input")
         );
 
-        let vitest_blk = "✓ src/v.test.ts (2 tests | 1 failed) 8ms\n  ✓ ok 1ms\n  × boom (4ms)\nFAIL  src/v.test.ts > boom\nError: exploded";
+        let vitest_blk = "✓ src/v.test.ts (2 tests | 1 failed) 8ms\n  ✓ ok 1ms\n  × auth.login (4ms)\nFAIL  src/v.test.ts > auth.login\nError: exploded";
         let parsed_vb = parse_test_output(None, vitest_blk, Some(1));
         assert_eq!(parsed_vb.runner_format, Some(Vitest));
+        assert_eq!(parsed_vb.total_count, 2);
         assert_eq!(
             (
+                parsed_vb.entries[0].name.as_str(),
                 parsed_vb.entries[0].duration_ms,
                 parsed_vb.entries[0].message.as_deref()
             ),
-            (Some(4), Some("Error: exploded"))
+            (
+                "src/v.test.ts > auth.login",
+                Some(4),
+                Some("Error: exploded")
+            )
+        );
+
+        let junit_gt = r#"<testsuite><testcase name="Math > divides /> fast" time="0.005"><failure message="a > b">x > y</failure></testcase></testsuite>"#;
+        let parsed_gt = parse_test_output(Some(junit_gt), "", Some(1));
+        assert_eq!(
+            (
+                parsed_gt.entries[0].name.as_str(),
+                parsed_gt.entries[0].state,
+                parsed_gt.entries[0].message.as_deref()
+            ),
+            ("Math > divides /> fast", Failed, Some("a > b\nx > y"))
+        );
+
+        let pytest_quiet = ".F\n=== short test summary info ===\nFAILED tests/test_q.py::test_quiet - AssertionError: quiet fail";
+        let parsed_pq = parse_test_output(None, pytest_quiet, Some(1));
+        assert_eq!(
+            (
+                parsed_pq.runner_format,
+                parsed_pq.failed_count,
+                parsed_pq.entries[0].message.as_deref()
+            ),
+            (Some(Pytest), 1, Some("AssertionError: quiet fail"))
         );
     }
 
