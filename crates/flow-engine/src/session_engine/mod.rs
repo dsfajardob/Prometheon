@@ -21,6 +21,7 @@ pub mod launch;
 pub mod lifecycle;
 pub mod progress;
 pub mod recovery;
+pub mod resolve_agent;
 pub mod restore;
 pub mod routing;
 pub mod run_graph;

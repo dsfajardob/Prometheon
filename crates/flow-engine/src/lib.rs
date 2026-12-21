@@ -191,14 +191,14 @@ pub use plugin_manifest::{
 };
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use project_rules::{
-    CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS,
-    FlowBindingEvaluation, ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config,
-    bind_flow_graph, compose_system_prompt, compose_system_prompt_for_output,
-    compose_system_prompt_with_skills, estimate_token_count, evaluate_flow_binding,
-    flow_outputs_code, flow_template_from_config, is_effectively_empty_instruction,
-    is_safe_relative_path, list_rag_strategies, render_agent_main_prompt, resolve_agent_fallbacks,
-    validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
-    validate_project_settings,
+    CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
+    DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation, ResolvedFallbacks,
+    SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_origin_labeled_prompts,
+    compose_system_prompt, compose_system_prompt_for_output, compose_system_prompt_with_skills,
+    estimate_token_count, evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
+    is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
+    render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
+    validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
@@ -216,6 +216,7 @@ pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
     effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
+pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
