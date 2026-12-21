@@ -1324,4 +1324,41 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
   });
+
+  it('loads session invocations when linked_run_id is null, omits intra-turn self-loop edges, and clears pulse on failed consult finish', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const stream = makeFakeEventStream();
+    useSessionStore.getState().setEventStreamClient(stream.client);
+    const base = makeStarterCalcSession();
+    const session: Session = { ...base, active_turn_id: 'trn_calc_r1', linked_run_id: null };
+    const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [
+      { ...makeInvocation('inv_r1_be', 'agt_starter_backend', 'agt_starter_backend', 1), session_id: session.id, turn_id: 'trn_calc_r1' },
+    ]);
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), listSessionInvocations };
+
+    render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    await waitFor(() => { expect(listSessionInvocations).toHaveBeenCalledWith(session.id); });
+    await screen.findByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend');
+
+    // Intra-turn consult inside trn_calc_r1 activates agent badges without adding a self-loop talk edge.
+    stream.emit('consult_asked', {
+      conversation_id: 'talk_intra', thread_id: 'conv_intra',
+      from_node: 'agt_starter_backend', to_node: 'agt_starter_frontend',
+      from_invocation_id: 'inv_r1_be', consult_invocation_id: 'inv_consult_fail', preview: 'Prop shape?',
+    }, 1);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
+
+    // Consult invocation finishes without consult_answered (timeout/cancel) -> active pulse clears.
+    stream.emit('invocation_finished', {
+      invocation_id: 'inv_consult_fail', run_id: 'run_1', node_id: 'agt_starter_frontend', succeeded: false, duration_ms: 300,
+    }, 2);
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBeNull();
+  });
 });

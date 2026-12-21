@@ -960,6 +960,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/runs/{}/invocations", started.run_id),
             StatusCode::OK,
         ),
+        (
+            "/api/sessions/{id}/invocations",
+            format!("/api/sessions/{}/invocations", session.id),
+            StatusCode::OK,
+        ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
         (

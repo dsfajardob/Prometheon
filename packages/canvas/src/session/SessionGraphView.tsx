@@ -206,6 +206,7 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
 export interface ActiveConsult {
   readonly key: string; readonly conversationId: string; readonly threadId: string;
   readonly fromNode: NodeId; readonly toNode: NodeId;
+  readonly turnId?: TurnId | null | undefined;
   readonly fromInvocationId?: string | null | undefined; readonly consultInvocationId?: string | null | undefined;
 }
 export interface AgentConsultInfo {
@@ -1276,7 +1277,7 @@ export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, ch
   return keys.length > 0 ? new Set(keys) : undefined;
 }
 
-interface LiveConsultRecord { readonly dedupKey: string; readonly conversationId: string; readonly sender: NodeId; readonly recipient: NodeId; readonly kind: 'question' | 'answer'; }
+interface LiveConsultRecord { readonly dedupKey: string; readonly conversationId: string; readonly sender: NodeId; readonly recipient: NodeId; readonly kind: 'question' | 'answer'; readonly turnId?: TurnId | null | undefined; }
 interface LiveConsultStreamState { readonly sessionId: SessionId; readonly active: readonly ActiveConsult[]; readonly records: readonly LiveConsultRecord[]; readonly invocationIdsByRef: Readonly<Record<string, string>>; }
 interface TurnAgentMatch { readonly turn: SessionTurn; readonly exec: TurnAgentExecution; readonly agentKey: string; }
 
@@ -1300,8 +1301,8 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
     const fromInv = readStr(ev, 'from_invocation_id') ?? frame.invocation_id, consultInv = readStr(ev, 'consult_invocation_id');
     const key = threadId.length > 0 ? threadId : `${conversationId}:${pairIdOf(fromNode, toNode)}`;
     const dedupKey = threadId.length > 0 ? `${conversationId}|${threadId}|question` : `seq:${String(frame.seq)}|question`;
-    const item: ActiveConsult = { key, conversationId, threadId, fromNode, toNode, ...(fromInv !== null ? { fromInvocationId: fromInv } : {}), ...(consultInv !== null ? { consultInvocationId: consultInv } : {}) };
-    const records = prev.records.some((r) => r.dedupKey === dedupKey) ? prev.records : [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'question' as const }];
+    const item: ActiveConsult = { key, conversationId, threadId, fromNode, toNode, ...(frame.turn_id !== null ? { turnId: frame.turn_id } : {}), ...(fromInv !== null ? { fromInvocationId: fromInv } : {}), ...(consultInv !== null ? { consultInvocationId: consultInv } : {}) };
+    const records = prev.records.some((r) => r.dedupKey === dedupKey) ? prev.records : [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'question' as const, ...(frame.turn_id !== null ? { turnId: frame.turn_id } : {}) }];
     const invocationIdsByRef: Record<string, string> = { ...prev.invocationIdsByRef, ...(fromInv !== null ? { [fromNode]: fromInv } : {}), ...(consultInv !== null ? { [toNode]: consultInv } : {}) };
     return { ...prev, active: [...prev.active.filter((c) => c.key !== key), item], records, invocationIdsByRef };
   }
@@ -1312,14 +1313,17 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
     const active = prev.active.filter((c) => !((threadId.length > 0 && c.threadId === threadId) || (fromNode !== null && toNode !== null && (conversationId.length === 0 || c.conversationId === conversationId) && pairIdOf(c.fromNode, c.toNode) === pairIdOf(fromNode, toNode))));
     const dedupKey = threadId.length > 0 ? `${conversationId}|${threadId}|answer` : `seq:${String(frame.seq)}|answer`;
     const records = fromNode !== null && toNode !== null && !prev.records.some((r) => r.dedupKey === dedupKey)
-      ? [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'answer' as const }] : prev.records;
+      ? [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'answer' as const, ...(frame.turn_id !== null ? { turnId: frame.turn_id } : {}) }] : prev.records;
     return { ...prev, active, records, invocationIdsByRef: consultInv !== null && fromNode !== null ? { ...prev.invocationIdsByRef, [fromNode]: consultInv } : prev.invocationIdsByRef };
   }
   if (kind === 'invocation_started' || kind === 'invocation_finished') {
     const invId = readStr(ev, 'invocation_id') ?? frame.invocation_id;
     if (invId === null) return prev;
     const nodeId = readStr(ev, 'node_id') ?? frame.node_id, agentId = readStr(ev, 'agent_id');
-    return { ...prev, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
+    const active = kind === 'invocation_finished'
+      ? prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId)
+      : prev.active;
+    return { ...prev, active, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
   }
   return prev;
 }
@@ -1343,6 +1347,7 @@ function buildTurnAgentAliases(session: Session, conversations: readonly Convers
 function resolveConsultPair(
   session: Session, aliasesByTurn: ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>>,
   conversations: readonly ConversationRecord[], selectedTurnId: TurnId | null, fromNode: string, toNode: string, conversationId: string,
+  eventTurnId?: TurnId | null,
 ): { readonly from: TurnAgentMatch | null; readonly to: TurnAgentMatch | null } {
   const conv = conversations.find((c) => c.id === conversationId);
   const matchesFor = (ref: string): TurnAgentMatch[] => session.turns.flatMap((turn) => turn.agents.flatMap((exec) => {
@@ -1351,17 +1356,21 @@ function resolveConsultPair(
   }));
   const fromMatches = matchesFor(fromNode), toMatches = matchesFor(toNode);
   const stepMatch = (m: TurnAgentMatch): boolean => conv?.step_id != null && (m.turn.id === conv.step_id || m.turn.step_id === conv.step_id);
+  const turnMatch = (m: TurnAgentMatch): boolean => eventTurnId != null && m.turn.id === eventTurnId;
+  const coReside = fromMatches.some((f) => toMatches.some((t) => f.turn.id === t.turn.id));
   if (fromMatches.length > 0 && toMatches.length > 0) {
     let bestScore = -1, bestFrom: TurnAgentMatch | null = null, bestTo: TurnAgentMatch | null = null;
     for (const f of fromMatches) for (const t of toMatches) {
-      const score = (f.exec.consult_targets.includes(t.exec.agent_name) || t.exec.consult_targets.includes(f.exec.agent_name) ? 4 : 0)
-        + (stepMatch(f) ? 3 : 0) + (stepMatch(t) ? 3 : 0) + (f.turn.id !== t.turn.id && t.turn.order_index > f.turn.order_index ? 2 : 0)
-        + (f.turn.id === selectedTurnId || t.turn.id === selectedTurnId ? 1 : 0);
+      const score = (turnMatch(f) ? 10 : 0) + (turnMatch(t) ? 10 : 0)
+        + (f.exec.consult_targets.includes(t.exec.agent_name) || t.exec.consult_targets.includes(f.exec.agent_name) ? 4 : 0)
+        + (stepMatch(f) ? 3 : 0) + (stepMatch(t) ? 3 : 0)
+        + (coReside ? (f.turn.id === t.turn.id ? 3 : 0) : (f.turn.id !== t.turn.id && t.turn.order_index > f.turn.order_index ? 2 : 0))
+        + (f.turn.id === selectedTurnId ? 1 : 0) + (t.turn.id === selectedTurnId ? 1 : 0);
       if (score > bestScore) { bestScore = score; bestFrom = f; bestTo = t; }
     }
     return { from: bestFrom, to: bestTo };
   }
-  const pickOne = (list: readonly TurnAgentMatch[]): TurnAgentMatch | null => list.find(stepMatch) ?? list.find((m) => m.turn.id === selectedTurnId) ?? list[0] ?? null;
+  const pickOne = (list: readonly TurnAgentMatch[]): TurnAgentMatch | null => list.find(turnMatch) ?? list.find(stepMatch) ?? list.find((m) => m.turn.id === selectedTurnId) ?? list[0] ?? null;
   return { from: pickOne(fromMatches), to: pickOne(toMatches) };
 }
 
@@ -1428,27 +1437,27 @@ export function buildSessionGraphTopology(params: {
     perTurn[agentKey] = entry; consultInfoByTurn.set(turnId, perTurn); return entry;
   };
   const seenMsgKeys = new Set<string>();
-  const addCount = (dedupKey: string, convId: string, sender: NodeId, recipient: NodeId, kind: 'question' | 'answer'): void => {
+  const addCount = (dedupKey: string, convId: string, sender: NodeId, recipient: NodeId, kind: 'question' | 'answer', turnId?: TurnId | null): void => {
     if (seenMsgKeys.has(dedupKey)) return;
     seenMsgKeys.add(dedupKey);
-    const match = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, sender, recipient, convId).from;
+    const match = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, sender, recipient, convId, turnId).from;
     if (match === null) return;
     const entry = ensureInfo(match.turn.id, match.agentKey);
     if (kind === 'question') entry.asked += 1; else entry.answered += 1;
   };
   for (const m of consultMessages) addCount(`${m.conversation_id}|${m.thread_id}|${m.kind}`, m.conversation_id, m.sender, m.recipient, m.kind);
-  for (const r of liveConsultRecords) addCount(r.dedupKey, r.conversationId, r.sender, r.recipient, r.kind);
+  for (const r of liveConsultRecords) addCount(r.dedupKey, r.conversationId, r.sender, r.recipient, r.kind, r.turnId);
 
   const activeEdgePairs = new Set<string>(), activeEdgeLinks: Array<{ readonly sourceTurnId: TurnId; readonly targetTurnId: TurnId }> = [];
   for (const c of activeConsults) {
-    const pair = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, c.fromNode, c.toNode, c.conversationId);
+    const pair = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, c.fromNode, c.toNode, c.conversationId, c.turnId);
     for (const [self, peer] of [[pair.from, pair.to], [pair.to, pair.from]] as const) {
       if (self === null) continue;
       const info = ensureInfo(self.turn.id, self.agentKey);
       info.active = true;
       if (peer !== null && !info.activeTargets.includes(peer.exec.agent_name)) info.activeTargets.push(peer.exec.agent_name);
     }
-    if (pair.from !== null && pair.to !== null) {
+    if (pair.from !== null && pair.to !== null && pair.from.turn.id !== pair.to.turn.id) {
       const pid = pairIdOf(pair.from.turn.id, pair.to.turn.id);
       if (!activeEdgePairs.has(pid)) { activeEdgePairs.add(pid); activeEdgeLinks.push({ sourceTurnId: pair.from.turn.id, targetTurnId: pair.to.turn.id }); }
     }
@@ -1459,7 +1468,7 @@ export function buildSessionGraphTopology(params: {
   for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
     let invId: string | undefined;
     for (const m of sortedMessages) if (m.invocation_id != null && aliases.has(m.sender)) invId = m.invocation_id;
-    for (const inv of sortedInvocations) if (aliases.has(inv.node_id) || aliases.has(inv.agent_id)) invId = inv.id;
+    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const alias of aliases) if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
     for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
     if (invId !== undefined) ensureInfo(turn.id, agentKey).invocationId = invId;
@@ -1597,7 +1606,19 @@ export function buildSessionGraphTopology(params: {
         globalSelectedAgentName,
         verdictAgentKeys,
         ...(turn.id === selectedTurnId && selectedTurnConversations !== undefined
-          ? { consultConversations: selectedTurnConversations }
+          ? {
+              consultConversations: selectedTurnConversations.filter((c) => {
+                if (c.step_id != null) {
+                  return c.step_id === turn.id || (turn.step_id != null && c.step_id === turn.step_id);
+                }
+                const turnAliases = aliasesByTurn.get(turn.id);
+                if (turnAliases === undefined) return false;
+                for (const aliases of turnAliases.values()) {
+                  if (aliases.has(c.from_node) || aliases.has(c.to_node)) return true;
+                }
+                return false;
+              }),
+            }
           : {}),
         ...(turnConsults !== undefined ? { agentConsults: turnConsults } : {}),
         onInspect,

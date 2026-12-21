@@ -117,12 +117,15 @@ export function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
 }
 
 export function resolveBlobDownloadUrl(apiBaseUrl: string, downloadUrlOrHash: string): string {
-  if (/^https?:\/\//i.test(downloadUrlOrHash)) return downloadUrlOrHash;
-  if (downloadUrlOrHash.startsWith('/')) {
-    const base = apiBaseUrl.replace(/\/+$/, '');
-    return base.length > 0 ? `${base}${downloadUrlOrHash}` : downloadUrlOrHash;
+  const trimmed = downloadUrlOrHash.trim();
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  if (trimmed.startsWith('/api/') && !trimmed.startsWith('//') && !trimmed.includes('://')) {
+    return base.length > 0 ? `${base}${trimmed}` : trimmed;
   }
-  return buildAssetUrl(apiBaseUrl, downloadUrlOrHash);
+  if (/^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return buildAssetUrl(apiBaseUrl, trimmed);
+  }
+  return buildAssetUrl(apiBaseUrl, '');
 }
 
 export function formatShortHash(hash: Blake3Hash): string {

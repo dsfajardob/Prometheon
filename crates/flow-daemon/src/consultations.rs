@@ -363,11 +363,15 @@ async fn consult(
         parent_invocation_id: Some(ctx.invocation_id.clone()),
         conversation_id: Some(conversation.id.clone()),
         agent_snapshot: snapshot.clone(),
-        // The peer's system prompt only: a consult answers a question, not its main task.
+        // The peer's system prompt plus the origin-labeled peer question (`PeerQuestion`).
         prompt: ComposedPromptBundle {
             system_parts: (peer.consult_system_parts.clone())
                 .unwrap_or_else(|| peer.prompt.system_parts.clone()),
-            main_parts: Vec::new(),
+            main_parts: vec![flow_contracts::ComposedPromptPart {
+                origin: flow_contracts::PromptPartOrigin::PeerQuestion,
+                source: Some(asker.as_str().to_owned()),
+                content: prompt.clone(),
+            }],
             warnings: Vec::new(),
         },
         invocation: AgentInvocation {

@@ -27,6 +27,7 @@ use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores:
 pub fn invocations_router() -> Router<AppState> {
     Router::new()
         .route("/runs/{id}/invocations", get(list_run_invocations))
+        .route("/sessions/{id}/invocations", get(list_session_invocations))
         .route("/invocations/{id}", get(get_invocation))
 }
 
@@ -35,6 +36,7 @@ pub fn invocations_router() -> Router<AppState> {
 enum InvocationScope {
     One,
     Run,
+    Session,
 }
 
 fn parse_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>) -> T {
@@ -49,21 +51,23 @@ async fn read_invocations(
     key: &str,
 ) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
     use sqlx::Row;
-    let by_run = match scope {
+    let mode = match scope {
         InvocationScope::One => 0_i64,
         InvocationScope::Run => 1,
+        InvocationScope::Session => 2,
     };
     let sql =
         "SELECT id, run_id, node_id, agent_id, iteration, is_demo, succeeded, started_at_utc_ms,
             duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
             reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
             error_class, error_message, stuck_json, meant_harness_id, meant_model, moved_reason,
-            agent_snapshot_json
-         FROM invocations WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1)
+            agent_snapshot_json, kind, session_id, turn_id, card_id
+         FROM invocations
+         WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1) OR (?2 = 2 AND session_id = ?1)
          ORDER BY started_at_utc_ms, id";
     let rows = sqlx::query(sql)
         .bind(key)
-        .bind(by_run)
+        .bind(mode)
         .fetch_all(db.pool())
         .await?;
     let unsigned = |v: i64| u64::try_from(v).unwrap_or(0);
@@ -94,6 +98,15 @@ async fn read_invocations(
         let error_class: Option<String> = row.try_get("error_class")?;
         let moved = read_move(&row)?;
         let prompt: Option<String> = row.try_get("prompt_parts_json")?;
+        let kind: Option<InvocationKind> = row
+            .try_get::<Option<String>, _>("kind")?
+            .and_then(|k| serde_json::from_value(serde_json::Value::String(k)).ok());
+        let opt_str = |col: &str| {
+            Ok::<_, sqlx::Error>(
+                row.try_get::<Option<String>, _>(col)?
+                    .filter(|s| !s.is_empty()),
+            )
+        };
         out.push(flow_contracts::InvocationRecord {
             id,
             run_id: RunId::new(row.try_get::<String, _>("run_id")?),
@@ -121,6 +134,10 @@ async fn read_invocations(
                 .try_get::<Option<String>, _>("stuck_json")?
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
             moved,
+            kind,
+            session_id: opt_str("session_id")?.map(SessionId::new),
+            turn_id: opt_str("turn_id")?.map(TurnId::new),
+            card_id: opt_str("card_id")?.map(CardId::new),
         });
     }
     Ok(out)
@@ -156,7 +173,7 @@ fn read_move(
 }
 
 /// Reads the invocations matching `key` from every known workspace store, read-only. For a
-/// run, `None` when no workspace knows the run.
+/// run or session, `None` when no workspace knows it.
 async fn invocations_everywhere(
     state: &AppState,
     scope: InvocationScope,
@@ -168,7 +185,15 @@ async fn invocations_everywhere(
     for entry in workspaces {
         if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
             if !known {
-                known = store.db().run_exists(&RunId::new(key)).await?;
+                known = match scope {
+                    InvocationScope::One => true,
+                    InvocationScope::Run => store.db().run_exists(&RunId::new(key)).await?,
+                    InvocationScope::Session => store
+                        .db()
+                        .get_session(&SessionId::new(key), None)
+                        .await?
+                        .is_some(),
+                };
             }
             out.extend(read_invocations(store.db(), scope, key).await?);
         }
@@ -418,4 +443,14 @@ async fn list_run_invocations(
     found
         .map(Json)
         .ok_or_else(|| DaemonError::NotFound(format!("run '{id}' not found")))
+}
+
+async fn list_session_invocations(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<flow_contracts::InvocationRecord>>, DaemonError> {
+    let found = invocations_everywhere(&state, InvocationScope::Session, &id).await?;
+    found
+        .map(Json)
+        .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))
 }

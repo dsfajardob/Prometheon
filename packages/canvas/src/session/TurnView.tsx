@@ -195,12 +195,13 @@ export interface TurnViewProps extends SessionViewProps {
 }
 function filterInvocationsForTurn(session: Session, turn: SessionTurn, invocations: readonly InvocationRecord[]): readonly InvocationRecord[] {
   if (invocations.length === 0) return [];
+  if (invocations.some((inv) => inv.turn_id != null)) {
+    return invocations.filter((inv) => inv.turn_id === turn.id);
+  }
   const nodeIds = new Set((session.launch_snapshot?.flow.agents ?? []).filter((b) => turn.step_id != null && b.turn_id === turn.step_id).map((b) => b.node_id));
-  const byNode = nodeIds.size > 0 ? invocations.filter((inv) => nodeIds.has(inv.node_id)) : [];
-  if (byNode.length > 0) return byNode;
+  if (nodeIds.size > 0) return invocations.filter((inv) => nodeIds.has(inv.node_id));
   const agentIds = new Set(turn.agents.flatMap((a) => (a.agent_id != null ? [a.agent_id] : [])));
-  const byAgent = agentIds.size > 0 ? invocations.filter((inv) => agentIds.has(inv.agent_id)) : [];
-  return byAgent.length > 0 ? byAgent : invocations;
+  return agentIds.size > 0 ? invocations.filter((inv) => agentIds.has(inv.agent_id)) : [];
 }
 
 interface TurnViewBodyProps {
@@ -1058,7 +1059,16 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const invocationCtx = useContext(SessionInvocationContext);
   const effectiveOnInspectInvocation = onInspectInvocationProp ?? invocationCtx?.onInspectInvocation;
   const sessionClient = useSessionStore((state) => state.client);
-  const allInvocations = useRunInvocations({ runId: session.linked_run_id ?? null, propInvocations: invocationsProp ?? invocationCtx?.invocations, loadRunInvocations, apiBaseUrl: resolveApiBaseUrl(), enabled: sessionClient !== null });
+  const allInvocations = useRunInvocations({
+    sessionId: session.id,
+    runId: session.linked_run_id ?? null,
+    propInvocations: invocationsProp ?? invocationCtx?.invocations,
+    loadSessionInvocations: sessionClient?.listSessionInvocations,
+    loadRunInvocations,
+    apiBaseUrl: resolveApiBaseUrl(),
+    enabled: sessionClient !== null,
+    refreshKey: session.updated_at_utc_ms,
+  });
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);

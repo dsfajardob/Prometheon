@@ -1,6 +1,7 @@
 import type {
   ActiveNodeState,
   Actor,
+  InvocationRecord,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
@@ -416,6 +417,8 @@ export interface Spec003ApiClient {
   getSessionDashboard?: (sessionId: SessionId) => Promise<SessionDashboardResponse>;
   /** Pins or unpins metrics on the session's Round Dashboard (`PUT /api/sessions/{id}/pins`). */
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
+  /** Historical invocations recorded across every turn/card run of a session (`GET /api/sessions/{id}/invocations`). */
+  listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
   /** Loads raw UTF-8 text from an inspectable blob download URL or CAS hash. */
@@ -2607,11 +2610,25 @@ export function createSpec003ApiClient(
       );
     },
 
+    listSessionInvocations(sessionId: SessionId): Promise<InvocationRecord[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'InvocationRecord[]').map((item, i) => parseInvocationRecord(item, `InvocationRecord[${String(i)}]`)),
+      );
+    },
+
     getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
       return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, { method: 'GET' }, parseInvocationDetailResponse);
     },
     async fetchBlobText(downloadUrlOrHash: string): Promise<string> {
-      const url = /^https?:\/\//i.test(downloadUrlOrHash) ? downloadUrlOrHash : downloadUrlOrHash.startsWith('/') ? `${normalizedBase}${downloadUrlOrHash}` : `${normalizedBase}/api/assets/${encodeURIComponent(downloadUrlOrHash)}`;
+      const trimmed = downloadUrlOrHash.trim();
+      let url: string;
+      if (trimmed.startsWith('/api/') && !trimmed.startsWith('//') && !trimmed.includes('://')) {
+        url = `${normalizedBase}${trimmed}`;
+      } else if (/^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+        url = `${normalizedBase}/api/assets/${encodeURIComponent(trimmed)}`;
+      } else {
+        throw new Spec002ApiError(400, 'Refused external or malformed blob URL', []);
+      }
       const res = await fetch(url, { method: 'GET' });
       if (!res.ok) throw new Spec002ApiError(res.status, `Failed to load blob (HTTP ${String(res.status)})`, []);
       return res.text();

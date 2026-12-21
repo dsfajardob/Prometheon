@@ -1316,5 +1316,36 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
         Some("Architect Advisor")
     );
     assert_eq!(consult.consultation_messages.len(), 2);
+    assert!(
+        consult.prompt_parts.iter().any(|p| p.origin
+            == flow_contracts::PromptPartOrigin::PeerQuestion
+            && p.source.as_deref() == Some("dev")
+            && p.content.contains("Use REST or RPC?")),
+        "expected PeerQuestion prompt part on consult invocation, got {:?}",
+        consult.prompt_parts
+    );
+
+    // Verify GET /api/sessions/{id}/invocations lists both the work and consult invocations
+    // with their session_id, turn_id, card_id, and kind populated.
+    let (list_st, session_invs): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+        &fx.router,
+        fx.addr,
+        Method::GET,
+        &format!("/api/sessions/{}/invocations", session.id),
+        None,
+    )
+    .await?;
+    assert_eq!(list_st, StatusCode::OK);
+    assert_eq!(session_invs.len(), 2);
+    assert!(session_invs.iter().any(|i| i.id == "inv_work_1"
+        && i.kind == Some(InvocationKind::Work)
+        && i.session_id.as_ref() == Some(&session.id)
+        && i.turn_id.is_some()
+        && i.card_id.is_some()));
+    assert!(
+        session_invs
+            .iter()
+            .any(|i| i.id == consult_id && i.kind == Some(InvocationKind::Consult))
+    );
     Ok(())
 }

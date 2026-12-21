@@ -264,6 +264,10 @@ async fn start_custom_program_trial(
             error_message: None,
             stuck: None,
             moved: None,
+            kind: None,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {

@@ -85,6 +85,7 @@ async fn prepare_prompt(
     ),
     DaemonError,
 > {
+    let has_main = plan.prompt.main_parts.iter().any(|p| !p.content.is_empty());
     let joined = plan
         .prompt
         .system_parts
@@ -94,10 +95,18 @@ async fn prepare_prompt(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let full = if joined.is_empty() {
+    let full_owned;
+    let full = if !has_main && !plan.invocation.prompt.is_empty() {
+        if joined.is_empty() {
+            plan.invocation.prompt.as_str()
+        } else {
+            full_owned = format!("{joined}\n\n{}", plan.invocation.prompt);
+            full_owned.as_str()
+        }
+    } else if joined.is_empty() {
         plan.invocation.prompt.as_str()
     } else {
-        &joined
+        joined.as_str()
     };
     let (_, blob_hash, size_bytes) = offload_opt(
         db,

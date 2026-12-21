@@ -82,25 +82,50 @@ export const SessionInvocationContext: Context<SessionInvocationContextValue | n
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
 const EMPTY_RUN_INVOCATIONS: readonly InvocationRecord[] = [];
 
-/** Loads historical invocations for one run (`GET /api/runs/{id}/invocations`) when enabled. */
+function parseInvocationList(raw: unknown): readonly InvocationRecord[] {
+  return Array.isArray(raw) ? raw.map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)) : [];
+}
+
+/** Loads historical invocations for a session (`GET /api/sessions/{id}/invocations`) or fallback run (`GET /api/runs/{id}/invocations`). */
 export function useRunInvocations(params: {
-  readonly runId: RunId | null; readonly propInvocations?: readonly InvocationRecord[] | undefined;
+  readonly sessionId?: SessionId | null | undefined;
+  readonly runId: RunId | null;
+  readonly propInvocations?: readonly InvocationRecord[] | undefined;
+  readonly loadSessionInvocations?: ((sessionId: SessionId) => Promise<readonly InvocationRecord[]>) | undefined;
   readonly loadRunInvocations?: ((runId: RunId) => Promise<readonly InvocationRecord[]>) | undefined;
-  readonly apiBaseUrl: string; readonly enabled: boolean; readonly refreshKey?: number | undefined;
+  readonly apiBaseUrl: string;
+  readonly enabled: boolean;
+  readonly refreshKey?: number | undefined;
 }): readonly InvocationRecord[] {
-  const { runId, propInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey } = params;
-  const [loaded, setLoaded] = useState<{ readonly runId: RunId; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
+  const { sessionId = null, runId, propInvocations, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey } = params;
+  const scopeKey = `${sessionId ?? ''}\0${runId ?? ''}`;
+  const [loaded, setLoaded] = useState<{ readonly scopeKey: string; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
   useEffect(() => {
-    if (propInvocations !== undefined || runId === null || (!enabled && loadRunInvocations === undefined)) return undefined;
+    const hasCustomLoader = (sessionId !== null && loadSessionInvocations !== undefined) || (runId !== null && loadRunInvocations !== undefined);
+    if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && !hasCustomLoader)) return undefined;
     let live = true;
-    const req = loadRunInvocations !== undefined ? loadRunInvocations(runId)
-      : fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/runs/${encodeURIComponent(runId)}/invocations`, { method: 'GET' })
-        .then((res) => (res.ok ? res.json() : []))
-        .then((raw: unknown) => (Array.isArray(raw) ? raw.map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)) : []));
-    req.then((items) => { if (live) setLoaded({ runId, refreshKey: refreshKey ?? 0, items }); }, () => undefined);
+    const base = apiBaseUrl.replace(/\/+$/, '');
+    const load = async (): Promise<readonly InvocationRecord[]> => {
+      if (runId !== null && loadRunInvocations !== undefined) return loadRunInvocations(runId);
+      if (sessionId !== null) {
+        const bySession = loadSessionInvocations !== undefined
+          ? await loadSessionInvocations(sessionId)
+          : await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' })
+              .then((res) => (res.ok ? res.json() : []))
+              .then(parseInvocationList);
+        if (bySession.length > 0 || runId === null) return bySession;
+      }
+      if (runId !== null) {
+        return fetch(`${base}/api/runs/${encodeURIComponent(runId)}/invocations`, { method: 'GET' })
+          .then((res) => (res.ok ? res.json() : []))
+          .then(parseInvocationList);
+      }
+      return EMPTY_RUN_INVOCATIONS;
+    };
+    load().then((items) => { if (live) setLoaded({ scopeKey, refreshKey: refreshKey ?? 0, items }); }, () => undefined);
     return (): void => { live = false; };
-  }, [propInvocations, runId, loadRunInvocations, apiBaseUrl, enabled, refreshKey]);
-  return propInvocations ?? (runId !== null && loaded?.runId === runId ? loaded.items : EMPTY_RUN_INVOCATIONS);
+  }, [propInvocations, sessionId, runId, scopeKey, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey]);
+  return propInvocations ?? (loaded?.scopeKey === scopeKey ? loaded.items : EMPTY_RUN_INVOCATIONS);
 }
 
 export interface SessionWorkspaceProps {
@@ -382,7 +407,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
-  const resolvedInvocations = useRunInvocations({ runId: session.linked_run_id ?? null, propInvocations: invocationsProp, loadRunInvocations, apiBaseUrl: resolvedApiBaseUrl, enabled: effectiveClient !== null, refreshKey: session.updated_at_utc_ms });
+  const resolvedInvocations = useRunInvocations({
+    sessionId: session.id,
+    runId: session.linked_run_id ?? null,
+    propInvocations: invocationsProp,
+    loadSessionInvocations: effectiveClient?.listSessionInvocations,
+    loadRunInvocations,
+    apiBaseUrl: resolvedApiBaseUrl,
+    enabled: effectiveClient !== null,
+    refreshKey: session.updated_at_utc_ms,
+  });
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);

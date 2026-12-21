@@ -3391,6 +3391,10 @@ export type InvocationRecord = {
 	stuck?: StuckDetails | null,
 	/**  Where a fallback moved it, when one did. */
 	moved?: InvocationMove | null,
+	kind?: InvocationKind | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
