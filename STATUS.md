@@ -36,8 +36,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   paragraph); INTEGRATION-07 still names old ids: rewrite it first.
 - **Feature branches** (epic a4ae7c51, part 10 green: `dev` with M1 is in it, schema 35).
   On their branches: ADVICE 3/3, INTEGRATION 01-04, 06, COMMENT 04, 05, DIFF-07, QA-10, WORK-12.
-  On Antigravity: REVIEW-06, INTEGRATION-05, BOARD-05, QA-11 (second run). Next: BOARD-06,
-  INTEGRATION-07, part 11 (full gate), and WORK-11 after it (same file as two running tasks).
+  On Antigravity: INTEGRATION-05, 07, BOARD-05, QA-11 (second run). In my gate: REVIEW-06.
+  Next: BOARD-06, part 11 (full gate), and WORK-11 after it (same file as two running tasks).
 - **Feature reviews:** COMMENT, DIFF, WORK ship; REVIEW, QA, BOARD: fix first (REVIEW-06, QA-10,
   11, BOARD-05, 06); ADVICE and INTEGRATION when their rows are in; then the epic audit.
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard
