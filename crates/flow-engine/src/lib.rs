@@ -238,3 +238,9 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod lab_review;
+pub use lab_review::{
+    ReviewDigest, ReviewSnapshot, build_experiment_digest, build_review_digest,
+    compute_review_preflight, prepare_review_prompt,
+};
