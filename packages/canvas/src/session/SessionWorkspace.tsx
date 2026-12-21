@@ -101,8 +101,7 @@ export function useRunInvocations(params: {
   const scopeKey = `${sessionId ?? ''}\0${runId ?? ''}`;
   const [loaded, setLoaded] = useState<{ readonly scopeKey: string; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
   useEffect(() => {
-    const hasCustomLoader = (sessionId !== null && loadSessionInvocations !== undefined) || (runId !== null && loadRunInvocations !== undefined);
-    if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && !hasCustomLoader)) return undefined;
+    if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && loadRunInvocations === undefined)) return undefined;
     let live = true;
     const base = apiBaseUrl.replace(/\/+$/, '');
     const load = async (): Promise<readonly InvocationRecord[]> => {
@@ -414,7 +413,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     loadSessionInvocations: effectiveClient?.listSessionInvocations,
     loadRunInvocations,
     apiBaseUrl: resolvedApiBaseUrl,
-    enabled: effectiveClient !== null,
+    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
     refreshKey: session.updated_at_utc_ms,
   });
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
