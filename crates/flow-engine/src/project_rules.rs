@@ -187,6 +187,34 @@ pub fn compose_system_prompt_for_output(
     composed
 }
 
+/// [`compose_system_prompt_for_output`] followed by `runtime_parts` in order, each its own part
+/// and joined to `rendered` after a blank line as the footer is (the question parts of
+/// [`crate::question_rules`] go here). With no runtime parts it is exactly
+/// [`compose_system_prompt_for_output`], so a caller that gives none gets the bytes it got before.
+#[must_use]
+pub fn compose_system_prompt_with_runtime_parts(
+    agent_system_prompt: &str,
+    agent_name: Option<&str>,
+    project: &Project,
+    skills_and_rules: &[(&str, &str)],
+    output_kind: OutputKind,
+    runtime_parts: &[ComposedPromptPart],
+) -> ComposedSystemPrompt {
+    let mut composed = compose_system_prompt_for_output(
+        agent_system_prompt,
+        agent_name,
+        project,
+        skills_and_rules,
+        output_kind,
+    );
+    for part in runtime_parts {
+        composed.rendered.push_str("\n\n");
+        composed.rendered.push_str(&part.content);
+        composed.parts.push(part.clone());
+    }
+    composed
+}
+
 /// The owner routes a Cards or Verdict agent is told, one line per folder, so each card or
 /// finding it hands in carries a tag that reaches an owner of its folder
 /// ([`PromptPartOrigin::RuntimeFooter`]). `None` for other outputs or when there are no routes.
@@ -1939,6 +1967,41 @@ mod tests {
         }
         for forbidden in ["agent instructions", "prompts", "plans", "task lists"] {
             assert!(CLEAN_REPO_FOOTER.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn runtime_parts_close_the_prompt_in_order_and_none_change_nothing() {
+        let project = sample_project("");
+        let ask = crate::question_instructions(flow_contracts::QuestionAskingPolicy::Always, true);
+        let parts = [
+            ask.clone(),
+            ComposedPromptPart {
+                source: None,
+                ..ask
+            },
+        ];
+        for kind in [OutputKind::Code, OutputKind::Text] {
+            let before = compose_system_prompt_for_output("Build it.", None, &project, &[], kind);
+            let with = |runtime: &[ComposedPromptPart]| {
+                compose_system_prompt_with_runtime_parts(
+                    "Build it.",
+                    None,
+                    &project,
+                    &[],
+                    kind,
+                    runtime,
+                )
+            };
+            assert_eq!(with(&[]), before, "{kind:?}");
+            let after = with(&parts);
+            let tail = format!("\n\n{}\n\n{}", parts[0].content, parts[1].content);
+            assert_eq!(
+                after.rendered,
+                format!("{}{tail}", before.rendered),
+                "{kind:?}"
+            );
+            assert_eq!(after.parts[before.parts.len()..], parts, "{kind:?}");
         }
     }
 

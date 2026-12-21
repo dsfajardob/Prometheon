@@ -269,6 +269,49 @@ describe('definitionRegistry step check fields', () => {
   });
 });
 
+describe('definitionRegistry question fields', () => {
+  it('carries question_policy and max_questions_per_asking and refuses a bad name or a cap outside 1 to 8', () => {
+    const shipped = checkedFlow();
+    const withFields = (fields: object, stepFields: object): string => {
+      const flow: unknown = JSON.parse(shipped.rawJson);
+      if (typeof flow !== 'object' || flow === null || !('turns' in flow) || !Array.isArray(flow.turns)) {
+        throw new Error('shipped flow has no turns');
+      }
+      const [first, ...rest]: unknown[] = flow.turns;
+      if (typeof first !== 'object' || first === null) throw new Error('shipped flow has no first step');
+      return JSON.stringify({ ...flow, ...fields, turns: [{ ...first, ...stepFields }, ...rest] });
+    };
+    const capRefused = 'Flow max_questions_per_asking must be an integer from 1 to 8.';
+    // (flow fields, first step fields, the refusal; `null` is accepted).
+    const cases: readonly (readonly [object, object, string | null])[] = [
+      [{}, {}, null],
+      [{ question_policy: 'when_unclear', max_questions_per_asking: 1 }, { question_policy: 'never' }, null],
+      [{ question_policy: 'always', max_questions_per_asking: 8 }, { question_policy: 'when_unclear' }, null],
+      [{ max_questions_per_asking: 0 }, {}, capRefused],
+      [{ max_questions_per_asking: 9 }, {}, capRefused],
+      [{ max_questions_per_asking: 2.5 }, {}, capRefused],
+      [{ question_policy: 'sometimes' }, {}, 'FlowConfigFile.question_policy'],
+      [{}, { question_policy: 'ask' }, 'FlowConfigFile.turns[0].question_policy'],
+    ];
+    for (const [fields, stepFields, expected] of cases) {
+      const label = JSON.stringify([fields, stepFields]);
+      const result = parseAndValidateFlowConfigJson(withFields(fields, stepFields), { knownAgents: shipped.agents });
+      if (expected !== null) {
+        expect(result.ok ? '' : result.errors.join(' '), label).toContain(expected);
+        continue;
+      }
+      expect(result.ok, label).toBe(true);
+      if (!result.ok) continue;
+      expect(result.config, label).toMatchObject({ ...fields, turns: [stepFields] });
+      expect(result.graph.ui_meta, label).toMatchObject({ ...fields, turns: [stepFields] });
+      if (!('question_policy' in fields)) {
+        expect(result.config, label).not.toHaveProperty('question_policy');
+        expect(result.config.turns[0], label).not.toHaveProperty('question_policy');
+      }
+    }
+  });
+});
+
 describe('definitionRegistry harness estimate defaults', () => {
   it('reads estimate_defaults strictly and names the field that breaks a rule', () => {
     const size = { duration_secs: { min: 60, max: 600 }, tokens: { min: 1000, max: 9000 } };

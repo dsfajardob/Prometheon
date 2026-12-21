@@ -25,9 +25,9 @@ use flow_contracts::{
     FlowTemplateListEntry, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
     ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract,
-    OutputKind, PluginId, ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse,
-    ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms,
+    OutputKind, PluginId, ProjectSettingsFile, QUESTIONS_PER_ASKING_MAX, RouterBranchRule, StepId,
+    ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -137,6 +137,11 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
 pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonError> {
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
+    let cap = graph
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.max_questions_per_asking);
+    check_question_cap(cap.map(|cap| cap.get().into()).as_ref())?;
     validate_authored_flow(graph).map_err(DaemonError::Validation)?;
     check_router_routes(graph.nodes.iter().filter_map(|node| match &node.kind {
         NodeKind::Router { routes, .. } => Some((&node.id, routes.as_slice())),
@@ -171,6 +176,20 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
         }
     }
     Ok(())
+}
+
+/// Refuses a flow's `max_questions_per_asking` outside 1 to [`QUESTIONS_PER_ASKING_MAX`], naming
+/// the field. A flow file is checked as JSON before it is parsed as well: a zero never parses
+/// (`NonZeroU32`), and the parser's refusal would not name the field.
+fn check_question_cap(cap: Option<&serde_json::Value>) -> Result<(), DaemonError> {
+    let max = u64::from(QUESTIONS_PER_ASKING_MAX);
+    match cap {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(cap) if cap.as_u64().is_some_and(|n| (1..=max).contains(&n)) => Ok(()),
+        Some(cap) => Err(DaemonError::Unprocessable(format!(
+            "max_questions_per_asking must be an integer from 1 to {max} (got {cap})"
+        ))),
+    }
 }
 
 /// Validates declarative `default_pins` on a flow config: unique non-empty names, non-blank
@@ -1087,6 +1106,8 @@ fn validate_flow_config_structure(
             config.start_node.node_id
         )));
     }
+    let cap = config.max_questions_per_asking;
+    check_question_cap(cap.map(|cap| cap.get().into()).as_ref())?;
 
     // Explicitly reject any connection touching end_node BEFORE compile_config_to_graph strips legacy edges.
     let end_errors: Vec<ValidationError> = config
@@ -1657,6 +1678,7 @@ fn validate_and_compile_imported_flow(
         return Err(DaemonError::Validation(raw_errors));
     }
 
+    check_question_cap(raw_value.get("max_questions_per_asking"))?;
     let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
     })?;
@@ -1787,6 +1809,7 @@ async fn prepare_imported_flow(
     }
 
     let raw_agent_names = extract_raw_agent_names(&raw_value);
+    check_question_cap(raw_value.get("max_questions_per_asking"))?;
     let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
     })?;
@@ -2522,6 +2545,80 @@ mod tests {
                 (expected, other) => return Err(format!("{expected:?}: {other:?}").into()),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn question_fields_are_carried_and_a_cap_outside_one_to_eight_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let refused = "max_questions_per_asking must be an integer from 1 to 8";
+        // (flow fields, the refusal they get; `None` is accepted).
+        let cases: [(serde_json::Value, Option<&str>); 7] = [
+            (serde_json::json!({}), None),
+            (
+                serde_json::json!({ "question_policy": "when_unclear", "max_questions_per_asking": 1 }),
+                None,
+            ),
+            (
+                serde_json::json!({ "question_policy": "always", "max_questions_per_asking": 8 }),
+                None,
+            ),
+            (
+                serde_json::json!({ "max_questions_per_asking": 0 }),
+                Some(refused),
+            ),
+            (
+                serde_json::json!({ "max_questions_per_asking": 9 }),
+                Some(refused),
+            ),
+            (
+                serde_json::json!({ "max_questions_per_asking": 2.5 }),
+                Some(refused),
+            ),
+            (
+                serde_json::json!({ "question_policy": "sometimes" }),
+                Some("Invalid FlowConfigFile schema"),
+            ),
+        ];
+        for (fields, refusal) in cases {
+            let mut raw = checked_flow();
+            raw["turns"][0]["question_policy"] = serde_json::json!("never");
+            for (key, value) in fields.as_object().ok_or("fields")? {
+                raw[key] = value.clone();
+            }
+            match (refusal, validate_and_compile_imported_flow(raw, true, true)) {
+                (None, Ok((config, graph))) => {
+                    validate_flow_for_write(&graph)?;
+                    let saved = TurnRoundFlowEngine.extract_config_file(&graph, true)?;
+                    let policy = fields.get("question_policy").cloned();
+                    assert_eq!(
+                        policy,
+                        saved
+                            .question_policy
+                            .map(serde_json::to_value)
+                            .transpose()?
+                    );
+                    assert_eq!(
+                        saved.max_questions_per_asking,
+                        config.max_questions_per_asking
+                    );
+                    let step = saved.turns.first().and_then(|t| t.question_policy);
+                    assert_eq!(step, Some(flow_contracts::QuestionAskingPolicy::Never));
+                }
+                (Some(expected), Err(DaemonError::Unprocessable(message))) => {
+                    assert!(message.contains(expected), "{message}");
+                }
+                (expected, other) => return Err(format!("{expected:?}: {other:?}").into()),
+            }
+        }
+        // A flow saved from the editor with a cap above 8 is refused as well.
+        let mut config: FlowConfigFile = serde_json::from_value(checked_flow())?;
+        config.max_questions_per_asking = NonZeroU32::new(9);
+        let saved = validate_flow_for_write(&TurnRoundFlowEngine.compile_config_to_graph(&config)?);
+        assert!(
+            matches!(&saved, Err(DaemonError::Unprocessable(m)) if m.contains(refused)),
+            "{saved:?}"
+        );
         Ok(())
     }
 

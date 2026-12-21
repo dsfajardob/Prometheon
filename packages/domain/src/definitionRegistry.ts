@@ -414,6 +414,12 @@ export function parseAndValidateAgentConfigJson(
   };
 }
 
+/**
+ * The most questions a flow's `max_questions_per_asking` may allow in one asking; the same cap
+ * as Rust `QUESTIONS_PER_ASKING_MAX`.
+ */
+const QUESTIONS_PER_ASKING_MAX = 8;
+
 export function parseAndValidateFlowConfigJson(
   rawJson: string,
   options?: ParseFlowConfigOptions,
@@ -482,6 +488,16 @@ export function parseAndValidateFlowConfigJson(
   }
   if (config.end_node.node_id.trim().length === 0) {
     errors.push('Flow end_node.node_id must not be empty.');
+  }
+  // `question_policy` (on the flow and on each step) is carried by the parser, which refuses a
+  // name that is not a policy; the cap is checked here.
+  const questionCap = config.max_questions_per_asking;
+  if (
+    questionCap !== undefined &&
+    questionCap !== null &&
+    (!Number.isInteger(questionCap) || questionCap < 1 || questionCap > QUESTIONS_PER_ASKING_MAX)
+  ) {
+    errors.push(`Flow max_questions_per_asking must be an integer from 1 to ${String(QUESTIONS_PER_ASKING_MAX)}.`);
   }
 
   const turnIds = new Set<string>();
