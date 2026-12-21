@@ -310,6 +310,13 @@ describe('definitionRegistry question fields', () => {
       }
     }
   });
+
+  it('lets the agents of the shipped team and verification templates ask when unclear, at flow level only', () => {
+    const configs = loadBuiltInFlowConfigDefinitions();
+    const asking = configs.filter((c) => c.question_policy === 'when_unclear').map((c) => c.flow_id);
+    expect(asking.sort()).toEqual(['tpl_code_qa_loop', 'tpl_software_factory']);
+    expect(configs.flatMap((c) => c.turns).filter((t) => t.question_policy !== undefined)).toEqual([]);
+  });
 });
 
 describe('definitionRegistry harness estimate defaults', () => {

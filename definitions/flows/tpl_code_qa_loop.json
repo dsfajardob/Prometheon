@@ -8,6 +8,7 @@
   "is_template": true,
   "template_badge": "3-Step DAG · Verify Rounds",
   "engine_class": "TurnRoundFlowEngine",
+  "question_policy": "when_unclear",
   "start_node": {
     "node_id": "node-start",
     "label": "Start",

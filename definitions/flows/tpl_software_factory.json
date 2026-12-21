@@ -8,6 +8,7 @@
   "is_template": true,
   "template_badge": "5 Steps · Card Rounds",
   "engine_class": "TurnRoundFlowEngine",
+  "question_policy": "when_unclear",
   "prerequisites": [
     "Git repository workspace",
     "At least one installed CLI harness"
