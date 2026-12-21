@@ -602,6 +602,7 @@ mod tests {
             folder_commits: None,
             kind: None,
             related_card_ids: None,
+            chosen_for_round: None,
         }
     }
 

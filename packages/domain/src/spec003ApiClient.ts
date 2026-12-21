@@ -1221,6 +1221,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
+    ...(rec['chosen_for_round'] !== undefined ? { chosen_for_round: parseNullableBoolean(rec['chosen_for_round'], `${field}.chosen_for_round`) } : {}),
     ...(rec['folder_commits'] != null ? { folder_commits: expectArray(rec['folder_commits'], `${field}.folder_commits`).map((c, i) => parseCardFolderCommits(c, `${field}.folder_commits[${String(i)}]`)) } : {}),
   };
 }
