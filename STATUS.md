@@ -1,6 +1,6 @@
 # STATUS
 
-Updated 2026-12-20. Live status of **Line A** (Claude Code). Line B's is `docs/plan/LANE-B-STATUS.md`
+Updated 2026-12-21. Live status of **Line A**. Line B's is `docs/plan/LANE-B-STATUS.md`
 on branch `lane-b`. Read `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. **Progress board for both
 lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, gate, verdict and merge). History up to
 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
@@ -21,8 +21,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 
 ## Line A now
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
-- **EPC-008 Card completion is on `dev`** (ff6bede5, 2026-12-20): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered to Line B**, **workspace schema 35** (`card_file_views` = 34, `review_comments` = 35). Final part 12 (`c38bcc04`, full gate `--rust` green, vitest 1253) included `ADVICE-04` (`c68e526f`), `ADVICE-05`, `WORK-11` (`ed373500`), `INTEGRATION-08`, and `INTEGRATION-09` (`ed0f6cb5`, all 4 must-fix + 5 should-fix + 2 polish findings from the critical `FTR-INTEGRATION` review plus `card_review_integration` wait fix). Line B builds B4 (`PREVIEW`, `RESULTS`).
-- **Next on Line A:** A3, EPC-012 (`EVENTS`, `INSPECT`, `LIVE`) — delivers H3.
+- **EPC-008 Card completion is on `dev`** (`ff6bede5`, 2026-12-20; post-merge fixes on `dev` through `ee115059`, including Line B M1 cleanup `910e0dce`, `634816cd`, `ee115059`): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered to Line B**, **workspace schema 35** (`card_file_views` = 34, `review_comments` = 35). Line B completed B4 (`RESULTS`, `PREVIEW`) on `lane-b` (`19a61b69`) and awaits H3 / checkpoint M2.
+- **Active on Line A:** A3, EPC-012 (`epic/EPC-012-run-visibility`: `EVENTS`, `INSPECT` → delivers **H3**; `LIVE` follows) — using 1–2 sub-agents (`Gemini Neon (XHigh)` for implementation, `Gemini Carbon (High)` as security/quality gateway and hard workload).
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
 
@@ -31,7 +31,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **H2 delivered 2026-12-20:** EPC-008 Card completion on `dev` (ff6bede5; schema 35: `COMMENT`, `INTEGRATION`, `BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `ADVICE`). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked.
 
 ## Waiting on the user
-1. Merge `dev` into `main` (nothing is pushed; `dev` is about 1900 commits ahead).
+1. Merge `dev` into `main` (nothing is pushed; `dev` is 2,964 commits ahead).
 2. The commit identity fallback when no Git identity is set (IDENTITY-FALLBACK).
 3. Whether to close the Emergency Stop window gap (flow and trial runs started in the 5 s before a
    stop takes hold escape it).
