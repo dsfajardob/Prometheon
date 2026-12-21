@@ -20,12 +20,12 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, ApiErrorEnvelope, CliProviderDetector, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph,
-    FlowGraphUiMeta, FlowId, FlowNode, FlowNodeUiMeta, FlowOverviewResponse, FlowRoundDef,
-    FlowSummary, FlowTalkLineDef, FlowTurnDef, FlowValue, HarnessDetection, HarnessId, LoginState,
-    LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputKind, PortId, Project,
-    RouterBranchRule, RunDetailsResponse, RunStatus, Session, StartRunResponse, StepId,
-    TalkDirection, WorkspacePaths, default_ports_for_kind, ports,
+    AgentId, ApiErrorEnvelope, CliProviderDetector, CodeLanguage, EdgeInteraction, EdgeKind,
+    FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowNodeUiMeta, FlowOverviewResponse,
+    FlowRoundDef, FlowSummary, FlowTalkLineDef, FlowTurnDef, FlowValue, HarnessDetection,
+    HarnessId, LoginState, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputKind,
+    PortId, Project, RouterBranchRule, RunDetailsResponse, RunStatus, Session, StartRunResponse,
+    StepId, TalkDirection, WorkspacePaths, default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, RunningDaemon, flow_configs::flow_config_path,
@@ -678,6 +678,49 @@ async fn delete_flow_returns_409_when_referenced_by_session_and_succeeds_after_s
     )
     .await?;
     assert_eq!(flw_st, StatusCode::CREATED);
+
+    // A session starts only on a flow whose every step has a node that returns something.
+    let mut launchable = created.clone();
+    let code = NodeKind::Code {
+        language: CodeLanguage::Shell,
+        script: "echo ok".to_owned(),
+        output_kind: OutputKind::Text,
+        writes_code: false,
+        timeout_secs: 30,
+        env_names: Vec::new(),
+        reviewed: true,
+    };
+    let step = launchable.ui_meta.as_ref().and_then(|m| m.turns.first());
+    let step_id = step.ok_or("the new flow has no step")?.id.clone();
+    (launchable.nodes).push(node(
+        "code_1",
+        "Check",
+        360.0,
+        180.0,
+        code,
+        Some(step_id.as_str()),
+    ));
+    launchable.edges.push(FlowEdge {
+        id: "e_start_code".to_owned(),
+        source_node: NodeId::from("start"),
+        source_port: PortId::from(ports::START_OUT),
+        target_node: NodeId::from("code_1"),
+        target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+        kind: EdgeKind::Forward,
+        interaction: None,
+        when: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: None,
+    });
+    let (put_st, _, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/flows/{}", created.id),
+        Some(serde_json::to_value(&launchable)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
 
     let (proj_st, _, proj): (_, _, Project) = send_json(
         &daemon,
