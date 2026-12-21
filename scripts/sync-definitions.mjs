@@ -48,6 +48,30 @@ function validateOptionalDefinitionVersion(fileName, data, errors) {
   }
 }
 
+// Who may ask the person (`question_policy`, on a flow and on each step) and the most questions
+// of one asking (`max_questions_per_asking`, on the flow): the names of Rust
+// `QuestionAskingPolicy` and the cap `QUESTIONS_PER_ASKING_MAX`, as in the daemon and the UI.
+// Missing or null means the default.
+const QUESTION_POLICIES = new Set(['never', 'when_unclear', 'always']);
+const QUESTIONS_PER_ASKING_MAX = 8;
+
+function validateQuestionFields(fileName, data, turns, errors) {
+  const policyProblem = (where, value) =>
+    value === undefined || value === null || QUESTION_POLICIES.has(value)
+      ? []
+      : [`${fileName}: ${where}question_policy must be one of ${[...QUESTION_POLICIES].join(', ')} (got ${JSON.stringify(value)})`];
+  errors.push(...policyProblem('', data.question_policy));
+  for (const turn of turns) {
+    if (isNonNullObject(turn)) errors.push(...policyProblem(`turn '${String(turn.id)}' `, turn.question_policy));
+  }
+  const cap = data.max_questions_per_asking;
+  if (cap !== undefined && cap !== null && (!Number.isInteger(cap) || cap < 1 || cap > QUESTIONS_PER_ASKING_MAX)) {
+    errors.push(
+      `${fileName}: max_questions_per_asking must be an integer from 1 to ${String(QUESTIONS_PER_ASKING_MAX)} (got ${JSON.stringify(cap)})`,
+    );
+  }
+}
+
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
     return { width: 96, height: 38 };
@@ -358,6 +382,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     if (!Array.isArray(data.agents)) errors.push(`${fileName}: agents must be an array`);
     if (!Array.isArray(data.loops)) errors.push(`${fileName}: loops must be an array`);
     if (!Array.isArray(data.connections)) errors.push(`${fileName}: connections must be an array`);
+    validateQuestionFields(fileName, data, turns, errors);
 
     const VALID_OUTPUT_KINDS = new Set(['Any', 'Code', 'Asset', 'Cards', 'Verdict', 'Text', 'Data']);
     const turnIds = new Set();
