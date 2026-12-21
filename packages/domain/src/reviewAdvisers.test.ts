@@ -12,7 +12,7 @@ import type {
 import { createFlowApiClient, FlowApiError } from './apiClient';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import { useFlowGraphStore } from './flowGraphStore';
-import { mayCarryStopsYolo } from './reviewAdvisers';
+import { mayCarryStopsYolo, stripInvalidStopsYolo } from './reviewAdvisers';
 import { formatValidationError } from './validation';
 
 function makeStep(
@@ -278,5 +278,137 @@ describe('flowGraphStore.setNodeStopsYolo, save/reload persistence, and InvalidS
         err.validationErrors[0]?.InvalidStopsYolo?.node_id === 'plain_1'
       );
     });
+  });
+});
+
+describe('stripInvalidStopsYolo and flowGraphStore shape edits (ADVICE-05)', () => {
+  function makeBaseGraph(): FlowGraph {
+    return {
+      id: 'flw_strip',
+      name: 'Strip test',
+      description: '',
+      nodes: [
+        { id: 'start', label: 'Start', position: { x: 0, y: 0 }, kind: { Start: {} }, ...createDefaultPortsForKind({ Start: {} }) },
+        makeLoop('loop_1', 's_gate'),
+        makeAgent('adv_explicit', 's_gate', { out: 'Verdict', stopsYolo: false }),
+        makeAgent('adv_inherit', 's_gate', { out: null, stopsYolo: false }),
+        makeAgent('adv_off', 's_gate', { out: 'Verdict', enabled: false, stopsYolo: false }),
+      ],
+      edges: [],
+      ui_meta: {
+        turns: [
+          makeStep('s_gate', { mode: 'per_card_loop', gate: 'approve_card', out: 'Verdict' }),
+          makeStep('s_plain', { mode: 'per_card_loop', out: 'Verdict' }),
+        ],
+        is_template: false,
+      },
+    };
+  }
+
+  const hasStopsYolo = (node: FlowNode | undefined): boolean =>
+    node?.ui_meta != null && Object.hasOwn(node.ui_meta, 'stops_yolo');
+
+  it('stripInvalidStopsYolo drops stale switches while keeping qualifying active and disabled advisers', () => {
+    const base = makeBaseGraph();
+    expect(stripInvalidStopsYolo(base)).toBe(base);
+
+    const staleGraph: FlowGraph = {
+      ...base,
+      nodes: [
+        ...base.nodes,
+        makeAgent('stale_step', 's_plain', { out: 'Verdict', stopsYolo: false }),
+        makeAgent('stale_text', 's_gate', { out: 'Text', stopsYolo: true }),
+        makeAgent('stale_checker', 's_gate', { out: 'Verdict', stopsYolo: false }),
+      ],
+      edges: [{ id: 'e_lb', source_node: 'stale_checker', source_port: 'text', target_node: 'loop_1', target_port: 'feedback', kind: 'LoopBack' }],
+    };
+
+    const cleaned = stripInvalidStopsYolo(staleGraph);
+    for (const id of ['stale_step', 'stale_text', 'stale_checker']) {
+      expect(hasStopsYolo(cleaned.nodes.find((n) => n.id === id)), id).toBe(false);
+    }
+    expect(cleaned.nodes.find((n) => n.id === 'adv_explicit')?.ui_meta?.stops_yolo).toBe(false);
+    expect(cleaned.nodes.find((n) => n.id === 'adv_off')?.ui_meta?.stops_yolo).toBe(false);
+  });
+
+  const shapeExits: readonly (readonly [string, string, boolean, () => void])[] = [
+    ['step loses card gate', 'adv_explicit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { gate: null }); }],
+    ['step leaves per-card mode', 'adv_explicit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { step_mode: 'standard' }); }],
+    ['node moves to another step (moveNodeInstanceToTurn)', 'adv_explicit', true, () => { useFlowGraphStore.getState().moveNodeInstanceToTurn('adv_explicit', 's_plain'); }],
+    ['node moves to another step (assignNodeToTurn)', 'adv_explicit', false, () => { useFlowGraphStore.getState().assignNodeToTurn('adv_explicit', 's_plain'); }],
+    ['node output changes away from Verdict', 'adv_explicit', false, () => {
+      const cur = useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit');
+      if (cur !== undefined && 'Agent' in cur.kind) {
+        useFlowGraphStore.getState().updateNode({ ...cur, kind: { Agent: { ...cur.kind.Agent, required_output: 'Text' } } });
+      }
+    }],
+    ['inherited step output changes away from Verdict', 'adv_inherit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { output_kind: 'Text' }); }],
+    ['node becomes loop checker (connectEdge)', 'adv_explicit', false, () => {
+      expect(useFlowGraphStore.getState().connectEdge({ sourceNode: 'adv_explicit', sourcePort: 'text', targetNode: 'loop_1', targetPort: 'feedback', kind: 'LoopBack' }).ok).toBe(true);
+    }],
+    ['node becomes loop checker (updateEdgeModeAndInteraction)', 'adv_explicit', false, () => {
+      expect(useFlowGraphStore.getState().connectEdge({ sourceNode: 'adv_explicit', sourcePort: 'text', targetNode: 'loop_1', targetPort: 'feedback', kind: 'Forward' }).ok).toBe(true);
+      const edgeId = useFlowGraphStore.getState().edges[0]?.id ?? '';
+      expect(useFlowGraphStore.getState().updateEdgeModeAndInteraction(edgeId, 'LoopBack').ok).toBe(true);
+    }],
+  ];
+
+  it.each(shapeExits)(
+    'drops stops_yolo in the same edit when %s (undoable=%s)',
+    (_label, nodeId, undoable, mutate) => {
+      useFlowGraphStore.getState().loadFlow(makeBaseGraph());
+      const undoLenBefore = useFlowGraphStore.getState().undoStack.length;
+      mutate();
+      expect(hasStopsYolo(useFlowGraphStore.getState().nodes.find((n) => n.id === nodeId))).toBe(false);
+
+      if (undoable) {
+        expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore + 1);
+        expect(useFlowGraphStore.getState().undoGraphMutation()).toBe(true);
+        const restored = useFlowGraphStore.getState().nodes.find((n) => n.id === nodeId);
+        expect(restored?.ui_meta?.stops_yolo).toBe(false);
+        expect(restored !== undefined && mayCarryStopsYolo(useFlowGraphStore.getState().toFlowGraph(), restored)).toBe(true);
+      } else {
+        expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore);
+      }
+    },
+  );
+
+  it('updateNode called three times leaves the undo stack as it was', () => {
+    useFlowGraphStore.getState().loadFlow(makeBaseGraph());
+    const undoLenBefore = useFlowGraphStore.getState().undoStack.length;
+    for (const label of ['Pass 1', 'Pass 2', 'Pass 3']) {
+      const cur = useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit');
+      if (cur !== undefined) {
+        useFlowGraphStore.getState().updateNode({ ...cur, label });
+      }
+    }
+    expect(useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit')?.label).toBe('Pass 3');
+    expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore);
+  });
+
+  it('keeps stops_yolo on disabled or qualifying advisers, and strips stale switches when saving a loaded flow', () => {
+    const base = makeBaseGraph();
+    const loadedWithStale: FlowGraph = {
+      ...base,
+      nodes: [...base.nodes, makeAgent('stale_loaded', 's_plain', { out: 'Verdict', stopsYolo: false })],
+    };
+
+    const store = useFlowGraphStore.getState();
+    store.loadFlow(loadedWithStale);
+
+    // Saving immediately after loading a flow with a stale switch drops only the stale one.
+    const savedUnedited = useFlowGraphStore.getState().toFlowGraph();
+    expect(hasStopsYolo(savedUnedited.nodes.find((n) => n.id === 'stale_loaded'))).toBe(false);
+    const cfgUnedited = turnRoundFlowEngine.extractConfigFile(savedUnedited);
+    const staleCfg = cfgUnedited.agents.find((a) => a.node_id === 'stale_loaded');
+    expect(staleCfg !== undefined && Object.hasOwn(staleCfg, 'stops_yolo')).toBe(false);
+    expect(cfgUnedited.agents.find((a) => a.node_id === 'adv_explicit')?.stops_yolo).toBe(false);
+    expect(cfgUnedited.agents.find((a) => a.node_id === 'adv_off')?.stops_yolo).toBe(false);
+
+    // Switching off an adviser or renaming its step keeps stops_yolo.
+    store.setNodeEnabled('adv_explicit', false);
+    store.updateFlowStep('s_gate', { title: 'Review Gate' });
+    expect(useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit')?.ui_meta?.stops_yolo).toBe(false);
+    expect(useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_off')?.ui_meta?.stops_yolo).toBe(false);
   });
 });

@@ -292,7 +292,6 @@ async fn advisers_enforce_stops_yolo_serve_advice_route_and_allow_human_approval
             )
             .await?;
         }
-
         let (s, gates) = wait_until(&d, &ws, &sid, |s, g| {
             card(s, "S").is_ok_and(|c| c.column == BoardColumn::Done)
                 && card(s, "H").is_ok_and(|c| {
@@ -454,6 +453,312 @@ async fn advisers_enforce_stops_yolo_serve_advice_route_and_allow_human_approval
     }
     .await;
 
+    d.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn code_adviser_stops_yolo_and_unreadable_last_adviser_or_failed_read_spends_no_repair()
+-> TestResult {
+    const CODE_REJ: &str = "Code check found a blocking issue.";
+    const CODE_OK: &str = "Code check passed.";
+    const LAST_OK: &str = "Last adviser looks good.";
+    const UNREADABLE: &str = "The verdict could not be read: answer approved or rejected first.";
+
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (bin, ws) = (root.join("bin"), root.join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&ws)?;
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-standard-team.mjs"),
+    )?;
+    let wrapper = format!(
+        "#!/bin/sh\ninput=$(cat)\nfull=\"$* $input\"\nextra=\"\"\n\
+         case \"$full\" in *'LAST_ADVISER'*)\n\
+           case \"$full\" in *'LAST_UNREADABLE'*) extra=$(printf '\\nADVISER_VERDICT:Unclear|Needs a closer look.') ;;\n\
+           *) extra=$(printf '\\nADVISER_VERDICT:approved|{LAST_OK}') ;; esac ;; esac\n\
+         if [ -n \"$extra\" ]; then printf '%s%s' \"$input\" \"$extra\" | exec node '{}' \"$@\" \"$extra\"\n\
+         else printf '%s' \"$input\" | exec node '{}' \"$@\"; fi\n",
+        fake.display(),
+        fake.display()
+    );
+    for b in ["claude", "codex"] {
+        std::fs::write(bin.join(b), &wrapper)?;
+        std::fs::set_permissions(bin.join(b), std::fs::Permissions::from_mode(0o755))?;
+    }
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "init"])?;
+    let cfg = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        flow_daemon::start_daemon_with_detector(support::accepted(cfg), Arc::new(FakeTeam(bin)))
+            .await?;
+
+    let outcome = async {
+        let tpl = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../definitions/flows/tpl_software_factory.json");
+        let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(tpl)?)?;
+        flow["flow_id"] = json!("flw_code_adv");
+        flow["is_template"] = json!(false);
+        for a in flow["agents"].as_array_mut().into_iter().flatten() {
+            if a["node_id"] == "agent-review-gate" {
+                a["label"] = json!("Last adviser");
+                a["stops_yolo"] = json!(false);
+                a["output_globs"] = json!([]);
+                a["overrides"] = json!({"main_prompt": "LAST_ADVISER Check the card."});
+            }
+        }
+        let script = format!(
+            "cat >/dev/null\nif grep -q 'CODE_REJECT' shared.txt 2>/dev/null; then\n  \
+             printf '{{\"verdict\":\"rejected\",\"finding\":\"{CODE_REJ}\"}}\\n'\nelse\n  \
+             printf '{{\"verdict\":\"approved\",\"finding\":\"{CODE_OK}\"}}\\n'\nfi\n"
+        );
+        flow["code_nodes"] = json!([{"node_id": "adviser-1-code", "label": "Code check",
+            "language": "Shell", "script": script, "output_kind": "Verdict",
+            "turn_id": "turn_4_assets", "position": {"x": 300, "y": 640}}]);
+        if let Some(conns) = flow["connections"].as_array_mut() {
+            conns.retain(|c| c["id"] != "edge-sf-impl-to-review");
+            conns.push(
+                json!({"id": "edge-code-to-last", "from_node": "adviser-1-code",
+                "from_port": "text", "to_node": "agent-review-gate", "to_port": "feedback",
+                "kind": "Forward", "interaction": "OutputHandoff"}),
+            );
+        }
+        let graph = flow_engine::TurnRoundFlowEngine
+            .compile_config_to_graph(&serde_json::from_value::<FlowConfigFile>(flow)?)?;
+        send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
+        let pid = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "N", "description": "", "root_path": ws}),
+        )
+        .await?["id"]
+            .clone();
+        let sid = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({"project_id": pid,
+            "flow_id": "flw_code_adv", "title": "Code", "brief": "Notes.", "yolo_enabled": false,
+            "turns": [], "cards_by": "user", "delivery_policy": "AfterEachCard"}),
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or("no sid")?
+            .to_owned();
+        for (k, crit) in [
+            ("U", "It works. LAST_UNREADABLE"),
+            ("C", "Write shared.txt with: CODE_REJECT."),
+        ] {
+            send(
+                &d,
+                Method::POST,
+                &format!("/api/sessions/{sid}/cards"),
+                json!({"code": k,
+                "title": k, "brief": "B.", "acceptance_criteria": crit, "column": "Backlog",
+                "tags": ["backend"], "depends_on_codes": []}),
+            )
+            .await?;
+        }
+
+        let (s, _) = wait_until(&d, &ws, &sid, |s, g| {
+            ["U", "C"]
+                .iter()
+                .all(|k| card(s, k).is_ok_and(|c| gate_of(g, c).is_some()))
+        })
+        .await?;
+        let u_id = card(&s, "U")?.id.clone();
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+            return Err("store closed".into());
+        };
+        let rev_tid = &s
+            .turns
+            .iter()
+            .find(|t| t.title == "4 Review")
+            .ok_or("no turn")?
+            .id;
+        let cps = store.db().list_checkpoints(&s.id).await?;
+        let u_cps: Vec<_> = cps
+            .iter()
+            .filter(|c| &c.turn_id == rev_tid && c.card_id.as_ref() == Some(&u_id))
+            .collect();
+        assert_eq!(
+            (
+                u_cps.len(),
+                u_cps[0].output_validation.len(),
+                u_cps[0].output_validation[0].passed
+            ),
+            (1, 1, true)
+        );
+
+        let rows = |list: &[CardAdvice]| -> Vec<(String, bool, bool, Option<String>, u32)> {
+            list.iter()
+                .map(|a| {
+                    (
+                        a.node_id.0.clone(),
+                        a.approved,
+                        a.stops_yolo,
+                        a.finding.clone(),
+                        a.attempt.get(),
+                    )
+                })
+                .collect()
+        };
+        let u_adv: Vec<CardAdvice> = serde_json::from_value(
+            send(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}/cards/{u_id}/advice"),
+                Value::Null,
+            )
+            .await?,
+        )?;
+        assert_eq!(
+            rows(&u_adv),
+            vec![
+                (
+                    "agent-review-gate".into(),
+                    false,
+                    false,
+                    Some(UNREADABLE.into()),
+                    1
+                ),
+                ("adviser-1-code".into(), true, true, Some(CODE_OK.into()), 1),
+            ]
+        );
+
+        let pool = store.db().pool();
+        let saved: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT run_id, node_id, outputs_json FROM node_runs")
+                .fetch_all(pool)
+                .await?;
+        sqlx::query("UPDATE node_runs SET outputs_json = '{bad'")
+            .execute(pool)
+            .await?;
+        let yolo_on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
+        send(
+            &d,
+            Method::PATCH,
+            &format!("/api/sessions/{sid}/yolo"),
+            yolo_on.clone(),
+        )
+        .await?;
+        let held: Session = serde_json::from_value(
+            send(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}"),
+                Value::Null,
+            )
+            .await?,
+        )?;
+        assert!(["U", "C"].iter().all(|k| {
+            card(&held, k)
+                .is_ok_and(|c| c.sent_back_count == 0 && c.column == BoardColumn::HumanReview)
+        }));
+        for (rid, nid, out) in saved {
+            sqlx::query(
+                "UPDATE node_runs SET outputs_json = ?1 WHERE run_id = ?2 AND node_id = ?3",
+            )
+            .bind(out)
+            .bind(rid)
+            .bind(nid)
+            .execute(pool)
+            .await?;
+        }
+        send(
+            &d,
+            Method::PATCH,
+            &format!("/api/sessions/{sid}/yolo"),
+            yolo_on,
+        )
+        .await?;
+
+        let (s, _) = wait_until(&d, &ws, &sid, |s, g| {
+            card(s, "U").is_ok_and(|c| c.column == BoardColumn::Done)
+                && card(s, "C").is_ok_and(|c| {
+                    c.qa_not_passed_flag == Some(true)
+                        && c.sent_back_count == 1
+                        && gate_of(g, c).is_some()
+                })
+        })
+        .await?;
+        let (u_card, c_card) = (card(&s, "U")?, card(&s, "C")?);
+        assert_eq!(
+            (
+                u_card.auto_approved,
+                u_card.sent_back_count,
+                c_card.auto_approved
+            ),
+            (Some(true), 0, None)
+        );
+        let events = store
+            .db()
+            .event_store()
+            .replay(
+                &EventFilter {
+                    session_id: Some(s.id.clone()),
+                    run_id: None,
+                },
+                0,
+                u32::MAX,
+            )
+            .await?;
+        let sent: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                if let EventPayload::Session(SessionEvent::CardMoved {
+                    card_id,
+                    reason: Some(CardMoveReason::SentBack),
+                    comment,
+                    ..
+                }) = &e.payload
+                    && card_id == &c_card.id
+                {
+                    Some(comment.as_deref())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(sent, vec![Some(CODE_REJ)]);
+        let c_adv: Vec<CardAdvice> = serde_json::from_value(
+            send(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}/cards/{}/advice", c_card.id),
+                Value::Null,
+            )
+            .await?,
+        )?;
+        assert_eq!(
+            rows(&c_adv),
+            vec![
+                (
+                    "agent-review-gate".into(),
+                    true,
+                    false,
+                    Some(LAST_OK.into()),
+                    2
+                ),
+                (
+                    "adviser-1-code".into(),
+                    false,
+                    true,
+                    Some(CODE_REJ.into()),
+                    2
+                ),
+            ]
+        );
+        Ok(())
+    }
+    .await;
     d.shutdown().await;
     outcome
 }
