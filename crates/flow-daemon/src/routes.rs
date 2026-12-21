@@ -569,6 +569,9 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
+    /// Whoever answers session chat messages, set once when it registers. Until then a message
+    /// is stored and nobody is asked (`dispatched: false`).
+    pub chat_dispatch: Arc<std::sync::OnceLock<Arc<dyn flow_contracts::ChatDispatchHook>>>,
 }
 
 #[derive(Serialize)]
@@ -635,6 +638,7 @@ pub fn build_router(
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
+        .merge(crate::chat_routes::chat_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())

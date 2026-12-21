@@ -239,6 +239,12 @@ pub use triggers::{
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
 
+pub mod chat_rules;
+pub use chat_rules::{
+    ChatInputError, chat_limits, chat_mention_targets, default_chat_id, default_chat_thread,
+    resolve_chat_route, session_of_default_chat, validate_chat_message_input,
+};
+
 pub mod coordinator_rules;
 pub use coordinator_rules::{
     COORDINATOR_QUOTE_MAX_CHARS, COORDINATOR_STATE_MAX_CHARS, CardsProducingStep,
