@@ -1,13 +1,17 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
+  AgentMessageRecord,
   AgentProfile,
   BreakpointTarget,
   ConversationRecord,
   HeldBreakpoint,
+  InvocationRecord,
+  NodeId,
   OpenGate,
   Session,
   SessionCard,
+  SessionId,
   SessionTurn,
   SessionViewProps,
   TurnAgentExecution,
@@ -16,8 +20,9 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import type { DurableEventFrame, EventStreamClient, QueuedNode } from '@prometheon/domain';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
-import type { QueuedNode } from '@prometheon/domain';
+import { SessionInvocationContext } from './SessionWorkspace';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -198,6 +203,16 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
   );
 }
 
+export interface ActiveConsult {
+  readonly key: string; readonly conversationId: string; readonly threadId: string;
+  readonly fromNode: NodeId; readonly toNode: NodeId;
+  readonly fromInvocationId?: string | null | undefined; readonly consultInvocationId?: string | null | undefined;
+}
+export interface AgentConsultInfo {
+  readonly asked: number; readonly answered: number; readonly active: boolean;
+  readonly activeTargets: readonly string[]; readonly invocationId?: string | undefined;
+}
+
 export interface SessionGraphViewProps {
   readonly session: Session;
   readonly agents?: readonly AgentProfile[] | undefined;
@@ -205,6 +220,10 @@ export interface SessionGraphViewProps {
   readonly onSelectTurn: (turnId: TurnId) => void;
   readonly onOpenTurnTab: (turnId: TurnId) => void;
   readonly onOpenAddTurn: () => void;
+  readonly activeConsults?: readonly ActiveConsult[] | undefined;
+  readonly eventStreamClient?: EventStreamClient | null | undefined;
+  readonly invocations?: readonly InvocationRecord[] | undefined;
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }
 
 type ViewMode = 'graph' | 'list';
@@ -253,8 +272,11 @@ export type GraphTurnNodeData = {
   readonly verdictAgentKeys?: readonly string[] | undefined;
   /** Talk-line conversations of this turn, for live used/max counters on its chips. */
   readonly consultConversations?: readonly ConversationRecord[] | undefined;
+  /** Per-agent asked/answered counts, active consult state, and latest invocation id. */
+  readonly agentConsults?: Readonly<Record<string, AgentConsultInfo>> | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   readonly onJumpToConsultTarget?:
     | ((fromTurnId: TurnId, targetName: string) => void)
     | undefined;
@@ -744,6 +766,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       globalSelectedAgentName = null,
       verdictAgentKeys,
       consultConversations = [],
+      agentConsults,
       queueAhead,
       offRoundAgentKeys,
       activeCards,
@@ -787,6 +810,10 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const showCanTalkFooter = showTalkLines && execConsultTargets.length > 0;
       const offRound = offRoundAgentKeys?.has(agentKey) === true;
       const working = activeCards?.[agentKey];
+      const consultInfo = agentConsults?.[agentKey];
+      const hasConsultCounts = consultInfo !== undefined && (consultInfo.asked > 0 || consultInfo.answered > 0);
+      const isConsultActive = consultInfo?.active === true;
+      const agentInvocationId = consultInfo?.invocationId;
       return (
         <div
           key={agentKey}
@@ -794,6 +821,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           tabIndex={0}
           data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
           data-off-round={offRound ? 'true' : undefined}
+          data-consult-active={isConsultActive ? 'true' : undefined}
           onClick={(e) => {
             e.stopPropagation();
             data.onInspectAgent(turn.id, agentKey);
@@ -809,7 +837,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             isLoopVariant
               ? 'min-w-0 rounded-md px-2 py-1.5'
               : 'rounded-lg px-2.5 py-1.5'
-          } ${getAgentButtonSurfaceClass({
+          } ${isConsultActive ? 'ring-1 ring-status-accent/70' : ''} ${getAgentButtonSurfaceClass({
             isPrimarySelected: isAgentSelected,
             isSharedIdentityMatch: isSharedMatch,
             baseClass: isLoopVariant ? 'bg-card' : 'bg-secondary/70',
@@ -847,9 +875,24 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               <span className="truncate">Waiting for a place, <span className="tabular-nums">{queueAhead[agentKey]}</span> before it</span>
             </div>
           ) : null}
+          {hasConsultCounts || (agentInvocationId !== undefined && data.onInspectInvocation !== undefined) ? (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[9px]">
+              {hasConsultCounts ? (
+                <span data-testid={`graph-agent-consult-counts-${turn.id}-${agentKey}`} className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
+                  <span data-testid={`graph-agent-asked-count-${turn.id}-${agentKey}`}>{`Asked ${String(consultInfo.asked)}`}</span>
+                  <span aria-hidden="true">·</span>
+                  <span data-testid={`graph-agent-answered-count-${turn.id}-${agentKey}`}>{`Answered ${String(consultInfo.answered)}`}</span>
+                </span>
+              ) : <span />}
+              {agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
+                <button type="button" data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-[9px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">Inspect</button>
+              ) : null}
+            </div>
+          ) : null}
           {showCanTalkFooter ? (
             <div
               data-testid={`graph-agent-can-talk-${turn.id}-${agentKey}`}
+              data-consult-active={isConsultActive ? 'true' : undefined}
               className="mt-1.5 flex flex-wrap items-center gap-1"
             >
               <span className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-medium text-status-accent">
@@ -866,6 +909,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 const isMatchedTarget =
                   globalSelectedAgentName !== null &&
                   globalSelectedAgentName.trim() === target;
+                const isTargetActive = consultInfo?.activeTargets.includes(target) === true;
                 const talkConversation = findTalkLineConversation(
                   consultConversations,
                   [exec.agent_id ?? '', exec.agent_name, agentKey],
@@ -877,6 +921,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                     key={target}
                     type="button"
                     data-testid={chipTestId}
+                    data-consult-active={isTargetActive ? 'true' : undefined}
                     title={`Jump to ${target}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -890,14 +935,16 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                       }
                     }}
                     className={`inline-flex max-w-[132px] cursor-pointer items-center gap-1 rounded-full px-1.5 py-px text-[9px] font-medium transition-colors ${
-                      isMatchedTarget
-                        ? 'bg-status-accent/15 text-status-accent ring-1 ring-status-accent/50'
-                        : 'bg-status-accent/10 text-card-foreground hover:bg-status-accent/18'
+                      isTargetActive
+                        ? 'bg-status-accent/20 text-status-accent ring-1 ring-status-accent'
+                        : isMatchedTarget
+                          ? 'bg-status-accent/15 text-status-accent ring-1 ring-status-accent/50'
+                          : 'bg-status-accent/10 text-card-foreground hover:bg-status-accent/18'
                     }`}
                   >
                     <span
                       aria-hidden="true"
-                      className="h-1 w-1 shrink-0 rounded-full bg-status-accent"
+                      className={`h-1 w-1 shrink-0 rounded-full bg-status-accent ${isTargetActive ? 'motion-safe:animate-pulse' : ''}`}
                     />
                     <span className="truncate">{target}</span>
                     {talkConversation !== null ? (
@@ -1229,6 +1276,95 @@ export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, ch
   return keys.length > 0 ? new Set(keys) : undefined;
 }
 
+interface LiveConsultRecord { readonly dedupKey: string; readonly conversationId: string; readonly sender: NodeId; readonly recipient: NodeId; readonly kind: 'question' | 'answer'; }
+interface LiveConsultStreamState { readonly sessionId: SessionId; readonly active: readonly ActiveConsult[]; readonly records: readonly LiveConsultRecord[]; readonly invocationIdsByRef: Readonly<Record<string, string>>; }
+interface TurnAgentMatch { readonly turn: SessionTurn; readonly exec: TurnAgentExecution; readonly agentKey: string; }
+
+const EMPTY_STREAM_STATE = (sessionId: SessionId): LiveConsultStreamState => ({ sessionId, active: [], records: [], invocationIdsByRef: {} });
+const pairIdOf = (a: string, b: string): string => (a <= b ? `${a}|${b}` : `${b}|${a}`);
+const readStr = (rec: Readonly<Record<string, unknown>>, key: string): string | null => { const v = rec[key]; return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null; };
+const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean): Edge => ({
+  id: `talk-${src}-${dst}`, type: 'default', source: `graph-turn-${src}`, sourceHandle: 'talk-out', target: `graph-turn-${dst}`, targetHandle: 'talk-in',
+  ...(active ? { animated: true } : {}), className: active ? 'graph-talk-line-edge graph-talk-line-active' : 'graph-talk-line-edge',
+  style: active ? { stroke: 'var(--status-accent)', strokeOpacity: 0.95, strokeWidth: 2.2, strokeDasharray: '5 4' } : { stroke: 'var(--status-accent)', strokeOpacity: 0.55, strokeWidth: 1.4, strokeDasharray: '4 4' },
+  data: active ? { isTalkLine: true, consultActive: true } : { isTalkLine: true },
+});
+
+function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEventFrame): LiveConsultStreamState {
+  if (frame.stream !== 'session') return prev;
+  const ev = frame.event, kind = frame.eventType;
+  if (kind === 'consult_asked' || kind === 'consult.asked') {
+    const fromNode = readStr(ev, 'from_node'), toNode = readStr(ev, 'to_node');
+    if (fromNode === null || toNode === null) return prev;
+    const conversationId = readStr(ev, 'conversation_id') ?? '', threadId = readStr(ev, 'thread_id') ?? '';
+    const fromInv = readStr(ev, 'from_invocation_id') ?? frame.invocation_id, consultInv = readStr(ev, 'consult_invocation_id');
+    const key = threadId.length > 0 ? threadId : `${conversationId}:${pairIdOf(fromNode, toNode)}`;
+    const dedupKey = threadId.length > 0 ? `${conversationId}|${threadId}|question` : `seq:${String(frame.seq)}|question`;
+    const item: ActiveConsult = { key, conversationId, threadId, fromNode, toNode, ...(fromInv !== null ? { fromInvocationId: fromInv } : {}), ...(consultInv !== null ? { consultInvocationId: consultInv } : {}) };
+    const records = prev.records.some((r) => r.dedupKey === dedupKey) ? prev.records : [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'question' as const }];
+    const invocationIdsByRef: Record<string, string> = { ...prev.invocationIdsByRef, ...(fromInv !== null ? { [fromNode]: fromInv } : {}), ...(consultInv !== null ? { [toNode]: consultInv } : {}) };
+    return { ...prev, active: [...prev.active.filter((c) => c.key !== key), item], records, invocationIdsByRef };
+  }
+  if (kind === 'consult_answered' || kind === 'consult.answered') {
+    const fromNode = readStr(ev, 'from_node'), toNode = readStr(ev, 'to_node');
+    const conversationId = readStr(ev, 'conversation_id') ?? '', threadId = readStr(ev, 'thread_id') ?? '';
+    const consultInv = readStr(ev, 'consult_invocation_id') ?? frame.invocation_id;
+    const active = prev.active.filter((c) => !((threadId.length > 0 && c.threadId === threadId) || (fromNode !== null && toNode !== null && (conversationId.length === 0 || c.conversationId === conversationId) && pairIdOf(c.fromNode, c.toNode) === pairIdOf(fromNode, toNode))));
+    const dedupKey = threadId.length > 0 ? `${conversationId}|${threadId}|answer` : `seq:${String(frame.seq)}|answer`;
+    const records = fromNode !== null && toNode !== null && !prev.records.some((r) => r.dedupKey === dedupKey)
+      ? [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'answer' as const }] : prev.records;
+    return { ...prev, active, records, invocationIdsByRef: consultInv !== null && fromNode !== null ? { ...prev.invocationIdsByRef, [fromNode]: consultInv } : prev.invocationIdsByRef };
+  }
+  if (kind === 'invocation_started' || kind === 'invocation_finished') {
+    const invId = readStr(ev, 'invocation_id') ?? frame.invocation_id;
+    if (invId === null) return prev;
+    const nodeId = readStr(ev, 'node_id') ?? frame.node_id, agentId = readStr(ev, 'agent_id');
+    return { ...prev, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
+  }
+  return prev;
+}
+
+function buildTurnAgentAliases(session: Session, conversations: readonly ConversationRecord[]): ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>> {
+  const bindings = session.launch_snapshot?.flow.agents ?? [];
+  return new Map(session.turns.map((turn) => [turn.id, new Map(turn.agents.map((exec) => {
+    const agentKey = resolveTurnAgentKey(exec), aliases = new Set<string>([agentKey]);
+    if (exec.agent_id != null && exec.agent_id.trim().length > 0) aliases.add(exec.agent_id.trim());
+    if (exec.agent_name.trim().length > 0) aliases.add(exec.agent_name.trim());
+    for (const b of bindings) if (((b.turn_id ?? null) === null || (turn.step_id ?? null) === null || b.turn_id === turn.step_id) && ((b.agent_id ?? null) !== null ? b.agent_id === exec.agent_id : b.label === exec.agent_name)) aliases.add(b.node_id);
+    for (const c of conversations) {
+      if (c.step_id != null && c.step_id !== turn.id && (turn.step_id == null || c.step_id !== turn.step_id)) continue;
+      if (c.from_agent_id != null && c.from_agent_id === exec.agent_id) aliases.add(c.from_node);
+      if (c.to_agent_id != null && c.to_agent_id === exec.agent_id) aliases.add(c.to_node);
+    }
+    return [agentKey, aliases] as const;
+  }))]));
+}
+
+function resolveConsultPair(
+  session: Session, aliasesByTurn: ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>>,
+  conversations: readonly ConversationRecord[], selectedTurnId: TurnId | null, fromNode: string, toNode: string, conversationId: string,
+): { readonly from: TurnAgentMatch | null; readonly to: TurnAgentMatch | null } {
+  const conv = conversations.find((c) => c.id === conversationId);
+  const matchesFor = (ref: string): TurnAgentMatch[] => session.turns.flatMap((turn) => turn.agents.flatMap((exec) => {
+    const agentKey = resolveTurnAgentKey(exec);
+    return aliasesByTurn.get(turn.id)?.get(agentKey)?.has(ref) === true ? [{ turn, exec, agentKey }] : [];
+  }));
+  const fromMatches = matchesFor(fromNode), toMatches = matchesFor(toNode);
+  const stepMatch = (m: TurnAgentMatch): boolean => conv?.step_id != null && (m.turn.id === conv.step_id || m.turn.step_id === conv.step_id);
+  if (fromMatches.length > 0 && toMatches.length > 0) {
+    let bestScore = -1, bestFrom: TurnAgentMatch | null = null, bestTo: TurnAgentMatch | null = null;
+    for (const f of fromMatches) for (const t of toMatches) {
+      const score = (f.exec.consult_targets.includes(t.exec.agent_name) || t.exec.consult_targets.includes(f.exec.agent_name) ? 4 : 0)
+        + (stepMatch(f) ? 3 : 0) + (stepMatch(t) ? 3 : 0) + (f.turn.id !== t.turn.id && t.turn.order_index > f.turn.order_index ? 2 : 0)
+        + (f.turn.id === selectedTurnId || t.turn.id === selectedTurnId ? 1 : 0);
+      if (score > bestScore) { bestScore = score; bestFrom = f; bestTo = t; }
+    }
+    return { from: bestFrom, to: bestTo };
+  }
+  const pickOne = (list: readonly TurnAgentMatch[]): TurnAgentMatch | null => list.find(stepMatch) ?? list.find((m) => m.turn.id === selectedTurnId) ?? list[0] ?? null;
+  return { from: pickOne(fromMatches), to: pickOne(toMatches) };
+}
+
 export function buildSessionGraphTopology(params: {
   readonly session: Session;
   readonly filterMode: GraphFilterMode;
@@ -1240,8 +1376,13 @@ export function buildSessionGraphTopology(params: {
   readonly heatMode: HeatMode;
   readonly showTalkLines: boolean;
   readonly agents?: readonly AgentProfile[] | undefined;
-  /** Conversations of the selected turn, shown as counters on its talk-line chips. */
+  /** Conversations of the session, shown as counters on talk-line chips. */
   readonly selectedTurnConversations?: readonly ConversationRecord[] | undefined;
+  readonly consultMessages?: readonly AgentMessageRecord[] | undefined;
+  readonly liveConsultRecords?: readonly LiveConsultRecord[] | undefined;
+  readonly activeConsults?: readonly ActiveConsult[] | undefined;
+  readonly invocations?: readonly InvocationRecord[] | undefined;
+  readonly liveInvocationIdsByRef?: Readonly<Record<string, string>> | undefined;
   /** The open gates of the daemon; a turn one waits on shows "Needs you". */
   readonly gates?: readonly OpenGate[] | null | undefined;
   /** Nodes of the session waiting for a place to run, from its live events. */
@@ -1250,6 +1391,7 @@ export function buildSessionGraphTopology(params: {
   readonly yolo?: YoloConfig | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   readonly onJumpToConsultTarget?:
     | ((fromTurnId: TurnId, targetName: string) => void)
     | undefined;
@@ -1263,13 +1405,65 @@ export function buildSessionGraphTopology(params: {
     showTalkLines,
     agents,
     selectedTurnConversations,
+    consultMessages = [],
+    liveConsultRecords = [],
+    activeConsults = [],
+    invocations = [],
+    liveInvocationIdsByRef = {},
     gates,
     queued = [],
     yolo = sessionYoloSwitches(session),
     onInspect,
     onInspectAgent,
+    onInspectInvocation,
     onJumpToConsultTarget,
   } = params;
+
+  const conversations = selectedTurnConversations ?? [];
+  const aliasesByTurn = buildTurnAgentAliases(session, conversations);
+  const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string }>>();
+  const ensureInfo = (turnId: TurnId, agentKey: string) => {
+    const perTurn = consultInfoByTurn.get(turnId) ?? {};
+    const entry = perTurn[agentKey] ?? { asked: 0, answered: 0, active: false, activeTargets: [] };
+    perTurn[agentKey] = entry; consultInfoByTurn.set(turnId, perTurn); return entry;
+  };
+  const seenMsgKeys = new Set<string>();
+  const addCount = (dedupKey: string, convId: string, sender: NodeId, recipient: NodeId, kind: 'question' | 'answer'): void => {
+    if (seenMsgKeys.has(dedupKey)) return;
+    seenMsgKeys.add(dedupKey);
+    const match = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, sender, recipient, convId).from;
+    if (match === null) return;
+    const entry = ensureInfo(match.turn.id, match.agentKey);
+    if (kind === 'question') entry.asked += 1; else entry.answered += 1;
+  };
+  for (const m of consultMessages) addCount(`${m.conversation_id}|${m.thread_id}|${m.kind}`, m.conversation_id, m.sender, m.recipient, m.kind);
+  for (const r of liveConsultRecords) addCount(r.dedupKey, r.conversationId, r.sender, r.recipient, r.kind);
+
+  const activeEdgePairs = new Set<string>(), activeEdgeLinks: Array<{ readonly sourceTurnId: TurnId; readonly targetTurnId: TurnId }> = [];
+  for (const c of activeConsults) {
+    const pair = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, c.fromNode, c.toNode, c.conversationId);
+    for (const [self, peer] of [[pair.from, pair.to], [pair.to, pair.from]] as const) {
+      if (self === null) continue;
+      const info = ensureInfo(self.turn.id, self.agentKey);
+      info.active = true;
+      if (peer !== null && !info.activeTargets.includes(peer.exec.agent_name)) info.activeTargets.push(peer.exec.agent_name);
+    }
+    if (pair.from !== null && pair.to !== null) {
+      const pid = pairIdOf(pair.from.turn.id, pair.to.turn.id);
+      if (!activeEdgePairs.has(pid)) { activeEdgePairs.add(pid); activeEdgeLinks.push({ sourceTurnId: pair.from.turn.id, targetTurnId: pair.to.turn.id }); }
+    }
+  }
+
+  const sortedInvocations = [...invocations].sort((a, b) => a.started_at_utc_ms - b.started_at_utc_ms);
+  const sortedMessages = [...consultMessages].sort((a, b) => a.created_at_utc_ms - b.created_at_utc_ms);
+  for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
+    let invId: string | undefined;
+    for (const m of sortedMessages) if (m.invocation_id != null && aliases.has(m.sender)) invId = m.invocation_id;
+    for (const inv of sortedInvocations) if (aliases.has(inv.node_id) || aliases.has(inv.agent_id)) invId = inv.id;
+    for (const alias of aliases) if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
+    for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
+    if (invId !== undefined) ensureInfo(turn.id, agentKey).invocationId = invId;
+  }
 
   const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
   const choosingCards = (gates ?? []).some((g) => g.session_id === session.id && g.kind === 'select_items');
@@ -1376,6 +1570,7 @@ export function buildSessionGraphTopology(params: {
       .filter((exec) => isVerifierAgent(exec, agentProfileIndex))
       .map((exec) => resolveTurnAgentKey(exec));
 
+    const turnConsults = consultInfoByTurn.get(turn.id);
     const turnNodeId = `graph-turn-${turn.id}`;
     nodes.push({
       id: turnNodeId,
@@ -1404,8 +1599,10 @@ export function buildSessionGraphTopology(params: {
         ...(turn.id === selectedTurnId && selectedTurnConversations !== undefined
           ? { consultConversations: selectedTurnConversations }
           : {}),
+        ...(turnConsults !== undefined ? { agentConsults: turnConsults } : {}),
         onInspect,
         onInspectAgent,
+        ...(onInspectInvocation !== undefined ? { onInspectInvocation } : {}),
         onJumpToConsultTarget: resolvedJumpToConsultTarget,
       },
     });
@@ -1449,27 +1646,22 @@ export function buildSessionGraphTopology(params: {
       }
 
       for (const targetTurnId of targetTurnIds) {
-        edges.push({
-          id: `talk-${turn.id}-${targetTurnId}`,
-          type: 'default',
-          source: turnNodeId,
-          sourceHandle: 'talk-out',
-          target: `graph-turn-${targetTurnId}`,
-          targetHandle: 'talk-in',
-          className: 'graph-talk-line-edge',
-          style: {
-            stroke: 'var(--status-accent)',
-            strokeOpacity: 0.55,
-            strokeWidth: 1.4,
-            strokeDasharray: '4 4',
-          },
-          data: { isTalkLine: true },
-        });
+        edges.push(makeTalkEdge(turn.id, targetTurnId, activeEdgePairs.has(pairIdOf(turn.id, targetTurnId))));
       }
     }
 
     prevSourceId = turnNodeId;
   });
+
+  if (showTalkLines && activeEdgeLinks.length > 0) {
+    const existingTalkPairs = new Set(edges.filter((e) => e.id.startsWith('talk-')).map((e) => pairIdOf(e.source.replace(/^graph-turn-/, ''), e.target.replace(/^graph-turn-/, ''))));
+    for (const link of activeEdgeLinks) {
+      const pid = pairIdOf(link.sourceTurnId, link.targetTurnId);
+      if (existingTalkPairs.has(pid)) continue;
+      existingTalkPairs.add(pid);
+      edges.push(makeTalkEdge(link.sourceTurnId, link.targetTurnId, true));
+    }
+  }
 
   const loopTurns = session.turns.filter(
     (t) =>
@@ -1716,9 +1908,12 @@ function SessionGraphCanvasInner(props: {
     }
   }, [reactFlow]);
 
+  const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
+
   return (
     <div
       data-testid="session-graph-canvas"
+      data-active-consult-edges={activeConsultEdgeIds}
       className="relative h-[clamp(480px,60vh,760px)] min-h-[480px] w-full overflow-hidden rounded-lg border border-border bg-canvas"
     >
       <div
@@ -1899,7 +2094,32 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     onSelectTurn,
     onOpenTurnTab,
     onOpenAddTurn,
+    activeConsults: activeConsultsProp,
+    eventStreamClient: eventStreamClientProp,
+    invocations: invocationsProp,
+    onInspectInvocation: onInspectInvocationProp,
   } = props;
+
+  const invocationCtx = useContext(SessionInvocationContext);
+  const effectiveOnInspectInvocation = onInspectInvocationProp ?? invocationCtx?.onInspectInvocation;
+  const effectiveInvocations = invocationsProp ?? invocationCtx?.invocations;
+  const storeEventStreamClient = useSessionStore((state) => state.eventStreamClient);
+  const effectiveEventStreamClient = eventStreamClientProp ?? storeEventStreamClient;
+  const [liveStreamState, setLiveStreamState] = useState<LiveConsultStreamState>(() => EMPTY_STREAM_STATE(session.id));
+  useEffect(() => {
+    if (effectiveEventStreamClient === null) return undefined;
+    const handle = effectiveEventStreamClient.openSessionStream(session.id, {
+      onEvent: (frame): void => { setLiveStreamState((prev) => applyConsultStreamFrame(prev.sessionId === session.id ? prev : EMPTY_STREAM_STATE(session.id), frame)); },
+    });
+    return (): void => { handle.close(); };
+  }, [effectiveEventStreamClient, session.id]);
+  const scopedLiveState = liveStreamState.sessionId === session.id ? liveStreamState : null;
+  const mergedActiveConsults = useMemo<readonly ActiveConsult[]>(() => {
+    const live = scopedLiveState?.active ?? [];
+    if (activeConsultsProp === undefined || activeConsultsProp.length === 0) return live;
+    const keys = new Set(live.map((c) => c.key));
+    return [...activeConsultsProp.filter((c) => !keys.has(c.key)), ...live];
+  }, [activeConsultsProp, scopedLiveState]);
 
   const [filterMode, setFilterMode] = useState<GraphFilterMode>('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('graph');
@@ -1971,12 +2191,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 
   const selectedTurn = session.turns.find((t) => t.id === selectedTurnId);
   const conversationsListing = useConversations(
-    selectedTurn !== undefined
-      ? { sessionId: session.id, turnId: selectedTurn.id }
-      : null,
-    selectedTurn?.status === 'Running',
+    { sessionId: session.id },
+    session.status === 'Running' || selectedTurn?.status === 'Running',
   );
   const selectedTurnConversations = conversationsListing?.conversations;
+  const consultMessages = conversationsListing?.messages;
 
   const agentParticipation = useMemo<AgentParticipationSummary>(
     () => computeAgentTurnParticipation(session.turns),
@@ -2047,38 +2266,21 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const topology = useMemo(
     () =>
       buildSessionGraphTopology({
-        session,
-        filterMode,
-        selectedTurnId,
-        selectedAgentKey: effectiveSelectedAgentKey,
-        heatMode,
-        showTalkLines,
-        agents: resolvedAgents,
-        selectedTurnConversations,
-        gates,
-        queued,
-        yolo: liveYolo,
-        onInspect: handleInspectTurn,
-        onInspectAgent: handleInspectAgent,
-        onJumpToConsultTarget: handleJumpToConsultTarget,
+        session, filterMode, selectedTurnId, selectedAgentKey: effectiveSelectedAgentKey, heatMode, showTalkLines,
+        agents: resolvedAgents, selectedTurnConversations, consultMessages, liveConsultRecords: scopedLiveState?.records,
+        activeConsults: mergedActiveConsults, invocations: effectiveInvocations, liveInvocationIdsByRef: scopedLiveState?.invocationIdsByRef,
+        gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
+        onInspectInvocation: effectiveOnInspectInvocation, onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
-      selectedTurnConversations,
-      gates,
-      queued,
-      liveYolo,
-      session,
-      filterMode,
-      selectedTurnId,
-      effectiveSelectedAgentKey,
-      heatMode,
-      showTalkLines,
-      resolvedAgents,
-      handleInspectTurn,
-      handleInspectAgent,
-      handleJumpToConsultTarget,
+      selectedTurnConversations, consultMessages, scopedLiveState, mergedActiveConsults, effectiveInvocations,
+      effectiveOnInspectInvocation, gates, queued, liveYolo, session, filterMode, selectedTurnId,
+      effectiveSelectedAgentKey, heatMode, showTalkLines, resolvedAgents, handleInspectTurn, handleInspectAgent, handleJumpToConsultTarget,
     ],
   );
+
+  const selectedTurnNode = inspectedTurn === null ? null : topology.nodes.find((n): n is GraphTurnFlowNode => n.type === 'graph-turn' && n.data.turn.id === inspectedTurn.id) ?? null;
+  const selectedAgentInfo = resolvedSelectedAgent === null ? undefined : selectedTurnNode?.data.agentConsults?.[resolveTurnAgentKey(resolvedSelectedAgent)];
 
   return (
     <div
@@ -2433,6 +2635,12 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     )}{' '}
                     out
                   </span>
+                  {selectedAgentInfo !== undefined && (selectedAgentInfo.asked > 0 || selectedAgentInfo.answered > 0) ? (
+                    <span data-testid="graph-detail-consult-counts" className="tabular-nums text-muted-foreground">{`Asked ${String(selectedAgentInfo.asked)} · Answered ${String(selectedAgentInfo.answered)}`}</span>
+                  ) : null}
+                  {selectedAgentInfo?.invocationId !== undefined && effectiveOnInspectInvocation !== undefined ? (
+                    <Button variant="secondary" size="xs" testId="graph-detail-inspect-invocation" onClick={(): void => { if (selectedAgentInfo.invocationId !== undefined) effectiveOnInspectInvocation(selectedAgentInfo.invocationId); }}>Inspect invocation</Button>
+                  ) : null}
                 </div>
 
                 {resolvedSelectedAgent.note !== null &&
