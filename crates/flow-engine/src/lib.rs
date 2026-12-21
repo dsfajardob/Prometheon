@@ -59,6 +59,7 @@ pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod template_instantiate;
+pub mod test_results;
 pub mod trial_flow;
 pub mod triggers;
 pub mod validator;
@@ -228,6 +229,9 @@ pub use storage_compat::{
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
     TemplateInstantiationInput, plan_template_instantiation,
+};
+pub use test_results::{
+    ParsedTestOutput, compute_test_delta, format_test_delta, parse_test_output,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{

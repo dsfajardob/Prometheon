@@ -3718,6 +3718,7 @@ export type LinkedFolder = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -3734,6 +3735,7 @@ export type LinkedFolderInput = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -6696,6 +6698,50 @@ export type TalkLineStepOverride = {
 	enabled?: boolean | null,
 	max_messages?: number | null,
 };
+
+export type TestCaseEntry = {
+	name: string,
+	state: TestCaseState,
+	duration_ms?: number | null,
+	message?: string | null,
+};
+
+export type TestCaseState = "failed" | "passed" | "skipped";
+
+export type TestIterationDelta = {
+	fixed: number,
+	broken: number,
+};
+
+export type TestResultsResponse = {
+	runs: TestRunReport[],
+};
+
+export type TestRunReport = {
+	id: string,
+	session_id: SessionId,
+	run_id: RunId,
+	card_id?: CardId | null,
+	turn_id: TurnId,
+	folder_id: string,
+	iteration: number,
+	command: string,
+	runner_format?: TestRunnerFormat | null,
+	exit_code?: number | null,
+	passed: boolean,
+	parsed: boolean,
+	total_count: number,
+	passed_count: number,
+	failed_count: number,
+	skipped_count: number,
+	delta?: TestIterationDelta | null,
+	raw_output_hash?: Blake3Hash | null,
+	raw_output?: string | null,
+	entries: TestCaseEntry[],
+	recorded_at_utc_ms: number,
+};
+
+export type TestRunnerFormat = "junit_xml" | "pytest" | "vitest" | "jest" | "go_test" | "cargo_test";
 
 export type ThemePreference = "light" | "dark" | "system";
 

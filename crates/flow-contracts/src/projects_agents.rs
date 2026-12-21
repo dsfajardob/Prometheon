@@ -167,6 +167,8 @@ pub struct LinkedFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junit_report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_submodule_commits: Option<bool>,
@@ -934,6 +936,8 @@ pub struct LinkedFolderInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junit_report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_submodule_commits: Option<bool>,
@@ -1531,11 +1535,13 @@ mod tests {
             }"#,
         )?;
         assert_eq!(legacy_folder.default_target_branch, None);
+        assert_eq!(legacy_folder.junit_report_path, None);
         assert_eq!(legacy_folder.link_status, None);
 
         let full_folder = LinkedFolder {
             default_target_branch: Some("main".to_owned()),
             check_command: Some("cargo test".to_owned()),
+            junit_report_path: Some("target/junit.xml".to_owned()),
             hooks_enabled: Some(true),
             allow_submodule_commits: Some(false),
             ignored_files_to_copy: Some(vec![".env.example".to_owned()]),
@@ -1556,11 +1562,13 @@ mod tests {
                 "description": ""
             }"#,
         )?;
+        assert_eq!(legacy_input.junit_report_path, None);
         assert_eq!(legacy_input.confirm_git_init, None);
 
         let full_input = LinkedFolderInput {
             default_target_branch: Some("develop".to_owned()),
             check_command: Some("npm test".to_owned()),
+            junit_report_path: Some("reports/junit.xml".to_owned()),
             hooks_enabled: Some(false),
             allow_submodule_commits: Some(true),
             ignored_files_to_copy: Some(vec!["config.local.json".to_owned()]),
