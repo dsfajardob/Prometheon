@@ -8,8 +8,9 @@
 
 //! Live activity of a running invocation (FTR-LIVE): progress frames at most twice a second and
 //! never stored, telemetry notes read from the adapter's own stream only, the agent's
-//! `task_progress` over the MCP route, and the totals a finished or cut run keeps. Fake CLIs
-//! only: the fake CLI provider with a stream file of this test, or scripted adapters.
+//! `task_progress` over the MCP route, the totals a finished or cut run keeps, and the read of
+//! the invocations that run now. Fake CLIs only: the fake CLI provider with a stream file of
+//! this test, or scripted adapters.
 
 mod support;
 
@@ -34,7 +35,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     AgentToolService, DaemonConfig, HarnessDetectionCache, InvocationRequest, InvocationRunner,
-    WorkspaceStore, WorkspaceStores,
+    RunningDaemon, WorkspaceStore, WorkspaceStores,
 };
 use flow_harnesses::HeadlessHarnessAdapter;
 use serde_json::{Value, json};
@@ -684,5 +685,124 @@ async fn task_progress_over_mcp_updates_the_picture_and_never_sets_a_daemon_stat
             .await?;
     assert_eq!(rows, ["ask_agent"]);
     assert_eq!(stored_frames(&store).await?, 0);
+    Ok(())
+}
+
+/// `GET /api/sessions/{session}/invocations/running` on `daemon`.
+async fn running_now(
+    daemon: &RunningDaemon,
+    session: &str,
+) -> TestResult<Vec<LiveRunningInvocation>> {
+    let request = Request::builder()
+        .uri(format!("/api/sessions/{session}/invocations/running"))
+        .header(header::HOST, daemon.addr().to_string())
+        .body(Body::empty())?;
+    let response = daemon.router().oneshot(request).await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await?;
+    if !status.is_success() {
+        return Err(format!("{status}: {}", String::from_utf8_lossy(&body)).into());
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
+#[tokio::test]
+async fn the_running_read_names_a_fake_cli_run_while_it_runs_and_nothing_after_its_end_or_a_restart()
+-> TestResult {
+    let (tmp, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = support::accepted(DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(config.clone()).await?;
+    let body = json!({ "name": "Live", "description": "", "root_path": ws.path() });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/projects")
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))?;
+    let created = to_bytes(daemon.router().oneshot(request).await?.into_body(), 1 << 20).await?;
+    let project: Project = serde_json::from_slice(&created)?;
+    // The fake CLI starts, then stays up until it is cancelled.
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let shim = tmp.path().join("fake");
+    let script = format!(
+        "#!/bin/sh\nnode '{}' --provider fake --no-deliverable\nsleep 30\n",
+        fake.display()
+    );
+    std::fs::write(&shim, script)?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+    let detection =
+        HarnessDetectionCache::spawn_warmup(Arc::new(InstalledAt(shim)), CancellationToken::new());
+    let adapter = Arc::new(HeadlessHarnessAdapter::new(100));
+    let runner = runner(adapter, AgentToolService::default(), detection);
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let mut rx = store.db().event_store().subscribe_ephemeral();
+    let (run, cancel) = spawn_run(runner, &store, plan(ws.path(), "inv_now", Vec::new())?);
+    frame_where(&mut rx, "inv_now", |_| true).await?;
+
+    let during = running_now(&daemon, "ses_live").await?;
+    let [now] = during.as_slice() else {
+        return Err(format!("running: {during:?}").into());
+    };
+    let named = (
+        now.invocation_id.as_str(),
+        now.node_id.as_str(),
+        now.agent_id.as_str(),
+    );
+    assert_eq!(named, ("inv_now", "node_live", "agt_live"));
+    let scope = (
+        now.turn_id.as_ref().map(TurnId::as_str),
+        now.card_id.as_ref(),
+    );
+    assert_eq!(scope, (Some("turn_live"), None));
+    assert!(now.started_at_utc_ms > 0);
+    assert_eq!(running_now(&daemon, "ses_other").await?, []);
+    // The read stores nothing: the invocation row is still written only when the run ends.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invocations")
+        .fetch_one(store.db().pool())
+        .await?;
+    assert_eq!(rows, 0);
+    cancel.cancel();
+    run.await?;
+    assert_eq!(running_now(&daemon, "ses_live").await?, []);
+
+    // A daemon that stopped mid-run leaves a start without its end in the log; the next daemon
+    // names nothing.
+    let left = SessionEvent::InvocationStarted {
+        invocation_id: "inv_left".into(),
+        kind: InvocationKind::Work,
+        run_id: RunId::new("run_live"),
+        node_id: NodeId::new("node_live"),
+        agent_id: AgentId::new("agt_live"),
+        turn_id: None,
+        card_id: None,
+        iteration: 1,
+        harness_id: HarnessId::new("fake"),
+        model: None,
+        expected_output: None,
+    };
+    let left =
+        NewEvent::session(SessionId::new("ses_live"), None, left).with_invocation("inv_left");
+    store.db().event_store().append(left).await?;
+    let before = running_now(&daemon, "ses_live").await?;
+    assert_eq!(
+        before
+            .iter()
+            .map(|r| r.invocation_id.as_str())
+            .collect::<Vec<_>>(),
+        ["inv_left"]
+    );
+    drop(store);
+    daemon.shutdown().await;
+    let daemon = support::start_daemon_without_clis(config).await?;
+    assert_eq!(running_now(&daemon, "ses_live").await?, []);
+    daemon.shutdown().await;
     Ok(())
 }

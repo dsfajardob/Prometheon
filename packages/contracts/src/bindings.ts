@@ -3930,6 +3930,24 @@ export type LiveLimitKind =
 "plan_window";
 
 /**
+ *  An invocation of a session that runs now: one entry of
+ *  `GET /api/sessions/{id}/invocations/running`, so a screen opened in the middle of a run knows
+ *  at once what to follow. The daemon answers from what it holds in memory for the invocations
+ *  it runs, from their stored `invocation_started` until their stream is closed. Nothing is
+ *  stored for it, so after a restart the list is empty and never names a run that a stopped
+ *  daemon left behind.
+ */
+export type LiveRunningInvocation = {
+	invocation_id: string,
+	node_id: NodeId,
+	agent_id: AgentId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  When its `invocation_started` was stored, in Unix milliseconds. */
+	started_at_utc_ms: number,
+};
+
+/**
  *  One tool call of a running invocation, as its CLI or the app reported it. Tool calls of a
  *  CLI are not stored events, so the growing list of a screen is fed by the progress frames.
  */
@@ -6951,7 +6969,10 @@ export type TalkLineStepOverride = {
  *  invocation, under the same rate limit, and stores nothing.
  */
 export type TaskProgressToolArgs = {
-	/**  What the program is doing. [`LiveWorkerState::Stuck`] is not taken from a program. */
+	/**
+	 *  What the program is doing. Only thinking, writing and a tool call are taken from a
+	 *  program; every other state is the daemon's.
+	 */
 	state?: LiveWorkerState | null,
 	/**  Its last action, in one line. The daemon shortens it with [`live_line`]. */
 	last_action?: string | null,

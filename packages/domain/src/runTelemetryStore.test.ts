@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  InvocationProgressEvent, InvocationRecord, LiveToolCall, SessionId, TelemetryReportingState, TokenUsage,
+  InvocationProgressEvent, LiveRunningInvocation, LiveToolCall, SessionId, TelemetryReportingState, TokenUsage,
 } from '@prometheon/contracts';
 import { createEventStreamClient, type EventWebSocketLike } from './eventStreamClient';
 import { LIVE_TEXT_KEEP_CHARS, MAX_LIVE_FOLLOWS, chooseLiveFollows, liveElapsedMs, liveTelemetryAtEnd, runningInvocationOf } from './liveProgress';
@@ -62,10 +62,9 @@ const started = (seq: number, id: string, scope: Readonly<Record<string, string>
   ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_started', invocation_id: id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', ...scope } } });
 const delta = (id: string, type: 'text_delta' | 'reasoning_delta', text: string): unknown =>
   ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION, payload: { type, text } });
-const record = (id: string): InvocationRecord => ({
-  id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: 1,
-  duration_ms: 10, input_tokens: 0, output_tokens: 0, incomplete_metrics: false, session_id: SESSION,
-});
+const runningNow = (id: string, scope: Readonly<Partial<Pick<LiveRunningInvocation, 'turn_id' | 'card_id' | 'node_id'>>>): LiveRunningInvocation =>
+  ({ invocation_id: id, node_id: 'n1', agent_id: 'agt_1', started_at_utc_ms: 1, ...scope });
+const running = (): readonly string[] => (useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? []).map((r) => r.invocationId);
 const calls = (from: number, to: number, ok: boolean | null): LiveToolCall[] =>
   Array.from({ length: to - from + 1 }, (_, i) => ({ seq: from + i, name: 'Bash', summary: `step ${String(from + i)}`, ok }));
 const TOKENS: TokenUsage = { input_tokens: 120, output_tokens: 30 };
@@ -223,45 +222,67 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     graph();
   });
 
-  it('keeps which invocations run by session from its events, reads the list at the first watch and after a lag, and goes on silently without it', async () => {
-    const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [record('inv_old')]);
-    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessionInvocations });
+  it('is live at once in a view opened mid-run whose socket replays nothing, asks again after a lag, and goes on from the events without the read', async () => {
+    const listRunningInvocations = vi.fn(async (): Promise<LiveRunningInvocation[]> => [
+      runningNow('inv_a', { turn_id: 'trn_1' }), runningNow('inv_b', { card_id: 'crd_1', node_id: 'n2' }),
+    ]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
     useSessionStore.getState().setEventStreamClient(createEventStreamClient({
       baseUrl: 'http://127.0.0.1:4321', laggedReconnectDelayMs: 0,
       webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
     }));
-    const running = (): readonly string[] => (useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? []).map((r) => r.invocationId);
     const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
     opened.push(release);
     socket().open();
-    socket().emit(started(1, 'inv_old', { turn_id: 'trn_1' }));
-    socket().emit(started(2, 'inv_a', { turn_id: 'trn_1' }));
-    socket().emit(started(3, 'inv_b', { card_id: 'crd_1', node_id: 'n2' }));
     await vi.waitFor(() => { expect(running()).toEqual(['inv_a', 'inv_b']); });
+    expect(listRunningInvocations).toHaveBeenCalledWith(SESSION);
     const list = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
     expect([
       runningInvocationOf(list, { turnId: 'trn_1', agentId: 'agt_1' }), runningInvocationOf(list, { cardId: 'crd_1' }),
       runningInvocationOf(list, { turnId: 'trn_9', refs: new Set(['n2']) }), runningInvocationOf(list, { turnId: 'trn_9', agentId: 'agt_1' }),
     ]).toEqual(['inv_a', 'inv_b', 'inv_b', null]);
 
-    listSessionInvocations.mockResolvedValueOnce([record('inv_old'), record('inv_b')]);
+    // inv_a ended while the socket lagged: the daemon no longer names it.
+    listRunningInvocations.mockResolvedValueOnce([runningNow('inv_b', { card_id: 'crd_1' })]);
     socket().drop(1013);
     expect(running()).toEqual(['inv_a', 'inv_b']);
     await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
     sockets[1]?.open();
-    await vi.waitFor(() => { expect(running()).toEqual(['inv_a']); });
-    expect(listSessionInvocations).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_b']); });
+    expect(listRunningInvocations).toHaveBeenCalledTimes(2);
 
-    listSessionInvocations.mockRejectedValueOnce(new Error('404'));
+    listRunningInvocations.mockRejectedValueOnce(new Error('404'));
     sockets[1]?.drop(1013);
     await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
     sockets[2]?.open();
+    await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(3); });
     sockets[2]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
-    sockets[2]?.emit({ seq: 5, ts_utc_ms: 3, session_id: SESSION, invocation_id: 'inv_a', payload: { stream: 'session', event: { type: 'invocation_finished', invocation_id: 'inv_a', succeeded: true } } });
-    await vi.waitFor(() => { expect(listSessionInvocations).toHaveBeenCalledTimes(3); });
+    sockets[2]?.emit(finished(5, 'inv_b', { succeeded: true }));
     expect(running()).toEqual(['inv_c']);
     release();
     expect(useRunTelemetryStore.getState().liveRunningBySession).toEqual({});
     expect(sockets[2]?.closeCalls).toEqual([1000]);
+  });
+
+  it('lays the starts and ends that come while the daemon is asked over its answer, in order', async () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[], readonly unknown[], readonly string[]]> = [
+      ['an end is not undone', ['inv_old'], [finished(1, 'inv_old', { succeeded: true })], []],
+      ['a start is not lost', [], [started(1, 'inv_new', {})], ['inv_new']],
+      ['a start the answer names stays once', ['inv_new', 'inv_old'], [started(1, 'inv_new', {})], ['inv_old', 'inv_new']],
+      ['a start and its end leave nothing', [], [started(1, 'inv_x', {}), finished(2, 'inv_x', { succeeded: true })], []],
+    ];
+    for (const [label, answer, inFlight, expected] of cases) {
+      let answerRead: (list: LiveRunningInvocation[]) => void = () => {};
+      const listRunningInvocations = vi.fn(() => new Promise<LiveRunningInvocation[]>((resolve) => { answerRead = resolve; }));
+      useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
+      const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
+      const live = sockets.at(-1);
+      live?.open();
+      for (const frame of inFlight) live?.emit(frame);
+      answerRead(answer.map((id) => runningNow(id, {})));
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      expect(running(), label).toEqual(expected);
+      release();
+    }
   });
 });
