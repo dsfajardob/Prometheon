@@ -21,9 +21,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
    **Line B's M1 is on `dev`** (a1bccaea, 2026-12-20; reviewed in tab 3). B4 waits for H2.
 
 ## Line A now
-- **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
-- **EPC-008 Card completion is on `dev`** (`ff6bede5`, 2026-12-20; post-merge fixes through `ee115059`): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered**, schema 35. Line B completed B4 (`RESULTS`, `PREVIEW`) on `lane-b` (`19a61b69`).
-- **EPC-012 `EVENTS` + `INSPECT` are on `dev`** (`45c6b6da`, 2026-12-21; full `--rust` gate green, Vitest 1265/1265, Carbon gateway `SHIP`) — **H3 delivered to Line B**, **workspace schema 37** (36 = event scope/stream columns, 37 = per-iteration invocation snapshots & `>64 KB` CAS blob refs). Next on Line A: `EPC-012 LIVE` (`LIVE-01..05`).
+- **On `dev`:** EPC-007 (`a5c678f4`), EPC-008 Card completion (`ff6bede5`, fixes through `ee115059`; H2, schema 35),
+  EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3; **workspace schema 37**: 36 = event scope and stream columns,
+  37 = per-iteration invocation snapshots and CAS blob refs over 64 KB). Line B finished B4 on `lane-b` (`19a61b69`).
 - **In flight since 2026-12-21:** `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `COACH` (014) and
   `ENVIRONMENT` (018), each on its epic branch cut from `dev` (`d05b00bb`); contracts and pre-flight notes
   running for `ATTENTION` (011), `INSIDE` (012), `KEYS` and `CUSTOM` (006).
@@ -35,9 +35,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
 
 ## Handoffs to Line B
-- **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
-- **H2 delivered 2026-12-20:** EPC-008 Card completion on `dev` (ff6bede5; schema 35: `COMMENT`, `INTEGRATION`, `BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `ADVICE`). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked.
-- **H3 delivered 2026-12-21:** EPC-012 `FTR-EVENTS` + `FTR-INSPECT` on `dev` (`45c6b6da`; schema 37; full `--rust` gate green, Vitest 1265). Line B's B5 (`EXPORT`, `TIMELINE`, `SUMMARY`, `PROJECTDASH`, `CALENDAR`, `COMPARE`, `WALL`) is unblocked.
+H1 (014 Prompt Lab, `5c1cc801`), H2 (008 Card completion, `ff6bede5`) and H3 (012 EVENTS + INSPECT, `45c6b6da`,
+schema 37) are delivered: B4 is done on `lane-b`, B5 is unblocked. Next: H4 (011 ORCHESTRATOR, ATTENTION), H6 (012 INSIDE).
 
 ## Waiting on the user
 1. Merge `dev` into `main` (nothing is pushed; `dev` is 2,964 commits ahead).
@@ -88,6 +87,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-492 of 692 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+493 of 692 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

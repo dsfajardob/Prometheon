@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 692 | 492 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 242 | 141 | 58% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 692 | 493 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 242 | 142 | 59% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -46,7 +46,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 17 | 13 | 76% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
 | 018 Local trust | 30 | 21 | 70% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B implementing, then 06) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 55 | 20 | 36% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
+| 012 Run visibility | 55 | 21 | 38% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 37 | 12 | 32% | CHAT: full gate green, feature review FIX (6 required), fix task CHAT-05 running; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
@@ -72,7 +72,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35; INTEGRATION-09 critical review fixes `ed0f6cb5`) | — | 2026-12-20 |
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
-| A3 | 012 | LIVE (01-07, 04B) | 8 | 6 | 75% | in progress (01, 02, 04, 04B, 05, 06 merged; 03: review fixes committed, fast gate PASS, the fix is in review; 07 after 03) | `feature/EPC-012-LIVE` | 2026-12-21 |
+| A3 | 012 | LIVE (01-07, 04B) | 8 | 7 | 88% | in progress (01 to 06 and 04B merged; 07, the last task, implementing; then the full gate, the feature review and the run against an isolated daemon) | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-05, 04B) | 6 | 5 | 83% | full gate PASS on `c3a76c9a`; Fable feature review FIX (6 required, 10 polish); CHAT-05 applies them; then re-gate, fix review and the browser check | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 4 | 40% | in progress (01, 02, 05, 05B merged; the CHAT feature is joined into this branch at `c08bb108`, so 03 is implementing; then 04, 04B and 03B, 07; 06 on fixtures) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 3 | 23% | in progress (01, 06, 07B merged; 02 and 02B implementing; 08 after 02; daemon chain 03 → 04 → 04B → 05 after CHAT, ORCHESTRATOR-03 and LIVE are in the branch) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
@@ -126,11 +126,11 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | LIVE-01 | A | merged (`c4d637e7`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-012-LIVE` | 2026-12-21 |
 | LIVE-02 | A | merged (`ab6476b7`) | PASS (fast) | SHIP (Fable; 0 required, 8 of 10 polish applied) | `feature/EPC-012-LIVE` | 2026-12-21 |
-| LIVE-03 | A | review of the fix (`66c6c471`) | PASS (fast, on the fix) | FIX (Fable; 5 required, 10 polish); fix review running | `task/LIVE-03` | 2026-12-21 |
+| LIVE-03 | A | merged (`86297c29`) | PASS (fast, on the fix) | FIX (Fable; 5 required, 10 polish), then SHIP on the fix (Fable; no new finding) | `feature/EPC-012-LIVE` | 2026-12-21 |
 | LIVE-04 | A | merged (`4cc961dc`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
 | LIVE-04B | A | merged (`9f59b383`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
 | LIVE-06 | A | merged (`b053a243`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
-| LIVE-07 | A | brief (after LIVE-03): the daemon names the invocations that run now | — | — | `task/LIVE-07` | 2026-12-21 |
+| LIVE-07 | A | implementing (Opus xhigh): the daemon names the invocations that run now | — | — | `task/LIVE-07` | 2026-12-21 |
 | LIVE-05 | A | merged (`2f81f4ac`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
 | CHAT-01 | A | merged (`eea1717a`; also on the epic branch) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-02 | A | merged (`c2e78a01`) | PASS (fast) | SHIP (orchestrator read the routing; one fix added) | `feature/EPC-011-CHAT` | 2026-12-21 |
