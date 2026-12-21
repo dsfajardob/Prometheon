@@ -47,18 +47,22 @@ import type {
   FsShortcut,
   GateConflict,
   GateDecision,
+  AgentDefinitionSnapshot, AgentId, ComposedPromptBundle, ComposedPromptPart, CustomAgentKpi, CustomAgentReportedToolCall, FindingSeverity,
   GeneralSettings,
   GateDecisionRequest,
   HeldBreakpoint,
   IdentityOverview,
+  InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, InvocationModelUsage,
   LimitKind,
   MergeOutcome,
   NewReviewComment,
   NodeId,
   OpenGate,
+  OutputFinding, OutputValidationRecord,
   PauseReason,
   PinDashboardMetricRequest,
   ProjectId,
+  PromptPartOrigin, PromptPartRecord,
   RecoveryBannerSummary,
   ReviewComment,
   ReviewCommentAnchorStatus,
@@ -129,8 +133,11 @@ import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryAp
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
-import { parseDiffKind, parseDiffStatus } from './spec002ApiClient';
-import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
+import { parseArtifactRecord } from './artifactsApiClient';
+import { parseAgentMessageRecord } from './conversationsApiClient';
+import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
+import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
@@ -409,6 +416,10 @@ export interface Spec003ApiClient {
   getSessionDashboard?: (sessionId: SessionId) => Promise<SessionDashboardResponse>;
   /** Pins or unpins metrics on the session's Round Dashboard (`PUT /api/sessions/{id}/pins`). */
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
+  /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
+  getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
+  /** Loads raw UTF-8 text from an inspectable blob download URL or CAS hash. */
+  fetchBlobText?: (downloadUrlOrHash: string) => Promise<string>;
 }
 
 /** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
@@ -2595,5 +2606,103 @@ export function createSpec003ApiClient(
         parseSessionDashboardResponse,
       );
     },
+
+    getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
+      return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, { method: 'GET' }, parseInvocationDetailResponse);
+    },
+    async fetchBlobText(downloadUrlOrHash: string): Promise<string> {
+      const url = /^https?:\/\//i.test(downloadUrlOrHash) ? downloadUrlOrHash : downloadUrlOrHash.startsWith('/') ? `${normalizedBase}${downloadUrlOrHash}` : `${normalizedBase}/api/assets/${encodeURIComponent(downloadUrlOrHash)}`;
+      const res = await fetch(url, { method: 'GET' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `Failed to load blob (HTTP ${String(res.status)})`, []);
+      return res.text();
+    },
+  };
+}
+
+const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
+  'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
+  'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+];
+function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
+  const origin = PROMPT_PART_ORIGINS.find((o) => o === v);
+  if (origin === undefined) throw new Error(`Invalid PromptPartOrigin for ${f}`);
+  return origin;
+}
+function parseBlobRef(v: unknown, f: string): InspectableBlobRef | null {
+  if (v == null) return null;
+  const r = expectRecord(v, f);
+  return { blake3_hash: expectString(r['blake3_hash'], `${f}.blake3_hash`), size_bytes: expectNumber(r['size_bytes'], `${f}.size_bytes`), mime: expectString(r['mime'], `${f}.mime`), truncated: expectBoolean(r['truncated'], `${f}.truncated`), download_url: expectString(r['download_url'], `${f}.download_url`) };
+}
+function parsePromptPartRecord(v: unknown, f: string): PromptPartRecord {
+  const r = expectRecord(v, f), sec = r['section'];
+  if (sec !== 'system' && sec !== 'main') throw new Error(`Invalid PromptSection for ${f}.section`);
+  return {
+    section: sec, origin: parsePromptPartOrigin(r['origin'], `${f}.origin`), content: expectString(r['content'], `${f}.content`),
+    ...(r['source'] !== undefined ? { source: expectNullableString(r['source'], `${f}.source`) } : {}), ...(r['truncated'] != null ? { truncated: expectBoolean(r['truncated'], `${f}.truncated`) } : {}),
+    ...(r['size_bytes'] !== undefined ? { size_bytes: expectNullableNumber(r['size_bytes'], `${f}.size_bytes`) } : {}), ...(r['blob_hash'] !== undefined ? { blob_hash: expectNullableString(r['blob_hash'], `${f}.blob_hash`) } : {}),
+  };
+}
+function parseComposedPromptBundle(v: unknown, f: string): ComposedPromptBundle {
+  const r = expectRecord(v, f);
+  const part = (item: unknown, p: string): ComposedPromptPart => { const rec = expectRecord(item, p); return { origin: parsePromptPartOrigin(rec['origin'], `${p}.origin`), content: expectString(rec['content'], `${p}.content`), ...(rec['source'] !== undefined ? { source: expectNullableString(rec['source'], `${p}.source`) } : {}) }; };
+  return {
+    system_parts: expectArray(r['system_parts'], `${f}.system_parts`).map((p, i) => part(p, `${f}.system_parts[${String(i)}]`)),
+    main_parts: expectArray(r['main_parts'], `${f}.main_parts`).map((p, i) => part(p, `${f}.main_parts[${String(i)}]`)),
+    ...(r['warnings'] != null ? { warnings: expectStringArray(r['warnings'], `${f}.warnings`) } : {}),
+  };
+}
+function parseAgentDefinitionSnapshot(v: unknown, f: string): AgentDefinitionSnapshot {
+  const r = expectRecord(v, f);
+  return {
+    agent_id: expectString(r['agent_id'], `${f}.agent_id`), name: expectString(r['name'], `${f}.name`), role: expectString(r['role'], `${f}.role`),
+    harness_id: expectString(r['harness_id'], `${f}.harness_id`), model: expectString(r['model'], `${f}.model`),
+    system_prompt: expectString(r['system_prompt'], `${f}.system_prompt`), main_prompt: expectString(r['main_prompt'], `${f}.main_prompt`),
+    output_contract: parseOutputContract(r['output_contract'], `${f}.output_contract`),
+    ...(r['effort'] !== undefined ? { effort: expectNullableString(r['effort'], `${f}.effort`) } : {}),
+    ...(r['config'] !== undefined ? { config: r['config'] === null ? null : parseAgentConfigFile(r['config'], `${f}.config`) } : {}),
+  };
+}
+function parseOutputValidationRecord(v: unknown, f: string): OutputValidationRecord {
+  const r = expectRecord(v, f);
+  const errors = expectArray(r['errors'], `${f}.errors`).map((item, i): OutputFinding => {
+    const p = `${f}.errors[${String(i)}]`, e = expectRecord(item, p), sev = e['severity'];
+    if (sev !== 'error' && sev !== 'warning') throw new Error(`Invalid FindingSeverity for ${p}.severity`);
+    const severity: FindingSeverity = sev;
+    return { severity, message: expectString(e['message'], `${p}.message`), ...(e['path'] !== undefined ? { path: expectNullableString(e['path'], `${p}.path`) } : {}) };
+  });
+  return { expected_kind: parseOutputKind(r['expected_kind'], `${f}.expected_kind`), ...(r['delivered_kind'] !== undefined ? { delivered_kind: parseNullableOutputKind(r['delivered_kind'], `${f}.delivered_kind`) } : {}), passed: expectBoolean(r['passed'], `${f}.passed`), errors, attempt: expectNumber(r['attempt'], `${f}.attempt`) };
+}
+export function parseInvocationDetailResponse(raw: unknown, field: string = 'InvocationDetailResponse'): InvocationDetailResponse {
+  const r = expectRecord(raw, field), s = (k: string): string | null => expectNullableString(r[k], `${field}.${k}`);
+  const kind = r['kind'] == null ? null : r['kind'] === 'work' || r['kind'] === 'consult' ? r['kind'] : ((): never => { throw new Error(`Invalid InvocationKind for ${field}.kind`); })();
+  let sessionAgentNames: { [key in AgentId]: string } | undefined;
+  if (r['session_agent_names'] != null) {
+    sessionAgentNames = {};
+    for (const [k, v] of Object.entries(expectRecord(r['session_agent_names'], `${field}.session_agent_names`))) sessionAgentNames[k] = expectString(v, `${field}.session_agent_names.${k}`);
+  }
+  return {
+    ...parseInvocationRecord(r, field),
+    ...(r['reasoning_text'] !== undefined ? { reasoning_text: s('reasoning_text') } : {}),
+    ...(r['reported_tool_calls'] != null ? { reported_tool_calls: expectArray(r['reported_tool_calls'], `${field}.reported_tool_calls`).map((x, i): CustomAgentReportedToolCall => { const p = `${field}.reported_tool_calls[${String(i)}]`, c = expectRecord(x, p); return { name: expectString(c['name'], `${p}.name`), ...(c['summary'] !== undefined ? { summary: expectNullableString(c['summary'], `${p}.summary`) } : {}), ...(c['duration_ms'] !== undefined ? { duration_ms: expectNullableNumber(c['duration_ms'], `${p}.duration_ms`) } : {}) }; }) } : {}),
+    ...(r['custom_kpis'] != null ? { custom_kpis: expectArray(r['custom_kpis'], `${field}.custom_kpis`).map((x, i): CustomAgentKpi => { const p = `${field}.custom_kpis[${String(i)}]`, k = expectRecord(x, p); return { label: expectString(k['label'], `${p}.label`), value: expectNumber(k['value'], `${p}.value`), ...(k['unit'] !== undefined ? { unit: expectNullableString(k['unit'], `${p}.unit`) } : {}) }; }) } : {}),
+    ...(r['prompt'] !== undefined ? { prompt: r['prompt'] === null ? null : parseComposedPromptBundle(r['prompt'], `${field}.prompt`) } : {}),
+    ...(r['output_validation'] != null ? { output_validation: expectArray(r['output_validation'], `${field}.output_validation`).map((v, i) => parseOutputValidationRecord(v, `${field}.output_validation[${String(i)}]`)) } : {}),
+    ...(r['usage'] != null ? { usage: expectArray(r['usage'], `${field}.usage`).map((v, i): InvocationModelUsage => { const p = `${field}.usage[${String(i)}]`, rec = expectRecord(v, p), u = expectRecord(rec['usage'], `${p}.usage`); return { model: expectString(rec['model'], `${p}.model`), usage: { input_tokens: expectNumber(u['input_tokens'], `${p}.usage.input_tokens`), output_tokens: expectNumber(u['output_tokens'], `${p}.usage.output_tokens`) }, cached_input_tokens: expectNumber(rec['cached_input_tokens'], `${p}.cached_input_tokens`), cache_write_tokens: expectNumber(rec['cache_write_tokens'], `${p}.cache_write_tokens`), reasoning_tokens: expectNumber(rec['reasoning_tokens'], `${p}.reasoning_tokens`), ...(rec['cost_usd'] !== undefined ? { cost_usd: expectNullableNumber(rec['cost_usd'], `${p}.cost_usd`) } : {}) }; }) } : {}),
+    ...(r['kind'] !== undefined ? { kind } : {}),
+    ...(r['session_id'] !== undefined ? { session_id: s('session_id') } : {}), ...(r['turn_id'] !== undefined ? { turn_id: s('turn_id') } : {}),
+    ...(r['card_id'] !== undefined ? { card_id: s('card_id') } : {}), ...(r['card_short_id'] !== undefined ? { card_short_id: s('card_short_id') } : {}),
+    ...(r['parent_invocation_id'] !== undefined ? { parent_invocation_id: s('parent_invocation_id') } : {}), ...(r['conversation_id'] !== undefined ? { conversation_id: s('conversation_id') } : {}),
+    ...(r['harness_id'] !== undefined ? { harness_id: s('harness_id') } : {}), ...(r['model'] !== undefined ? { model: s('model') } : {}), ...(r['effort'] !== undefined ? { effort: s('effort') } : {}),
+    ...(r['agent_definition_snapshot'] !== undefined ? { agent_definition_snapshot: r['agent_definition_snapshot'] === null ? null : parseAgentDefinitionSnapshot(r['agent_definition_snapshot'], `${field}.agent_definition_snapshot`) } : {}),
+    ...(sessionAgentNames !== undefined ? { session_agent_names: sessionAgentNames } : {}),
+    ...(r['prompt_parts'] != null ? { prompt_parts: expectArray(r['prompt_parts'], `${field}.prompt_parts`).map((p, i) => parsePromptPartRecord(p, `${field}.prompt_parts[${String(i)}]`)) } : {}),
+    ...(r['prompt_blob'] !== undefined ? { prompt_blob: parseBlobRef(r['prompt_blob'], `${field}.prompt_blob`) } : {}),
+    ...(r['tool_calls'] != null ? { tool_calls: expectArray(r['tool_calls'], `${field}.tool_calls`).flatMap((c, i): InspectedToolCall[] => { const p = `${field}.tool_calls[${String(i)}]`, base = parseToolCallRecord(c, p); if (base === null) return []; const cr = expectRecord(c, p); return [{ ...base, ...(cr['consult_invocation_id'] !== undefined ? { consult_invocation_id: expectNullableString(cr['consult_invocation_id'], `${p}.consult_invocation_id`) } : {}), ...(cr['args_blob'] !== undefined ? { args_blob: parseBlobRef(cr['args_blob'], `${p}.args_blob`) } : {}), ...(cr['result_blob'] !== undefined ? { result_blob: parseBlobRef(cr['result_blob'], `${p}.result_blob`) } : {}) }]; }) } : {}),
+    ...(r['consultation_messages'] != null ? { consultation_messages: expectArray(r['consultation_messages'], `${field}.consultation_messages`).map((m, i) => parseAgentMessageRecord(m, `${field}.consultation_messages[${String(i)}]`)) } : {}),
+    ...(r['reasoning_blob'] !== undefined ? { reasoning_blob: parseBlobRef(r['reasoning_blob'], `${field}.reasoning_blob`) } : {}),
+    ...(r['output_text'] !== undefined ? { output_text: s('output_text') } : {}),
+    ...(r['output_blob'] !== undefined ? { output_blob: parseBlobRef(r['output_blob'], `${field}.output_blob`) } : {}),
+    ...(r['log_blob'] !== undefined ? { log_blob: parseBlobRef(r['log_blob'], `${field}.log_blob`) } : {}),
+    ...(r['artifacts'] != null ? { artifacts: expectArray(r['artifacts'], `${field}.artifacts`).map((a, i) => parseArtifactRecord(a, `${field}.artifacts[${String(i)}]`)) } : {}),
   };
 }
