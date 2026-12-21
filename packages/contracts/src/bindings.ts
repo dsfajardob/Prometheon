@@ -740,8 +740,9 @@ export type AttemptEnd =
 "shutdown";
 
 /**
- *  `attention.changed`: the frame the global stream (`GET /ws/global`) sends when what waits
- *  for the person, or what happened, is no longer what that client was last sent.
+ *  `attention.changed`: the frame the global stream sends a client that asked for it
+ *  (`GET /ws/global?attention=1`) when what waits for the person, or what happened, is no
+ *  longer what was last sent.
  * 
  *  It carries the whole new snapshot, so a client replaces its lists and reads nothing again.
  *  It is not an event of any store: it is never written, never replayed and has no sequence

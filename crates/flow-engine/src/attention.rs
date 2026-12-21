@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
     ACTIVITY_FEED_MAX_ITEMS, ActivityFeedItem, ActivityKind, Actor, AgentId, AgentProfile,
-    DeliveryOutcome, DeliveryWaitInfo, EventPayload, FlowId, GateDecision, GateId, OpenGate,
-    ProjectId, Session, SessionEvent, SessionId, SessionStatus, StoredEvent, UserQuestion,
+    DeliveryOutcome, EventPayload, FlowId, GateDecision, GateId, OpenGate, ProjectId, Session,
+    SessionEvent, SessionId, SessionStatus, StoredEvent, UserQuestion,
     catalog::RemovedModelWarning,
     session_runtime::{HeldBreakpoint, LimitHoldSummary},
     triggers::TriggerId,
@@ -21,10 +21,12 @@ use crate::session_engine::appetite_plan::size_label;
 /// not read (one workspace's store) is left out and the rest still shows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AttentionSources<'a> {
-    /// The sessions that may hold something that waits: every one that has not ended and
-    /// every one that failed, each with its project's id and name filled in.
+    /// The sessions that may hold something that waits: every one that has not ended, every
+    /// one that failed and every one a delivery fact names, each with its project's id and
+    /// name filled in.
     pub sessions: &'a [Session],
-    /// The gates no decision has closed.
+    /// The gates that still hold their session: no decision closed them, and neither did the
+    /// end of the session, the deletion of their turn or their card leaving Human review.
     pub gates: &'a [OpenGate],
     /// The questions that have no answer yet.
     pub questions: &'a [UserQuestion],
@@ -42,15 +44,15 @@ pub struct AttentionSources<'a> {
     pub feed: &'a [FeedEvent],
 }
 
-/// Why a session's work has not reached one folder's target branch, as its delivery bar says
-/// it. Only a conflict or a refusal waits for the person; the other waits end by themselves.
+/// How the latest delivery of a session's work into one folder's target branch ended. A
+/// conflict or a refusal leaves the work waiting on the session's branch, for the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryWaitFact {
     pub session_id: SessionId,
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
-    pub wait: DeliveryWaitInfo,
-    /// When the latest delivery into that folder ended.
+    pub outcome: DeliveryOutcome,
+    /// When that delivery ended.
     pub since_utc_ms: i64,
 }
 
@@ -59,6 +61,8 @@ pub struct DeliveryWaitFact {
 pub struct LimitHoldFact {
     pub project_id: Option<ProjectId>,
     pub project_name: String,
+    /// The CLI's name as people read it (its descriptor's display name).
+    pub harness_name: String,
     pub hold: LimitHoldSummary,
     /// When the CLI was first held.
     pub since_utc_ms: i64,
@@ -80,6 +84,8 @@ pub struct BlockedTriggerFact {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedModelFact {
     pub warning: RemovedModelWarning,
+    /// The CLI's name as people read it (its descriptor's display name).
+    pub harness_name: String,
     /// The project of a project agent; none for a global one.
     pub project_id: Option<ProjectId>,
     pub project_name: String,
