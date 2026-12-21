@@ -4,10 +4,9 @@
 //! ([`bring_target_in`]) and which app branches a tidy-up may delete ([`plan_tidy`]). The
 //! daemon does the Git work and feeds the facts back.
 //!
-//! Until the flows have an Integration step (EPC-008) the daemon sends
-//! `RoundIntegrated { clean: true }` at the end of each round and passes `regression: false`,
-//! `verified: false` and `has_integration: false`. Nothing here is derived from agent or step
-//! names.
+//! Flows with an Integration step wait on [`round_integration_clean`] before round-end delivery;
+//! flows without one keep delivering cleanly at round end. Nothing here is derived from agent or
+//! step names.
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
@@ -119,7 +118,8 @@ pub fn round_integration_clean(state: &SessionState) -> bool {
         return false;
     }
     match state.integration_end_for(turn_id) {
-        Some(IntegrationEnd::Clean) | None => card.is_none_or(|c| c.column == BoardColumn::Done),
+        Some(IntegrationEnd::Clean) => card.is_none_or(|c| c.column == BoardColumn::Done),
+        None => card.is_some_and(|c| c.column == BoardColumn::Done),
         Some(IntegrationEnd::FixesToReview) => match card {
             Some(c) => {
                 c.column == BoardColumn::Done
@@ -1225,6 +1225,12 @@ mod tests {
             }],
         )?;
         assert_eq!(check(&not_fixed, true), DeliveryDecision::Wait);
+
+        // Missing integration end AND missing card (e.g. restart + deleted Regression card):
+        // never treated as clean.
+        let missing_both = pass(setup()?, &key("int", None, 1)?)?;
+        assert!(!round_integration_clean(&missing_both));
+        assert_eq!(check(&missing_both, true), DeliveryDecision::Wait);
         Ok(())
     }
 }

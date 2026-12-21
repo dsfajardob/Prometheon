@@ -2236,8 +2236,13 @@ impl Driver {
                 return Box::pin(self.finish_card(&card_id)).await;
             }
             EngineCommand::Hold { turn_id, reason } => {
+                let blocked_hold = matches!(reason, HoldReason::BlockedCards(_));
                 if let Some(turn_id) = turn_id {
                     self.hold(&turn_id, reason).await?;
+                }
+                if blocked_hold {
+                    let round_end = round_integrated_trigger(&self.state);
+                    Box::pin(self.deliver_when_due(&[round_end])).await;
                 }
                 return Ok(false);
             }
@@ -2273,6 +2278,10 @@ impl Driver {
                     .await?;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
+                    if status == SessionStatus::StoppedAtLimit {
+                        let round_end = round_integrated_trigger(&self.state);
+                        Box::pin(self.deliver_when_due(&[round_end])).await;
+                    }
                     // Stop here does not wait for the runs going: they are cut.
                     for run_id in &self.live {
                         let _ = self.runs.cancel_run(run_id).await;
@@ -2496,8 +2505,7 @@ impl Driver {
     }
 
     /// Delivers each writable Git folder whose timing calls for it after `triggers`
-    /// (DELIVERY-02 rules). Until the flows have an Integration step, no card is a regression or
-    /// verified. A failure is noted on the session and never stops the driver.
+    /// (DELIVERY-02 rules). A failure is noted on the session and never stops the driver.
     async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
         if let Err(err) = Box::pin(self.try_deliver_when_due(triggers)).await {
             self.note(format!("The delivery could not be carried out: {err}"))
@@ -4318,7 +4326,7 @@ impl Driver {
     /// and the card's new round, in one store write. Any other event, an event already read and
     /// one of a run not watched (another card's) change nothing.
     async fn round_event(&mut self, event: StoredEvent) -> Result<(), DaemonError> {
-        let (card_id, found, unchanged) = {
+        let (card_id, card_kind, found, unchanged) = {
             let run = event
                 .run_id
                 .as_ref()
@@ -4355,7 +4363,7 @@ impl Driver {
             let found = round_move(l, node_id, *iteration, card.column);
             let unchanged =
                 std::mem::replace(&mut run.iteration, found.iteration) == found.iteration;
-            (card.id.clone(), found, unchanged)
+            (card.id.clone(), card.kind, found, unchanged)
         };
         let round = found.iteration;
         let count = |s: &mut Session| {
@@ -4364,11 +4372,11 @@ impl Driver {
             }
         };
         let refused = match found.reason {
-            Some(reason) => {
+            Some(reason) if card_kind != CardKind::Integration => {
                 let moved = self.move_card(&card_id, reason, Mover::Run, None, None, count);
                 moved_or_gone(moved.await)? == Some(false)
             }
-            None => true,
+            Some(_) | None => true,
         };
         if refused && !unchanged {
             self.edit(count).await?;
@@ -4722,7 +4730,7 @@ impl Driver {
             .and_then(|_| card_loop(&self.graph, &step.id));
         let ended = (ok.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
         let mut verdict = None;
-        if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
+        if !is_integration && ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
                 Ok(approved) => verdict = Some(approved),
                 Err(finding) => found.findings.push(finding),
@@ -6399,7 +6407,10 @@ impl Driver {
                 continue;
             };
             if let SessionEvent::CardCreated { card_id, draft, .. } = event {
-                created_by_id.insert(card_id, (draft.title, draft.folder_id));
+                created_by_id.insert(
+                    card_id,
+                    normalize_follow_up_key(&draft.title, draft.folder_id.as_deref()),
+                );
             } else if let SessionEvent::FollowUpCardAdded {
                 card_id,
                 from_card_id,
@@ -6426,18 +6437,25 @@ impl Driver {
                 let mut seen = existing_keys.clone();
                 for c in &s.cards {
                     if follow_up_blocks_duplicate(c, source_id) {
-                        seen.insert((c.title.clone(), c.folder_id.clone()));
+                        seen.insert(normalize_follow_up_key(&c.title, c.folder_id.as_deref()));
                     }
                 }
                 let (now, mut events) = (now_utc_ms(), Vec::new());
                 for draft in drafts {
                     if ensure_no_secret(&draft.title).is_err()
                         || ensure_no_secret(&draft.brief).is_err()
+                        || draft
+                            .folder_id
+                            .as_ref()
+                            .is_some_and(|f| ensure_no_secret(f).is_err())
                     {
                         continue;
                     }
                     let probe = follow_up_card(&source, String::new(), draft, now);
-                    if !seen.insert((probe.title.clone(), probe.folder_id.clone())) {
+                    if !seen.insert(normalize_follow_up_key(
+                        &probe.title,
+                        probe.folder_id.as_deref(),
+                    )) {
                         continue;
                     }
                     let code = next_card_code(&s.cards, issued);
@@ -7026,6 +7044,7 @@ impl Driver {
 
     /// Completes the turn: it is done.
     async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
+        let is_integration = self.state.integration_turn.as_ref() == Some(turn_id);
         self.apply(EngineEvent::TurnCompleted {
             turn_id: turn_id.clone(),
         })?;
@@ -7036,7 +7055,12 @@ impl Driver {
         .await?;
         let turn_id = turn_id.clone();
         self.event(SessionEvent::TurnFinished { turn_id, status }, None)
-            .await
+            .await?;
+        if is_integration {
+            let round_end = round_integrated_trigger(&self.state);
+            Box::pin(self.deliver_when_due(&[round_end])).await;
+        }
+        Ok(())
     }
 
     /// Says `text` on the turn, moving it to `status` when given.
@@ -8094,19 +8118,36 @@ pub(crate) fn delivery_view(
                 .collect();
             integration_step(&graph, &steps).is_some()
         });
-    let verified_by = |card: &SessionCard| {
-        session.cards.iter().any(|int_card| {
-            int_card.kind == Some(CardKind::Integration)
-                && int_card.column == BoardColumn::Done
-                && int_card.round >= card.round
-                && (int_card.id == card.id
-                    || int_card
-                        .related_card_ids
-                        .iter()
-                        .flatten()
-                        .any(|id| id == &card.id))
-        })
-    };
+    let mut verified_ids: BTreeSet<CardId> = BTreeSet::new();
+    for int_card in &session.cards {
+        if int_card.kind != Some(CardKind::Integration) || int_card.column != BoardColumn::Done {
+            continue;
+        }
+        let mut visited: BTreeSet<CardId> = BTreeSet::new();
+        let mut stack: Vec<CardId> = vec![int_card.id.clone()];
+        while let Some(cur_id) = stack.pop() {
+            if !visited.insert(cur_id.clone()) {
+                continue;
+            }
+            verified_ids.insert(cur_id.clone());
+            if let Some(cur) = session.cards.iter().find(|c| c.id == cur_id)
+                && cur.column == BoardColumn::Done
+                && matches!(cur.kind, Some(CardKind::Integration | CardKind::Regression))
+            {
+                for rel_id in cur.related_card_ids.iter().flatten() {
+                    if !visited.contains(rel_id)
+                        && session
+                            .cards
+                            .iter()
+                            .any(|c| &c.id == rel_id && c.round <= int_card.round)
+                    {
+                        stack.push(rel_id.clone());
+                    }
+                }
+            }
+        }
+    }
+    let verified_by = |card: &SessionCard| verified_ids.contains(&card.id);
     let delivered = delivered_cards(records, folder_id);
     let cards = done_cards(session).map(|card| DeliveryCard {
         delivered: delivered.contains(&card.id),
@@ -9675,6 +9716,21 @@ fn waiting_comment(code: &str, title: Option<&str>) -> String {
     }
 }
 
+/// Normalizes a follow-up card's dedup key so case/spacing drift across rounds does not add a
+/// duplicate card while preserving the original trimmed title on creation.
+fn normalize_follow_up_key(title: &str, folder_id: Option<&str>) -> (String, Option<String>) {
+    let normalized_title = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let normalized_folder = folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (normalized_title, normalized_folder)
+}
+
 /// The one plain sentence a failed card's move carries: `unrouted` when no agent of its step
 /// takes it any more, `ran` how its run itself ended (`None` when it never ran), `saved` whether
 /// the work of a run that succeeded reached its branch.
@@ -9782,6 +9838,18 @@ mod card_write_tests {
         for (limit, now, want) in [(Some(3), (2, 3), (1, 3)), (None, (2, 3), (2, 3))] {
             assert_eq!(start_count(limit, now), want, "{limit:?}");
         }
+    }
+
+    #[test]
+    fn normalize_follow_up_key_folds_case_and_whitespace() {
+        assert_eq!(
+            super::normalize_follow_up_key("  Tighten\t  CORS  ", Some("  fld_api ")),
+            super::normalize_follow_up_key("tighten cors", Some("fld_api"))
+        );
+        assert_eq!(
+            super::normalize_follow_up_key("Audit logs", Some("   ")),
+            ("audit logs".to_owned(), None)
+        );
     }
 }
 

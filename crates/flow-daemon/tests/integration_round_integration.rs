@@ -1036,6 +1036,11 @@ async fn unfixed_integration_leaves_regression_card_survives_restart_builds_in_r
         )
         .await?;
         assert_eq!(status_end[0]["undelivered"], json!([]));
+        assert_eq!(
+            status_end[0]["unverified_by_integration"],
+            json!(false),
+            "Round 2 clean integration of Round 1 Regression must transitively verify Round 1 card: {status_end}"
+        );
 
         // 2. Secret finding is scrubbed, and a switched-off owner moves the Regression card to
         //    Blocked with a plain sentence (CR-D2-0238-01), surviving a restart.
@@ -1437,14 +1442,60 @@ async fn follow_ups_land_in_backlog_once_never_hold_round_and_yolo_approves_fixe
             json!({"expected_version": g_fu.version, "decision": GateDecision::Approve}),
         )
         .await?;
+        let (int_r2_hr, int_r2_gates) = wait_for(b.d()?, &b.ws, &sid2, |s, g| {
+            s.cards.iter().any(|c| {
+                c.kind == Some(CardKind::Integration)
+                    && c.round == 2
+                    && c.related_card_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&fu2.id))
+                    && (c.column == BoardColumn::Done
+                        || g.iter().any(|o| o.card_id.as_ref() == Some(&c.id)))
+            })
+        })
+        .await?;
+        let int_r2 = int_r2_hr
+            .cards
+            .iter()
+            .find(|c| c.kind == Some(CardKind::Integration) && c.round == 2)
+            .ok_or("missing round 2 Integration card for FollowUp")?;
+        if let Some(g_int2) = int_r2_gates
+            .iter()
+            .find(|o| o.card_id.as_ref() == Some(&int_r2.id))
+        {
+            send(
+                b.d()?,
+                Method::POST,
+                &format!("/api/sessions/{sid2}/gates/{}/decide", g_int2.gate_id),
+                json!({"expected_version": g_int2.version, "decision": GateDecision::Approve}),
+            )
+            .await?;
+        }
+        let int_r2_id = int_r2.id.clone();
         let (done3, _) = wait_for(b.d()?, &b.ws, &sid2, |s, _| {
             s.cards
                 .iter()
                 .any(|c| c.id == fu2.id && c.column == BoardColumn::Done)
+                && s.cards
+                    .iter()
+                    .any(|c| c.id == int_r2_id && c.column == BoardColumn::Done)
                 && !b.driving(&s.id)
         })
         .await?;
         assert_eq!(card(&done3, &fu2.code)?.column, BoardColumn::Done);
+        assert!(
+            done3.cards.iter().any(|c| {
+                c.id == int_r2_id
+                    && c.kind == Some(CardKind::Integration)
+                    && c.round == 2
+                    && c.column == BoardColumn::Done
+                    && c.related_card_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&fu2.id))
+            }),
+            "selected FollowUp card must trigger Round 2 integration: {:?}",
+            done3.cards
+        );
         Ok(())
     }
     .await;
@@ -1458,9 +1509,13 @@ async fn text_integration_verdict_adds_follow_ups_once_and_skips_active_duplicat
 -> TestResult {
     let mut b = setup_bench().await?;
     let outcome = async {
-        let brief = "Integration QA answers in text with follow-ups.\n\
-                     INTEGRATION_FOLLOW_UP: Tighten CORS | Lock origins.\n\
-                     INTEGRATION_FOLLOW_UP: Audit logs | Record edits. | fld_extra";
+        let secret_folder = ["sk", "-", &"a1".repeat(14)].concat();
+        let brief = format!(
+            "Integration QA answers in text with follow-ups.\n\
+             INTEGRATION_FOLLOW_UP: Tighten CORS | Lock origins.\n\
+             INTEGRATION_FOLLOW_UP: Audit logs | Record edits. | fld_extra\n\
+             INTEGRATION_FOLLOW_UP: Leaked folder | Drop me. | {secret_folder}"
+        );
         let created = send(
             b.d()?,
             Method::POST,
@@ -1593,6 +1648,82 @@ async fn text_integration_verdict_adds_follow_ups_once_and_skips_active_duplicat
                 .filter(|e| matches!(e, SessionEvent::FollowUpCardAdded { .. }))
                 .count(),
             2
+        );
+        Ok(())
+    }
+    .await;
+
+    b.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn stopped_at_limit_delivers_cleanly_integrated_cards_under_after_each_round() -> TestResult {
+    let mut b = setup_bench().await?;
+    let outcome = async {
+        let created = send(
+            b.d()?,
+            Method::POST,
+            "/api/sessions",
+            json!({
+                "project_id": b.project_id,
+                "flow_id": "tpl_software_factory",
+                "title": "StoppedAtLimit Delivery",
+                "brief": "Build A and return B at round limit.",
+                "yolo_enabled": false,
+                "delivery_policy": DeliveryPolicy::AfterEachRoundIntegration,
+                "max_rounds": 1,
+                "turns": [],
+                "cards_by": "user",
+            }),
+        )
+        .await?;
+        let sid = created["id"].as_str().ok_or("no sid")?.to_owned();
+        let a_id = add_work_card(b.d()?, &sid, "A", "backend").await?;
+        let b_id = add_work_card(b.d()?, &sid, "B", "backend").await?;
+
+        let (_, gates) = wait_for(b.d()?, &b.ws, &sid, |_, g| {
+            [&a_id, &b_id]
+                .into_iter()
+                .all(|id| g.iter().any(|o| o.card_id.as_ref() == Some(id)))
+        })
+        .await?;
+        let g_a = gates
+            .iter()
+            .find(|o| o.card_id.as_ref() == Some(&a_id))
+            .ok_or("no A gate")?;
+        send(
+            b.d()?,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards/{b_id}/return"),
+            json!({}),
+        )
+        .await?;
+        send(
+            b.d()?,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{}/decide", g_a.gate_id),
+            json!({"expected_version": g_a.version, "decision": GateDecision::Approve}),
+        )
+        .await?;
+
+        let (stopped, _) = wait_for(b.d()?, &b.ws, &sid, |s, _| {
+            s.status == SessionStatus::StoppedAtLimit && !b.driving(&s.id)
+        })
+        .await?;
+        assert_eq!(card(&stopped, "A")?.column, BoardColumn::Done);
+        let status = send(
+            b.d()?,
+            Method::GET,
+            &format!("/api/sessions/{sid}/delivery-status"),
+            Value::Null,
+        )
+        .await?;
+        assert!(
+            status[0]["delivered"]
+                .as_array()
+                .is_some_and(|arr| arr.contains(&json!(a_id))),
+            "cleanly integrated card A must be delivered on StoppedAtLimit: {status}"
         );
         Ok(())
     }

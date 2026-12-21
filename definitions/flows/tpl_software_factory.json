@@ -316,9 +316,7 @@
       "round_id": null,
       "parent_loop_id": "int-loop",
       "gate_role": null,
-      "output_globs": [
-        "qa-verdict.json"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1280,
         "y": 840

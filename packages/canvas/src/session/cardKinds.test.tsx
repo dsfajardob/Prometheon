@@ -54,6 +54,20 @@ describe('BoardView card kind badges', () => {
     expect(screen.queryByTestId('board-card-kind-C-5')).toBeNull();
     expect(screen.queryByTestId('board-card-kind-C-6')).toBeNull();
   });
+
+  it('prevents dragging and hides Return to the Backlog on integration cards', () => {
+    const integration = card('I-1', { kind: 'integration', column: 'InProgress' });
+    const work = card('W-1', { kind: 'work', column: 'InProgress' });
+    const session = makeSession({ id: SESSION_ID, cards: [integration, work] });
+    useSessionStore.setState({ sessions: [session] });
+
+    render(<BoardView {...boardProps(session)} />);
+
+    expect(screen.getByTestId('board-card-I-1').getAttribute('draggable')).toBe('false');
+    expect(screen.queryByTestId('board-card-menu-I-1')).toBeNull();
+    expect(screen.getByTestId('board-card-W-1').getAttribute('draggable')).toBe('true');
+    expect(screen.getByTestId('board-card-menu-W-1')).toBeTruthy();
+  });
 });
 
 describe('CardDiffPage card kind and related cards', () => {
