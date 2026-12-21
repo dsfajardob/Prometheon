@@ -205,6 +205,23 @@ async fn preview_accept_warning_port_logs_open_and_origin_boundary() -> TestResu
     assert_eq!(accepted.proposed_preview_command, None);
     assert!(accepted.preview_command_read_at_utc_ms.is_some());
     assert_eq!(accepted.preview_first_start_warned_at_utc_ms, None);
+    assert!(accepted.link_status.is_some());
+
+    // Untrusted PUT with unchanged preview_command cannot spoof preview_first_start_warned_at_utc_ms.
+    let (spoof_st, spoof_f): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/folders/{}", folder.id),
+        Some(json!({
+            "path": folder.path, "label": folder.label, "is_primary_output": true,
+            "access": "ReadWrite", "description": "",
+            "preview_command": cmd, "preview_path": "/dashboard",
+            "preview_first_start_warned_at_utc_ms": 999
+        })),
+    )
+    .await?;
+    assert_eq!(spoof_st, StatusCode::OK);
+    assert_eq!(spoof_f.preview_first_start_warned_at_utc_ms, None);
 
     // 2) First-start warning required (409) until acknowledged.
     let (warn_st, warn_err): (_, ApiErrorEnvelope) = send_json(

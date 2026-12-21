@@ -135,5 +135,6 @@ async fn accept_folder_preview(State(s): St, AxumPath(id): PathId) -> ApiRes<Lin
         folder.preview_command_read_at_utc_ms = Some(now);
     }
     store.db().upsert_linked_folder(&folder).await?;
+    crate::folder_probe::probe_existing_folder(&mut folder, false).await;
     Ok(Json(folder))
 }

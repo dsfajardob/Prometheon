@@ -1007,14 +1007,11 @@ async fn validate_folder_input(
     let same = prev_folders
         .iter()
         .find(|f| f.id == folder_id && pc.is_some() && pc == f.preview_command);
-    let (in_r, in_w) = (
-        input.preview_command_read_at_utc_ms,
-        input.preview_first_start_warned_at_utc_ms,
-    );
+    let in_r = input.preview_command_read_at_utc_ms;
     let read_at = pc
         .as_ref()
         .and_then(|_| in_r.or_else(|| same.and_then(|f| f.preview_command_read_at_utc_ms)));
-    let warned_at = same.and_then(|f| in_w.or(f.preview_first_start_warned_at_utc_ms));
+    let warned_at = same.and_then(|f| f.preview_first_start_warned_at_utc_ms);
     let path_field = prefix.map_or_else(|| "path".to_owned(), |p| format!("{p}.path"));
     let inspected = match inspect_folder_for_field(&input.path, &path_field).await {
         Ok(ok) => ok,

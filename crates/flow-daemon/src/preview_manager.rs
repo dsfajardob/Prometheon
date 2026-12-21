@@ -257,7 +257,8 @@ impl PreviewManager {
                     let _ = (child.kill().await, child.wait().await);
                     return Err(io_err("process guard attach failed"));
                 };
-                let reader = tokio::spawn(read_logs(child.stdout.take(), Arc::clone(&entry.logs)));
+                let mut reader =
+                    tokio::spawn(read_logs(child.stdout.take(), Arc::clone(&entry.logs)));
                 let ((tx, mut stop_rx), (done_tx, rx)) =
                     (oneshot::channel(), watch::channel(false));
                 let (entries, wid) = (Arc::clone(&self.entries), id.clone());
@@ -265,14 +266,17 @@ impl PreviewManager {
                     let mut stopped = false;
                     let st = tokio::select! {
                         res = child.wait() => res.ok(),
-                        _s = &mut stop_rx => {
-                            stopped = true;
-                            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-                            child.try_wait().ok().flatten()
-                        }
+                        _s = &mut stop_rx => { stopped = true; None }
                     };
+                    terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+                    let st = st.or_else(|| child.try_wait().ok().flatten());
                     guard.disarm();
-                    let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
+                    if tokio::time::timeout(Duration::from_millis(500), &mut reader)
+                        .await
+                        .is_err()
+                    {
+                        reader.abort();
+                    }
                     if let Some(e) = entries.lock().await.get_mut(&wid) {
                         let (code, i) = (st.and_then(|s| s.code()), &mut e.instance);
                         (i.exit_code, e.stop_tx) = (code, None);
