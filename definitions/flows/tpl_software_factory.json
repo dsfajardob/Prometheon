@@ -84,7 +84,7 @@
       "id": "turn_5_ship",
       "order_index": 5,
       "title": "5 Integration",
-      "description": "Backend and Frontend integrate the approved work and QA checks the whole, for up to three rounds until QA approves",
+      "description": "Backend and Frontend integrate the approved work and QA checks the whole for up to three rounds; fixes made here come to you for review, and a round QA does not approve leaves a card for the next round.",
       "output_name": "integration",
       "output_kind": "Any"
     }
@@ -274,7 +274,7 @@
       "agent_id": "agt_starter_backend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed:\n\n{{brief}}"
+        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed. From the second round on, you receive QA's finding: fix what it names, and only that.\n\n{{brief}}"
       },
       "turn_id": "turn_5_ship",
       "round_id": null,
@@ -292,7 +292,7 @@
       "agent_id": "agt_starter_frontend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed:\n\n{{brief}}"
+        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed. From the second round on, you receive QA's finding: fix what it names, and only that.\n\n{{brief}}"
       },
       "turn_id": "turn_5_ship",
       "round_id": null,
@@ -309,6 +309,9 @@
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Check the integrated whole of {{project.name}} (the approved cards merged together) against the specification and the cards' acceptance criteria by running the project's own checks. Change no file except qa-verdict.json. Answer with the bare word approved or rejected on its own line, followed by your evidence — when rejecting, name the one finding the developers must fix in at most 600 characters. When you also have follow-ups to record, answer instead with only a single raw JSON object (no text before or after it, no code fence) — {\"approved\": true, \"summary\": \"...\", \"follow_ups\": [...]} or {\"approved\": false, \"finding\": \"<one finding, at most 600 characters>\", \"follow_ups\": [...]} — and write the same JSON to qa-verdict.json. List at most 10 follow_ups, each with title (at most 160 characters), brief (at most 2000 characters), and optional folder_id; a follow-up is work outside this round that can wait, never a way to approve a check that fails.\n\n{{brief}}"
+      },
       "turn_id": "turn_5_ship",
       "round_id": null,
       "parent_loop_id": "int-loop",
