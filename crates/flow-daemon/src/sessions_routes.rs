@@ -90,7 +90,8 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, StoredCheck, edit_session, findings_note, remove_session_card_worktrees,
+        Answer, RUN_GONE, SessionDrivers, StoredCheck, edit_session, findings_note,
+        remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
@@ -1937,7 +1938,9 @@ async fn get_session(
                 return Ok(None);
             };
             // Card Git state is stored by whoever changes it (`card_git`): read, never Git.
-            Ok(Some(with_stopped_by(&store, session).await?))
+            Ok(Some(
+                with_stopped_by(&store, &state.session_drivers, session).await?,
+            ))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1951,23 +1954,29 @@ async fn get_session(
 /// A session a route answers with, its stopped work marked from one read of its checkpoints.
 async fn with_stopped_by(
     store: &WorkspaceStore,
+    drivers: &SessionDrivers,
     mut session: Session,
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
-    Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
+    Box::pin(fill_card_work(store, drivers, &mut session, &checkpoints)).await?;
     Ok(crate::card_git::present_card_git(session))
 }
 
 /// Fills what a read derives of the session's card work, only on the copy a route answers
 /// with (the store never keeps it): the flow's nodes that work on cards now, from the running
-/// nodes of the runs of the cards' current attempts, and on each per-card turn how many of
-/// the round's selected cards moved on. Reads only.
+/// nodes of the runs of the cards' current attempts, on each per-card turn how many of the
+/// round's selected cards moved on, and on each Backlog card whether this round's selection
+/// gate chose it while its work has not started. Reads only.
 async fn fill_card_work(
     store: &WorkspaceStore,
+    drivers: &SessionDrivers,
     session: &mut Session,
     checkpoints: &[SessionCheckpoint],
 ) -> Result<(), DaemonError> {
+    for card in &mut session.cards {
+        card.chosen_for_round = None;
+    }
     let Some(snap) = session.launch_snapshot.as_ref() else {
         return Ok(());
     };
@@ -1995,14 +2004,34 @@ async fn fill_card_work(
         .filter(|(_, step)| step.is_some_and(|s| s.step_mode == Some(StepMode::PerCardLoop)))
         .map(|(turn, _)| turn.id.clone())
         .collect();
-    if per_card.is_empty() || session.current_round == 0 {
+    if (per_card.is_empty() && !gated) || session.current_round == 0 {
         return Ok(());
     }
     let log = (db.event_store().selection_events(&session.id).await).map_err(DaemonError::from)?;
-    let selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
+    let mut selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
+    let unselected = drivers.unselected_in_round(&session.id, session.current_round);
+    if !unselected.is_empty() {
+        selected.retain(|id| !unselected.contains(id));
+    }
     let progress = turn_card_progress(&session.cards, &selected);
     for turn in (session.turns.iter_mut()).filter(|t| per_card.contains(&t.id)) {
         turn.card_progress = progress;
+    }
+    if gated && !is_ended(session.status) {
+        let started: BTreeSet<&CardId> = checkpoints
+            .iter()
+            .filter(|cp| cp.round == Some(session.current_round))
+            .filter_map(|cp| cp.card_id.as_ref())
+            .collect();
+        let chosen: BTreeSet<&CardId> = selected.iter().collect();
+        for card in &mut session.cards {
+            if card.column == BoardColumn::Backlog
+                && chosen.contains(&card.id)
+                && !started.contains(&card.id)
+            {
+                card.chosen_for_round = Some(true);
+            }
+        }
     }
     Ok(())
 }
@@ -2089,7 +2118,9 @@ async fn update_session(
             }
         });
     }
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`update_session`] on `session` as read: the saved session and whether YOLO and
@@ -2262,7 +2293,9 @@ async fn update_session_yolo(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved?).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved?).await?,
+    ))
 }
 
 async fn delete_session(
@@ -2303,7 +2336,7 @@ async fn create_session_turn(
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
     ))
 }
 
@@ -2363,7 +2396,9 @@ async fn update_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`update_session_turn`], its open-gate check included; `Ok(None)` when its write
@@ -2979,7 +3014,7 @@ async fn control_session_as(
             release_holds(false).await;
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(with_stopped_by(&store, session).await?),
+                Json(with_stopped_by(&store, &state.session_drivers, session).await?),
             ));
         }
         let now = now_utc_ms();
@@ -3063,7 +3098,7 @@ async fn control_session_as(
     wake_driver(state, &store, &sid).await;
     Ok((
         StatusCode::ACCEPTED,
-        Json(with_stopped_by(&store, session).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, session).await?),
     ))
 }
 
@@ -3083,7 +3118,9 @@ async fn delete_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`delete_session_turn`]; `Ok(None)` when its write met another write.
@@ -3129,6 +3166,137 @@ async fn delete_session_turn_once(
 
 // ─── BOARD CARDS ────────────────────────────────────────────────────────────
 
+const MAX_CARD_TITLE_CHARS: usize = 300;
+const MAX_CARD_BRIEF_CHARS: usize = 32_000;
+const MAX_CARD_CRITERIA_CHARS: usize = 32_000;
+const MAX_CARD_COMMENT_CHARS: usize = 4_000;
+
+/// Checks one text field a card route writes: refuses secrets (422, `forbidden_secret`),
+/// control characters other than line breaks and tabs (`control_characters`), and values over
+/// `max_chars` characters (`too_long`), naming `field`.
+fn check_card_text(
+    field: impl Into<String>,
+    text: &str,
+    max_chars: usize,
+) -> Result<(), FieldValidationError> {
+    let field = field.into();
+    if let Err(mut err) = ensure_no_secret(&text) {
+        err.field = field;
+        return Err(err);
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(field_err(
+            field,
+            "control_characters",
+            "Text must not contain control characters other than line breaks and tabs",
+        ));
+    }
+    if text.chars().count() > max_chars {
+        return Err(field_err(
+            field,
+            "too_long",
+            format!("Text must be at most {max_chars} characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_card_fields(
+    prefix: &str,
+    title: Option<&str>,
+    brief: Option<&str>,
+    acceptance_criteria: Option<&str>,
+    errors: &mut Vec<FieldValidationError>,
+) {
+    let name = |f: &str| {
+        if prefix.is_empty() {
+            f.to_owned()
+        } else {
+            format!("{prefix}.{f}")
+        }
+    };
+    if let Some(t) = title
+        && let Err(err) = check_card_text(name("title"), t, MAX_CARD_TITLE_CHARS)
+    {
+        errors.push(err);
+    }
+    if let Some(b) = brief
+        && let Err(err) = check_card_text(name("brief"), b, MAX_CARD_BRIEF_CHARS)
+    {
+        errors.push(err);
+    }
+    if let Some(c) = acceptance_criteria
+        && let Err(err) = check_card_text(name("acceptance_criteria"), c, MAX_CARD_CRITERIA_CHARS)
+    {
+        errors.push(err);
+    }
+}
+
+fn validate_card_update_text(req: &UpdateSessionCardRequest) -> Result<(), Spec002ApiError> {
+    let mut errors = Vec::new();
+    if let Some(ref raw_title) = req.title
+        && raw_title.trim().is_empty()
+    {
+        errors.push(field_err(
+            "title",
+            "required",
+            "Card title must not be empty",
+        ));
+    }
+    check_card_fields(
+        "",
+        req.title.as_deref(),
+        req.brief.as_deref(),
+        req.acceptance_criteria.as_deref(),
+        &mut errors,
+    );
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let detail = errors.first().map_or_else(
+            || "Card update validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        Err(Spec002ApiError::unprocessable(detail, errors))
+    }
+}
+
+fn validate_card_drafts_text(
+    drafts: &[flow_contracts::StructuredCardDraft],
+    require_title: bool,
+) -> Result<(), Spec002ApiError> {
+    let mut errors = Vec::new();
+    for (idx, draft) in drafts.iter().enumerate() {
+        let prefix = format!("cards.{idx}");
+        if require_title && draft.title.trim().is_empty() {
+            errors.push(field_err(
+                format!("{prefix}.title"),
+                "required",
+                "Card title must not be empty",
+            ));
+        }
+        check_card_fields(
+            &prefix,
+            Some(&draft.title),
+            Some(&draft.brief),
+            draft.acceptance_criteria.as_deref(),
+            &mut errors,
+        );
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let detail = errors.first().map_or_else(
+            || "Card sync validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        Err(Spec002ApiError::unprocessable(detail, errors))
+    }
+}
+
 async fn create_session_card(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -3147,7 +3315,7 @@ async fn create_session_card(
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
     ))
 }
 
@@ -3162,15 +3330,23 @@ async fn create_session_card_once(
     let read = session.updated_at_utc_ms;
 
     let trimmed_title = req.title.trim();
+    let mut errors = Vec::new();
     if trimmed_title.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Card validation failed",
-            vec![FieldValidationError {
-                field: "title".to_owned(),
-                code: "required".to_owned(),
-                message: "Card title is required".to_owned(),
-            }],
-        ));
+        errors.push(field_err("title", "required", "Card title is required"));
+    }
+    check_card_fields(
+        "",
+        Some(&req.title),
+        Some(&req.brief),
+        req.acceptance_criteria.as_deref(),
+        &mut errors,
+    );
+    if !errors.is_empty() {
+        let detail = errors.first().map_or_else(
+            || "Card validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        return Err(Spec002ApiError::unprocessable(detail, errors));
     }
 
     let code = req
@@ -3250,6 +3426,7 @@ async fn create_session_card_once(
         folder_commits: None,
         kind: None,
         related_card_ids: None,
+        chosen_for_round: None,
     };
 
     let code = card.code.clone();
@@ -3280,6 +3457,12 @@ async fn update_session_card(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    if !session.cards.iter().any(|card| card.id == card_id) {
+        return Err(Spec002ApiError::not_found(format!(
+            "Card '{card_id}' not found in session '{session_id}'"
+        )));
+    }
+    validate_card_update_text(&req)?;
     Box::pin(change_card(&state, &store, session, &card_id, req, None)).await
 }
 
@@ -3318,7 +3501,9 @@ async fn change_card(
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(store, &state.run_manager, saved).await;
-    Ok(Json(with_stopped_by(store, saved).await?))
+    Ok(Json(
+        with_stopped_by(store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// Hands a person's change of a card to the session's driver and answers what it decided.
@@ -3383,18 +3568,7 @@ pub(crate) async fn update_session_card_once(
         )));
     };
 
-    if let Some(ref raw_title) = req.title
-        && raw_title.trim().is_empty()
-    {
-        return Err(Spec002ApiError::unprocessable(
-            "Card update validation failed",
-            vec![FieldValidationError {
-                field: "title".to_owned(),
-                code: "required".to_owned(),
-                message: "Card title must not be empty".to_owned(),
-            }],
-        ));
-    }
+    validate_card_update_text(&req)?;
 
     let Some(card_snapshot) = session.cards.get(card_idx).cloned() else {
         return Err(Spec002ApiError::not_found(format!(
@@ -3917,7 +4091,9 @@ async fn delete_session_card(
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
                 let saved = refreshed_session(&store, &state.run_manager, saved).await;
-                Ok(Json(with_stopped_by(&store, saved).await?))
+                Ok(Json(
+                    with_stopped_by(&store, &state.session_drivers, saved).await?,
+                ))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
                 let field = field_err("card_id", code, why.clone());
@@ -3962,7 +4138,9 @@ async fn delete_session_card(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// A person returns the card to the Backlog, with an optional comment kept on its move. For a
@@ -3975,15 +4153,18 @@ async fn return_session_card(
     body: Option<Json<ReturnCardRequest>>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
-    let comment = body.and_then(|Json(b)| b.comment);
-    let comment = comment
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
+    let raw_comment = body.and_then(|Json(b)| b.comment);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
     if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(missing());
     }
+    if let Some(ref raw) = raw_comment {
+        check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
+    }
+    let comment = raw_comment
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
     let refused = |why: String| {
         let field = field_err("card_id", "card_not_returned", why.clone());
         Spec002ApiError::conflict(why, vec![field])
@@ -4057,7 +4238,9 @@ async fn return_session_card(
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// Tries the merge of a card that a failed merge left in Blocked again, through the session's
@@ -4084,7 +4267,9 @@ async fn retry_card_merge(
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
@@ -4111,7 +4296,9 @@ async fn requeue_taken_back_cards(
             let saved = saved.ok_or_else(|| {
                 Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
             })?;
-            Ok(Json(with_stopped_by(&store, saved).await?))
+            Ok(Json(
+                with_stopped_by(&store, &state.session_drivers, saved).await?,
+            ))
         }
         Some(Answer::Requeued(Err((code, why)))) => {
             Err(crate::delivery_routes::refused("card_ids", code, why))
@@ -4250,6 +4437,7 @@ pub(crate) fn apply_card_drafts(
     run: Option<&SessionState>,
 ) -> Result<(), Spec002ApiError> {
     let session_id = session.id.clone();
+    validate_card_drafts_text(&drafts, false)?;
     let author_name = {
         let trimmed = author_name.trim();
         if trimmed.is_empty() {
@@ -4374,6 +4562,7 @@ pub(crate) fn apply_card_drafts(
             folder_commits: None,
             kind: None,
             related_card_ids: None,
+            chosen_for_round: None,
         });
     }
 
@@ -4437,7 +4626,9 @@ async fn sync_turn_cards(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`sync_turn_cards`]: the drafts are applied to `session` as read; `Ok(None)` when
@@ -4470,22 +4661,7 @@ async fn sync_turn_cards_once(
         ));
     }
 
-    let mut errors = Vec::new();
-    for (idx, draft) in req.cards.iter().enumerate() {
-        if draft.title.trim().is_empty() {
-            errors.push(FieldValidationError {
-                field: format!("cards.{idx}.title"),
-                code: "required".to_owned(),
-                message: "Card title must not be empty".to_owned(),
-            });
-        }
-    }
-    if !errors.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Card sync validation failed",
-            errors,
-        ));
-    }
+    validate_card_drafts_text(&req.cards, true)?;
 
     let now = now_utc_ms();
     let linked_folders =
@@ -5360,7 +5536,7 @@ async fn revise_session_spec(
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
-        session: with_stopped_by(&store, saved).await?,
+        session: with_stopped_by(&store, &state.session_drivers, saved).await?,
         spec_version: Some(next_spec_version),
         reset_turn_id: plan.reset_turn_id,
         reopened_turn_ids: plan.reopened_turn_ids,

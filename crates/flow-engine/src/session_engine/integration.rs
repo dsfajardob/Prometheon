@@ -255,6 +255,7 @@ fn blank_card(
         folder_commits: None,
         kind: Some(kind),
         related_card_ids: None,
+        chosen_for_round: None,
     }
 }
 

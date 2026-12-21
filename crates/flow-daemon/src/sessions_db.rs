@@ -571,12 +571,15 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
 }
 
 /// The JSON a session is stored as: without what a read derives (active nodes, each turn's
-/// card progress), whoever filled it on the copy written.
+/// card progress, each card's round-selection mark), whoever filled it on the copy written.
 fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     let mut stored = session.clone();
     stored.active_nodes = None;
     for turn in &mut stored.turns {
         turn.card_progress = None;
+    }
+    for card in &mut stored.cards {
+        card.chosen_for_round = None;
     }
     serde_json::to_string(&stored)
 }
@@ -1834,6 +1837,7 @@ mod tests {
             folder_commits: None,
             kind: None,
             related_card_ids: None,
+            chosen_for_round: None,
         }
     }
 
@@ -1988,12 +1992,15 @@ mod tests {
             let progress = flow_contracts::TurnCardProgress { moved_on, selected };
             turn.card_progress = Some(progress);
         }
+        for card in &mut filled.cards {
+            card.chosen_for_round = Some(true);
+        }
         (db.update_session(&filled, shrunk.updated_at_utc_ms).await?).ok_or("no session")?;
         let raw: String = sqlx::query_scalar("SELECT session_json FROM sessions WHERE id = ?1")
             .bind(sid.as_str())
             .fetch_one(db.pool())
             .await?;
-        for key in ["active_nodes", "card_progress"] {
+        for key in ["active_nodes", "card_progress", "chosen_for_round"] {
             assert!(!raw.contains(key), "{key} in {raw}");
         }
 

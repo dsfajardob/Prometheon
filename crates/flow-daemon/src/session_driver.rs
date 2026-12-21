@@ -345,6 +345,18 @@ impl SessionDrivers {
         self.lock().contains_key(sid)
     }
 
+    /// Chosen-not-started cards taken out of `round` without a `CardMoved` event. Read-only.
+    pub(crate) fn unselected_in_round(&self, sid: &SessionId, round: u32) -> BTreeSet<CardId> {
+        let map = self
+            .unselected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(sid)
+            .filter(|(r, _)| *r == round)
+            .map(|(_, cards)| cards.clone())
+            .unwrap_or_default()
+    }
+
     /// The lock under which a route records a pause or an end and a driver starts a run: no
     /// run starts after either, and a stop misses none.
     pub fn control(&self, sid: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
@@ -7681,6 +7693,7 @@ async fn add_fix_card(
             folder_commits: None,
             kind: Some(CardKind::ConflictFix),
             related_card_ids: None,
+            chosen_for_round: None,
         });
         Ok(true)
     })
