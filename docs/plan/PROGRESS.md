@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 685 | 481 | 70% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 235 | 130 | 55% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 685 | 483 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 235 | 132 | 56% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -44,10 +44,10 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 17 | 11 | 65% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
-| 018 Local trust | 29 | 19 | 66% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
+| 018 Local trust | 29 | 20 | 69% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 20 | 36% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 31 | 5 | 16% | CHAT: only its daemon task (03) left; ORCHESTRATOR contract merged, rows 03, 04, 05 split in two each |
+| 011 Human coordination | 31 | 6 | 19% | CHAT: only its daemon task (03) left; ORCHESTRATOR contract merged, rows 03, 04, 05 split in two each |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 40 | 0 | 0% | — |
@@ -74,11 +74,11 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 6 | 75% | in progress (01, 02, 04, 04B, 05, 06 merged; 03 in review; 07 after 03) | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-04, 04B) | 5 | 4 | 80% | in progress (01, 02, 04, 04B merged; 03 implementing) | `feature/EPC-011-CHAT` | 2026-12-21 |
-| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 1 | 10% | in progress (01 merged; 05 implementing; 02 next daemon slot; daemon chain after CHAT-03) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
+| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 2 | 20% | in progress (01, 05 merged; 02 and 05B implementing; daemon chain after CHAT-03) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | queued | — | |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | queued | — | |
-| A6 | 018 | ENVIRONMENT (01-05, 03B, 04B) | 7 | 4 | 57% | in progress (01, 02, 03, 04 merged; 03B, 04B, 05 implementing) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
+| A6 | 018 | ENVIRONMENT (01-05, 03B, 04B) | 7 | 5 | 71% | in progress (01, 02, 03, 04, 05 merged; 03B and 04B implementing) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 1 | 14% | in progress (01 merged; 02, 02B, 03 ready, waiting for build slots) | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | queued | — | |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
@@ -138,12 +138,13 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | CHAT-04 | A | merged (`2311f0bc`) | PASS (fast) | feature review pending | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-04B | A | merged (`a2e10791`) | PASS (fast) | feature review and visual check pending | `feature/EPC-011-CHAT` | 2026-12-21 |
 | ORCHESTRATOR-01 | A | merged (`df3bab8e`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
-| ORCHESTRATOR-05 | A | implementing (Opus xhigh) | — | — | `task/ORCHESTRATOR-05` | 2026-12-21 |
+| ORCHESTRATOR-05 | A | merged (`9aa4d5f4`) | PASS (fast) | feature review pending | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
+| ORCHESTRATOR-05B | A | implementing (Opus xhigh) | — | — | `task/ORCHESTRATOR-05B` | 2026-12-21 |
 | COACH-01 | A | merged (`4953ba4f`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-014-COACH` | 2026-12-21 |
 | ENVIRONMENT-01 | A | merged (`89c342aa`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-02 | A | merged (`9802612e`) | PASS (fast) | SHIP (orchestrator read the filter) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-03 | A | merged (`a0826eee`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
-| ENVIRONMENT-05 | A | implementing (Opus xhigh) | — | — | `task/ENVIRONMENT-05` | 2026-12-21 |
+| ENVIRONMENT-05 | A | merged | PASS (fast) | feature review and visual check pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | COACH-02 | A | implementing (Opus xhigh) | — | — | `task/COACH-02` | 2026-12-21 |
 | COACH-02B | A | implementing (Opus xhigh) | — | — | `task/COACH-02B` | 2026-12-21 |
 | ENVIRONMENT-04 | A | merged (`a32defdc`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
