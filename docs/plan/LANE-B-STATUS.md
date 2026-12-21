@@ -3,8 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **STOPPED — JOB 1 (`M1 FIX-1`) & JOB 2 DONE** (`gate.sh --rust` exit 0 on `lane-b@e8f7d51d`); `B4–B15` wait on Line A handoffs `H2..H9`.
-- **M1 merge target:** `a45cc491` (code `1382f1ba`); **post-M1 JOB 2 cleanups:** `b8113de9` (`ORPHANS` `processes_db.rs`), `4d0aee28`+`e8f7d51d` (`PINS` `dashboard_recorder.rs` + follow-ups).
+- **READY FOR B4 (`PREVIEW`, `RESULTS`):** Checkpoint M1 is on `dev` (`a1bccaea`), EPC-008 / H2 is on `dev` (`ff6bede5`, schema 35) and synced into `lane-b` (`2992e924`), and both `LANE-ANSWERS.md` follow-ups are merged (`935192cb`, `gate.sh --rust` exit 0, vitest 1253/1253).
+- Sub-agent: none active.
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -21,14 +21,14 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
 - `BACKUP` (`b0dfd0d8`, zero new deps): `storage.rs` (`daily_backup`, 16 types), `backup_rules.rs`, `{backup,backup_routes,db,error,lib,routes,settings,storage_compat}.rs`, `storageApiClient.ts`, `DataStorageSection.tsx` + `SettingsClientsContext` wiring.
 - `PINS` (`78bf065a`, schema `33`): `default_pins` / `DashboardPointRecord` / `ReportKpi` (`{lib,sessions_turns,tools,export}.rs`, `bindings.ts`), `dashboard_pins.rs`, `epc012_dashboard_points.sql`, `{dashboard_db,dashboard_routes,db,flow_configs,mcp_routes,routes,sessions_db,sessions_routes,session_driver,tool_service}.rs`, `spec003ApiClient.ts`, `flowGraphStore.ts`, `RoundDashboardView.tsx` (in `SummaryView`), `FlowDefaultPinsDialog.tsx`.
-- **M1 FIX-1 (`FTR-ORPHANS`, code merge `1382f1ba`, tasks `f3bff578`+`bf47b2c5`):** live-run sweep race & failed-terminate guard in `orphan_reaper.rs` (`gate.sh --rust` exit 0, review `PASS`). Hook edit: `crates/flow-daemon/src/workspace_stores.rs:473` (`pub(crate) fn active_run_ids`, 1 line only). New tests (`orphan_cleanup_integration.rs`): `sweep_all_preserves_run_registered_via_open_for_run_without_run_manager_handle`, `sweep_all_preserves_run_started_mid_flight_after_sweep_began`, `failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep`, `mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events`.
-- **Checkpoint M1:** READY at `a45cc491` (code merge `1382f1ba`; Line A re-reviews `6d72f6c9..a45cc491` and merges M1 at `a45cc491`; commits after `a45cc491` are JOB 2 post-M1 cleanups).
+- **M1 on `dev` (`a1bccaea`):** includes `M1 FIX-1` (`1382f1ba`), JOB 2 `ORPHANS` (`b8113de9`), `PINS` (`4d0aee28`+`e8f7d51d`).
+- **H2 synced (`2992e924`):** EPC-008 on `dev` (`ff6bede5`, schema 35).
+- **Follow-up cleanup (`935192cb`):** `library_db.rs::resolve_plugins_dir` (manifest dir first; worktree tests pass without `FLOW_PLUGINS_DIR`) & `orphan_cleanup_integration.rs` (exited caller-leader guard); `gate.sh --rust` exit 0.
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
-- `library_db.rs::resolve_plugins_dir`: worktree tests need `FLOW_PLUGINS_DIR="$WT/plugins"`.
 - `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
 - `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
 
@@ -36,11 +36,11 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | done on lane-b | now | 2026-12-20 |
-| B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | done on lane-b | now | 2026-12-20 |
-| B3 | 012 | PINS | 4 | 4 | 100% | done on lane-b | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
+| B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
+| B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
+| B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | ready (H2 on `dev` `ff6bede5`) | H2 | 2026-12-20 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
@@ -57,9 +57,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba` / `a45cc491`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
-| JOB2-ORPHANS (ORPHANS-03) | B | merged (`b8113de9`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
-| JOB2-PINS (PINS-03) | B | merged (`4d0aee28` / `e8f7d51d`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
+| LANE-B cleanup | B | merged (`935192cb`) | PASS (`--rust`) | — | lane-b | 2026-12-20 |
 
 ## Ledger
 - 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.

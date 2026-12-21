@@ -184,9 +184,9 @@ impl LibraryConfigStore {
             .or_else(|| {
                 let (exe, cwd) = (std::env::current_exe().ok(), std::env::current_dir().ok());
                 [
-                    exe.as_deref(),
-                    cwd.as_deref(),
                     Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+                    cwd.as_deref(),
+                    exe.as_deref(),
                 ]
                 .into_iter()
                 .flatten()
