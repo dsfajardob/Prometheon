@@ -138,7 +138,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const notices: { readonly id: string; readonly dotClass: string; readonly text: string }[] = [];
   if (card.qa_not_passed_flag === true || card.qa_passed === false) notices.push({ id: 'qa', dotClass: 'bg-status-error', text: 'QA not passed' });
-  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: 'A merge conflict was already sent back once' });
+  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: 'A refused merge was already sent back once' });
   if (card.column === 'Blocked') {
     const comment = lastMove?.to === 'Blocked' && lastMove.comment != null && lastMove.comment.trim().length > 0 ? lastMove.comment.trim() : null;
     notices.push({ id: 'blocked', dotClass: 'bg-status-error', text: comment !== null ? `Blocked: ${comment}` : 'Blocked' });
@@ -146,7 +146,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const waitingSentence = openGate !== null ? null
     : card.column === 'HumanReview' ? 'Waiting for the review step to finish.'
-      : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a merge conflict.'
+      : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a refused merge.'
         : null;
 
   const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || reviews.length > 0;

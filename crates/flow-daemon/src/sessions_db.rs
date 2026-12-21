@@ -13,7 +13,7 @@ use std::{
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
     Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
-    GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
+    GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
     ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
     ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
@@ -177,8 +177,26 @@ pub const fn keeps_ended_status(session: &Session) -> bool {
     }
 }
 
-/// Why `gate` no longer waits for a decision although its row is open: its session ended or
-/// its turn was deleted. `None` while it still holds the session.
+/// Why an `ApproveCard` gate naming a card no longer holds `session`: its card was deleted or
+/// is no longer in Human Review.
+#[must_use]
+pub fn card_gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
+    if gate.kind != GateKind::ApproveCard {
+        return None;
+    }
+    let id = gate.card_id.as_ref()?;
+    match session.cards.iter().find(|c| &c.id == id) {
+        None => Some("Closed: its card was deleted"),
+        Some(c) if c.column != BoardColumn::HumanReview => {
+            Some("Closed: its card left Human Review")
+        }
+        Some(_) => None,
+    }
+}
+
+/// Why `gate` no longer waits for a decision although its row is open: its session ended,
+/// its turn was deleted, or (for a card review gate) its card is gone or left Human Review.
+/// `None` while it still holds the session.
 #[must_use]
 pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
     let ended = match session.status {
@@ -202,7 +220,7 @@ pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str
     } else if turn_gone {
         Some("Closed: its turn was deleted")
     } else {
-        None
+        card_gate_closed_by(session, gate)
     }
 }
 
@@ -1064,7 +1082,15 @@ impl WorkspaceDb {
         if let Some(gate) = gate {
             insert_gate(&mut tx, gate).await?;
         }
-        close_stale_gates(&mut tx, &session).await?;
+        if close_stale_gates(&mut tx, &mut session).await? {
+            let session_json = stored_session_json(&session)?;
+            sqlx::query("UPDATE sessions SET status = ?1, session_json = ?2 WHERE id = ?3")
+                .bind(session_status_to_str(session.status))
+                .bind(&session_json)
+                .bind(session.id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         stored.iter().for_each(|event| log.announce(event));
         Ok(Some(session))
@@ -1636,23 +1662,39 @@ async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(),
     Ok(())
 }
 
-/// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
-/// session ended), each with a note of why, so "Needs you" drops them and a decision on one
-/// answers 409.
+/// Closes the open gates of `session` that no longer hold it (its turn was deleted, its card
+/// left Human Review or was deleted, or the session ended), each with a note of why, so
+/// "Needs you" drops them and a decision on one answers 409. When closing a card's gate leaves
+/// its turn with no open gate, releases the turn and session status from waiting on it (`true`
+/// when `session` changed).
 async fn close_stale_gates(
     conn: &mut SqliteConnection,
-    session: &Session,
-) -> Result<(), DaemonError> {
+    session: &mut Session,
+) -> Result<bool, DaemonError> {
     let rows: Vec<(String,)> =
         sqlx::query_as("SELECT gate_json FROM session_gates WHERE session_id = ?1 AND is_open = 1")
             .bind(session.id.as_str())
             .fetch_all(&mut *conn)
             .await?;
+    let mut closed_card_turns = BTreeSet::new();
+    let mut closed_cards = BTreeSet::new();
+    let mut open_turns = BTreeSet::new();
     for (raw,) in rows {
         let gate: OpenGate = serde_json::from_str(&raw)?;
         let Some(note) = gate_closed_by(session, &gate) else {
+            if let Some(turn_id) = gate.turn_id {
+                open_turns.insert(turn_id);
+            }
             continue;
         };
+        if gate.kind == GateKind::ApproveCard
+            && let Some(card_id) = gate.card_id.clone()
+        {
+            closed_cards.insert(card_id);
+            if let Some(turn_id) = gate.turn_id.clone() {
+                closed_card_turns.insert(turn_id);
+            }
+        }
         let closed = OpenGate {
             version: gate.version.saturating_add(1),
             closed_note: Some(note.to_owned()),
@@ -1669,7 +1711,81 @@ async fn close_stale_gates(
         .execute(&mut *conn)
         .await?;
     }
-    Ok(())
+    let ended = matches!(
+        session.status,
+        SessionStatus::Completed
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Cancelled
+            | SessionStatus::Failed
+    );
+    if ended || (closed_card_turns.is_empty() && closed_cards.is_empty()) {
+        return Ok(false);
+    }
+    let mut changed = false;
+    if let Some(blocked) = &mut session.blocked_by {
+        let before = blocked.len();
+        blocked.retain(|id| {
+            !closed_cards.contains(id)
+                || session.cards.iter().any(|c| {
+                    &c.id == id && !matches!(c.column, BoardColumn::Backlog | BoardColumn::Done)
+                })
+        });
+        changed |= blocked.len() != before;
+        if blocked.is_empty() {
+            session.blocked_by = None;
+        }
+    }
+    let driving = session.pause_reason.is_none()
+        && session.status != SessionStatus::Pausing
+        && session.launch_snapshot.is_some()
+        && !finished_by_user(session);
+    let released_to = if driving {
+        TurnStatus::Running
+    } else {
+        TurnStatus::Pending
+    };
+    for turn in &mut session.turns {
+        if closed_card_turns.contains(&turn.id)
+            && !open_turns.contains(&turn.id)
+            && turn.status == TurnStatus::WaitingForYou
+            && check_failed(turn).is_none()
+        {
+            apply_turn_status_transition(turn, released_to, session.updated_at_utc_ms);
+            changed = true;
+        }
+    }
+    let held = session.pause_reason.is_some()
+        || session.status == SessionStatus::Pausing
+        || finished_by_user(session);
+    if !held {
+        let computed = compute_session_status(&session.turns, &session.cards);
+        let blocked = session.blocked_by.as_ref().is_some_and(|b| !b.is_empty());
+        let next = if blocked {
+            SessionStatus::BlockedNeedsYou
+        } else if session.launch_snapshot.is_some() && computed == SessionStatus::Completed {
+            SessionStatus::Running
+        } else {
+            computed
+        };
+        if next != session.status {
+            session.status = next;
+            changed = true;
+        }
+    }
+    if changed {
+        let active = [
+            TurnStatus::Pending,
+            TurnStatus::Running,
+            TurnStatus::WaitingForYou,
+        ];
+        session.active_turn_id = session
+            .turns
+            .iter()
+            .find(|t| active.contains(&t.status))
+            .map(|t| t.id.clone());
+    }
+    Ok(changed)
 }
 
 /// Writes one checkpoint (its attempt row replaced) on `conn`, inside a caller's transaction or
@@ -2177,6 +2293,87 @@ mod tests {
         assert!(db.delete_session(&sid).await?);
         assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
         assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn open_card_gate_closes_when_card_leaves_review_or_is_deleted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        for (after_col, want_open, want_note, want_status) in [
+            (
+                Some(BoardColumn::HumanReview),
+                true,
+                None,
+                SessionStatus::NeedsYou,
+            ),
+            (
+                Some(BoardColumn::Backlog),
+                false,
+                Some("Closed: its card left Human Review"),
+                SessionStatus::Paused,
+            ),
+            (
+                Some(BoardColumn::Blocked),
+                false,
+                Some("Closed: its card left Human Review"),
+                SessionStatus::NeedsYou,
+            ),
+            (
+                None,
+                false,
+                Some("Closed: its card was deleted"),
+                SessionStatus::Paused,
+            ),
+        ] {
+            let sid = SessionId::generate();
+            let turn = sample_turn(&sid, "Review", TurnStatus::WaitingForYou);
+            let card = sample_card(&sid, "C-1", BoardColumn::HumanReview);
+            let gate = OpenGate {
+                gate_id: GateId::new(format!("gat_{sid}")),
+                session_id: sid.clone(),
+                kind: GateKind::ApproveCard,
+                version: std::num::NonZeroU32::MIN,
+                prompt: "Review C-1".to_owned(),
+                turn_id: Some(turn.id.clone()),
+                card_id: Some(card.id.clone()),
+                node_id: None,
+                opened_at_utc_ms: 100,
+                closed_note: None,
+                run_id: None,
+                sends_back: None,
+            };
+            let mut session: Session = serde_json::from_value(serde_json::json!({
+                "id": sid.as_str(),
+                "project_name": "P", "title": "S", "brief": "", "status": "NeedsYou",
+                "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+                "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName",
+                "turns": [turn], "cards": [card], "timeline": [], "assets": [],
+                "created_at_utc_ms": 1, "updated_at_utc_ms": 1
+            }))?;
+            db.create_session(&session).await?;
+            let saved = db
+                .update_session_opening(&session, 1, Vec::new(), Some(&gate))
+                .await?
+                .ok_or("missing session")?;
+            session = saved;
+            match after_col {
+                Some(col) => session.cards[0].column = col,
+                None => session.cards.clear(),
+            }
+            let read = session.updated_at_utc_ms;
+            let saved = db
+                .update_session(&session, read)
+                .await?
+                .ok_or("missing session")?;
+            assert_eq!(saved.status, want_status);
+            let listed = db.list_gates(Some(&sid)).await?;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].1, want_open);
+            assert_eq!(listed[0].0.closed_note.as_deref(), want_note);
+        }
         Ok(())
     }
 }

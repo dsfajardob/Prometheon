@@ -160,7 +160,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
   it.each<[string, Partial<SessionCard>, string, string]>([
     ['QA not passed flag', { qa_not_passed_flag: true }, 'card-review-notice-qa', 'QA not passed'],
     ['QA passed false', { qa_passed: false }, 'card-review-notice-qa', 'QA not passed'],
-    ['conflict retry used', { conflict_retry_used: true }, 'card-review-notice-conflict', 'A merge conflict was already sent back once'],
+    ['conflict retry used', { conflict_retry_used: true }, 'card-review-notice-conflict', 'A refused merge was already sent back once'],
     ['Blocked with move comment', { column: 'Blocked' }, 'card-review-notice-blocked', 'Blocked: Conflicting migration'],
   ])('shows quiet notice for %s', async (_name, patch, testId, expected) => {
     const card = makeCard({ id: 'crd_1', session_id: 'ses_r', code: 'C-1', column: 'HumanReview', branch_name: 'b/C-1', ...patch });
@@ -175,7 +175,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
 
   it.each([
     ['HumanReview without open gate', { column: 'HumanReview' as const }, 'Waiting for the review step to finish.'],
-    ['InProgress after conflict retry', { column: 'InProgress' as const, conflict_retry_used: true }, 'Being reworked after a merge conflict.'],
+    ['InProgress after conflict retry', { column: 'InProgress' as const, conflict_retry_used: true }, 'Being reworked after a refused merge.'],
     ['Done without open gate', { column: 'Done' as const }, null],
   ])('shows waiting sentence instead of buttons for %s', async (_name, patch, expected) => {
     const card = makeCard({ id: 'crd_1', session_id: 'ses_r', code: 'C-1', branch_name: 'b/C-1', ...patch });
