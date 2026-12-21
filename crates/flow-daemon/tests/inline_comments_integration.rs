@@ -26,9 +26,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    Actor, CliProviderDetector, FlowConfigFile, FlowEngineBackend as _, GateDecision,
+    Actor, Blake3Hash, CliProviderDetector, FlowConfigFile, FlowEngineBackend as _, GateDecision,
     HarnessDetection, HarnessId, LoginState, ReviewComment, ReviewCommentAnchorStatus,
-    ReviewCommentState, Session, SessionCard, SessionId, SessionStatus, session_runtime::OpenGate,
+    ReviewCommentId, ReviewCommentSide, ReviewCommentState, Session, SessionCard, SessionId,
+    SessionStatus, ViewedFile, session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, gates_routes::decide_in_store_as};
 use serde_json::{Value, json};
@@ -470,6 +471,36 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
         )
         .await?;
 
+        // Card B without comments: send back with note puts only the note in the feedback section.
+        let note_only = "ONLY-NOTE-4401: tighten error message.";
+        send(
+            &b.d,
+            Method::POST,
+            &format!("/api/sessions/{}/gates/{}/decide", b.sid, gate_b1.gate_id),
+            json!({"expected_version": gate_b1.version, "decision": {"decision": "send_back", "note": note_only}}),
+        )
+        .await?;
+        let (s, gates) = b
+            .wait(|s, g| {
+                card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != gate_b1.gate_id))
+            })
+            .await?;
+        let gate_b2 = gate_of(&gates, card(&s, "B")?).ok_or("no gate B2")?.clone();
+        let note_prompt = b
+            .prompts()?
+            .into_iter()
+            .find(|p| p.contains(note_only))
+            .ok_or("missing note-only rerun prompt")?;
+        let feedback_section = note_prompt
+            .split("## Feedback from the person\n")
+            .nth(1)
+            .ok_or("missing feedback header")?
+            .split("\n\n## ")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        assert_eq!(feedback_section, note_only);
+
         // Card B: promote an Open comment, confirm Actor::System (YOLO) approval is NOT held by it.
         let b_diff = send(
             &b.d,
@@ -491,21 +522,21 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
         send(
             &b.d,
             Method::POST,
-            &format!("/api/sessions/{}/gates/{}/decide", b.sid, gate_b1.gate_id),
-            json!({"expected_version": gate_b1.version, "decision": {"decision": "send_back", "note": "Address B"}}),
+            &format!("/api/sessions/{}/gates/{}/decide", b.sid, gate_b2.gate_id),
+            json!({"expected_version": gate_b2.version, "decision": {"decision": "send_back", "note": "Address B"}}),
         )
         .await?;
         let (s, gates) = b
             .wait(|s, g| {
-                card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != gate_b1.gate_id))
+                card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != gate_b2.gate_id))
             })
             .await?;
-        let gate_b2 = gate_of(&gates, card(&s, "B")?).ok_or("no gate B2")?.clone();
+        let gate_b3 = gate_of(&gates, card(&s, "B")?).ok_or("no gate B3")?.clone();
         decide_in_store_as(
             store.db(),
             &s,
-            gate_b2.gate_id,
-            gate_b2.version,
+            gate_b3.gate_id,
+            gate_b3.version,
             GateDecision::Approve,
             Actor::System,
         )
@@ -543,5 +574,253 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
     }
     .await;
     b.d.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn inline_comment_limits_cross_session_and_card_delete() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws1, ws2) = (root.join("ws1"), root.join("ws2"));
+    std::fs::create_dir_all(&ws1)?;
+    std::fs::create_dir_all(&ws2)?;
+    let d = flow_daemon::start_daemon_with_detector(
+        support::accepted(DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        }),
+        Arc::new(FakeTeam(root.join("bin"))),
+    )
+    .await?;
+
+    let outcome = async {
+        let p1 = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "P1", "description": "", "root_path": ws1}),
+        )
+        .await?;
+        let p2 = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "P2", "description": "", "root_path": ws2}),
+        )
+        .await?;
+        let f1 = p1["linked_folders"][0]["id"]
+            .as_str()
+            .ok_or("no f1")?
+            .to_owned();
+        let f2 = p2["linked_folders"][0]["id"]
+            .as_str()
+            .ok_or("no f2")?
+            .to_owned();
+        let s1 = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({"project_id": p1["id"], "title": "S1", "brief": "B", "yolo_enabled": false, "turns": []}),
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or("no s1")?
+            .to_owned();
+        let s2 = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({"project_id": p2["id"], "title": "S2", "brief": "B", "yolo_enabled": false, "turns": []}),
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or("no s2")?
+            .to_owned();
+        let d_ref = &d;
+        let add_card = |sid: String, title: &'static str| async move {
+            let sess: Session = serde_json::from_value(
+                send(
+                    d_ref,
+                    Method::POST,
+                    &format!("/api/sessions/{sid}/cards"),
+                    json!({"title": title, "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []}),
+                )
+                .await?,
+            )?;
+            Ok::<_, Box<dyn std::error::Error>>(sess.cards.last().ok_or("no card")?.id.clone())
+        };
+        let c1 = add_card(s1.clone(), "C1").await?;
+        let c2 = add_card(s1.clone(), "C2").await?;
+        let c_other = add_card(s2.clone(), "CO").await?;
+        let c1_uri = format!("/api/sessions/{s1}/cards/{c1}/comments");
+
+        // Table-driven 422 limit checks on POST.
+        let long_body = "a".repeat(4_001);
+        let long_path = format!("{}.rs", "a".repeat(1_022));
+        let lines_201 = vec!["x"; 201].join("\n");
+        let bad_posts = [
+            (
+                "body",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                       "start_line": 1, "end_line": 1, "line_text": "x", "body": long_body}),
+            ),
+            (
+                "path",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": long_path, "side": "New",
+                       "start_line": 1, "end_line": 1, "line_text": "x", "body": "ok"}),
+            ),
+            (
+                "path",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a\nb.rs", "side": "New",
+                       "start_line": 1, "end_line": 1, "line_text": "x", "body": "ok"}),
+            ),
+            (
+                "path",
+                json!({"folder_id": f1, "commit_sha": "abc",
+                       "path": "src/sk-ant-api03-neverstorethiskey.rs", "side": "New",
+                       "start_line": 1, "end_line": 1, "line_text": "x", "body": "ok"}),
+            ),
+            (
+                "start_line",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                       "start_line": 0, "end_line": 1, "line_text": "x", "body": "ok"}),
+            ),
+            (
+                "end_line",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                       "start_line": 3, "end_line": 2, "line_text": "x", "body": "ok"}),
+            ),
+            (
+                "end_line",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                       "start_line": 1, "end_line": 201, "line_text": lines_201, "body": "ok"}),
+            ),
+            (
+                "line_text",
+                json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                       "start_line": 2, "end_line": 3, "line_text": "only one line", "body": "ok"}),
+            ),
+        ];
+        for (field, payload) in bad_posts {
+            let (st, resp) = send_raw(&d, Method::POST, &c1_uri, payload).await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {resp}");
+            assert_eq!(resp["fields"][0]["field"], json!(field), "{resp}");
+        }
+
+        // POST with a folder of another session -> 404.
+        let (st, _) = send_raw(
+            &d,
+            Method::POST,
+            &c1_uri,
+            json!({"folder_id": f2, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                   "start_line": 1, "end_line": 1, "line_text": "x", "body": "ok"}),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 4,000 multibyte Unicode characters pass (characters, not bytes).
+        let max_unicode_body = "é".repeat(4_000);
+        let (st, created_val) = send_raw(
+            &d,
+            Method::POST,
+            &c1_uri,
+            json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                   "start_line": 1, "end_line": 1, "line_text": "x", "body": max_unicode_body}),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{created_val}");
+        let created: ReviewComment = serde_json::from_value(created_val)?;
+        let c1_one = format!("{c1_uri}/{}", created.id);
+
+        // PATCH rejects > 4,000 characters and secrets on body.
+        for bad_body in ["é".repeat(4_001), "leak sk-ant-api03-neverstorethiskey".to_owned()] {
+            let (st, resp) = send_raw(&d, Method::PATCH, &c1_one, json!({"body": bad_body})).await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+            assert_eq!(resp["fields"][0]["field"], json!("body"), "{resp}");
+        }
+
+        // Asking for a comment through another session -> 404.
+        for (method, uri) in [
+            (Method::GET, format!("/api/sessions/{s2}/cards/{c1}/comments")),
+            (Method::PATCH, format!("/api/sessions/{s2}/cards/{c1}/comments/{}", created.id)),
+            (Method::DELETE, format!("/api/sessions/{s2}/cards/{c1}/comments/{}", created.id)),
+            (Method::PATCH, format!("/api/sessions/{s2}/cards/{c_other}/comments/{}", created.id)),
+            (Method::DELETE, format!("/api/sessions/{s2}/cards/{c_other}/comments/{}", created.id)),
+        ] {
+            let (st, _) = send_raw(&d, method, &uri, json!({"body": "x"})).await?;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        // 200-comment cap on one card: #200 succeeds (201), #201 is 409 with one plain sentence.
+        let store = d.state().workspaces.open(&ws1).await?;
+        let sid1 = SessionId::new(s1.clone());
+        for i in 0..198 {
+            store
+                .db()
+                .insert_review_comment(&ReviewComment {
+                    id: ReviewCommentId::generate(),
+                    session_id: sid1.clone(),
+                    card_id: c1.clone(),
+                    folder_id: f1.clone(),
+                    commit_sha: "abc".to_owned(),
+                    path: "src/a.rs".to_owned(),
+                    side: ReviewCommentSide::New,
+                    start_line: 1,
+                    end_line: 1,
+                    line_text: "x".to_owned(),
+                    body: format!("c{i}"),
+                    state: ReviewCommentState::Draft,
+                    developer_answer: None,
+                    anchor_status: ReviewCommentAnchorStatus::Anchored,
+                    created_at_ms: 100 + i,
+                    updated_at_ms: 100 + i,
+                })
+                .await?;
+        }
+        let one_more = json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs",
+                              "side": "New", "start_line": 1, "end_line": 1, "line_text": "x",
+                              "body": "comment 200"});
+        let (st, _) = send_raw(&d, Method::POST, &c1_uri, one_more.clone()).await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, cap_resp) = send_raw(&d, Method::POST, &c1_uri, one_more).await?;
+        assert_eq!(st, StatusCode::CONFLICT, "{cap_resp}");
+        let detail = cap_resp["detail"].as_str().ok_or("no detail")?;
+        assert!(!detail.is_empty() && !detail.contains('\n'), "{cap_resp}");
+
+        // Deleting c1 deletes its review_comments and card_file_views rows, keeping c2's intact.
+        for card_id in [&c1, &c2] {
+            store
+                .db()
+                .set_card_file_views(
+                    &sid1,
+                    card_id,
+                    &f1,
+                    &[ViewedFile {
+                        path: "src/a.rs".to_owned(),
+                        patch_hash: Blake3Hash::new("h1"),
+                        viewed: true,
+                    }],
+                )
+                .await?;
+        }
+        send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{s1}/cards/{c2}/comments"),
+            json!({"folder_id": f1, "commit_sha": "abc", "path": "src/a.rs", "side": "New",
+                   "start_line": 1, "end_line": 1, "line_text": "x", "body": "stay on c2"}),
+        )
+        .await?;
+        send(&d, Method::DELETE, &format!("/api/sessions/{s1}/cards/{c1}"), Value::Null).await?;
+        assert!(store.db().list_review_comments(&sid1, &c1).await?.is_empty());
+        assert!(store.db().card_file_views(&c1, &f1).await?.is_empty());
+        assert_eq!(store.db().list_review_comments(&sid1, &c2).await?.len(), 1);
+        assert_eq!(store.db().card_file_views(&c2, &f1).await?.len(), 1);
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
     outcome
 }

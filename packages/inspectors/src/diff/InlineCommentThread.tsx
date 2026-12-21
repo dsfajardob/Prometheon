@@ -3,6 +3,9 @@ import type { KeyboardEvent, ReactElement } from 'react';
 import type { ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
 import { Button, Textarea } from '@prometheon/ui';
 
+const MAX_COMMENT_BODY_CHARS = 4_000;
+const COUNT_SHOW_THRESHOLD = 3_600;
+
 export interface InlineCommentComposerProps {
   readonly label?: string | undefined;
   readonly initialValue?: string | undefined;
@@ -18,6 +21,46 @@ export function formatLineRange(startLine: number, endLine: number): string {
   return startLine === endLine ? `Line ${String(startLine)}` : `Lines ${String(startLine)}–${String(endLine)}`;
 }
 
+function readJsonField(obj: object, key: 'detail' | 'error' | 'message'): string | null {
+  if (!(key in obj)) return null;
+  const val: unknown = Reflect.get(obj, key);
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function extractSentence(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === 'object' && parsed !== null) {
+        return readJsonField(parsed, 'detail') ?? readJsonField(parsed, 'error') ?? readJsonField(parsed, 'message') ?? trimmed;
+      }
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function refusalSentence(err: unknown): string {
+  if (typeof err === 'object' && err !== null) {
+    if ('detail' in err && typeof err.detail === 'string') {
+      const sentence = extractSentence(err.detail);
+      if (sentence !== null) return sentence;
+    }
+    if (err instanceof Error) {
+      const sentence = extractSentence(err.message);
+      if (sentence !== null) return sentence;
+    }
+  }
+  if (typeof err === 'string') {
+    const sentence = extractSentence(err);
+    if (sentence !== null) return sentence;
+  }
+  return 'Could not save the comment.';
+}
+
 /** Inline composer for writing or editing a diff comment; Cmd/Ctrl-Enter submits, Escape closes. */
 export function InlineCommentComposer(props: InlineCommentComposerProps): ReactElement {
   const { label, initialValue = '', submitLabel, ariaLabel, placeholder = 'Write a comment…', testId, onSubmit, onCancel } = props;
@@ -30,14 +73,18 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
     boxRef.current?.querySelector('textarea')?.focus();
   }, []);
 
+  const charCount = body.length;
+  const overLimit = charCount > MAX_COMMENT_BODY_CHARS;
+  const showCount = charCount >= COUNT_SHOW_THRESHOLD;
+
   const submit = (): void => {
     const trimmed = body.trim();
-    if (busy || trimmed.length === 0) return;
+    if (busy || trimmed.length === 0 || overLimit) return;
     setBusy(true);
     setError(null);
     void onSubmit(trimmed)
       .then(() => { setBody(''); })
-      .catch((err: unknown) => { setError(err instanceof Error ? err.message : 'Could not save the comment.'); })
+      .catch((err: unknown) => { setError(refusalSentence(err)); })
       .finally(() => { setBusy(false); });
   };
 
@@ -71,15 +118,23 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
         placeholder={placeholder}
         onChange={(e): void => { setBody(e.target.value); }}
       />
-      {error !== null ? <p role="alert" className="mt-1 text-status-error">{error}</p> : null}
       <div className="mt-2 flex items-center gap-2">
-        <Button type="button" variant="primary" size="xs" disabled={busy || body.trim().length === 0} onClick={submit}>
+        <Button type="button" variant="primary" size="xs" disabled={busy || body.trim().length === 0 || overLimit} onClick={submit}>
           {submitLabel}
         </Button>
         <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
+        {showCount ? (
+          <span
+            data-testid="inline-comment-char-count"
+            className={`ml-auto tabular-nums ${overLimit ? 'text-status-error' : 'text-muted-foreground'}`}
+          >
+            {`${charCount.toLocaleString('en-US')} / 4,000`}
+          </span>
+        ) : null}
       </div>
+      {error !== null ? <p role="alert" data-testid="inline-comment-error" className="mt-1.5 text-status-error">{error}</p> : null}
     </div>
   );
 }

@@ -361,4 +361,98 @@ describe('CardDiffViewer', () => {
     expect(collapsedCount.className).toContain('tabular-nums');
     expect(collapsedCount.className).toContain('text-muted-foreground');
   });
+
+  it('clamps shift-click and gutter-drag across two hunks to consecutive on-screen lines and quotes every line', async () => {
+    const firstHunk = hunk(10, [ctx(10), { kind: 'added', text: 'added 11', new_line: 11 }, ctx(12)]);
+    const secondHunk = hunk(30, [ctx(30), { kind: 'added', text: 'added 31', new_line: 31 }, ctx(32)]);
+    const onCreateComment = vi.fn(() => Promise.resolve());
+    const { container } = mount([file('a.txt', { hunks: [firstHunk, secondHunk] })], { onCreateComment });
+    FakeObserver.last?.show();
+
+    const submitNote = async (note: string): Promise<void> => {
+      const textarea = within(screen.getByTestId('inline-comment-composer')).getByRole('textbox');
+      fireEvent.change(textarea, { target: { value: note } });
+      await act(async () => { fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true }); });
+    };
+
+    // Downward shift-click across hunk boundary stops at line 12.
+    fireEvent.click(gutterEl(container, 'a.txt', 11));
+    fireEvent.click(gutterEl(container, 'a.txt', 31), { shiftKey: true });
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Lines 11–12');
+    await submitNote('down shift');
+    expect(onCreateComment).toHaveBeenLastCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 11, end_line: 12, line_text: 'added 11\nline 12', body: 'down shift',
+    });
+
+    // Upward shift-click across hunk boundary stops at line 30.
+    fireEvent.click(gutterEl(container, 'a.txt', 31));
+    fireEvent.click(gutterEl(container, 'a.txt', 11), { shiftKey: true });
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Lines 30–31');
+    await submitNote('up shift');
+    expect(onCreateComment).toHaveBeenLastCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 30, end_line: 31, line_text: 'line 30\nadded 31', body: 'up shift',
+    });
+
+    // Downward gutter drag across hunk boundary stops at line 12.
+    fireEvent.mouseDown(gutterEl(container, 'a.txt', 10), { button: 0 });
+    fireEvent.mouseEnter(lineEl(container, 'a.txt', 32));
+    fireEvent.mouseUp(window);
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Lines 10–12');
+    await submitNote('down drag');
+    expect(onCreateComment).toHaveBeenLastCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 10, end_line: 12, line_text: 'line 10\nadded 11\nline 12', body: 'down drag',
+    });
+
+    // Upward gutter drag across hunk boundary stops at line 30.
+    fireEvent.mouseDown(gutterEl(container, 'a.txt', 32), { button: 0 });
+    fireEvent.mouseEnter(lineEl(container, 'a.txt', 10));
+    fireEvent.mouseUp(window);
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Lines 30–32');
+    await submitNote('up drag');
+    expect(onCreateComment).toHaveBeenLastCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 30, end_line: 32, line_text: 'line 30\nadded 31\nline 32', body: 'up drag',
+    });
+  });
+
+  it('enforces the 4,000-character composer limit, shows tabular count from 3,600, and displays 422/409 daemon refusals', async () => {
+    const onCreateComment = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Comment body must be 4,000 characters or fewer.'), { status: 422, detail: 'Comment body must be 4,000 characters or fewer.' }))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ detail: 'The session has ended.' })));
+    const { container } = mount([file('a.txt')], { onCreateComment });
+    FakeObserver.last?.show();
+
+    fireEvent.click(gutterEl(container, 'a.txt', 31));
+    const box = screen.getByTestId('inline-comment-composer');
+    const textarea = within(box).getByRole('textbox');
+    const submitBtn = within(box).getByRole<HTMLButtonElement>('button', { name: 'Comment' });
+
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(3_599) } });
+    expect(within(box).queryByTestId('inline-comment-char-count')).toBeNull();
+    expect(submitBtn.disabled).toBe(false);
+
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(3_600) } });
+    const countEl = within(box).getByTestId('inline-comment-char-count');
+    expect(countEl.textContent).toBe('3,600 / 4,000');
+    expect(countEl.className).toContain('tabular-nums');
+    expect(submitBtn.disabled).toBe(false);
+
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(4_001) } });
+    expect(within(box).getByTestId('inline-comment-char-count').textContent).toBe('4,001 / 4,000');
+    expect(submitBtn.disabled).toBe(true);
+    await act(async () => { fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true }); });
+    expect(onCreateComment).not.toHaveBeenCalled();
+
+    fireEvent.change(textarea, { target: { value: 'a'.repeat(4_000) } });
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => { fireEvent.click(submitBtn); });
+    expect(onCreateComment).toHaveBeenCalledTimes(1);
+    expect(within(box).getByRole('alert').textContent).toBe('Comment body must be 4,000 characters or fewer.');
+
+    await act(async () => { fireEvent.click(submitBtn); });
+    expect(onCreateComment).toHaveBeenCalledTimes(2);
+    expect(within(box).getByRole('alert').textContent).toBe('The session has ended.');
+
+    const classes = Array.from(box.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+  });
 });
