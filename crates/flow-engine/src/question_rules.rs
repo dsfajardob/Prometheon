@@ -454,6 +454,15 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    /// Questions, cap, the earlier questions of the scope and node, and the round, new and known
+    /// counts or the refusal.
+    type AskingCase = (
+        Vec<AskUserQuestionInput>,
+        u32,
+        Vec<UserQuestion>,
+        Result<(u32, usize, usize), QuestionInputError>,
+    );
+
     const NODE: &str = "work";
 
     fn agent(id: &str, step: &str, out: OutputKind) -> FlowNode {
@@ -638,13 +647,7 @@ mod tests {
             ..turn(1)
         };
         use super::QuestionInputError as E;
-        // (questions, cap, earlier questions of the scope and node, round / new / known or error).
-        let cases: Vec<(
-            Vec<AskUserQuestionInput>,
-            u32,
-            Vec<UserQuestion>,
-            Result<_, E>,
-        )> = vec![
+        let cases: Vec<AskingCase> = vec![
             (
                 many(0),
                 5,
