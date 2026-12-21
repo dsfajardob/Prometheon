@@ -263,6 +263,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("step_1"),
                 order_index: 0,
                 title: turn_title.to_owned(),
@@ -303,6 +304,8 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             sort_index: None,
             default_pins: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
         }),
     }
 }

@@ -1994,6 +1994,7 @@ pub(crate) fn parse_create_flow_payload(
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: step_id.clone(),
                     order_index: 1,
                     title: "Step 1".to_owned(),
@@ -2034,6 +2035,8 @@ pub(crate) fn parse_create_flow_payload(
                 sort_index: None,
                 default_pins: None,
                 default_responder_agent_id: None,
+                question_policy: None,
+                max_questions_per_asking: None,
             })
         }
     };

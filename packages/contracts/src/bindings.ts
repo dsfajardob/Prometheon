@@ -179,6 +179,27 @@ export type AgentConfigFileDocument = {
 	update_available_version?: number | null,
 };
 
+/**
+ *  One decision an agent made itself and handed in with its output (`decisions` of
+ *  `submit_output`), as a session lists it. Read from the invocations of the session
+ *  (`invocations.output_json`); never stored on its own.
+ */
+export type AgentDecisionRecord = {
+	session_id: SessionId,
+	turn_id: TurnId,
+	/**  The card the deciding run worked on; `None` for a run on the step as a whole. */
+	card_id?: CardId | null,
+	node_id: NodeId,
+	/**  The CLI run that decided (`invocations.id`). */
+	invocation_id: string,
+	/**  What was decided, as the agent wrote it. */
+	summary: string,
+	/**  Why, as the agent wrote it. `None`: it gave no reason. */
+	rationale?: string | null,
+	/**  When the deciding run ended, in milliseconds since the Unix epoch (UTC). */
+	decided_at_utc_ms: number,
+};
+
 /**  Immutable resolved agent definition snapshot captured at invocation start. */
 export type AgentDefinitionSnapshot = {
 	agent_id: AgentId,
@@ -470,6 +491,36 @@ export type AgentUsageReference = {
 	slot_key: string,
 };
 
+/**
+ *  Body of `POST /api/sessions/{id}/questions/answer` (any pending question of the session)
+ *  and of `POST /api/sessions/{id}/cards/{card_id}/questions/answer` (only that card's).
+ * 
+ *  All of it is written or none: an unknown question answers 404, one already answered 409,
+ *  an answer that breaks its mode 400, a secret 422. Some questions of an asking may be left
+ *  pending; its node runs again once none is.
+ */
+export type AnswerQuestionsRequest = {
+	answers?: QuestionAnswerInput[],
+	/**
+	 *  `Some(true)`: every other pending question the route covers is answered
+	 *  [`QuestionAnswerMode::YouDecide`].
+	 */
+	you_decide_rest?: boolean | null,
+	/**
+	 *  `Some(true)`: the nodes of the turn questions answered here may ask once more
+	 *  ([`UserQuestion::ask_more`]). Refused (400) on the card route.
+	 */
+	ask_more?: boolean | null,
+};
+
+/**  Answer of the two answer routes. */
+export type AnswerQuestionsResponse = {
+	/**  The questions this request answered, as stored. */
+	answered: UserQuestion[],
+	/**  How many questions of the session are still pending after it. */
+	pending: number,
+};
+
 export type ApiErrorEnvelope = {
 	status: number,
 	detail: string,
@@ -602,6 +653,36 @@ export type AskAgentToolArgs = {
 	question: string,
 	/**  The `conv_…` thread of an earlier answer, to follow up on it. */
 	conversation_id?: string | null,
+};
+
+/**  One question of an `ask_user` call, as the agent writes it. */
+export type AskUserQuestionInput = {
+	/**
+	 *  The question ([`UserQuestion::prompt_text`]). Not empty, at most
+	 *  [`QUESTION_TEXT_MAX_CHARS`].
+	 */
+	question: string,
+	/**  Why the agent needs to know ([`UserQuestion::rationale`]). Not empty. */
+	why: string,
+	/**  The answers to pick from; left out or empty for a free answer. */
+	choices?: string[],
+	/**  What the agent takes if nobody answers. Not empty; one of `choices` when there are any. */
+	default_answer: string,
+};
+
+/**
+ *  The arguments of the `ask_user` app tool: every question of one asking, in one call.
+ * 
+ *  The daemon answers at once and the call never waits for the person: with
+ *  `AgentToolResult::Accepted` when at least one question is new (its note tells the agent to
+ *  stop and what was already answered), else with `AgentToolResult::Refused` naming why (too
+ *  many questions, a question with one choice or more than [`QUESTION_CHOICES_MAX`], the
+ *  asking past [`QUESTION_ROUNDS_MAX`], a second call in one run, only questions already
+ *  asked, a secret). A refused call records nothing.
+ */
+export type AskUserToolInput = {
+	/**  One to `max_questions_per_asking` questions (default [`QUESTIONS_PER_ASKING_DEFAULT`]). */
+	questions: AskUserQuestionInput[],
 };
 
 export type AssetHandle = {
@@ -2508,6 +2589,18 @@ export type FlowConfigFile = {
 	 *  launched, so a later edit does not change a running session.
 	 */
 	default_responder_agent_id?: AgentId | null,
+	/**
+	 *  Whether the flow's agents may ask the person; a step's own `question_policy` wins.
+	 *  `None` means [`QuestionAskingPolicy::Never`]. A session reads it from the flow as
+	 *  launched, so a later edit does not change a running session.
+	 */
+	question_policy?: QuestionAskingPolicy | null,
+	/**
+	 *  The most questions one `ask_user` call of this flow's agents may hold. `None` means
+	 *  [`QUESTIONS_PER_ASKING_DEFAULT`]; a value above [`QUESTIONS_PER_ASKING_MAX`] is refused
+	 *  when the flow is written. Read from the flow as launched, like `question_policy`.
+	 */
+	max_questions_per_asking?: number | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -2610,6 +2703,13 @@ export type FlowGraphUiMeta = {
 	 *  keeps it.
 	 */
 	default_responder_agent_id?: AgentId | null,
+	/**  `FlowConfigFile::question_policy`, carried on the graph so saving the graph keeps it. */
+	question_policy?: QuestionAskingPolicy | null,
+	/**
+	 *  `FlowConfigFile::max_questions_per_asking`, carried on the graph so saving the graph
+	 *  keeps it.
+	 */
+	max_questions_per_asking?: number | null,
 };
 
 export type FlowId = string;
@@ -2865,6 +2965,11 @@ export type FlowTurnDef = {
 	 *  (D-028).
 	 */
 	allow_off_round_consults?: boolean | null,
+	/**
+	 *  Whether this step's agents may ask the person. `None` means the flow's
+	 *  `question_policy` ([`QuestionAskingPolicy`]).
+	 */
+	question_policy?: QuestionAskingPolicy | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -5480,6 +5585,66 @@ export type ProtectedDocumentSnapshot = {
 	locked_at_utc_ms: number,
 };
 
+/**  The person's answer to one question. */
+export type QuestionAnswerInput = {
+	question_id: QuestionId,
+	mode: QuestionAnswerMode,
+	/**
+	 *  Needed for [`QuestionAnswerMode::Choice`] (one of the question's choices, word for
+	 *  word) and [`QuestionAnswerMode::FreeText`] (not empty, at most
+	 *  [`QUESTION_TEXT_MAX_CHARS`]); refused with the other two modes.
+	 */
+	answer?: string | null,
+};
+
+/**  How a question was answered ([`UserQuestion::answer_mode`]). */
+export type QuestionAnswerMode = 
+/**  One of the question's `choices`, word for word. */
+"choice" | 
+/**  The answerer's own words. */
+"free_text" | 
+/**  The question's `default_answer` was taken. */
+"default" | 
+/**
+ *  The person left it to the agent: there is no answer text, and the agent is told to
+ *  decide itself and to hand the decision in with its output.
+ */
+"you_decide";
+
+/**  Who answered a question ([`UserQuestion::answered_by`]). */
+export type QuestionAnsweredBy = 
+/**  The person. */
+"human" | 
+/**  The agent that answers for the person while the session's `auto_answer_questions` is on. */
+"orchestrator" | 
+/**  Nobody: that agent could not run, so the question's `default_answer` was taken. */
+"default_fallback";
+
+/**
+ *  Whether the agents of a flow, or of one of its steps, may ask the person: `question_policy`
+ *  on [`crate::FlowConfigFile`], [`crate::FlowGraphUiMeta`] and [`crate::FlowTurnDef`].
+ * 
+ *  A step's value wins over its flow's; a step without one takes the flow's; a flow without
+ *  one means [`Self::Never`], so a flow written before this field runs as it did. Whatever the
+ *  policy, only a work run is offered `ask_user`: a consulted agent, a step's checker and an
+ *  agent whose verdict only advises a review never are. A step that lists its `app_tools` is
+ *  offered it only when that list names it too. In every case an agent is told never to leave a
+ *  question in its prose and to hand in what it decided itself as `decisions`.
+ */
+export type QuestionAskingPolicy = 
+/**  `ask_user` is not offered: the agent settles every open point itself. */
+"never" | 
+/**
+ *  `ask_user` is offered, and the agent is told to ask only what it cannot settle from the
+ *  request, the documents and its card, where a wrong guess would cost rework.
+ */
+"when_unclear" | 
+/**
+ *  `ask_user` is offered, and the agent is told to ask about every open point before it
+ *  starts to work.
+ */
+"always";
+
 export type QuestionId = string;
 
 /**  Who a question is for. */
@@ -6295,7 +6460,37 @@ dependency?: CardDependencyEdit | null } |
 /**  Tell the user that something needs them. */
 { type: "notify"; kind: AttentionKind; text: string } | { type: "pause_runs"; reason: PauseReason } | { type: "resume_runs" } | 
 /**  End every run of the session now. */
-{ type: "stop_all" } | { type: "finish_session"; status: SessionStatus };
+{ type: "stop_all" } | { type: "finish_session"; status: SessionStatus } | 
+/**
+ *  The run of `node_id` for this turn (and card) ended after it asked `question_ids`: keep
+ *  what the unit did (its worktree, branch and checkpoints), free its place among the cards
+ *  run at once, and start nothing for it until [`Self::ResumeAfterQuestions`]. Nothing
+ *  times out. The session says that it waits only when nothing else of it can move.
+ */
+{ type: "hold_for_questions"; turn_id: TurnId; 
+/**  `None`: the run worked on the step as a whole ([`Self::OpenAnswerGate`] follows). */
+card_id?: CardId | null; node_id: NodeId; question_ids: QuestionId[] } | 
+/**
+ *  The turn waits for the person's answers to `question_ids`, which belong to no card:
+ *  set it waiting for the person and say why. The answers are given on the turn; no
+ *  [`OpenGate`] is stored for it, the pending questions are the gate.
+ */
+{ type: "open_answer_gate"; turn_id: TurnId; question_ids: QuestionId[] } | 
+/**
+ *  Hand the pending questions of one asking to the agent that answers for the person: one
+ *  run for all of them. Decided only while the session's `auto_answer_questions` is on and
+ *  the session is neither paused nor ended; never decided twice for the same asking.
+ */
+{ type: "dispatch_auto_answer"; 
+/**  The run that asked: its questions are the asking. */
+invocation_id: string; question_ids: QuestionId[] } | 
+/**
+ *  No question of the unit's asking is pending any more: run `node_id` again as the unit's
+ *  next attempt, told the questions and their answers. The answer route hands it to the
+ *  session's driver after it stored the answers; a driver that starts later finds the same
+ *  in the store. A paused or ended session starts nothing for it.
+ */
+{ type: "resume_after_questions"; turn_id: TurnId; card_id?: CardId | null; node_id: NodeId };
 
 /**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
@@ -6318,6 +6513,14 @@ export type SessionDashboardResponse = {
 	pins: SessionDashboardPin[],
 	points: DashboardPointRecord[],
 	available_unpinned_kpis?: string[],
+};
+
+/**
+ *  Answer of `GET /api/sessions/{id}/decisions`: what the session's agents decided themselves,
+ *  oldest first.
+ */
+export type SessionDecisionsResponse = {
+	decisions: AgentDecisionRecord[],
 };
 
 /**  One document of a session that can be copied into a linked folder. */
@@ -6437,14 +6640,40 @@ reason?: CardMoveReason | null;
 /**  What the person who moved the card wrote about it. */
 comment?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
-{ type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
+{ type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | 
+/**
+ *  A question was recorded (`question.asked` in the product's words). For an agent's
+ *  question to the person (FTR-QUESTIONS) one event per question of the asking, committed
+ *  in the transaction that stores the questions: `from` is the asking agent
+ *  ([`Actor::Agent`]), `to` is [`QuestionTarget::User`], and the event is scoped to the
+ *  turn, card, node and invocation that asked.
+ */
+{ type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
-choices: string[]; turn_id?: TurnId | null } | 
+choices: string[]; turn_id?: TurnId | null; 
+/**
+ *  The question as stored and as the API gives it, pending. `None` in events written
+ *  before FTR-QUESTIONS; always set since.
+ */
+question?: UserQuestion | null } | 
 /**
  *  The question was handed to someone other than whom it was asked of (the flow lets an
  *  agent answer for the user).
  */
-{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
+{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | 
+/**
+ *  A question got its answer (`question.answered`), committed in the transaction that
+ *  stores it. `by` is [`Actor::User`] for the person, the answering agent
+ *  ([`Actor::Agent`]) when it answered for the person, and [`Actor::System`] when the
+ *  default was taken because nobody could answer; `text` is the answer, empty when the
+ *  person left the decision to the agent.
+ */
+{ type: "question_answered"; question_id: QuestionId; by: Actor; text: string; 
+/**
+ *  The question as stored after the answer: who answered, how and why. `None` in
+ *  events written before FTR-QUESTIONS; always set since.
+ */
+question?: UserQuestion | null } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | 
 /**
@@ -6714,6 +6943,15 @@ export type SessionPreflightResponse = {
 	 *  `missing_git_identity` with the same commands to copy.
 	 */
 	missing_git_identity?: MissingGitIdentity[] | null,
+};
+
+/**
+ *  Answer of `GET /api/sessions/{id}/questions` (every question of the session) and of
+ *  `GET /api/sessions/{id}/cards/{card_id}/questions` (those of one card): pending and
+ *  answered, oldest first.
+ */
+export type SessionQuestionsResponse = {
+	questions: UserQuestion[],
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -7743,6 +7981,87 @@ export type UsdRange = {
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {
 	display_name?: string | null,
+};
+
+/**
+ *  One question an agent asked the person, with its answer once it has one. A row of
+ *  `user_questions` in the workspace store, written by the daemon only: when `ask_user` is
+ *  called (every field up to `asked_at_utc_ms`), and once when it is answered (the fields after
+ *  it, all in one write). An answered question is never answered again or edited.
+ * 
+ *  It is pending while `answered_by` is `None`. Its asking is every question with the same
+ *  `invocation_id`; the node runs again only when no question of its asking is pending.
+ */
+export type UserQuestion = {
+	id: QuestionId,
+	session_id: SessionId,
+	/**  The turn whose run asked. */
+	turn_id: TurnId,
+	/**
+	 *  The card the asking run worked on. `None`: the run worked on the step as a whole, and
+	 *  the question is answered on the turn and not on a card.
+	 */
+	card_id?: CardId | null,
+	/**  The flow node whose agent asked. */
+	node_id: NodeId,
+	/**  The CLI run that asked (`invocations.id`). */
+	invocation_id: string,
+	/**
+	 *  Which asking of this node for this card (or for this turn, without a card) it belongs
+	 *  to: 1 for the first, never above [`QUESTION_ROUNDS_MAX`].
+	 */
+	round_number: number,
+	/**
+	 *  What makes the same question known again, also after a restart: the lowercase hex BLAKE3
+	 *  of the card's id (the turn's id without a card), the node's id and the question's text
+	 *  in lower case with every run of whitespace as one space, joined by a line feed. Unique
+	 *  in a session.
+	 */
+	dedup_key: string,
+	/**  The question, as the agent wrote it. */
+	prompt_text: string,
+	/**  Why the agent needs to know, as it wrote it. Never empty. */
+	rationale: string,
+	/**
+	 *  The answers offered to pick from: none (a free answer), or [`QUESTION_CHOICES_MIN`] to
+	 *  [`QUESTION_CHOICES_MAX`] different ones.
+	 */
+	choices: string[],
+	/**
+	 *  What the agent would take if nobody answered. Never empty; one of `choices` when there
+	 *  are any.
+	 */
+	default_answer: string,
+	/**  When the question was recorded, in milliseconds since the Unix epoch (UTC). */
+	asked_at_utc_ms: number,
+	/**
+	 *  The answer's text. `None` while pending and for [`QuestionAnswerMode::YouDecide`];
+	 *  the default's text for [`QuestionAnswerMode::Default`].
+	 */
+	answer?: string | null,
+	/**  `None` exactly while pending. */
+	answer_mode?: QuestionAnswerMode | null,
+	/**  `None` exactly while pending. */
+	answered_by?: QuestionAnsweredBy | null,
+	/**
+	 *  Why this answer: the answering agent's reason ([`QuestionAnsweredBy::Orchestrator`],
+	 *  never empty) or why nobody answered ([`QuestionAnsweredBy::DefaultFallback`]). `None`
+	 *  while pending and for the person's own answer.
+	 */
+	answer_reason?: string | null,
+	/**
+	 *  The agent, CLI and model that answered: set exactly for
+	 *  [`QuestionAnsweredBy::Orchestrator`].
+	 */
+	attribution?: AgentAttribution | null,
+	/**  When it was answered, in milliseconds since the Unix epoch (UTC). `None` while pending. */
+	answered_at_utc_ms?: number | null,
+	/**
+	 *  `Some(true)`: the person answered this question of a turn and asked to be asked more,
+	 *  so its node may make one more asking for that turn. Never set on a card's question (a
+	 *  card's node may ask up to [`QUESTION_ROUNDS_MAX`] times without it).
+	 */
+	ask_more?: boolean | null,
 };
 
 export type ValidateFlowRequest = {
