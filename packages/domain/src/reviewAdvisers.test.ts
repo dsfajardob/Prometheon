@@ -331,22 +331,22 @@ describe('stripInvalidStopsYolo and flowGraphStore shape edits (ADVICE-05)', () 
     expect(cleaned.nodes.find((n) => n.id === 'adv_off')?.ui_meta?.stops_yolo).toBe(false);
   });
 
-  const shapeExits: readonly (readonly [string, string, () => void])[] = [
-    ['step loses card gate', 'adv_explicit', () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { gate: null }); }],
-    ['step leaves per-card mode', 'adv_explicit', () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { step_mode: 'standard' }); }],
-    ['node moves to another step (moveNodeInstanceToTurn)', 'adv_explicit', () => { useFlowGraphStore.getState().moveNodeInstanceToTurn('adv_explicit', 's_plain'); }],
-    ['node moves to another step (assignNodeToTurn)', 'adv_explicit', () => { useFlowGraphStore.getState().assignNodeToTurn('adv_explicit', 's_plain'); }],
-    ['node output changes away from Verdict', 'adv_explicit', () => {
+  const shapeExits: readonly (readonly [string, string, boolean, () => void])[] = [
+    ['step loses card gate', 'adv_explicit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { gate: null }); }],
+    ['step leaves per-card mode', 'adv_explicit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { step_mode: 'standard' }); }],
+    ['node moves to another step (moveNodeInstanceToTurn)', 'adv_explicit', true, () => { useFlowGraphStore.getState().moveNodeInstanceToTurn('adv_explicit', 's_plain'); }],
+    ['node moves to another step (assignNodeToTurn)', 'adv_explicit', false, () => { useFlowGraphStore.getState().assignNodeToTurn('adv_explicit', 's_plain'); }],
+    ['node output changes away from Verdict', 'adv_explicit', false, () => {
       const cur = useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit');
       if (cur !== undefined && 'Agent' in cur.kind) {
         useFlowGraphStore.getState().updateNode({ ...cur, kind: { Agent: { ...cur.kind.Agent, required_output: 'Text' } } });
       }
     }],
-    ['inherited step output changes away from Verdict', 'adv_inherit', () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { output_kind: 'Text' }); }],
-    ['node becomes loop checker (connectEdge)', 'adv_explicit', () => {
+    ['inherited step output changes away from Verdict', 'adv_inherit', true, () => { useFlowGraphStore.getState().updateFlowStep('s_gate', { output_kind: 'Text' }); }],
+    ['node becomes loop checker (connectEdge)', 'adv_explicit', false, () => {
       expect(useFlowGraphStore.getState().connectEdge({ sourceNode: 'adv_explicit', sourcePort: 'text', targetNode: 'loop_1', targetPort: 'feedback', kind: 'LoopBack' }).ok).toBe(true);
     }],
-    ['node becomes loop checker (updateEdgeModeAndInteraction)', 'adv_explicit', () => {
+    ['node becomes loop checker (updateEdgeModeAndInteraction)', 'adv_explicit', false, () => {
       expect(useFlowGraphStore.getState().connectEdge({ sourceNode: 'adv_explicit', sourcePort: 'text', targetNode: 'loop_1', targetPort: 'feedback', kind: 'Forward' }).ok).toBe(true);
       const edgeId = useFlowGraphStore.getState().edges[0]?.id ?? '';
       expect(useFlowGraphStore.getState().updateEdgeModeAndInteraction(edgeId, 'LoopBack').ok).toBe(true);
@@ -354,18 +354,37 @@ describe('stripInvalidStopsYolo and flowGraphStore shape edits (ADVICE-05)', () 
   ];
 
   it.each(shapeExits)(
-    'drops stops_yolo in the same edit when %s, and one undo brings both back',
-    (_label, nodeId, mutate) => {
+    'drops stops_yolo in the same edit when %s (undoable=%s)',
+    (_label, nodeId, undoable, mutate) => {
       useFlowGraphStore.getState().loadFlow(makeBaseGraph());
+      const undoLenBefore = useFlowGraphStore.getState().undoStack.length;
       mutate();
       expect(hasStopsYolo(useFlowGraphStore.getState().nodes.find((n) => n.id === nodeId))).toBe(false);
 
-      expect(useFlowGraphStore.getState().undoGraphMutation()).toBe(true);
-      const restored = useFlowGraphStore.getState().nodes.find((n) => n.id === nodeId);
-      expect(restored?.ui_meta?.stops_yolo).toBe(false);
-      expect(restored !== undefined && mayCarryStopsYolo(useFlowGraphStore.getState().toFlowGraph(), restored)).toBe(true);
+      if (undoable) {
+        expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore + 1);
+        expect(useFlowGraphStore.getState().undoGraphMutation()).toBe(true);
+        const restored = useFlowGraphStore.getState().nodes.find((n) => n.id === nodeId);
+        expect(restored?.ui_meta?.stops_yolo).toBe(false);
+        expect(restored !== undefined && mayCarryStopsYolo(useFlowGraphStore.getState().toFlowGraph(), restored)).toBe(true);
+      } else {
+        expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore);
+      }
     },
   );
+
+  it('updateNode called three times leaves the undo stack as it was', () => {
+    useFlowGraphStore.getState().loadFlow(makeBaseGraph());
+    const undoLenBefore = useFlowGraphStore.getState().undoStack.length;
+    for (const label of ['Pass 1', 'Pass 2', 'Pass 3']) {
+      const cur = useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit');
+      if (cur !== undefined) {
+        useFlowGraphStore.getState().updateNode({ ...cur, label });
+      }
+    }
+    expect(useFlowGraphStore.getState().nodes.find((n) => n.id === 'adv_explicit')?.label).toBe('Pass 3');
+    expect(useFlowGraphStore.getState().undoStack.length).toBe(undoLenBefore);
+  });
 
   it('keeps stops_yolo on disabled or qualifying advisers, and strips stale switches when saving a loaded flow', () => {
     const base = makeBaseGraph();

@@ -1003,7 +1003,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           return state;
         }
 
-        const snapshot = buildFlowGraph(state);
         const nextMeta: FlowGraphUiMeta | null =
           state.flowUiMeta !== null
             ? {
@@ -1037,8 +1036,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nodes: [...cleanedGraph.nodes],
           validationErrors: validateFlowGraph(cleanedGraph),
           isDirty: true,
-          undoStack: [...state.undoStack.slice(-14), snapshot],
-          redoStack: [],
         };
       });
     },
@@ -1057,7 +1054,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (currentTurnId === turnId) {
           return state;
         }
-        const snapshot = buildFlowGraph(state);
         const nextNodes = state.nodes.map((node) => {
           if (node.id !== nodeId) {
             return node;
@@ -1078,7 +1074,21 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ui_meta: nextUiMeta,
           };
         });
-        return commitNodeGraphMutation(state, nextNodes, snapshot);
+        const nextGraph = stripInvalidStopsYolo(
+          buildFlowGraph({
+            flowId: state.flowId,
+            name: state.name,
+            description: state.description,
+            flowUiMeta: state.flowUiMeta,
+            nodes: nextNodes,
+            edges: state.edges,
+          }),
+        );
+        return {
+          nodes: [...nextGraph.nodes],
+          validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+        };
       });
     },
 
@@ -1528,11 +1538,24 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (!exists) {
           return state;
         }
-        const snapshot = buildFlowGraph(state);
         const nextNodes = state.nodes.map((node) =>
           node.id === updated.id ? updated : node,
         );
-        return commitNodeGraphMutation(state, nextNodes, snapshot);
+        const nextGraph = stripInvalidStopsYolo(
+          buildFlowGraph({
+            flowId: state.flowId,
+            name: state.name,
+            description: state.description,
+            flowUiMeta: state.flowUiMeta,
+            nodes: nextNodes,
+            edges: state.edges,
+          }),
+        );
+        return {
+          nodes: [...nextGraph.nodes],
+          validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+        };
       });
     },
 
@@ -2450,8 +2473,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         validationErrors: validateFlowGraph(nextGraph),
         lastConnectionError: null,
         isDirty: true,
-        undoStack: [...state.undoStack.slice(-14), currentGraph],
-        redoStack: [],
       });
       return { ok: true, errors: [] };
     },
@@ -2529,8 +2550,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           cleanedGraph === candidateGraph ? afterErrors : validateFlowGraph(cleanedGraph),
         lastConnectionError: null,
         isDirty: true,
-        undoStack: [...state.undoStack.slice(-14), currentGraph],
-        redoStack: [],
       });
       return { ok: true, errors: [] };
     },
@@ -2765,7 +2784,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         }
       }
 
-      const snapshot = buildFlowGraph(state);
       const nextNodes = [...state.nodes, placedNode];
       const nextGraph = stripInvalidStopsYolo(
         buildFlowGraph({
@@ -2794,8 +2812,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         validationErrors: allValidationErrors,
         lastConnectionError: null,
         isDirty: true,
-        undoStack: [...state.undoStack.slice(-14), snapshot],
-        redoStack: [],
       });
       return { ok: true, errors: [] };
     },
@@ -2878,8 +2894,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           cleanedGraph === candidateGraph ? afterErrors : validateFlowGraph(cleanedGraph),
         lastConnectionError: null,
         isDirty: true,
-        undoStack: [...state.undoStack.slice(-14), currentGraph],
-        redoStack: [],
       });
       return { ok: true, errors: [] };
     },
