@@ -996,6 +996,7 @@ mod e2e_session_events {
             ))),
             git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(id_probe)).await,
             plugin_clone_dir: std::env::temp_dir(),
+            environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(&data)),
         };
         let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 
