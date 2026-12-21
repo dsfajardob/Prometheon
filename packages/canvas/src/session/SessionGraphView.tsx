@@ -19,11 +19,12 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
-import type { DurableEventFrame, EventStreamClient, QueuedNode } from '@prometheon/domain';
+import { isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
+import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -1180,11 +1181,12 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
   );
 }
 
-// A running agent's latest invocation that has not ended (no record, no finish seen): the one shown live.
-function liveInvocationsOf(turn: SessionTurn, consults: Readonly<Record<string, AgentConsultInfo>> | undefined, ended: ReadonlySet<string>): Readonly<Record<string, string>> {
+// A running agent's invocation that runs now, by any of its names in this turn, from the store's running list.
+function liveInvocationsOf(turn: SessionTurn, aliases: ReadonlyMap<string, ReadonlySet<string>> | undefined, running: readonly RunningInvocation[]): Readonly<Record<string, string>> {
   return Object.fromEntries(turn.agents.flatMap((exec) => {
-    const key = resolveTurnAgentKey(exec), id = consults?.[key]?.invocationId;
-    return exec.status === 'Running' && id !== undefined && !ended.has(id) ? [[key, id] as const] : [];
+    const key = resolveTurnAgentKey(exec), refs = aliases?.get(key);
+    const id = exec.status === 'Running' && refs !== undefined ? runningInvocationOf(running, { turnId: turn.id, refs }) : null;
+    return id !== null ? [[key, id] as const] : [];
   }));
 }
 
@@ -1290,10 +1292,10 @@ export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, ch
 }
 
 interface LiveConsultRecord { readonly dedupKey: string; readonly conversationId: string; readonly sender: NodeId; readonly recipient: NodeId; readonly kind: 'question' | 'answer'; readonly turnId?: TurnId | null | undefined; }
-interface LiveConsultStreamState { readonly sessionId: SessionId; readonly active: readonly ActiveConsult[]; readonly records: readonly LiveConsultRecord[]; readonly invocationIdsByRef: Readonly<Record<string, string>>; readonly finishedInvocationIds: readonly string[]; }
+interface LiveConsultStreamState { readonly sessionId: SessionId; readonly active: readonly ActiveConsult[]; readonly records: readonly LiveConsultRecord[]; readonly invocationIdsByRef: Readonly<Record<string, string>>; }
 interface TurnAgentMatch { readonly turn: SessionTurn; readonly exec: TurnAgentExecution; readonly agentKey: string; }
 
-const EMPTY_STREAM_STATE = (sessionId: SessionId): LiveConsultStreamState => ({ sessionId, active: [], records: [], invocationIdsByRef: {}, finishedInvocationIds: [] });
+const EMPTY_STREAM_STATE = (sessionId: SessionId): LiveConsultStreamState => ({ sessionId, active: [], records: [], invocationIdsByRef: {} });
 const pairIdOf = (a: string, b: string): string => (a <= b ? `${a}|${b}` : `${b}|${a}`);
 const readStr = (rec: Readonly<Record<string, unknown>>, key: string): string | null => { const v = rec[key]; return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null; };
 const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean): Edge => ({
@@ -1335,8 +1337,7 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
     const active = kind === 'invocation_finished'
       ? prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId)
       : prev.active;
-    const finishedInvocationIds = kind === 'invocation_finished' ? [...prev.finishedInvocationIds, invId] : prev.finishedInvocationIds;
-    return { ...prev, active, finishedInvocationIds, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
+    return { ...prev, active, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
   }
   return prev;
 }
@@ -1405,8 +1406,8 @@ export function buildSessionGraphTopology(params: {
   readonly activeConsults?: readonly ActiveConsult[] | undefined;
   readonly invocations?: readonly InvocationRecord[] | undefined;
   readonly liveInvocationIdsByRef?: Readonly<Record<string, string>> | undefined;
-  /** Invocations the session's stream saw finish: none of them is shown live again. */
-  readonly finishedInvocationIds?: readonly string[] | undefined;
+  /** The session's running invocations (the store's one source): the ones shown live. */
+  readonly running?: readonly RunningInvocation[] | undefined;
   /** The open gates of the daemon; a turn one waits on shows "Needs you". */
   readonly gates?: readonly OpenGate[] | null | undefined;
   /** Nodes of the session waiting for a place to run, from its live events. */
@@ -1434,7 +1435,7 @@ export function buildSessionGraphTopology(params: {
     activeConsults = [],
     invocations = [],
     liveInvocationIdsByRef = {},
-    finishedInvocationIds = [],
+    running = [],
     gates,
     queued = [],
     yolo = sessionYoloSwitches(session),
@@ -1480,7 +1481,6 @@ export function buildSessionGraphTopology(params: {
   }
 
   const sortedInvocations = [...invocations].sort((a, b) => a.started_at_utc_ms - b.started_at_utc_ms);
-  const endedIds = new Set([...invocations.map((inv) => inv.id), ...finishedInvocationIds]);
   const sortedMessages = [...consultMessages].sort((a, b) => a.created_at_utc_ms - b.created_at_utc_ms);
   for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
     let invId: string | undefined;
@@ -1638,7 +1638,7 @@ export function buildSessionGraphTopology(params: {
             }
           : {}),
         ...(turnConsults !== undefined ? { agentConsults: turnConsults } : {}),
-        live: { cards: session.cards, invocations: liveInvocationsOf(turn, turnConsults, endedIds) },
+        live: { cards: session.cards, invocations: liveInvocationsOf(turn, aliasesByTurn.get(turn.id), running) },
         onInspect,
         onInspectAgent,
         ...(onInspectInvocation !== undefined ? { onInspectInvocation } : {}),
@@ -2288,6 +2288,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const sessionClient = useSessionStore((state) => state.client);
   const gates = useSessionStore((state) => state.gates);
   const queued = useSessionStore((state) => state.queuedNodes[session.id]);
+  const running = useRunningInvocations(session.id);
   const liveYolo = useLiveYolo(session);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
@@ -2308,12 +2309,12 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         session, filterMode, selectedTurnId, selectedAgentKey: effectiveSelectedAgentKey, heatMode, showTalkLines,
         agents: resolvedAgents, selectedTurnConversations, consultMessages, liveConsultRecords: scopedLiveState?.records,
         activeConsults: mergedActiveConsults, invocations: effectiveInvocations, liveInvocationIdsByRef: scopedLiveState?.invocationIdsByRef,
-        finishedInvocationIds: scopedLiveState?.finishedInvocationIds, gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
+        running, gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
         onInspectInvocation: effectiveOnInspectInvocation, onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
       selectedTurnConversations, consultMessages, scopedLiveState, mergedActiveConsults, effectiveInvocations,
-      effectiveOnInspectInvocation, gates, queued, liveYolo, session, filterMode, selectedTurnId,
+      effectiveOnInspectInvocation, running, gates, queued, liveYolo, session, filterMode, selectedTurnId,
       effectiveSelectedAgentKey, heatMode, showTalkLines, resolvedAgents, handleInspectTurn, handleInspectAgent, handleJumpToConsultTarget,
     ],
   );

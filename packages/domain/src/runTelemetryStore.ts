@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   BreakReason,
-  InvocationProgressEvent,
+  EphemeralEvent,
   LimitHoldSummary,
   LogLineEntry,
   NodeId,
@@ -16,9 +16,10 @@ import type {
 } from '@prometheon/contracts';
 import type { DurableEventFrame } from './eventStreamClient';
 import {
-  applyProgressFrame, chooseLiveFollows, endLiveInvocation, readLiveInvocationEnd,
+  appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, dropEndedInvocations, endLiveInvocation,
+  readLiveInvocationEnd,
 } from './liveProgress';
-import type { LiveInvocationView } from './liveProgress';
+import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
 
 export type WebSocketConnectionState =
@@ -72,13 +73,26 @@ export interface RunTelemetryStoreState {
   readonly liveByInvocationId: Readonly<Record<string, LiveInvocationView>>;
   /** Watched running invocations past `MAX_LIVE_FOLLOWS`: on screen, not followed live. */
   readonly liveOverflow: number;
+  /** Which invocations run now, by session: the one source every live view selects from (`runningInvocationOf`). */
+  readonly liveRunningBySession: Readonly<Record<string, readonly RunningInvocation[]>>;
+  /** Answer and reasoning of the invocations open in an inspector (pinned watches), the newest part of each. */
+  readonly liveTextByInvocationId: Readonly<Record<string, LiveText>>;
+  /**
+   * A screen wants to know which invocations of a session run now. The first watch of a session
+   * listens on its shared socket (`invocation_started` / `invocation_finished`) and reads the
+   * session's invocation list when the client has that route; a lag reads the list again. The
+   * result ends this watch; the last one closes the listener and forgets the session's list.
+   */
+  readonly watchLiveSession: (sessionId: SessionId) => () => void;
   /**
    * A view on screen wants the live picture of a running invocation. Watches are counted per
    * invocation, so many views share one follow. The result ends this watch: call it when the
    * view leaves the screen or unmounts (a second call does nothing). The follow ends by itself on
-   * `invocation_finished`; the picture stays at rest until the last watch of it ends.
+   * `invocation_finished`; the picture stays at rest until the last watch of it ends. A `pinned`
+   * watch (the inspector's) always holds one of the follows and folds the answer and reasoning
+   * text, which goes when its last pinned watch ends.
    */
-  readonly watchLiveInvocation: (sessionId: SessionId, invocationId: string) => () => void;
+  readonly watchLiveInvocation: (sessionId: SessionId, invocationId: string, pinned?: boolean) => () => void;
 }
 
 const ZERO_TOKENS: TokenUsage = {
@@ -407,6 +421,9 @@ export const useRunTelemetryStore: UseBoundStore<
   limitHolds: [],
   liveByInvocationId: {},
   liveOverflow: 0,
+  liveRunningBySession: {},
+  liveTextByInvocationId: {},
+  watchLiveSession,
   watchLiveInvocation: watchLive,
 
   setLimitHolds(holds: readonly LimitHoldSummary[]): void {
@@ -493,36 +510,70 @@ export const useRunTelemetryStore: UseBoundStore<
   },
 }));
 
-// Live activity: views watch invocations, at most MAX_LIVE_FOLLOWS of them are followed.
+// Live activity: views watch sessions (which invocations run) and invocations (their pictures);
+// at most MAX_LIVE_FOLLOWS invocations are followed. One listener per session on its shared socket.
 interface LiveWatch {
   readonly sessionId: SessionId;
   readonly order: number;
   count: number;
+  /** Watches of it that are pinned (an inspector): they fold its text and keep it followed. */
+  pinned: number;
   ended: boolean;
   unfollow: (() => void) | null;
 }
 
+interface LiveSession {
+  /** Session watches plus invocation watches of the session. */
+  refs: number;
+  lagged: boolean;
+  close: () => void;
+}
+
 const liveWatches = new Map<string, LiveWatch>();
-const liveSessionStreams = new Map<SessionId, { watches: number; readonly close: () => void }>();
+const liveSessions = new Map<SessionId, LiveSession>();
 let liveWatchOrder = 0;
+const noRelease = (): void => {};
+const NO_RUNNING: readonly RunningInvocation[] = Object.freeze([]);
+
+// One entry of a record set, or taken out (`undefined`); the record itself when nothing changes.
+function putEntry<T>(record: Readonly<Record<string, T>>, key: string, value: T | undefined): Readonly<Record<string, T>> {
+  if (value === record[key]) return record;
+  if (value !== undefined) return { ...record, [key]: value };
+  return Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+}
 
 function setLiveView(
   invocationId: string,
   next: (prev: LiveInvocationView | undefined) => LiveInvocationView | undefined,
 ): void {
   useRunTelemetryStore.setState((state) => {
-    const prev = state.liveByInvocationId[invocationId];
+    const liveByInvocationId = putEntry(state.liveByInvocationId, invocationId, next(state.liveByInvocationId[invocationId]));
+    return liveByInvocationId === state.liveByInvocationId ? state : { liveByInvocationId };
+  });
+}
+
+function setRunning(
+  sessionId: SessionId,
+  next: (prev: readonly RunningInvocation[]) => readonly RunningInvocation[] | undefined,
+): void {
+  useRunTelemetryStore.setState((state) => {
+    const prev = state.liveRunningBySession[sessionId] ?? NO_RUNNING;
     const value = next(prev);
-    if (value === prev) return state;
-    const rest = Object.fromEntries(Object.entries(state.liveByInvocationId).filter(([id]) => id !== invocationId));
-    return { liveByInvocationId: value === undefined ? rest : { ...rest, [invocationId]: value } };
+    return value === prev ? state : { liveRunningBySession: putEntry(state.liveRunningBySession, sessionId, value) };
+  });
+}
+
+function dropLiveText(invocationId: string): void {
+  useRunTelemetryStore.setState((state) => {
+    const liveTextByInvocationId = putEntry(state.liveTextByInvocationId, invocationId, undefined);
+    return liveTextByInvocationId === state.liveTextByInvocationId ? state : { liveTextByInvocationId };
   });
 }
 
 // Ends the follows that lost their place before it opens new ones, so never more than the cap are open.
 function rebalanceLiveFollows(): void {
   const choice = chooseLiveFollows(
-    [...liveWatches].map(([invocationId, watch]) => ({ invocationId, order: watch.order, ended: watch.ended })),
+    [...liveWatches].map(([invocationId, watch]) => ({ invocationId, order: watch.order, ended: watch.ended, pinned: watch.pinned > 0 })),
   );
   const followed = new Set(choice.followed);
   for (const [invocationId, watch] of liveWatches) {
@@ -536,15 +587,29 @@ function rebalanceLiveFollows(): void {
   if (useRunTelemetryStore.getState().liveOverflow !== choice.overflow) useRunTelemetryStore.setState({ liveOverflow: choice.overflow });
 }
 
-function receiveLiveProgress(invocationId: string, frame: InvocationProgressEvent): void {
-  // Only a followed invocation holds a running picture: an overflow or finished one takes no frame.
+// Only a followed invocation takes frames: an overflow or finished one holds no running picture.
+function receiveLiveEphemeral(event: EphemeralEvent): void {
+  const invocationId = event.invocation_id, payload = event.payload;
   const watch = liveWatches.get(invocationId);
   if (watch === undefined || watch.unfollow === null) return;
-  const receivedAtMs = Date.now();
-  setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, frame, receivedAtMs));
+  if (payload.type === 'progress') {
+    const receivedAtMs = Date.now();
+    setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, payload, receivedAtMs));
+    return;
+  }
+  if ((payload.type !== 'text_delta' && payload.type !== 'reasoning_delta') || watch.pinned === 0) return;
+  const piece = payload.text, isText = payload.type === 'text_delta';
+  useRunTelemetryStore.setState((state) => {
+    const prev = state.liveTextByInvocationId[invocationId] ?? { text: '', reasoning: '' };
+    const next: LiveText = isText ? { ...prev, text: appendLiveText(prev.text, piece) } : { ...prev, reasoning: appendLiveText(prev.reasoning, piece) };
+    return { liveTextByInvocationId: { ...state.liveTextByInvocationId, [invocationId]: next } };
+  });
 }
 
-function receiveLiveEnd(frame: DurableEventFrame): void {
+function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void {
+  if (frame.stream !== 'session' || (frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished')) return;
+  setRunning(sessionId, (prev) => applyRunningInvocationEvent(prev, frame));
+  if (frame.eventType !== 'invocation_finished') return;
   const named = frame.event['invocation_id'];
   const invocationId = typeof named === 'string' ? named : frame.invocation_id;
   const watch = invocationId === null ? undefined : liveWatches.get(invocationId);
@@ -555,36 +620,64 @@ function receiveLiveEnd(frame: DurableEventFrame): void {
   rebalanceLiveFollows();
 }
 
-// One listener per session that has watches, on that session's shared socket.
-function openLiveSessionStream(sessionId: SessionId): boolean {
-  const open = liveSessionStreams.get(sessionId);
-  if (open !== undefined) { open.watches += 1; return true; }
+// The invocation list names what ended: those go from the running list. Without the route the events alone keep it.
+function seedLiveRunning(sessionId: SessionId, entry: LiveSession): void {
+  const client = useSessionStore.getState().client;
+  if (client?.listSessionInvocations === undefined) return;
+  client.listSessionInvocations(sessionId).then(
+    (records): void => { if (liveSessions.get(sessionId) === entry) setRunning(sessionId, (prev) => dropEndedInvocations(prev, records)); },
+    (): void => {},
+  );
+}
+
+function openLiveSession(sessionId: SessionId): boolean {
+  const open = liveSessions.get(sessionId);
+  if (open !== undefined) { open.refs += 1; return true; }
   const client = useSessionStore.getState().eventStreamClient;
   if (client === null) return false;
+  const entry: LiveSession = { refs: 1, lagged: false, close: noRelease };
+  liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
-    onEphemeral: (event): void => { if (event.payload.type === 'progress') receiveLiveProgress(event.invocation_id, event.payload); },
-    onEvent: (frame): void => { if (frame.stream === 'session' && frame.eventType === 'invocation_finished') receiveLiveEnd(frame); },
+    onEphemeral: receiveLiveEphemeral,
+    onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
+    // Events were lost: once the socket is back, the list says which runs ended in the gap; the others stay.
+    onLagged: (): void => { entry.lagged = true; },
+    onStateChange: (state): void => { if (state === 'connected' && entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); } },
   });
-  liveSessionStreams.set(sessionId, { watches: 1, close: (): void => { handle.close(); } });
+  entry.close = (): void => { handle.close(); };
+  seedLiveRunning(sessionId, entry);
   return true;
 }
 
-function closeLiveSessionStream(sessionId: SessionId): void {
-  const open = liveSessionStreams.get(sessionId);
+function closeLiveSession(sessionId: SessionId): void {
+  const open = liveSessions.get(sessionId);
   if (open === undefined) return;
-  open.watches -= 1;
-  if (open.watches > 0) return;
-  liveSessionStreams.delete(sessionId);
+  open.refs -= 1;
+  if (open.refs > 0) return;
+  liveSessions.delete(sessionId);
   open.close();
+  setRunning(sessionId, () => undefined);
 }
 
-function watchLive(sessionId: SessionId, invocationId: string): () => void {
+function watchLiveSession(sessionId: SessionId): () => void {
+  if (!openLiveSession(sessionId)) return noRelease;
+  let released = false;
+  return (): void => {
+    if (released) return;
+    released = true;
+    closeLiveSession(sessionId);
+  };
+}
+
+function watchLive(sessionId: SessionId, invocationId: string, pinned: boolean = false): () => void {
   const existing = liveWatches.get(invocationId);
-  if (existing !== undefined) existing.count += 1;
-  else {
-    if (!openLiveSessionStream(sessionId)) return (): void => {};
+  if (existing !== undefined) {
+    existing.count += 1;
+    if (pinned) { existing.pinned += 1; rebalanceLiveFollows(); }
+  } else {
+    if (!openLiveSession(sessionId)) return noRelease;
     liveWatchOrder += 1;
-    liveWatches.set(invocationId, { sessionId, order: liveWatchOrder, count: 1, ended: false, unfollow: null });
+    liveWatches.set(invocationId, { sessionId, order: liveWatchOrder, count: 1, pinned: pinned ? 1 : 0, ended: false, unfollow: null });
     rebalanceLiveFollows();
   }
   let released = false;
@@ -594,13 +687,28 @@ function watchLive(sessionId: SessionId, invocationId: string): () => void {
     const watch = liveWatches.get(invocationId);
     if (watch === undefined) return;
     watch.count -= 1;
-    if (watch.count > 0) return;
+    if (pinned) { watch.pinned -= 1; if (watch.pinned === 0) dropLiveText(invocationId); }
+    if (watch.count > 0) { if (pinned) rebalanceLiveFollows(); return; }
     liveWatches.delete(invocationId);
     watch.unfollow?.();
     setLiveView(invocationId, () => undefined);
     rebalanceLiveFollows();
-    closeLiveSessionStream(watch.sessionId);
+    closeLiveSession(watch.sessionId);
   };
+}
+
+export function selectRunningInvocations(
+  sessionId: SessionId,
+): (state: RunTelemetryStoreState) => readonly RunningInvocation[] {
+  return (state: RunTelemetryStoreState): readonly RunningInvocation[] =>
+    state.liveRunningBySession[sessionId] ?? NO_RUNNING;
+}
+
+export function selectLiveText(
+  invocationId: string,
+): (state: RunTelemetryStoreState) => LiveText | undefined {
+  return (state: RunTelemetryStoreState): LiveText | undefined =>
+    state.liveTextByInvocationId[invocationId];
 }
 
 export function selectLiveInvocation(

@@ -20,9 +20,11 @@ import type {
 import {
   specCheckWaits,
   parseStructuredCardsPayload,
+  runningInvocationOf,
   useAppSettingsStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { RunningInvocation } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -31,8 +33,7 @@ import { TurnGateBanner } from './TurnGateBanner';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
-import { LiveActivityLine, runningInvocationOf, useRunningInvocations } from './LiveActivityLine';
-import type { RunningInvocation } from './LiveActivityLine';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import {
   formatDateTimeStamp,
   formatDurationCompact,

@@ -1160,11 +1160,12 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     readonly client: EventStreamClient;
     readonly emit: (eventType: string, event: Readonly<Record<string, unknown>>, seq: number) => void;
   } {
-    let activeListener: EventStreamListener | null = null;
+    // Like the real shared socket: every open listener of the session gets each frame.
+    const listeners = new Set<EventStreamListener>();
     const client: EventStreamClient = {
       openSessionStream: (sessionId, listener) => {
-        activeListener = listener;
-        return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: () => { if (activeListener === listener) activeListener = null; } };
+        listeners.add(listener);
+        return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: () => { listeners.delete(listener); } };
       },
       follow: vi.fn(), unfollow: vi.fn(), subscribeGlobal: () => () => {}, subscribeInvocation: () => () => {},
       getSessionLastSeq: () => 0, getGlobalLastSeq: () => 0, closeAll: vi.fn(),
@@ -1177,7 +1178,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
           turn_id: null, card_id: null, node_id: null, invocation_id: null, top_session_id: null, session_path: null,
           stream: 'session', eventType, event,
         };
-        act(() => { activeListener?.onEvent?.(frame); });
+        act(() => { for (const listener of [...listeners]) listener.onEvent?.(frame); });
       },
     };
   }
