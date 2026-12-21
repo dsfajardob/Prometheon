@@ -35,11 +35,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); INTEGRATION-07 still names old ids: rewrite it first.
 - **Feature branches** (epic a4ae7c51, part 10 green: `dev` with M1 is in it, schema 35).
-  On their branches: ADVICE 3/3, INTEGRATION 01-04, 06, COMMENT 04, 05. On Antigravity:
-  REVIEW-06, INTEGRATION-05, QA-10, QA-11. In my gate: DIFF-07. Next: WORK-12, then
+  On their branches: ADVICE 3/3, INTEGRATION 01-04, 06, COMMENT 04, 05, DIFF-07. On Antigravity:
+  REVIEW-06, INTEGRATION-05, QA-11, WORK-12. In my gate: QA-10. Next: BOARD-05 then 06,
   INTEGRATION-07, part 11 (full gate), and WORK-11 after it (same file as two running tasks).
-- **Feature reviews:** COMMENT, DIFF, WORK ship; REVIEW, QA: fix first (REVIEW-06, QA-10, 11);
-  BOARD runs; ADVICE and INTEGRATION when their rows are in; then the epic audit.
+- **Feature reviews:** COMMENT, DIFF, WORK ship; REVIEW, QA, BOARD: fix first (REVIEW-06, QA-10,
+  11, BOARD-05, 06); ADVICE and INTEGRATION when their rows are in; then the epic audit.
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard
   test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
@@ -79,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-442 of 669 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+443 of 671 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
