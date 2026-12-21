@@ -1019,6 +1019,7 @@ impl WorkspaceDb {
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
                     lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
+                    review: None,
                 })
             })
             .collect()

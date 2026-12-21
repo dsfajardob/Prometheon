@@ -763,6 +763,25 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // COACH-01: improvement proposal contracts
+        .register::<crate::lab_proposals::LabReviewId>()
+        .register::<crate::lab_proposals::CoachTrigger>()
+        .register::<crate::lab_proposals::LabCoachSettings>()
+        .register::<crate::lab_proposals::ProposalLimit>()
+        .register::<crate::lab_proposals::ProposalTarget>()
+        .register::<crate::lab_proposals::LabReviewSource>()
+        .register::<crate::lab_proposals::ProposalEvidence>()
+        .register::<crate::lab_proposals::ProposalStatus>()
+        .register::<crate::lab_proposals::Proposal>()
+        .register::<crate::lab_proposals::ImpactRecord>()
+        .register::<crate::lab_proposals::ProposalImpact>()
+        .register::<crate::lab_proposals::LabReviewStatus>()
+        .register::<crate::lab_proposals::LabReview>()
+        .register::<crate::lab_proposals::LabReviewRequest>()
+        .register::<crate::lab_proposals::LabReviewPreflight>()
+        .register::<crate::lab_proposals::ProposalAcceptRequest>()
+        .register::<crate::lab_proposals::ProposalView>()
+        .register::<crate::lab_proposals::LabProposalsResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.
