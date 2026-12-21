@@ -239,9 +239,15 @@ pub use triggers::{
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
 
+pub mod lab_review;
+pub use lab_review::{
+    ReviewDigest, ReviewSnapshot, build_experiment_digest, build_review_digest,
+    compute_review_preflight, prepare_review_prompt,
+};
+
 pub mod lab_proposals;
 pub use lab_proposals::{
-    ImpactSample, PatchedDefinition, ProposalDraft, ProposalRefusal, ReviewSnapshot,
-    apply_proposal, compute_proposal_impact, parse_and_validate_proposals, render_proposal_diff,
-    revert_proposal, target_value,
+    ImpactSample, PatchedDefinition, ProposalDraft, ProposalRefusal, apply_proposal,
+    compute_proposal_impact, parse_and_validate_proposals, render_proposal_diff, revert_proposal,
+    target_value,
 };

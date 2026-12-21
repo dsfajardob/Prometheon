@@ -11,7 +11,10 @@ use flow_contracts::{
 };
 use serde::Deserialize;
 
-use crate::{MIN_RUNS_FOR_STATS, collect_secret_pattern_hits, prompt_lab::is_unsafe_id};
+use crate::{
+    MIN_RUNS_FOR_STATS, collect_secret_pattern_hits, lab_review::ReviewSnapshot,
+    prompt_lab::is_unsafe_id,
+};
 
 /// The largest reply read at all, in bytes; it bounds every value in it too.
 pub const MAX_REPLY_BYTES: usize = 256 * 1024;
@@ -23,13 +26,6 @@ pub const MAX_REASON_CHARS: usize = 2_000;
 const DIFF_CONTEXT_LINES: usize = 3;
 /// The largest table the line diff builds; past it, equal lines are matched in order.
 const MAX_DIFF_CELLS: usize = 1_000_000;
-
-/// Everything a proposal may target: the saved agents and flows, read before the review.
-#[derive(Clone, Copy, Debug)]
-pub struct ReviewSnapshot<'a> {
-    pub agents: &'a [AgentProfile],
-    pub flows: &'a [FlowGraph],
-}
 
 /// One checked proposal, ready to be stored as pending.
 #[derive(Clone, Debug, PartialEq, Eq)]
