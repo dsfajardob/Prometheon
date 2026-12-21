@@ -9,15 +9,35 @@
 //! log files under `<workspace>/.prometheon/runs/<run>/logs`, so the table grows by about the
 //! size of the logs (decision D-053 keeps it that way until the Replay view is built).
 
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
 use async_trait::async_trait;
 use flow_contracts::{
-    ContractError, ContractResult, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent,
-    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, now_utc_ms,
+    AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent, NodeId,
+    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
 
-const EVENT_BROADCAST_CAPACITY: usize = 4096;
+const EVENT_BROADCAST_CAPACITY: usize = 10_000;
+const EPHEMERAL_BROADCAST_CAPACITY: usize = 4_096;
+const MAX_EPHEMERAL_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum unread durable event lag before a subscriber or replay cursor is cut off (`1013`).
+pub const MAX_SUBSCRIBER_LAG_EVENTS: u64 = 10_000;
+
+/// WebSocket close code (`1013` Try Again Later) sent when lag exceeds [`MAX_SUBSCRIBER_LAG_EVENTS`].
+pub const WS_CLOSE_CODE_LAGGED: u16 = 1013;
+
+const SELECT_EVENT_COLS: &str = "seq, ts_utc_ms, session_id, run_id, turn_id, card_id, \
+    node_id, invocation_id, top_session_id, session_path_json, payload_json";
 
 /// Pure classification of an [`EventPayload`] into its stored `events.kind` tag.
 #[must_use]
@@ -124,28 +144,282 @@ pub fn event_matches_filter(event: &StoredEvent, filter: &EventFilter) -> bool {
     session_ok && run_ok
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventRecvOutcome {
+    Event(Box<StoredEvent>),
+    LaggedCutoff { close_code: u16, skipped: u64 },
+    Closed,
+}
+
+#[derive(Debug)]
+pub struct LagAwareReceiver {
+    rx: broadcast::Receiver<StoredEvent>,
+    latest_seq: Arc<AtomicU64>,
+}
+
+impl LagAwareReceiver {
+    pub async fn recv(&mut self) -> EventRecvOutcome {
+        match self.rx.recv().await {
+            Ok(ev) => {
+                let unread = self
+                    .latest_seq
+                    .load(Ordering::Acquire)
+                    .saturating_sub(ev.seq)
+                    + 1;
+                if unread > MAX_SUBSCRIBER_LAG_EVENTS {
+                    EventRecvOutcome::LaggedCutoff {
+                        close_code: WS_CLOSE_CODE_LAGGED,
+                        skipped: unread,
+                    }
+                } else {
+                    EventRecvOutcome::Event(Box::new(ev))
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(skipped)) => EventRecvOutcome::LaggedCutoff {
+                close_code: WS_CLOSE_CODE_LAGGED,
+                skipped,
+            },
+            Err(broadcast::error::RecvError::Closed) => EventRecvOutcome::Closed,
+        }
+    }
+}
+
+fn sync_opt<T: Clone>(saved: &mut Option<T>, incoming: &mut Option<T>) {
+    if incoming.is_some() {
+        saved.clone_from(incoming);
+    } else {
+        incoming.clone_from(saved);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvocationDeltaSnapshot {
+    pub invocation_id: String,
+    template: EphemeralEvent,
+    pub joined_text: String,
+    pub joined_reasoning: String,
+}
+
+impl InvocationDeltaSnapshot {
+    #[must_use]
+    pub fn catchup_events(&self, ts_utc_ms: i64) -> Vec<EphemeralEvent> {
+        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningDelta {
+            text: self.joined_reasoning.clone(),
+        });
+        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextDelta {
+            text: self.joined_text.clone(),
+        });
+        [r, t]
+            .into_iter()
+            .flatten()
+            .map(|payload| EphemeralEvent {
+                seq: 0,
+                ts_utc_ms,
+                payload,
+                ..self.template.clone()
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedInvocationStream {
+    pub invocation_id: String,
+    pub joined_text: String,
+    pub joined_reasoning: String,
+    pub log_blob: Option<AssetHandle>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveInvocationStream {
+    template: EphemeralEvent,
+    joined_text: String,
+    joined_reasoning: String,
+    raw_log_bytes: Vec<u8>,
+}
+
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
-///
-/// Serializes appends under one writer lock so every [`StoredEvent`] is committed to SQLite
-/// before any subscriber receives it, and live subscribers always observe strictly monotonic
-/// `seq` numbers.
 #[derive(Debug)]
 pub struct WorkspaceEventStore {
     pool: SqlitePool,
     write_lock: Mutex<()>,
     broadcast_tx: broadcast::Sender<StoredEvent>,
+    latest_seq: Arc<AtomicU64>,
+    ephemeral_tx: broadcast::Sender<EphemeralEvent>,
+    active_streams: std::sync::Mutex<HashMap<String, ActiveInvocationStream>>,
 }
 
 impl WorkspaceEventStore {
-    /// Wraps an already-migrated workspace [`SqlitePool`] with a durable event log and broadcast channel.
     #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         let (broadcast_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let (ephemeral_tx, _) = broadcast::channel(EPHEMERAL_BROADCAST_CAPACITY);
         Self {
             pool,
             write_lock: Mutex::new(()),
             broadcast_tx,
+            latest_seq: Arc::new(AtomicU64::new(0)),
+            ephemeral_tx,
+            active_streams: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    #[must_use]
+    pub fn subscribe_lag_aware(&self) -> LagAwareReceiver {
+        LagAwareReceiver {
+            rx: self.broadcast_tx.subscribe(),
+            latest_seq: Arc::clone(&self.latest_seq),
+        }
+    }
+
+    pub async fn exceeds_lag_cutoff(&self, since_seq: u64) -> ContractResult<bool> {
+        Ok(self.last_seq().await?.saturating_sub(since_seq) > MAX_SUBSCRIBER_LAG_EVENTS)
+    }
+
+    pub async fn replay_for_invocation(
+        &self,
+        invocation_id: &str,
+        since_seq: u64,
+        limit: u32,
+    ) -> ContractResult<Vec<StoredEvent>> {
+        let (Ok(since_i64), true) = (i64::try_from(since_seq), limit > 0) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events \
+             WHERE invocation_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3"
+        )))
+        .bind(invocation_id)
+        .bind(since_i64)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
+    #[must_use]
+    pub fn subscribe_ephemeral(&self) -> broadcast::Receiver<EphemeralEvent> {
+        self.ephemeral_tx.subscribe()
+    }
+
+    pub fn publish_ephemeral(&self, mut event: EphemeralEvent) {
+        event.seq = 0;
+        let mut guard = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let e =
+            guard
+                .entry(event.invocation_id.clone())
+                .or_insert_with(|| ActiveInvocationStream {
+                    template: event.clone(),
+                    joined_text: String::new(),
+                    joined_reasoning: String::new(),
+                    raw_log_bytes: Vec::new(),
+                });
+        sync_opt(&mut e.template.session_id, &mut event.session_id);
+        sync_opt(&mut e.template.run_id, &mut event.run_id);
+        sync_opt(&mut e.template.turn_id, &mut event.turn_id);
+        sync_opt(&mut e.template.card_id, &mut event.card_id);
+        sync_opt(&mut e.template.node_id, &mut event.node_id);
+        sync_opt(&mut e.template.top_session_id, &mut event.top_session_id);
+        sync_opt(&mut e.template.session_path, &mut event.session_path);
+        match &event.payload {
+            EphemeralPayload::TextDelta { text }
+                if e.joined_text.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
+            {
+                e.joined_text.push_str(text);
+            }
+            EphemeralPayload::ReasoningDelta { text }
+                if e.joined_reasoning.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
+            {
+                e.joined_reasoning.push_str(text);
+            }
+            EphemeralPayload::Log { stream: _, line }
+                if e.raw_log_bytes.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
+            {
+                e.raw_log_bytes.extend_from_slice(line.as_bytes());
+                if !line.ends_with('\n') {
+                    e.raw_log_bytes.push(b'\n');
+                }
+            }
+            EphemeralPayload::TextDelta { .. }
+            | EphemeralPayload::ReasoningDelta { .. }
+            | EphemeralPayload::Log { .. }
+            | EphemeralPayload::Progress { .. }
+            | EphemeralPayload::InsideChanged { .. } => {}
+        }
+        let _ = self.ephemeral_tx.send(event);
+    }
+
+    #[must_use]
+    pub fn follow_invocation(
+        &self,
+        invocation_id: &str,
+    ) -> (
+        Option<InvocationDeltaSnapshot>,
+        broadcast::Receiver<EphemeralEvent>,
+    ) {
+        let guard = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let rx = self.ephemeral_tx.subscribe();
+        let snap = guard.get(invocation_id).map(|e| InvocationDeltaSnapshot {
+            invocation_id: invocation_id.to_owned(),
+            template: e.template.clone(),
+            joined_text: e.joined_text.clone(),
+            joined_reasoning: e.joined_reasoning.clone(),
+        });
+        (snap, rx)
+    }
+
+    pub async fn finish_invocation_stream(
+        &self,
+        invocation_id: &str,
+        assets: Option<(&dyn AssetStore, &NodeId)>,
+    ) -> ContractResult<Option<CompletedInvocationStream>> {
+        let Some(s) = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(invocation_id)
+        else {
+            return Ok(None);
+        };
+        let mut log_blob = None;
+        if let Some((store, producer)) = assets.filter(|_| !s.raw_log_bytes.is_empty()) {
+            let (name, mime) = (format!("{invocation_id}.log"), "text/plain; charset=utf-8");
+            log_blob = Some(
+                store
+                    .put_bytes(&s.raw_log_bytes, &name, AssetKind::Log, mime, producer)
+                    .await?,
+            );
+        }
+        let f_txt = (!s.joined_text.is_empty()).then_some(s.joined_text.as_str());
+        let r_txt = (!s.joined_reasoning.is_empty()).then_some(s.joined_reasoning.as_str());
+        let log_h = log_blob.as_ref().map(|h| h.hash.as_str());
+        if f_txt.is_some() || r_txt.is_some() || log_h.is_some() {
+            sqlx::query(
+                "UPDATE invocations SET final_text = COALESCE(?1, final_text), \
+                 reasoning_text = COALESCE(?2, reasoning_text), \
+                 log_blob_hash = COALESCE(?3, log_blob_hash) WHERE id = ?4",
+            )
+            .bind(f_txt)
+            .bind(r_txt)
+            .bind(log_h)
+            .bind(invocation_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        }
+        Ok(Some(CompletedInvocationStream {
+            invocation_id: invocation_id.to_owned(),
+            joined_text: s.joined_text,
+            joined_reasoning: s.joined_reasoning,
+            log_blob,
+        }))
     }
 
     /// The settings the session's log last recorded: at its start or at a later change.
@@ -187,12 +461,12 @@ impl WorkspaceEventStore {
     /// # Errors
     /// A database error or a stored payload that does not parse.
     pub async fn breakpoint_events(&self, sid: &SessionId) -> ContractResult<Vec<StoredEvent>> {
-        let rows = sqlx::query(
-            "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
              WHERE session_id = ?1
              AND kind IN ('session.breakpoint_reached', 'session.breakpoint_resolved')
-             ORDER BY seq ASC",
-        )
+             ORDER BY seq ASC"
+        )))
         .bind(sid.as_str())
         .fetch_all(&self.pool)
         .await
@@ -206,13 +480,13 @@ impl WorkspaceEventStore {
     /// # Errors
     /// A database error or a stored payload that does not parse.
     pub async fn selection_events(&self, sid: &SessionId) -> ContractResult<Vec<SessionEvent>> {
-        let rows = sqlx::query(
-            "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
              WHERE session_id = ?1
              AND kind IN ('session.round_started', 'session.card_moved', 'session.gate_opened',
                           'session.gate_resolved', 'session.conflict_fix_card_added')
-             ORDER BY seq ASC",
-        )
+             ORDER BY seq ASC"
+        )))
         .bind(sid.as_str())
         .fetch_all(&self.pool)
         .await
@@ -243,52 +517,56 @@ impl WorkspaceEventStore {
         conn: &mut SqliteConnection,
         event: NewEvent,
     ) -> ContractResult<StoredEvent> {
-        let session_id = event.session_id().cloned();
-        let run_id = event.run_id().cloned();
-        let turn_id = event.turn_id().cloned();
-        let card_id = event.card_id().cloned();
-        let node_id = event.node_id().cloned();
-        let invocation_id = event.invocation_id().map(str::to_owned);
-        let top_session_id = event.top_session_id().cloned();
-        let session_path = event.session_path().map(<[SessionId]>::to_vec);
-        let payload = event.into_payload();
-        let kind = event_kind_label(&payload);
-        let payload_json = serde_json::to_string(&payload)
-            .map_err(|err| ContractError::Database(format!("serialize event payload: {err}")))?;
-        let ts_utc_ms = now_utc_ms();
-        let insert_res = sqlx::query(
-            "INSERT INTO events (ts_utc_ms, session_id, run_id, kind, payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+        let mut stored = StoredEvent {
+            seq: 0,
+            ts_utc_ms: now_utc_ms(),
+            session_id: event.session_id().cloned(),
+            run_id: event.run_id().cloned(),
+            turn_id: event.turn_id().cloned(),
+            card_id: event.card_id().cloned(),
+            node_id: event.node_id().cloned(),
+            invocation_id: event.invocation_id().map(str::to_owned),
+            top_session_id: event.top_session_id().cloned(),
+            session_path: event.session_path().map(<[SessionId]>::to_vec),
+            payload: event.into_payload(),
+        };
+        let path_json = stored
+            .session_path
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
+        let payload_json = serde_json::to_string(&stored.payload)
+            .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
+        let res = sqlx::query(
+            "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
+             invocation_id, top_session_id, session_path_json, kind, payload_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
-        .bind(ts_utc_ms)
-        .bind(session_id.as_ref().map(SessionId::as_str))
-        .bind(run_id.as_ref().map(RunId::as_str))
-        .bind(kind)
+        .bind(stored.ts_utc_ms)
+        .bind(stored.session_id.as_ref().map(SessionId::as_str))
+        .bind(stored.run_id.as_ref().map(RunId::as_str))
+        .bind(stored.turn_id.as_ref().map(TurnId::as_str))
+        .bind(stored.card_id.as_ref().map(CardId::as_str))
+        .bind(stored.node_id.as_ref().map(NodeId::as_str))
+        .bind(stored.invocation_id.as_deref())
+        .bind(stored.top_session_id.as_ref().map(SessionId::as_str))
+        .bind(path_json.as_deref())
+        .bind(event_kind_label(&stored.payload))
         .bind(&payload_json)
         .execute(&mut *conn)
         .await
         .map_err(|err| ContractError::Database(err.to_string()))?;
-        let row_id = insert_res.last_insert_rowid();
-        let seq = u64::try_from(row_id).map_err(|err| {
+        let row_id = res.last_insert_rowid();
+        stored.seq = u64::try_from(row_id).map_err(|err| {
             ContractError::Database(format!("invalid event seq '{row_id}': {err}"))
         })?;
-        Ok(StoredEvent {
-            seq,
-            ts_utc_ms,
-            session_id,
-            run_id,
-            turn_id,
-            card_id,
-            node_id,
-            invocation_id,
-            top_session_id,
-            session_path,
-            payload,
-        })
+        Ok(stored)
     }
 
     /// Broadcasts an event once its transaction committed.
     pub(crate) fn announce(&self, stored: &StoredEvent) {
+        self.latest_seq.store(stored.seq, Ordering::Release);
         let _ = self.broadcast_tx.send(stored.clone());
     }
 }
@@ -328,35 +606,26 @@ impl EventStore for WorkspaceEventStore {
         };
 
         let limit_i64 = i64::from(limit);
+        let q = |w: &str| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {SELECT_EVENT_COLS} FROM events WHERE {w} ORDER BY seq ASC LIMIT ?"
+            )))
+        };
         let query = match (filter.run_id.as_ref(), filter.session_id.as_ref()) {
-            (Some(run_id), Some(session_id)) => sqlx::query(
-                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
-                 WHERE run_id = ?1 AND session_id = ?2 AND seq > ?3 ORDER BY seq ASC LIMIT ?4",
-            )
-            .bind(run_id.as_str())
-            .bind(session_id.as_str())
-            .bind(since_i64)
-            .bind(limit_i64),
-            (Some(run_id), None) => sqlx::query(
-                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
-                 WHERE run_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-            )
-            .bind(run_id.as_str())
-            .bind(since_i64)
-            .bind(limit_i64),
-            (None, Some(session_id)) => sqlx::query(
-                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
-                 WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-            )
-            .bind(session_id.as_str())
-            .bind(since_i64)
-            .bind(limit_i64),
-            (None, None) => sqlx::query(
-                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
-                 WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
-            )
-            .bind(since_i64)
-            .bind(limit_i64),
+            (Some(r), Some(s)) => q("run_id = ? AND session_id = ? AND seq > ?")
+                .bind(r.as_str())
+                .bind(s.as_str())
+                .bind(since_i64)
+                .bind(limit_i64),
+            (Some(r), None) => q("run_id = ? AND seq > ?")
+                .bind(r.as_str())
+                .bind(since_i64)
+                .bind(limit_i64),
+            (None, Some(s)) => q("session_id = ? AND seq > ?")
+                .bind(s.as_str())
+                .bind(since_i64)
+                .bind(limit_i64),
+            (None, None) => q("seq > ?").bind(since_i64).bind(limit_i64),
         };
         let rows = query
             .fetch_all(&self.pool)
@@ -375,38 +644,37 @@ impl EventStore for WorkspaceEventStore {
     }
 }
 
+fn col<'r, T>(row: &'r SqliteRow, name: &str) -> ContractResult<T>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    row.try_get(name)
+        .map_err(|err| ContractError::Database(err.to_string()))
+}
+
 fn row_to_stored_event(row: &SqliteRow) -> ContractResult<StoredEvent> {
-    let seq_raw: i64 = row
-        .try_get("seq")
-        .map_err(|err| ContractError::Database(err.to_string()))?;
+    let seq_raw: i64 = col(row, "seq")?;
     let seq = u64::try_from(seq_raw)
         .map_err(|err| ContractError::Database(format!("negative event seq '{seq_raw}': {err}")))?;
-    let ts_utc_ms: i64 = row
-        .try_get("ts_utc_ms")
-        .map_err(|err| ContractError::Database(err.to_string()))?;
-    let session_id: Option<String> = row
-        .try_get("session_id")
-        .map_err(|err| ContractError::Database(err.to_string()))?;
-    let run_id: Option<String> = row
-        .try_get("run_id")
-        .map_err(|err| ContractError::Database(err.to_string()))?;
-    let payload_json: String = row
-        .try_get("payload_json")
-        .map_err(|err| ContractError::Database(err.to_string()))?;
-    let payload: EventPayload = serde_json::from_str(&payload_json)
+    let session_path: Option<Vec<SessionId>> = col::<Option<String>>(row, "session_path_json")?
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|err| ContractError::Database(format!("invalid event session_path: {err}")))?;
+    let payload: EventPayload = serde_json::from_str(&col::<String>(row, "payload_json")?)
         .map_err(|err| ContractError::Database(format!("invalid event payload JSON: {err}")))?;
 
     Ok(StoredEvent {
         seq,
-        ts_utc_ms,
-        session_id: session_id.map(SessionId::new),
-        run_id: run_id.map(RunId::new),
-        turn_id: None,
-        card_id: None,
-        node_id: None,
-        invocation_id: None,
-        top_session_id: None,
-        session_path: None,
+        ts_utc_ms: col(row, "ts_utc_ms")?,
+        session_id: col::<Option<String>>(row, "session_id")?.map(SessionId::new),
+        run_id: col::<Option<String>>(row, "run_id")?.map(RunId::new),
+        turn_id: col::<Option<String>>(row, "turn_id")?.map(TurnId::new),
+        card_id: col::<Option<String>>(row, "card_id")?.map(CardId::new),
+        node_id: col::<Option<String>>(row, "node_id")?.map(NodeId::new),
+        invocation_id: col(row, "invocation_id")?,
+        top_session_id: col::<Option<String>>(row, "top_session_id")?.map(SessionId::new),
+        session_path,
         payload,
     })
 }
