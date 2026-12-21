@@ -204,6 +204,7 @@ async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
         ..Scripted::default()
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(Registry(resume)),
         adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
         tools: AgentToolService::default(),

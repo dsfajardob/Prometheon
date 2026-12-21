@@ -6,7 +6,9 @@
 )]
 
 //! The run environment at the daemon (FTR-ENVIRONMENT): the catalog in effect and the start
-//! warnings, both read once at start, and the project policy, start preview and health routes.
+//! warnings, both read once at start, and the project policy, start preview and health routes;
+//! and which variables each process the daemon starts for a run or a check inherits
+//! ([`process_env`]).
 //!
 //! Names only: no value of a variable is stored, answered, logged or put into an error. The
 //! preview reads the daemon's own environment, runs the pure filter
@@ -24,10 +26,10 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
 };
 use flow_contracts::{
-    ENV_CATALOG_SCHEMA_VERSION, EnvCatalogFile, EnvCliReadName, EnvFilterRequest, EnvScope,
-    EnvStartPreview, FieldValidationError, HarnessEnvFacts, HarnessId, HarnessRegistry,
-    ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId, StartupWarning, StartupWarningKind,
-    WorkspacePaths,
+    AgentId, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile, EnvCliReadName,
+    EnvFilterRequest, EnvScope, EnvStartPreview, FieldValidationError, HarnessEnvFacts, HarnessId,
+    HarnessRegistry, ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId, StartupWarning,
+    StartupWarningKind, WorkspacePaths,
 };
 use flow_engine::env_filter::{filter_process_env, validate_env_patterns};
 use serde::Deserialize;
@@ -331,6 +333,74 @@ pub(crate) struct PreviewQuery {
     /// Harness ids separated by commas; missing or empty: every registered harness.
     #[serde(default)]
     harnesses: Option<String>,
+}
+
+/// Who a process the daemon starts is for, as the code that starts it knows it. The pure
+/// filter's request is built only in [`process_env`], so the order of the rules lives in
+/// `flow_engine::env_filter` and nowhere else.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EnvFor<'a> {
+    pub scope: EnvScope,
+    /// The agent whose own rules (`ProjectEnvPolicy::agents`) apply.
+    pub agent_id: Option<&'a AgentId>,
+    /// Names the process keeps anyway: the agent's `env_names`, or what a code node or a custom
+    /// program declares.
+    pub keep_names: &'a [String],
+    /// The CLI about to run: its sign-in names pass, and its billing names when ticked.
+    pub harness: Option<&'a HarnessId>,
+    /// The only names the process could inherit (a code node or a custom program starts from an
+    /// empty environment); `None`: the daemon's whole environment.
+    pub only: Option<&'a [String]>,
+}
+
+/// How the OS compares variable names: case ignored on Windows only.
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Which of the daemon's variables a process for `target` inherits, by name: the pure filter
+/// over the daemon's environment with the catalog in effect and `policy`. A variable whose name
+/// or value is not UTF-8 is never passed. Values stay in memory here.
+pub(crate) fn process_env(
+    catalog: &EnvCatalogFile,
+    registry: Option<&dyn HarnessRegistry>,
+    policy: &ProjectEnvPolicy,
+    target: &EnvFor<'_>,
+) -> EnvAuditSummary {
+    let (mut host, _) = host_environment();
+    if let Some(only) = target.only {
+        host.retain(|(name, _)| only.iter().any(|n| same_name(n, name)));
+    }
+    let facts = registry.map(harness_facts).unwrap_or_default();
+    let own = target.harness.and_then(|id| facts.get(id));
+    let request = EnvFilterRequest {
+        scope: target.scope,
+        agent_id: target.agent_id.cloned(),
+        keep_names: target.keep_names.to_vec(),
+        login_env_names: own.map(|f| f.login_env_names.clone()).unwrap_or_default(),
+        harness_billing_names: own.map(billing_names).unwrap_or_default(),
+        all_billing_names: all_billing_names(&facts),
+    };
+    filter_process_env(&host, catalog, policy, &request)
+}
+
+/// [`process_env`] under the policy of the workspace at `root`, read now: an edit counts from
+/// the next process on. A policy that cannot be read stops the process (its rules are never
+/// skipped); the reason names the file, never a value.
+pub(crate) async fn workspace_process_env(
+    catalog: &EnvCatalogFile,
+    registry: Option<&dyn HarnessRegistry>,
+    root: &Path,
+    target: &EnvFor<'_>,
+) -> Result<EnvAuditSummary, String> {
+    let policy = read_project_policy(root)
+        .await
+        .map_err(|err| format!("The project's environment rules could not be read: {err}"))?;
+    Ok(process_env(catalog, registry, &policy, target))
 }
 
 /// The daemon's own environment as text, and how many variables have a name or a value that

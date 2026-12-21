@@ -296,6 +296,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         ..Scripted::default()
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(Registry),
         adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
         tools: AgentToolService::default(),

@@ -938,6 +938,8 @@ impl HarnessAdapter for PreparedRun {
         }
         let mut request = self.request.clone();
         request.tool_access = runner_request.tool_access;
+        // So are the names of the user's variables the runner's filter passed for this attempt.
+        request.command_line.env.inherit_only = runner_request.command_line.env.inherit_only;
         let (tx, mut rx) = mpsc::channel::<RawLogChunk>(256);
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {

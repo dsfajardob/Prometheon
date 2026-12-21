@@ -414,6 +414,15 @@ async fn read_invocation_detail(
             ..ArtifactFilter::default()
         })
         .await?;
+    // In its own query: a store not yet upgraded (opened read-only) has no such column, and an
+    // invocation recorded before it has no audit.
+    let env_audit: Option<String> =
+        sqlx::query_scalar("SELECT env_audit_json FROM invocations WHERE id = ?1")
+            .bind(&base.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_default();
+    detail.env_audit = env_audit.and_then(|raw| serde_json::from_str(&raw).ok());
     Ok(Some(detail))
 }
 

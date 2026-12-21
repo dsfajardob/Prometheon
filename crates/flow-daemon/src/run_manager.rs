@@ -2087,6 +2087,10 @@ impl RunManager {
         };
         let code_waits = Arc::clone(&queue_waits);
         let code_identity = self.identity_env();
+        let code_env = (
+            Arc::clone(&self.invocation_runner.environment),
+            Arc::clone(&self.invocation_runner.harnesses),
+        );
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -2134,7 +2138,8 @@ impl RunManager {
                         workspace_git_head,
                     )
                     .with_identity_env(code_identity)
-                    .with_plugin_tools(code_tools),
+                    .with_plugin_tools(code_tools)
+                    .with_environment(code_env.0, code_env.1),
                 );
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {

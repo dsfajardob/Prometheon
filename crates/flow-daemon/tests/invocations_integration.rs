@@ -375,6 +375,7 @@ async fn setup_harness(mode: ScriptMode) -> TestResult<TestHarness> {
     });
     let addr: SocketAddr = "127.0.0.1:18081".parse()?;
     let runner = InvocationRunner {
+        environment: Default::default(),
         holds: Some(holds.clone()),
         detection: Some(detection.clone()),
         harnesses: Arc::clone(&harnesses),

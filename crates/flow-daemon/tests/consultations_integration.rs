@@ -198,6 +198,7 @@ async fn fixture(mode: Mode) -> TestResult<Fx> {
         stores,
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(FakeRegistry),
         adapter: Arc::clone(&fake) as Arc<dyn HarnessAdapter>,
         tools,

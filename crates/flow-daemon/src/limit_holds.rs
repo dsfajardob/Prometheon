@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores,
     emergency_stop::{EmergencyStopCoordinator, LooseClis},
+    env_policy::{EnvFor, StartupEnvironment, process_env},
 };
 
 /// How long one probe may run.
@@ -59,6 +60,8 @@ pub struct AdapterProbe {
     /// Where the probe registers its CLI, so the emergency stop ends it; no probe starts while a
     /// stop is under way.
     pub loose_clis: Arc<LooseClis>,
+    /// The run environment catalog in effect: the probe inherits what the default rules pass.
+    pub environment: Arc<StartupEnvironment>,
 }
 
 #[async_trait]
@@ -107,15 +110,28 @@ impl LimitProbe for AdapterProbe {
             stdin_prompt: None,
             workspace_root: Some(paths.workspace_root.clone()),
         };
+        let mut command_line = HarnessCommandLine {
+            program: program.to_string_lossy().into_owned(),
+            ..backend.build_invocation(&invocation)
+        };
+        // Of the user's variables, only what the default rules pass to a run of this CLI.
+        let probe = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: None,
+            keep_names: &[],
+            harness: Some(harness_id),
+            only: None,
+        };
+        let (catalog, registry) = (&self.environment.catalog, self.harnesses.as_ref());
+        let policy = ProjectEnvPolicy::default();
+        let audit = process_env(catalog, Some(registry), &policy, &probe);
+        command_line.env.inherit_only = Some(audit.passed);
         let req = HarnessRequest {
             run_id,
             node_id: NodeId::new(harness_id.as_str()),
             iteration: 1,
             harness_id: Some(harness_id.clone()),
-            command_line: HarnessCommandLine {
-                program: program.to_string_lossy().into_owned(),
-                ..backend.build_invocation(&invocation)
-            },
+            command_line,
             output_globs: Vec::new(),
             workdir: dir.clone(),
             scratch_dir: dir.clone(),
