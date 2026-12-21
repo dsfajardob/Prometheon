@@ -20,8 +20,8 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent, NodeId,
-    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
+    NewEvent, NodeId, RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -198,6 +198,8 @@ pub struct InvocationDeltaSnapshot {
     template: EphemeralEvent,
     pub joined_text: String,
     pub joined_reasoning: String,
+    /// The last progress frame sent, the whole live picture (FTR-LIVE).
+    pub progress: Option<InvocationProgressEvent>,
 }
 
 impl InvocationDeltaSnapshot {
@@ -209,7 +211,8 @@ impl InvocationDeltaSnapshot {
         let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextDelta {
             text: self.joined_text.clone(),
         });
-        [r, t]
+        let p = self.progress.clone().map(EphemeralPayload::Progress);
+        [r, t, p]
             .into_iter()
             .flatten()
             .map(|payload| EphemeralEvent {
@@ -236,6 +239,7 @@ struct ActiveInvocationStream {
     joined_text: String,
     joined_reasoning: String,
     raw_log_bytes: Vec<u8>,
+    progress: Option<InvocationProgressEvent>,
 }
 
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
@@ -303,21 +307,37 @@ impl WorkspaceEventStore {
         self.ephemeral_tx.subscribe()
     }
 
-    pub fn publish_ephemeral(&self, mut event: EphemeralEvent) {
+    pub fn publish_ephemeral(&self, event: EphemeralEvent) {
+        self.publish(event, true);
+    }
+
+    /// [`Self::publish_ephemeral`] only while the invocation's stream is open: once
+    /// [`Self::finish_invocation_stream`] has run, the frame is dropped and `false` comes back.
+    /// For a frame sent late, which must never follow `invocation_finished`.
+    pub fn publish_ephemeral_if_open(&self, event: EphemeralEvent) -> bool {
+        self.publish(event, false)
+    }
+
+    fn publish(&self, mut event: EphemeralEvent, open: bool) -> bool {
         event.seq = 0;
         let mut guard = self
             .active_streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let e =
-            guard
-                .entry(event.invocation_id.clone())
-                .or_insert_with(|| ActiveInvocationStream {
-                    template: event.clone(),
-                    joined_text: String::new(),
-                    joined_reasoning: String::new(),
-                    raw_log_bytes: Vec::new(),
-                });
+        let key = event.invocation_id.clone();
+        let e = if open {
+            guard.entry(key).or_insert_with(|| ActiveInvocationStream {
+                template: event.clone(),
+                joined_text: String::new(),
+                joined_reasoning: String::new(),
+                raw_log_bytes: Vec::new(),
+                progress: None,
+            })
+        } else if let Some(e) = guard.get_mut(&key) {
+            e
+        } else {
+            return false;
+        };
         sync_opt(&mut e.template.session_id, &mut event.session_id);
         sync_opt(&mut e.template.run_id, &mut event.run_id);
         sync_opt(&mut e.template.turn_id, &mut event.turn_id);
@@ -344,13 +364,14 @@ impl WorkspaceEventStore {
                     e.raw_log_bytes.push(b'\n');
                 }
             }
+            EphemeralPayload::Progress(progress) => e.progress = Some(progress.clone()),
             EphemeralPayload::TextDelta { .. }
             | EphemeralPayload::ReasoningDelta { .. }
             | EphemeralPayload::Log { .. }
-            | EphemeralPayload::Progress { .. }
             | EphemeralPayload::InsideChanged { .. } => {}
         }
         let _ = self.ephemeral_tx.send(event);
+        true
     }
 
     #[must_use]
@@ -371,6 +392,7 @@ impl WorkspaceEventStore {
             template: e.template.clone(),
             joined_text: e.joined_text.clone(),
             joined_reasoning: e.joined_reasoning.clone(),
+            progress: e.progress.clone(),
         });
         (snap, rx)
     }

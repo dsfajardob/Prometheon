@@ -27,8 +27,8 @@ use flow_contracts::{
     AssetStore, Blake3Hash, CardId, DashboardPointRecord, FlowAgentBindingDef, GetArtifactToolArgs,
     NodeId, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
     PluginToolOutcome, ReportKpiToolArgs, RunId, RunTicket, SaveArtifactToolArgs, SessionId,
-    SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, WorkspacePaths,
-    is_safe_relative_path, now_utc_ms,
+    SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
+    WORKSPACE_DIR_NAME, WorkspacePaths, is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
 };
@@ -45,12 +45,14 @@ use sqlx::Row;
 
 use flow_contracts::traits::HostModuleScope;
 use flow_harnesses::{DEFAULT_PLUGIN_CALL_TIMEOUT, PluginCallLimits};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
     error::DaemonError,
+    live_progress::{LiveInput, refusal},
     plugin_context::{
         PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
         StillAllowed, call_plugin_tool, plugin_still_allowed,
@@ -95,6 +97,26 @@ struct TicketEntry {
     expires_at: Instant,
     submit_attempts: u32,
     submitted: Option<SubmitOutputPayload>,
+    /// The live picture of the ticket's attempt, fed by `task_progress` and its open questions.
+    live: Option<mpsc::UnboundedSender<LiveInput>>,
+}
+
+/// Holds an invocation at `WaitingAnswer` while one of its questions is open; when the call
+/// ends, answered, refused or dropped, the state before it comes back.
+struct OpenQuestion(Option<mpsc::UnboundedSender<LiveInput>>);
+
+impl OpenQuestion {
+    fn open(live: Option<mpsc::UnboundedSender<LiveInput>>, to_agent: bool) -> Self {
+        Self(live.filter(|tx| tx.send(LiveInput::AskOpened { to_agent }).is_ok()))
+    }
+}
+
+impl Drop for OpenQuestion {
+    fn drop(&mut self) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(LiveInput::AskClosed);
+        }
+    }
 }
 
 /// Why a call was not answered at all (as opposed to a tool error the agent reads).
@@ -338,9 +360,46 @@ impl AgentToolService {
                 expires_at: now + ttl,
                 submit_attempts: 0,
                 submitted: None,
+                live: None,
             },
         );
         ticket
+    }
+
+    /// Points the live inputs of `invocation_id`'s ticket at the fold of its running attempt.
+    pub fn attach_live(&self, invocation_id: &str, live: &mpsc::UnboundedSender<LiveInput>) {
+        let mut tickets = self.lock();
+        let ours = tickets.values_mut();
+        for entry in ours.filter(|e| e.ctx.invocation_id == invocation_id) {
+            entry.live = Some(live.clone());
+        }
+    }
+
+    fn live_of(&self, raw_ticket: &str) -> Option<mpsc::UnboundedSender<LiveInput>> {
+        let tickets = self.lock();
+        tickets
+            .get(&digest(raw_ticket))
+            .and_then(|e| e.live.clone())
+    }
+
+    /// `task_progress`, offered to every ticket: what the agent says about its own run goes
+    /// into the next progress frame of its invocation, under the same rate limit. No tool call
+    /// row, no event, nothing stored.
+    pub fn task_progress(&self, raw_ticket: &str, args: Value) -> Result<ToolReply, ToolCallError> {
+        self.context(raw_ticket)
+            .ok_or(ToolCallError::Unauthorized)?;
+        let args = match parse::<TaskProgressToolArgs>(args) {
+            Ok(args) => args,
+            Err(reply) => return Ok(reply),
+        };
+        if let Some(why) = refusal(&args) {
+            return Ok(refused(why));
+        }
+        let live = self.live_of(raw_ticket);
+        Ok(match live.map(|tx| tx.send(LiveInput::Report(args))) {
+            Some(Ok(())) => reply(&AgentToolResult::Accepted { note: None }, false),
+            Some(Err(_)) | None => refused("This run shows no live activity now; report again."),
+        })
     }
 
     /// Drops the ticket (the run's process exited), cancels the plugin calls still running for
@@ -414,6 +473,8 @@ impl AgentToolService {
         let args_json = log_text(&args, "text");
         let meta = self.before_call(&store, &ctx, tool, &args_json).await;
         let mut consult_invocation_id = None;
+        let question = matches!(tool, AgentToolName::AskAgent | AgentToolName::AskUser)
+            .then(|| OpenQuestion::open(self.live_of(raw_ticket), tool == AgentToolName::AskAgent));
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
@@ -451,6 +512,7 @@ impl AgentToolService {
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
         };
+        drop(question);
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")
         } else {

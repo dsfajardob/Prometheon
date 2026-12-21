@@ -51,6 +51,7 @@ use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
+    live_progress::{LiveInput, LiveProgress},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
     trial_runs::classify_file,
@@ -119,6 +120,13 @@ struct Trace {
     stuck: Option<StuckDetails>,
     /// When the last attempt's CLI said its quota comes back, if it said.
     reset_at: Option<i64>,
+    /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
+    live: Box<LiveProgress>,
+}
+
+/// The daemon's clock for the live picture, in milliseconds.
+fn live_now() -> u64 {
+    u64::try_from(now_utc_ms()).unwrap_or(0)
 }
 
 /// What the guard makes of one stream event.
@@ -170,6 +178,11 @@ struct Watch {
     scope: (Option<TurnId>, Option<CardId>),
     started: Instant,
     last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
+    /// What the live picture measures against, whether an output check follows the CLI, and
+    /// the `task_progress` calls and open questions of the attempt's ticket.
+    budgets: InvocationBudgets,
+    checks: bool,
+    live: mpsc::UnboundedReceiver<LiveInput>,
 }
 
 impl Watch {
@@ -232,13 +245,40 @@ impl Watch {
         }
     }
 
-    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+    fn ephemeral(&self, payload: EphemeralPayload) -> EphemeralEvent {
         let (run_id, node_id, inv_id, sid) = &self.plan;
         let mut f = EphemeralEvent::new(now_utc_ms(), inv_id.as_str(), payload);
         (f.session_id, f.run_id, f.node_id) =
             (sid.clone(), Some(run_id.clone()), Some(node_id.clone()));
         (f.turn_id, f.card_id) = self.scope.clone();
-        self.events.publish_ephemeral(f);
+        f
+    }
+
+    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+        self.events.publish_ephemeral(self.ephemeral(payload));
+    }
+
+    /// The live picture at `now`, as a progress frame; it counts as sent then.
+    fn live_frame(&self, trace: &mut Trace, now: u64) -> EphemeralPayload {
+        let stream = trace.usage.iter().map(|u| u.usage);
+        let stream = stream.reduce(|a, b| a.saturating_add(&b));
+        let frame = trace.live.frame(now, stream, trace.turns, &self.budgets);
+        EphemeralPayload::Progress(InvocationProgressEvent {
+            active_card_id: self.scope.1.clone(),
+            ..frame
+        })
+    }
+
+    /// Sends the live picture when a frame is due; the guard's verdict comes first.
+    fn progress(&self, trace: &mut Trace) {
+        if trace.stuck.is_some() {
+            trace.live.stuck();
+        }
+        let now = live_now();
+        if trace.live.due(now) {
+            let frame = self.live_frame(trace, now);
+            self.publish_ephemeral(frame);
+        }
     }
 
     fn publish_stream(&self, event: &HarnessStreamEvent) {
@@ -291,6 +331,7 @@ impl Trace {
         for event in &events {
             watch.tracker.observe(guard_signal(event), now);
             watch.publish_stream(event);
+            self.live.observe(event);
             if let E::Usage {
                 usage,
                 scope,
@@ -337,7 +378,10 @@ async fn consume(
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    trace.live.begin(live_now(), backend.live_usage_reporting());
+    watch.progress(&mut trace);
     loop {
+        let wait = trace.live.wait_ms(live_now());
         let chunk = tokio::select! {
             chunk = rx.recv() => match chunk {
                 Some(chunk) => chunk,
@@ -345,6 +389,16 @@ async fn consume(
             },
             _ = tick.tick() => {
                 watch.check(&mut trace, &cancel).await;
+                watch.progress(&mut trace);
+                continue;
+            }
+            Some(input) = watch.live.recv() => {
+                trace.live.input(input);
+                watch.progress(&mut trace);
+                continue;
+            }
+            () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
+                watch.progress(&mut trace);
                 continue;
             }
         };
@@ -352,7 +406,15 @@ async fn consume(
         let (pending, src) = match chunk.stream {
             LogStream::Stdout => (&mut out, StreamSource::Stdout),
             LogStream::Stderr => (&mut err, StreamSource::Stderr),
-            LogStream::System => continue,
+            // Only the adapter's own stream carries telemetry notes: a CLI cannot forge one.
+            LogStream::System => {
+                let text = String::from_utf8_lossy(&chunk.bytes);
+                for note in text.lines().filter_map(HarnessTelemetryNote::from_log_line) {
+                    trace.live.observe_note(&note);
+                }
+                watch.progress(&mut trace);
+                continue;
+            }
         };
         trace.first_output_at.get_or_insert_with(now_utc_ms);
         watch.tracker.observe(GuardSignal::Output, watch.now());
@@ -366,11 +428,29 @@ async fn consume(
             trace.turns_exceeded = true;
             cancel.cancel();
         }
+        watch.progress(&mut trace);
     }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
             trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
         }
+    }
+    if watch.checks && !cancel.is_cancelled() {
+        trace.live.checking();
+    }
+    if let Some(interim) = trace.live.take_interim(&model) {
+        trace.record_usage(interim, true);
+    }
+    watch.progress(&mut trace);
+    // The newest picture still goes out when it is due, unless the invocation has ended first.
+    if let Some(wait) = trace.live.wait_ms(live_now()) {
+        let frame = watch.live_frame(&mut trace, live_now().saturating_add(wait));
+        let (mut frame, events) = (watch.ephemeral(frame), Arc::clone(&watch.events));
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
     }
     trace
 }
@@ -986,6 +1066,8 @@ impl InvocationRunner {
             .unwrap_or_default();
         let caps = backend.harness_capabilities();
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
+        let (live_tx, live) = mpsc::unbounded_channel();
+        self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
             tracker: LoopGuardTracker::new(settings, 0),
             events: Arc::clone(store.db().event_store()),
@@ -998,6 +1080,9 @@ impl InvocationRunner {
             scope: (plan.turn_id.clone(), plan.card_id.clone()),
             started: Instant::now(),
             last: None,
+            budgets: plan.budgets.clone(),
+            checks: plan.expected_output.is_some(),
+            live,
         }
     }
 }

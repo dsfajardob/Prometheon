@@ -18,7 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use flow_contracts::{AgentToolName, ToolCallRecord};
+use flow_contracts::{AgentToolName, TASK_PROGRESS_TOOL_NAME, ToolCallRecord};
 use serde_json::{Value, json};
 
 use crate::{
@@ -144,6 +144,37 @@ fn tool_def(tool: AgentToolName) -> Value {
     })
 }
 
+/// The `tools/list` entry of `task_progress`, which every ticket is offered (FTR-LIVE).
+fn task_progress_def() -> Value {
+    let count = json!({ "type": "integer", "minimum": 0 });
+    json!({
+        "name": TASK_PROGRESS_TOOL_NAME,
+        "description": "Say what this run is doing now. It is shown live, at most twice a second, and never stored.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["thinking", "writing", "tool_call", "waiting_answer", "waiting_plan", "checking_output"] },
+                        "tool_name": { "type": "string" }
+                    },
+                    "required": ["kind"]
+                },
+                "last_action": { "type": "string", "description": "One line; longer text is cut." },
+                "reported_tokens": {
+                    "type": "object",
+                    "description": "Tokens used so far in this run: the running total.",
+                    "properties": { "input_tokens": count, "output_tokens": count },
+                    "required": ["input_tokens", "output_tokens"]
+                },
+                "model_turns": count
+            },
+            "required": []
+        }
+    })
+}
+
 async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let unauthorized = || {
         status_error(
@@ -192,7 +223,8 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let modules = modules.into_iter().map(|t| {
                 json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
             });
-            let tools: Vec<Value> = tools.into_iter().chain(modules).collect();
+            let own = std::iter::once(task_progress_def());
+            let tools: Vec<Value> = tools.into_iter().chain(modules).chain(own).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -206,6 +238,8 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .unwrap_or_else(|| json!({}));
             let service = &state.tool_service;
             let result = match serde_json::from_value::<AgentToolName>(json!(name)) {
+                // Every ticket's own progress line, before any tool: no grant, no row, no event.
+                _ if name == TASK_PROGRESS_TOOL_NAME => service.task_progress(ticket, args),
                 // The helper's plugin form: a tool of a plugin that is on for this node.
                 Ok(AgentToolName::PluginTool) => {
                     let (ws, data) = (&state.workspaces, &state.data_dir);
