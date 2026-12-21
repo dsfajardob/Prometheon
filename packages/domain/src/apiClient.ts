@@ -62,6 +62,7 @@ import type {
   RunResultBranch,
   RunStatus,
   RunSummary,
+  SessionId,
   StartRunRequest,
   StartRunResponse,
   StepGateDef,
@@ -74,6 +75,8 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
+import { createEventStreamClient } from './eventStreamClient';
+import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
   parseHarnessId,
   parseInvocationBudgets,
@@ -130,6 +133,10 @@ export interface FlowApiClient {
   fetchAssetText(hash: Blake3Hash): Promise<string>;
   connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void;
   getFlowRevision?: ((id: FlowId) => number | null) | undefined;
+  eventStreamClient?: (() => EventStreamClient) | undefined;
+  openSessionStream?: ((sessionId: SessionId, listener: EventStreamListener) => SessionStreamHandle) | undefined;
+  subscribeGlobalEvents?: ((listener: EventStreamListener) => () => void) | undefined;
+  subscribeInvocationEvents?: ((invocationId: string, listener: EventStreamListener) => () => void) | undefined;
 }
 
 export interface FullFlowApiClient extends FlowApiClient {
@@ -2154,6 +2161,9 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const flowRevisions = new Map<FlowId, number>();
   const recordFlowEtag = (id: FlowId, rev: number | null): void => { if (rev !== null) flowRevisions.set(id, rev); };
+  let sharedEventStreamClient: EventStreamClient | null = null;
+  const getEventStreamClient = (): EventStreamClient =>
+    (sharedEventStreamClient ??= createEventStreamClient({ baseUrl: normalizedBase }));
 
   const assetUrl = (hash: Blake3Hash): string =>
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -2411,5 +2421,13 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
         notifyState('disconnected');
       };
     },
+
+    eventStreamClient: getEventStreamClient,
+    openSessionStream: (sessionId: SessionId, listener: EventStreamListener): SessionStreamHandle =>
+      getEventStreamClient().openSessionStream(sessionId, listener),
+    subscribeGlobalEvents: (listener: EventStreamListener): (() => void) =>
+      getEventStreamClient().subscribeGlobal(listener),
+    subscribeInvocationEvents: (invocationId: string, listener: EventStreamListener): (() => void) =>
+      getEventStreamClient().subscribeInvocation(invocationId, listener),
   };
 }
