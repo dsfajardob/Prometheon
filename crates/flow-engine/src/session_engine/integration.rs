@@ -427,11 +427,10 @@ pub fn follow_up_card(
 /// A text verdict without its follow-ups object and the code fence that opens it: the finding
 /// handed to the developers is the checker's prose, never the list of later work.
 fn prose_before_follow_ups(text: &str) -> &str {
-    let prose = match text_follow_up_object(text) {
-        Some((start, _)) => text.get(..start).unwrap_or(text),
-        None => text,
-    }
-    .trim();
+    let Some((start, _)) = text_follow_up_object(text) else {
+        return text.trim();
+    };
+    let prose = text.get(..start).unwrap_or(text).trim();
     match prose.rsplit_once('\n') {
         Some((before, last)) if last.trim_start().starts_with("```") => before.trim(),
         Some(_) => prose,

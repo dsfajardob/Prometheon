@@ -8123,17 +8123,19 @@ pub(crate) fn delivery_view(
         if int_card.kind != Some(CardKind::Integration) || int_card.column != BoardColumn::Done {
             continue;
         }
+        let mut visited: BTreeSet<CardId> = BTreeSet::new();
         let mut stack: Vec<CardId> = vec![int_card.id.clone()];
         while let Some(cur_id) = stack.pop() {
-            if !verified_ids.insert(cur_id.clone()) {
+            if !visited.insert(cur_id.clone()) {
                 continue;
             }
+            verified_ids.insert(cur_id.clone());
             if let Some(cur) = session.cards.iter().find(|c| c.id == cur_id)
                 && cur.column == BoardColumn::Done
                 && matches!(cur.kind, Some(CardKind::Integration | CardKind::Regression))
             {
                 for rel_id in cur.related_card_ids.iter().flatten() {
-                    if !verified_ids.contains(rel_id)
+                    if !visited.contains(rel_id)
                         && session
                             .cards
                             .iter()
