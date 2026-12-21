@@ -1452,3 +1452,152 @@ async fn follow_ups_land_in_backlog_once_never_hold_round_and_yolo_approves_fixe
     b.shutdown().await;
     outcome
 }
+
+#[tokio::test]
+async fn text_integration_verdict_adds_follow_ups_once_and_skips_active_duplicates_in_round_two()
+-> TestResult {
+    let mut b = setup_bench().await?;
+    let outcome = async {
+        let brief = "Integration QA answers in text with follow-ups.\n\
+                     INTEGRATION_FOLLOW_UP: Tighten CORS | Lock origins.\n\
+                     INTEGRATION_FOLLOW_UP: Audit logs | Record edits. | fld_extra";
+        let created = send(
+            b.d()?,
+            Method::POST,
+            "/api/sessions",
+            json!({
+                "project_id": b.project_id, "flow_id": "tpl_software_factory",
+                "title": "Real Text Follow-ups", "brief": brief, "yolo_enabled": false,
+                "delivery_policy": DeliveryPolicy::Manual, "max_rounds": 2,
+                "turns": [], "cards_by": "user",
+            }),
+        )
+        .await?;
+        let sid = created["id"].as_str().ok_or("no sid")?.to_owned();
+        let a_id = add_work_card(b.d()?, &sid, "A", "backend").await?;
+        let b_id = add_work_card(b.d()?, &sid, "B", "backend").await?;
+
+        // Settle Round 1: return B to Backlog for Round 2 and approve A.
+        let (_, r1_gates) = wait_for(b.d()?, &b.ws, &sid, |_, g| {
+            [&a_id, &b_id]
+                .into_iter()
+                .all(|id| g.iter().any(|o| o.card_id.as_ref() == Some(id)))
+        })
+        .await?;
+        let g_a = r1_gates
+            .iter()
+            .find(|o| o.card_id.as_ref() == Some(&a_id))
+            .ok_or("no A gate")?;
+        let g_b_r1 = r1_gates
+            .iter()
+            .find(|o| o.card_id.as_ref() == Some(&b_id))
+            .ok_or("no B gate")?
+            .gate_id
+            .clone();
+        send(
+            b.d()?,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards/{b_id}/return"),
+            json!({}),
+        )
+        .await?;
+        send(
+            b.d()?,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{}/decide", g_a.gate_id),
+            json!({"expected_version": g_a.version, "decision": GateDecision::Approve}),
+        )
+        .await?;
+
+        // Round 1's text verdict adds both FollowUp cards to Backlog and advances to Round 2 on B.
+        let (s_r2, r2_gates) = wait_for(b.d()?, &b.ws, &sid, |s, g| {
+            s.current_round == 2
+                && g.iter()
+                    .any(|o| o.card_id.as_ref() == Some(&b_id) && o.gate_id != g_b_r1)
+        })
+        .await?;
+        let int_r1 = s_r2
+            .cards
+            .iter()
+            .find(|c| c.kind == Some(CardKind::Integration) && c.round == 1)
+            .ok_or("no round 1 int card")?
+            .id
+            .clone();
+        assert_eq!(
+            s_r2.cards
+                .iter()
+                .filter(|c| c.kind == Some(CardKind::FollowUp))
+                .count(),
+            2
+        );
+
+        // Approve B in Round 2 -> Round 2 Integration proposes the same two follow-ups in text
+        // form, skips both because their FollowUp cards are not Done, and finishes cleanly.
+        let g_b_r2 = r2_gates
+            .iter()
+            .rev()
+            .find(|o| o.card_id.as_ref() == Some(&b_id))
+            .ok_or("no B r2 gate")?;
+        send(
+            b.d()?,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{}/decide", g_b_r2.gate_id),
+            json!({"expected_version": g_b_r2.version, "decision": GateDecision::Approve}),
+        )
+        .await?;
+
+        let (done, open_gates) = wait_for(b.d()?, &b.ws, &sid, |s, _| {
+            s.status == SessionStatus::Completed && !b.driving(&s.id)
+        })
+        .await?;
+        assert!(open_gates.is_empty());
+        assert_eq!(
+            done.cards
+                .iter()
+                .filter(|c| c.kind == Some(CardKind::Integration) && c.column == BoardColumn::Done)
+                .count(),
+            2
+        );
+        let fus: Vec<_> = done
+            .cards
+            .iter()
+            .filter(|c| c.kind == Some(CardKind::FollowUp))
+            .collect();
+        assert_eq!(
+            fus.iter()
+                .map(|c| (
+                    c.title.as_str(),
+                    c.folder_id.as_deref(),
+                    c.column,
+                    &c.related_card_ids
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "Tighten CORS",
+                    None,
+                    BoardColumn::Backlog,
+                    &Some(vec![int_r1.clone()])
+                ),
+                (
+                    "Audit logs",
+                    Some("fld_extra"),
+                    BoardColumn::Backlog,
+                    &Some(vec![int_r1])
+                ),
+            ]
+        );
+        let log = session_events(b.d()?, &b.ws, &sid).await?;
+        assert_eq!(
+            log.iter()
+                .filter(|e| matches!(e, SessionEvent::FollowUpCardAdded { .. }))
+                .count(),
+            2
+        );
+        Ok(())
+    }
+    .await;
+
+    b.shutdown().await;
+    outcome
+}

@@ -1,7 +1,7 @@
 //! Pure rules of a round's integration (HC1, HC7, zero I/O, no clock): finding the
 //! integration step from the graph's shape, deciding when a round's cards have settled so
 //! integration is due, classifying how the integration loop ended, reading follow-up cards from
-//! a JSON verdict, and building the round's Integration, Regression and FollowUp cards.
+//! a JSON or text verdict, and building the round's Integration, Regression and FollowUp cards.
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, CardSize, FlowGraph, FlowTurnDef, FlowValue, NodeId,
@@ -22,6 +22,12 @@ pub const MAX_TITLE_CHARS: usize = 160;
 pub const MAX_FINDING_CHARS: usize = 600;
 /// Maximum Unicode characters kept for a card brief written by integration rules.
 pub const MAX_BRIEF_CHARS: usize = 2_000;
+/// Maximum trailing UTF-8 byte window scanned when looking for a JSON `follow_ups` object in a
+/// text verdict (256 KiB).
+pub const MAX_FOLLOW_UP_SCAN_BYTES: usize = 256 * 1024;
+/// Maximum number of JSON object candidate starts tried (from the end of the text backwards)
+/// when searching a text verdict for a `follow_ups` array.
+pub const MAX_FOLLOW_UP_CANDIDATES: usize = 64;
 
 /// The round's integration step, found by its shape in the flow graph: the first non-per-card
 /// step after the per-card line whose loop has at least one checker.
@@ -172,18 +178,35 @@ pub fn integration_end(
     }
 }
 
-/// Reads an optional `follow_ups` array of `{ title, brief, folder_id? }` from a JSON verdict
-/// (`summary`, `reason` and `finding` keep their meaning). Drops entries without a non-blank
-/// title, clips title and brief, and keeps at most [`MAX_FOLLOW_UPS`]. A text or non-object
-/// verdict gives none.
+/// Reads an optional `follow_ups` array of `{ title, brief, folder_id? }` from a verdict:
+/// either a JSON object verdict (`summary`, `reason` and `finding` keep their meaning) or a
+/// text verdict carrying a trailing or fenced JSON object (taking the last JSON object in the
+/// trailing [`MAX_FOLLOW_UP_SCAN_BYTES`] — 256 KiB — that parses within at most
+/// [`MAX_FOLLOW_UP_CANDIDATES`] — 64 — `{` object-start candidates from the end backwards and
+/// has a `follow_ups` array). Drops entries without a non-blank title, clips title and brief,
+/// and keeps at most [`MAX_FOLLOW_UPS`]. Anything else gives none and is never an error.
 #[must_use]
 pub fn follow_ups(verdict: &FlowValue) -> Vec<FollowUp> {
-    let FlowValue::Json(Value::Object(map)) = verdict else {
-        return Vec::new();
-    };
-    let Some(entries) = map.get("follow_ups").and_then(Value::as_array) else {
-        return Vec::new();
-    };
+    match verdict {
+        FlowValue::Json(Value::Object(map)) => map
+            .get("follow_ups")
+            .and_then(Value::as_array)
+            .map(|entries| parse_follow_up_entries(entries))
+            .unwrap_or_default(),
+        FlowValue::Text(text) => text_follow_up_entries(text)
+            .as_deref()
+            .map(parse_follow_up_entries)
+            .unwrap_or_default(),
+        FlowValue::Json(
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_),
+        )
+        | FlowValue::Asset(_)
+        | FlowValue::Workspace(_)
+        | FlowValue::Skip => Vec::new(),
+    }
+}
+
+fn parse_follow_up_entries(entries: &[Value]) -> Vec<FollowUp> {
     entries
         .iter()
         .filter_map(|entry| {
@@ -212,6 +235,60 @@ pub fn follow_ups(verdict: &FlowValue) -> Vec<FollowUp> {
         })
         .take(MAX_FOLLOW_UPS)
         .collect()
+}
+
+fn tail_within(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let start = text.len() - max_bytes;
+    let boundary = (start..=text.len())
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(text.len());
+    text.get(boundary..).unwrap_or("")
+}
+
+fn is_json_object_start(slice: &str) -> bool {
+    let rest = slice
+        .strip_prefix('{')
+        .map(|s| s.trim_start_matches([' ', '\t', '\r', '\n']));
+    matches!(rest, Some(s) if s.starts_with('"'))
+}
+
+fn text_follow_up_entries(text: &str) -> Option<Vec<Value>> {
+    let tail = tail_within(text, MAX_FOLLOW_UP_SCAN_BYTES);
+    let last_key = tail.rfind("\"follow_ups\"")?;
+    let mut tried = 0usize;
+    for (pos, _) in tail.get(..last_key)?.rmatch_indices('{') {
+        let candidate = tail.get(pos..)?;
+        if !is_json_object_start(candidate) {
+            continue;
+        }
+        if tried >= MAX_FOLLOW_UP_CANDIDATES {
+            break;
+        }
+        tried += 1;
+        let mut stream = serde_json::Deserializer::from_str(candidate).into_iter::<Value>();
+        if let Some(Ok(Value::Object(mut map))) = stream.next()
+            && let Some(Value::Array(entries)) = map.remove("follow_ups")
+        {
+            return Some(entries);
+        }
+    }
+    None
+}
+
+/// Whether an existing session card suppresses adding a follow-up with the same title and
+/// folder on Integration card `source_id`: a `FollowUp` card of the session that is not `Done`,
+/// or one already linked to `source_id`.
+#[must_use]
+pub fn follow_up_blocks_duplicate(card: &SessionCard, source_id: &CardId) -> bool {
+    card.kind == Some(CardKind::FollowUp)
+        && (card.column != BoardColumn::Done
+            || card
+                .related_card_ids
+                .as_ref()
+                .is_some_and(|ids| ids.contains(source_id)))
 }
 
 fn blank_card(
@@ -414,7 +491,7 @@ mod tests {
     use super::super::state::EngineEvent;
     use super::*;
     use crate::disabled_effects::bypass_disabled_nodes;
-    use crate::output_checks::verdict_approval;
+    use crate::output_checks::{answer_approval, answer_verdict, verdict_approval};
 
     fn team() -> Res<FlowGraph> {
         let text = include_str!("../../../../definitions/flows/tpl_software_factory.json");
@@ -806,5 +883,99 @@ mod tests {
             verdict_finding(&verdict).as_deref(),
             Some("the build fails")
         );
+    }
+
+    #[test]
+    fn follow_ups_reads_text_verdicts_within_bounds_and_keeps_approval_unchanged() {
+        let fu = |title: &str, brief: &str, folder: Option<&str>| FollowUp {
+            title: title.to_owned(),
+            brief: brief.to_owned(),
+            folder_id: folder.map(str::to_owned),
+        };
+        let early_over_bound = format!(
+            "approved\n{{\"follow_ups\":[{{\"title\":\"Too early\"}}]}}\n{}",
+            "é".repeat(MAX_FOLLOW_UP_SCAN_BYTES)
+        );
+        let tail_over_bound = format!(
+            "approved\n{}\n{{\"follow_ups\":[{{\"title\":\"Within tail\",\"brief\":\"ok\"}}]}}",
+            "é".repeat(MAX_FOLLOW_UP_SCAN_BYTES)
+        );
+        let over_candidates = format!(
+            "rejected\nChecks failed.\n{{\"follow_ups\":[{{\"title\":\"Buried\"}}]}}\n{}",
+            "{\"follow_ups\": [".repeat(MAX_FOLLOW_UP_CANDIDATES + 4)
+        );
+        for (raw, want_approval, want_follow_ups) in [
+            (
+                "approved\nAll 18 checks pass.\n\n{\"follow_ups\": [{\"title\": \" Tighten CORS \", \"brief\": \" Lock origins. \", \"folder_id\": \" fld_api \"}]}".to_owned(),
+                Some(true),
+                vec![fu("Tighten CORS", "Lock origins.", Some("fld_api"))],
+            ),
+            (
+                "rejected\nCheckout returns 500.\n\n```json\n{\n  \"approved\": true,\n  \"follow_ups\": [\n    {\"title\": \"Audit logs\", \"brief\": \"Record edits.\"}\n  ]\n}\n```".to_owned(),
+                Some(false),
+                vec![fu("Audit logs", "Record edits.", None)],
+            ),
+            (
+                "approved\nExample: {\"follow_ups\": [{\"title\": \"Old\"}]}\nFinal: {\"follow_ups\": [{\"title\": \"Last wins\", \"brief\": \"B\"}]}\nStatus: {\"ok\": true}".to_owned(),
+                Some(true),
+                vec![fu("Last wins", "B", None)],
+            ),
+            (
+                "approved\nServer replied {\"status\": 200, \"items\": []} with no issues.".to_owned(),
+                Some(true),
+                Vec::new(),
+            ),
+            (
+                "approved\nBroken tail: {\"follow_ups\": [{\"title\": \"Unclosed\"".to_owned(),
+                Some(true),
+                Vec::new(),
+            ),
+            (
+                "Looks fine\n{\"approved\": true, \"follow_ups\": [{\"title\": \"Still parsed\"}]}".to_owned(),
+                None,
+                vec![fu("Still parsed", "", None)],
+            ),
+            (early_over_bound, Some(true), Vec::new()),
+            (tail_over_bound, Some(true), vec![fu("Within tail", "ok", None)]),
+            (over_candidates, Some(false), Vec::new()),
+        ] {
+            let text_val = FlowValue::Text(raw.clone());
+            assert_eq!(verdict_approval(&text_val), want_approval, "{raw}");
+            assert_eq!(answer_approval(Some(&text_val), None), want_approval, "{raw}");
+            let derived = answer_verdict(Some(&text_val), None).unwrap_or(FlowValue::Skip);
+            assert_eq!(follow_ups(&derived), want_follow_ups, "{raw}");
+        }
+
+        let (r1, r2) = (CardId::new("crd_int_1"), CardId::new("crd_int_2"));
+        let mut fu_card = follow_up_card(
+            &integration_card(
+                SessionId::new("ses_1"),
+                1,
+                "INT-1".to_owned(),
+                Vec::new(),
+                3,
+                0,
+            ),
+            "FU-1".to_owned(),
+            &fu("Tighten CORS", "Lock origins.", None),
+            0,
+        );
+        for col in [
+            BoardColumn::Backlog,
+            BoardColumn::InProgress,
+            BoardColumn::ToTest,
+            BoardColumn::HumanReview,
+            BoardColumn::Blocked,
+        ] {
+            fu_card.column = col;
+            assert!(follow_up_blocks_duplicate(&fu_card, &r2), "{col:?}");
+        }
+        fu_card.column = BoardColumn::Done;
+        fu_card.related_card_ids = Some(vec![r1.clone()]);
+        assert!(!follow_up_blocks_duplicate(&fu_card, &r2));
+        assert!(follow_up_blocks_duplicate(&fu_card, &r1));
+        fu_card.column = BoardColumn::Backlog;
+        fu_card.kind = Some(CardKind::Work);
+        assert!(!follow_up_blocks_duplicate(&fu_card, &r2));
     }
 }

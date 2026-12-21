@@ -54,8 +54,9 @@ use flow_engine::{
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
         integration::{
-            FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_card, follow_ups, integration_card,
-            integration_due, integration_end, integration_step, regression_of,
+            FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_blocks_duplicate, follow_up_card,
+            follow_ups, integration_card, integration_due, integration_end, integration_step,
+            regression_of,
         },
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
@@ -6331,11 +6332,7 @@ impl Driver {
                 };
                 let mut seen = existing_keys.clone();
                 for c in &s.cards {
-                    if c.kind == Some(CardKind::FollowUp)
-                        && c.related_card_ids
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(source_id))
-                    {
+                    if follow_up_blocks_duplicate(c, source_id) {
                         seen.insert((c.title.clone(), c.folder_id.clone()));
                     }
                 }
