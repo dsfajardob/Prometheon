@@ -873,6 +873,13 @@ pub trait HarnessRegistry: Send + Sync {
     ) -> Option<crate::catalog::HarnessEstimateDefaults> {
         None
     }
+
+    /// `login_env_names`, `billing_env_vars` and `isolation_limits` of this harness's
+    /// definition file (`HarnessDefinitionFile::env_facts`). `None` when the file declares
+    /// none. Not part of the descriptor: the daemon's environment filter and routes read it.
+    fn env_facts(&self, _id: &HarnessId) -> Option<crate::environment::HarnessEnvFacts> {
+        None
+    }
 }
 
 /// One part of the app the emergency stop must halt (sessions, runs, triggers, and whatever

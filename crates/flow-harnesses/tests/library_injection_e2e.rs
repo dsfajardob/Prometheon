@@ -234,6 +234,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             ),
         ]),
         remove: Vec::new(),
+        inherit_only: None,
     };
 
     let adapter = HeadlessHarnessAdapter::with_registry(registry);

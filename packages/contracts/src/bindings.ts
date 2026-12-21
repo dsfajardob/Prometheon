@@ -676,6 +676,16 @@ export type BackupContentCounts = {
 	assets: number,
 };
 
+/**
+ *  One environment variable that changes who pays for a CLI's work, as its harness definition
+ *  file names it.
+ */
+export type BillingEnvVar = {
+	name: string,
+	/**  One sentence saying what passing it on does, shown beside its tick box. */
+	effect: string,
+};
+
 export type Blake3Hash = string;
 
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
@@ -1506,6 +1516,12 @@ export type CutRunRecord = {
 	cut_at_utc_ms: number,
 };
 
+/**  `GET /api/health`. `status` is `ok` while the daemon answers. */
+export type DaemonHealth = {
+	status: string,
+	startup_warnings?: StartupWarning[],
+};
+
 /**
  *  `{data_dir}/settings.json` as it is on disk: the version header beside the [`AppSettings`]
  *  keys, in one flat object. It wraps `AppSettings` (whose shape does not change) rather than
@@ -1954,6 +1970,53 @@ export type EntityVersionSummary = {
 };
 
 /**
+ *  What the filter decided for one process: the answer of `filter_process_env` and, stored with
+ *  an invocation (`invocations.env_audit_json` in the workspace store), the record shown on its
+ *  page. Covers the variables the process would inherit from the user; variables Prometheon
+ *  sets itself (run ids, the scratch folder, a harness's clean-run switches) are not listed.
+ */
+export type EnvAuditSummary = {
+	scope: EnvScope,
+	/**  Whether the project was strict when the process started. */
+	strict_mode: boolean,
+	/**  Names passed on, sorted. The adapter inherits exactly these. */
+	passed: string[],
+	/**  Names held back and why, sorted by name. */
+	held_back: EnvHeldBack[],
+	/**  The names in `passed` that are ticked billing variables. */
+	billing_passed?: string[],
+};
+
+/**
+ *  `definitions/environment.json`: the name patterns that decide what looks like a secret and
+ *  the short list a strict project keeps. The file ships with the app; a file of the same name
+ *  in the app's data folder (`{FLOW_DATA_DIR}/environment.json`, app-level configuration) is
+ *  laid over it key by key, a list replacing the shipped list whole. The daemon also treats
+ *  every `key_variables` name of `definitions/secret-patterns.json` as a `secret_names` entry,
+ *  so the two files cannot drift apart.
+ */
+export type EnvCatalogFile = {
+	schema_version: number,
+	/**
+	 *  Name patterns that say "secret" (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`,
+	 *  `*CREDENTIAL*`).
+	 */
+	secret_name_patterns: string[],
+	/**  Known secret names (or patterns) the patterns above do not catch. */
+	secret_names?: string[],
+	/**
+	 *  Names (or patterns) the two lists above would hold back but that are no secrets. Wins
+	 *  over both, never over a billing variable or a project's `hold_back`.
+	 */
+	not_secret_names?: string[],
+	/**
+	 *  What a strict project still passes on: the paths a process needs to start, the shell,
+	 *  the temporary folder, language and time zone, proxies.
+	 */
+	strict_names: string[],
+};
+
+/**
  *  Changes to the environment a subprocess inherits from the user. The values are run facts
  *  (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
  *  finds those in the inherited environment itself. `remove` applies before `set`, so a name in
@@ -1963,6 +2026,75 @@ export type EnvChanges = {
 	set?: { [key in string]: string },
 	/**  Names of inherited variables to remove. */
 	remove?: string[],
+	/**
+	 *  The names of the user's variables the process may inherit, as the environment filter
+	 *  decided them (`EnvAuditSummary::passed`): the adapter starts the process without every
+	 *  other inherited variable, before `clean_run_env()`, `remove` and `set` apply. `None`
+	 *  inherits all of them. Read from `HarnessCommandLine::env` only; ignored anywhere else.
+	 */
+	inherit_only?: string[] | null,
+};
+
+/**
+ *  A held-back variable that a CLI is known to read (one of its login names or billing
+ *  variables).
+ */
+export type EnvCliReadName = {
+	harness_id: HarnessId,
+	name: string,
+	reason: EnvHeldBackReason,
+};
+
+/**  One variable that was held back, by name. */
+export type EnvHeldBack = {
+	name: string,
+	reason: EnvHeldBackReason,
+};
+
+/**  Why a variable was not passed on. */
+export type EnvHeldBackReason = 
+/**  Its name looks like a secret (the catalog's patterns and known names). */
+"secret_name" | 
+/**  Its value is an address with a password in it. */
+"password_url" | 
+/**  It changes who pays and is not ticked for this CLI. */
+"billing" | 
+/**  The project is strict and nothing names it. */
+"strict" | 
+/**  A `hold_back` rule of the project names it. */
+"project_rule";
+
+/**
+ *  What one group of processes is passed or denied beyond the filter's own rules. Name
+ *  patterns only. Inside one group `hold_back` wins over `pass`.
+ */
+export type EnvNameRules = {
+	/**
+	 *  Passed on even where the filter or strict mode would hold it back. Never passes a
+	 *  billing variable: only `ProjectEnvPolicy::billing_opt_in` does.
+	 */
+	pass?: string[],
+	/**  Held back even where the filter would pass it on. */
+	hold_back?: string[],
+};
+
+/**
+ *  The kind of process an environment is decided for. A code node and a custom program count
+ *  as `Agent`.
+ */
+export type EnvScope = "agent" | "check" | "preview";
+
+/**
+ *  `GET /api/projects/{id}/environment/preview?harnesses=<id>,<id>`: what agent runs of the
+ *  project would not be given if they started now, counted from the daemon's own environment.
+ *  Without `harnesses`, every registered harness is asked about.
+ */
+export type EnvStartPreview = {
+	strict_mode: boolean,
+	/**  How many variables are held back from at least one of the harnesses asked about. */
+	held_back_count: number,
+	/**  Those of them a CLI asked about is known to read. */
+	cli_read?: EnvCliReadName[],
 };
 
 /**
@@ -2835,8 +2967,8 @@ export type HarnessCommandDef = {
  * 
  *  The adapter builds the environment in this order: the user's environment (a CLI needs it
  *  to find the user's own login), without the variables the environment filter hides unless
- *  the agent's `env_names` keeps them; then the harness's `clean_run_env()`; then `env` of
- *  this command line. Later steps win.
+ *  the agent's `env_names` keeps them (`env.inherit_only`, set by the daemon); then the
+ *  harness's `clean_run_env()`; then `env` of this command line. Later steps win.
  */
 export type HarnessCommandLine = {
 	program: string,
@@ -2930,6 +3062,24 @@ export type HarnessDefinitionFile = {
 	 *  harness have no default estimate.
 	 */
 	estimate_defaults?: HarnessEstimateDefaults | null,
+	/**
+	 *  Names of the environment variables this CLI reads to find the user's own sign-in. Names
+	 *  only. Passed on to this CLI's runs in every project, a strict one included. `None`: none
+	 *  are known.
+	 */
+	login_env_names?: string[] | null,
+	/**
+	 *  Environment variables that make this CLI bill another account than the user's plan (an
+	 *  API key that bills per token). Held back from every process unless the project ticks
+	 *  the name. `None`: none are known.
+	 */
+	billing_env_vars?: BillingEnvVar[] | null,
+	/**
+	 *  What this CLI cannot be told to leave out of a run (its own memory, instruction files
+	 *  above the working folder), one plain sentence each. Shown to the user; the flags and
+	 *  variables that do hold something stay in the harness class.
+	 */
+	isolation_limits?: string[] | null,
 };
 
 /**
@@ -2966,6 +3116,21 @@ export type HarnessDetection = {
 	login: LoginState,
 	checked_versions?: string[] | null,
 	checked_version_notice?: string | null,
+};
+
+/**
+ *  The environment facts of one harness definition file, read through
+ *  `HarnessRegistry::env_facts`.
+ */
+export type HarnessEnvFacts = {
+	/**
+	 *  Names the CLI reads to find the user's own sign-in. Passed on to this CLI's runs only,
+	 *  in a strict project too.
+	 */
+	login_env_names?: string[],
+	billing_env_vars?: BillingEnvVar[],
+	/**  What this CLI cannot be told to leave out of a run, one plain sentence each. */
+	isolation_limits?: string[],
 };
 
 /**
@@ -3288,6 +3453,13 @@ export type InvocationDetailResponse = {
 	output_blob?: InspectableBlobRef | null,
 	log_blob?: InspectableBlobRef | null,
 	artifacts?: ArtifactRecord[],
+	/**
+	 *  The names of the user's environment variables the invocation's process was given and
+	 *  those held back, with the reason; never a value. Of the attempt that ran last. `None`
+	 *  for an invocation recorded before the environment filter, or one that started no
+	 *  process. Stored as `invocations.env_audit_json` in the workspace store.
+	 */
+	env_audit?: EnvAuditSummary | null,
 };
 
 /**
@@ -4864,6 +5036,57 @@ export type ProjectDocumentsSettings = {
 	documents_path: string,
 };
 
+/**
+ *  A project's environment policy: `environment` of `<workspace>/.prometheon/settings.json`
+ *  (`ProjectSettingsFile`, path from `WorkspacePaths::settings_file`). A missing policy is the
+ *  default: not strict, no rules, nothing ticked.
+ * 
+ *  How one variable is decided, first match wins:
+ *  1. A billing variable (`HarnessEnvFacts::billing_env_vars` of any harness) is held back
+ *     unless its name is in `billing_opt_in` and the process is a run of a harness that lists
+ *     it. No `pass` rule passes it.
+ *  2. The agent's own rules (`agents[<id>]`, then the agent definition's `env_names` as `pass`).
+ *  3. The rules of the process kind: `check` or `preview` when set, else `pass`/`hold_back`.
+ *  4. A login name of the harness about to run (`HarnessEnvFacts::login_env_names`) is passed.
+ *  5. Strict mode: a name outside `EnvCatalogFile::strict_names` is held back.
+ *  6. Otherwise the catalog: a secret name, or a value that is an address with a password in
+ *     it, is held back; everything else is passed.
+ */
+export type ProjectEnvPolicy = {
+	/**
+	 *  Strict: only the catalog's short list, the CLI's login names and what this policy names
+	 *  are passed on. `false` when missing.
+	 */
+	strict_mode?: boolean,
+	/**  Passed on to every process of the project (see [`EnvNameRules::pass`]). */
+	pass?: string[],
+	/**  Held back from every process of the project. */
+	hold_back?: string[],
+	/**  Rules for chosen agents, read before the project's own. */
+	agents?: { [key in AgentId]: EnvNameRules },
+	/**  Rules of check commands, in place of `pass`/`hold_back`. `None`: the same as the agents'. */
+	check?: EnvNameRules | null,
+	/**  Rules of previews, in place of `pass`/`hold_back`. `None`: the same as the agents'. */
+	preview?: EnvNameRules | null,
+	/**
+	 *  Exact names of the billing variables the user ticked: each makes its CLI bill another
+	 *  account than the user's plan, and is passed on only to runs of that CLI.
+	 */
+	billing_opt_in?: string[],
+};
+
+/**
+ *  `GET` and `PUT /api/projects/{id}/environment`. `PUT` takes a [`ProjectEnvPolicy`] as its
+ *  body, replaces the stored policy whole and answers with this.
+ */
+export type ProjectEnvironmentResponse = {
+	policy: ProjectEnvPolicy,
+	/**  The catalog in effect: the shipped file with the user's file over it. */
+	catalog: EnvCatalogFile,
+	/**  The environment facts of every registered harness that declares any. */
+	harnesses?: { [key in HarnessId]: HarnessEnvFacts },
+};
+
 export type ProjectFlowBinding = {
 	project_id: ProjectId,
 	flow_template_id: FlowTemplateId,
@@ -4975,6 +5198,12 @@ export type ProjectSettingsFile = {
 	plugin_settings?: { [key in string]: Value },
 	/**  This project's change to each plugin (turn it on or off, settings, context providers). */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  What the project's processes inherit of the user's environment. Names and name patterns
+	 *  only. `None`: the default policy (not strict, no rules, nothing ticked). Written by
+	 *  `PUT /api/projects/{id}/environment`.
+	 */
+	environment?: ProjectEnvPolicy | null,
 };
 
 export type ProjectSpecDetail = {
@@ -6583,6 +6812,20 @@ export type StartTrialRunRequest = {
 	/**  What the agent is asked to do in this trial. */
 	brief: string,
 };
+
+/**  One warning found at daemon start, kept in memory and served by `GET /api/health`. */
+export type StartupWarning = {
+	kind: StartupWarningKind,
+	/**  One sentence for the banner. */
+	message: string,
+	/**  The folder the warning is about. */
+	path?: string | null,
+};
+
+/**  What the daemon found wrong with where it was started. */
+export type StartupWarningKind = 
+/**  The app's data folder lies inside a Git repository. */
+"data_dir_in_git_repo";
 
 /**  The decision a step waits for once its output is in. */
 export type StepGateDef = {
