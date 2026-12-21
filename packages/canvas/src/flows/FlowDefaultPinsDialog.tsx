@@ -1,20 +1,37 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { DashboardPinSource, DashboardValueKind, FlowDefaultPinDef, FlowNode, FlowTurnDef } from '@prometheon/contracts';
-import { findSecretPatternMatches } from '@prometheon/domain';
+import { getFlowNodeAgentId } from '@prometheon/contracts';
+import type { AgentId, DashboardPinSource, DashboardValueKind, FlowDefaultPinDef, FlowNode, FlowTurnDef } from '@prometheon/contracts';
+import { findSecretPatternMatches, isFlowNodeDisabled } from '@prometheon/domain';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, Field, FieldLabel, Input, Select, SelectItem,
 } from '@prometheon/ui';
 import { Plus, Trash2 } from 'lucide-react';
 
+/** The flow-level settings of the sessions a flow starts: who answers their chat, and the pins of every round. */
 export interface FlowDefaultPinsDialogProps {
   readonly isOpen: boolean;
   readonly defaultPins: readonly FlowDefaultPinDef[];
+  /** The flow's `default_responder_agent_id`; none: the app's orchestrator answers. */
+  readonly defaultResponderAgentId?: AgentId | null | undefined;
   readonly steps: readonly FlowTurnDef[];
   readonly nodes: readonly FlowNode[];
-  readonly onSave: (pins: readonly FlowDefaultPinDef[]) => void;
+  readonly onSave: (pins: readonly FlowDefaultPinDef[], defaultResponderAgentId: AgentId | null) => void;
   readonly onClose: () => void;
+}
+
+interface ResponderOption { readonly agentId: AgentId; readonly label: string }
+
+/** The agents of this flow that may answer its sessions' chat: enabled agent nodes that are no gate, one per agent. */
+function chatResponderOptions(nodes: readonly FlowNode[]): readonly ResponderOption[] {
+  const byAgent = new Map<AgentId, string>();
+  for (const node of nodes) {
+    const agentId = getFlowNodeAgentId(node);
+    if (agentId === null || byAgent.has(agentId) || isFlowNodeDisabled(node) || (node.ui_meta?.gate_role ?? null) !== null) continue;
+    byAgent.set(agentId, node.label);
+  }
+  return [...byAgent].map(([agentId, label]) => ({ agentId, label }));
 }
 
 interface PinDraft {
@@ -110,8 +127,13 @@ function validateAndConvert(
 }
 
 function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>): ReactElement {
-  const { defaultPins, steps, nodes, onSave, onClose } = props;
+  const { defaultPins, defaultResponderAgentId, steps, nodes, onSave, onClose } = props;
   const producingNodes = useMemo(() => nodes.filter(isProducingNode), [nodes]);
+  const responderOptions = useMemo(() => chatResponderOptions(nodes), [nodes]);
+  const storedResponder = defaultResponderAgentId ?? '';
+  // An id that matches none of this flow's agents stays chosen until the user picks another one.
+  const isStoredResponderGone = storedResponder !== '' && !responderOptions.some((o) => o.agentId === storedResponder);
+  const [responder, setResponder] = useState<string>(storedResponder);
   const fallbackStepId = steps[0]?.id ?? '';
   const fallbackNodeId = producingNodes[0]?.id ?? '';
   const [drafts, setDrafts] = useState<readonly PinDraft[]>(() => defaultPins.map((p, i) => toDraft(p, i, fallbackStepId, fallbackNodeId)));
@@ -130,17 +152,25 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
   const handleSave = (): void => {
     const res = validateAndConvert(drafts, new Set(steps.map((s) => s.id)), new Set(producingNodes.map((n) => n.id)));
     if (res.error !== null) { setError(res.error); return; }
-    onSave(res.pins);
+    onSave(res.pins, responder === '' ? null : responder);
     onClose();
   };
 
   return (
     <DialogContent testId="flow-default-pins-dialog" className="max-w-2xl">
       <DialogHeader>
-        <DialogTitle>Default round dashboard pins</DialogTitle>
-        <DialogDescription>Choose KPIs or output fields that sessions of this flow pin automatically across rounds.</DialogDescription>
+        <DialogTitle>Session defaults</DialogTitle>
+        <DialogDescription>Who answers the chat in sessions of this flow, and the KPIs or output fields they pin every round.</DialogDescription>
       </DialogHeader>
       <div className="max-h-[60vh] space-y-3 overflow-y-auto px-5 py-4">
+        <Field orientation="horizontal">
+          <FieldLabel htmlFor="flow-chat-responder">Answers the chat</FieldLabel>
+          <Select id="flow-chat-responder" testId="flow-chat-responder" className="w-56" value={responder} onValueChange={setResponder}>
+            <SelectItem value="">Orchestrator</SelectItem>
+            {isStoredResponderGone ? <SelectItem value={storedResponder}>No longer in this flow</SelectItem> : null}
+            {responderOptions.map((o) => <SelectItem key={o.agentId} value={o.agentId}>{o.label}</SelectItem>)}
+          </Select>
+        </Field>
         {error !== null ? <p role="alert" data-testid="default-pins-error" className="text-xs text-status-error">{error}</p> : null}
         {drafts.length === 0 ? (
           <p data-testid="default-pins-empty" className="text-xs text-muted-foreground">No default pins configured. Add a pin to chart numeric KPIs or list fields across rounds.</p>
@@ -203,7 +233,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
       </div>
       <DialogFooter>
         <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" size="sm" testId="default-pins-save-btn" onClick={handleSave}>Save default pins</Button>
+        <Button variant="primary" size="sm" testId="default-pins-save-btn" onClick={handleSave}>Save</Button>
       </DialogFooter>
     </DialogContent>
   );

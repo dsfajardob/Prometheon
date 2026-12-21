@@ -905,10 +905,13 @@ export function DedicatedFlowGraphView(
       <FlowDefaultPinsDialog
         isOpen={isDefaultPinsOpen}
         defaultPins={flowUiMeta?.default_pins ?? []}
+        defaultResponderAgentId={flowUiMeta?.default_responder_agent_id}
         steps={orderedSteps}
         nodes={nodes}
-        onSave={(pins): void => {
-          useFlowGraphStore.getState().setDefaultPins(pins.length > 0 ? pins : null);
+        onSave={(pins, responder): void => {
+          const store = useFlowGraphStore.getState();
+          store.setDefaultPins(pins.length > 0 ? pins : null);
+          if (responder !== (flowUiMeta?.default_responder_agent_id ?? null)) store.setDefaultResponder(responder);
         }}
         onClose={(): void => {
           setIsDefaultPinsOpen(false);
