@@ -3154,8 +3154,8 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **EPC-008**
 - BOARD: [x]BOARD-01 [x]BOARD-02 [x]BOARD-02B [x]BOARD-02C [x]BOARD-02D [x]BOARD-03 [x]BOARD-04 [ ]BOARD-05 [ ]BOARD-06
-- WORK: [x]WORK-01 [x]WORK-02 [x]WORK-03 [x]WORK-04 [x]WORK-05 [x]WORK-06 [x]WORK-07 [x]WORK-08 [x]WORK-09 [x]WORK-10 [ ]WORK-11 [ ]WORK-12
-- QA: [x]QA-01 [x]QA-02 [x]QA-03 [x]QA-04 [x]QA-05 [x]QA-06 [x]QA-07 [x]QA-08 [x]QA-09 [ ]QA-10 [ ]QA-11
+- WORK: [x]WORK-01 [x]WORK-02 [x]WORK-03 [x]WORK-04 [x]WORK-05 [x]WORK-06 [x]WORK-07 [x]WORK-08 [x]WORK-09 [x]WORK-10 [ ]WORK-11 [x]WORK-12
+- QA: [x]QA-01 [x]QA-02 [x]QA-03 [x]QA-04 [x]QA-05 [x]QA-06 [x]QA-07 [x]QA-08 [x]QA-09 [x]QA-10 [ ]QA-11
 - DIFF: [x]DIFF-01 [x]DIFF-02 [x]DIFF-03 [x]DIFF-04 [x]DIFF-05 [x]DIFF-05B [x]DIFF-06 [x]DIFF-07
 - REVIEW: [x]REVIEW-01 [x]REVIEW-01B [x]REVIEW-01C [x]REVIEW-02 [x]REVIEW-02B [x]REVIEW-02C [x]REVIEW-03 [x]REVIEW-04 [x]REVIEW-05 [ ]REVIEW-06
 - COMMENT: [x]COMMENT-01 [x]COMMENT-02 [x]COMMENT-03 [x]COMMENT-04 [x]COMMENT-05
