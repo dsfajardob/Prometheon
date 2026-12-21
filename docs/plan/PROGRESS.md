@@ -93,7 +93,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | ready (H2 on `dev` `ff6bede5`) | H2 | 2026-12-20 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |

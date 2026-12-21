@@ -218,7 +218,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             {gateCanSendBack(openGate) && !sendBackOpen ? (
               <Button variant="secondary" size="sm" testId="card-review-send-back" disabled={busy} onClick={() => { setSendBackOpen(true); }}>
                 {draftCount > 0 ? (
-                  <>Send back (<span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft' : 'drafts'})</>
+                  <span>Send back (<span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft' : 'drafts'})</span>
                 ) : 'Send back'}
               </Button>
             ) : null}
