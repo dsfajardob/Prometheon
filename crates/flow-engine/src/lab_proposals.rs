@@ -1,7 +1,6 @@
-//! Pure proposal rules of the coach (FTR-COACH): a review agent's reply read into proposals, one
-//! value written into a copy of its definition and back, the diff and the record before and after.
-//! The reply is untrusted: bounded in size and count, each proposal checked on its own, and the
-//! value before always read from the definitions passed in. No I/O and no clock.
+//! Pure proposal rules of the coach (FTR-COACH): a review agent's untrusted reply read into
+//! proposals (bounded in size and count, each checked alone, the value before always read from
+//! the definitions passed in), one value patched in and back, the diff and the impact. No I/O.
 
 use std::num::NonZeroU32;
 
@@ -208,8 +207,7 @@ pub fn apply_proposal(
     patch(target, value, snapshot, true)
 }
 
-/// A copy of the target's definition with the proposal's value before written back as it was
-/// saved (it was valid then, so it is not checked again).
+/// A copy of the target's definition with the value before written back as it was saved.
 ///
 /// # Errors
 /// [`ProposalRefusal::NotAccepted`] unless accepted; [`ProposalRefusal::Changed`] when the target
