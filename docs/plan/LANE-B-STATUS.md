@@ -3,8 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **B4 `FTR-PREVIEW` (`feature/EPC-008-PREVIEW`):** `FTR-RESULTS` (`RESULTS-01..03`) merged into `lane-b` (`761c32d2`, full `--rust` gate exit 0, vitest 1256/1256, feature review `SHIP`, schema 36). Starting `PREVIEW-01` (Neon XHigh).
-- Sub-agent: preparing `PREVIEW-01` (max 2-3 cap).
+- **B4 `FTR-PREVIEW` (`feature/EPC-008-PREVIEW`):** `FTR-RESULTS` merged (`761c32d2`, schema 36); `PREVIEW-01` merged (`SHIP`, fast gate `--rust` green, schema 37); `PREVIEW-02` in flight (Neon XHigh).
+- Sub-agent: 1 active (`PREVIEW-02`, max 2-3 cap).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -34,7 +34,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 3 | 43% | `RESULTS` merged (`761c32d2`); starting `PREVIEW-01` | H2 | 2026-12-21 |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 4 | 57% | implementing (`PREVIEW-02`) | H2 | 2026-12-21 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
@@ -54,7 +54,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | RESULTS-01 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
 | RESULTS-02 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
 | RESULTS-03 | B | merged (`761c32d2`) | PASS (`--rust`) | SHIP | lane-b | 2026-12-21 |
-| PREVIEW-01 | B | implementing | — | — | task/PREVIEW-01 (`.worktrees/PREVIEW-01`) | 2026-12-21 |
+| PREVIEW-01 | B | merged | PASS (`--fast`, vitest 1256, rust) | SHIP | feature/EPC-008-PREVIEW | 2026-12-21 |
+| PREVIEW-02 | B | implementing | — | — | task/PREVIEW-02 (`.worktrees/PREVIEW-02`) | 2026-12-21 |
 
 ## Ledger
 - 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
