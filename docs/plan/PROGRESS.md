@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 31 | 21 | 68% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 21 | 38% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 37 | 12 | 32% | CHAT: full gate green, feature review FIX (6 required), fix task CHAT-05 running; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
+| 011 Human coordination | 37 | 12 | 32% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 40 | 0 | 0% | — |
@@ -73,7 +73,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 7 | 88% | in progress (01 to 06 and 04B merged; 07, the last task, implementing; then the full gate, the feature review and the run against an isolated daemon) | `feature/EPC-012-LIVE` | 2026-12-21 |
-| A4 | 011 | CHAT (01-05, 04B) | 6 | 5 | 83% | full gate PASS on `c3a76c9a`; Fable feature review FIX (6 required, 10 polish); CHAT-05 applies them; then re-gate, fix review and the browser check | `feature/EPC-011-CHAT` | 2026-12-21 |
+| A4 | 011 | CHAT (01-05, 04B) | 6 | 5 | 83% | full gate PASS on `c3a76c9a`; Fable feature review FIX (6 required, 10 polish); CHAT-05 applied them and is merged (`f1e3168b`); second full gate queued; then the fix review and the browser check | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 4 | 40% | in progress (01, 02, 05, 05B merged; the CHAT feature is joined into this branch at `c08bb108`, so 03 is implementing; then 04, 04B and 03B, 07; 06 on fixtures) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 3 | 23% | in progress (01, 06, 07B merged; 02 and 02B implementing; 08 after 02; daemon chain 03 → 04 → 04B → 05 after CHAT, ORCHESTRATOR-03 and LIVE are in the branch) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | contract and pre-flight (Fable) running; branch cut from the QUESTIONS feature | `feature/EPC-011-ATTENTION` | 2026-12-21 |
@@ -140,7 +140,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ORCHESTRATOR-01 | A | merged (`df3bab8e`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | ORCHESTRATOR-05 | A | merged (`9aa4d5f4`) | PASS (fast) | feature review pending | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | ORCHESTRATOR-05B | A | merged (`ee4af624`) | PASS (fast) | feature review pending | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
-| CHAT-05 | A | implementing (Opus xhigh): the feature review's fixes | — | — | `task/CHAT-05` | 2026-12-21 |
+| CHAT-05 | A | merged (`f1e3168b`) | PASS (fast, by the implementer; +360 non-test) | fix review pending; the feature's full gate queued | `feature/EPC-011-CHAT` | 2026-12-21 |
 | ORCHESTRATOR-02 | A | merged (`b1b5b53f`) | PASS (fast) | feature review pending | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | ORCHESTRATOR-03 | A | implementing (Opus xhigh) | — | — | `task/ORCHESTRATOR-03` | 2026-12-21 |
 | QUESTIONS-01 | A | merged (`9615a8e8`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
