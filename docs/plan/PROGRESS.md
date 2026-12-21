@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 674 | 465 | 69% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 224 | 114 | 51% | A3 EPC-012 `EVENTS` + `INSPECT` on `dev` (`45c6b6da`, **H3 delivered**); `LIVE` next | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 675 | 466 | 69% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 225 | 115 | 51% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -44,7 +44,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
-| 018 Local trust | 27 | 15 | 56% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev |
+| 018 Local trust | 28 | 16 | 57% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 52 | 14 | 27% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 27 | 0 | 0% | — |
@@ -78,7 +78,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | queued | — | |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | queued | — | |
-| A6 | 018 | ENVIRONMENT | 5 | 0 | 0% | queued | — | |
+| A6 | 018 | ENVIRONMENT (01-05, 04B) | 6 | 1 | 17% | in progress (01 merged; 02 implementing) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A7 | 014 | COACH | 5 | 0 | 0% | in progress (COACH-01 contract) | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | queued | — | |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
@@ -127,6 +127,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | LIVE-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/LIVE-01` | 2026-12-21 |
 | CHAT-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/CHAT-01` | 2026-12-21 |
 | COACH-01 | A | implementing (Fable: contract and pre-flight) | — | — | `task/COACH-01` | 2026-12-21 |
+| ENVIRONMENT-01 | A | merged (`89c342aa`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
+| ENVIRONMENT-02 | A | implementing (Opus xhigh) | — | — | `task/ENVIRONMENT-02` | 2026-12-21 |
 
 ## 7. Waiting on the user
 
