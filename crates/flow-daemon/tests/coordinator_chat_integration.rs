@@ -1856,3 +1856,116 @@ async fn waiting_mention_is_answered_by_that_flow_agent_and_stop_now_cuts_mentio
     );
     Ok(())
 }
+
+/// Acceptance (ORCHESTRATOR-07): the shipped `definitions/agents/agt_coordinator.json` works
+/// out-of-the-box for session chat without manual agent creation, and writing an override
+/// `{FLOW_DATA_DIR}/agents/agt_coordinator.json` with a narrowed `coordinator_commands` list
+/// changes the allowed commands at runtime with zero code modification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shipped_agt_coordinator_works_out_of_the_box_and_data_dir_override_narrows_commands()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let dirs = ["data", "bin", "ctl", "rec", "ws"].map(|name| tmp.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir_all(dir)?;
+    }
+    let [_, bin, ctl, rec, ws] = &dirs;
+    install_shim(bin, ctl, rec, "claude")?;
+
+    let d = daemon(tmp.path()).await?;
+    let project = api(
+        &d,
+        Method::POST,
+        "/api/projects",
+        json!({ "name": "P", "description": "", "root_path": ws }),
+    )
+    .await?;
+    let session = api(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        json!({ "project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false, "turns": [] }),
+    )
+    .await?;
+    let sid = SessionId::new(session["id"].as_str().ok_or("no session id")?);
+
+    // 1. Out-of-the-box: no manual agent created; `agt_coordinator` resolves automatically with
+    //    all served commands and answers session chat including `create_card`.
+    let settings = api(&d, Method::GET, "/api/settings/orchestrator", Value::Null).await?;
+    assert_eq!(settings["resolved"]["agent_id"], json!("agt_coordinator"));
+    assert_eq!(
+        settings["commands"],
+        json!([
+            "session_state",
+            "read_artifact",
+            "pause_session",
+            "create_card",
+            "return_card_to_backlog"
+        ])
+    );
+    assert_eq!(settings["unavailable"], Value::Null);
+
+    let mut f = Fixture {
+        tmp,
+        d,
+        agent: AgentId::new("agt_coordinator"),
+        sid,
+    };
+    let stream = claude_result(&f, "Added from shipped default.")?;
+    f.script(
+        "claude",
+        &[
+            ("FAKE_CLI_TOOL_CALLS", create_cards("Shipped", 1)),
+            ("FAKE_CLI_STREAM_FIXTURE", stream),
+        ],
+    )?;
+    let (asked, dispatched) = post(&f, "Add a card please.").await?;
+    assert!(dispatched);
+    let replies = replies_to(&f, &asked, 2).await?;
+    assert_eq!(replies[0].role, ChatRole::System);
+    assert!(replies[0].content.starts_with("Added card"));
+    assert_eq!(replies[1].role, ChatRole::Orchestrator);
+    assert_eq!(replies[1].content, "Added from shipped default.");
+    let who = replies[1].attribution.as_ref().ok_or("no attribution")?;
+    assert_eq!(who.agent_id.as_str(), "agt_coordinator");
+    assert_eq!(cards(&f).await?, 1);
+
+    // 2. Write a user override `{FLOW_DATA_DIR}/agents/agt_coordinator.json` narrowing
+    //    `coordinator_commands` to `["session_state"]` only, restart the daemon on the same
+    //    data directory, and verify `create_card` is no longer offered or allowed at runtime
+    //    without any code change.
+    let shipped_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../definitions/agents/agt_coordinator.json");
+    let mut override_json: Value = serde_json::from_str(&std::fs::read_to_string(shipped_path)?)?;
+    override_json["coordinator_commands"] = json!(["session_state"]);
+    let override_dir = f.tmp.path().join("data/agents");
+    std::fs::create_dir_all(&override_dir)?;
+    std::fs::write(
+        override_dir.join("agt_coordinator.json"),
+        serde_json::to_string_pretty(&override_json)?,
+    )?;
+    f.d.shutdown().await;
+    f.d = daemon(f.tmp.path()).await?;
+
+    let narrowed = api(&f.d, Method::GET, "/api/settings/orchestrator", Value::Null).await?;
+    assert_eq!(narrowed["resolved"]["agent_id"], json!("agt_coordinator"));
+    assert_eq!(narrowed["commands"], json!(["session_state"]));
+
+    let stream2 = claude_result(&f, "Read-only override active.")?;
+    f.script(
+        "claude",
+        &[
+            ("FAKE_CLI_TOOL_CALLS", create_cards("Blocked", 1)),
+            ("FAKE_CLI_STREAM_FIXTURE", stream2),
+        ],
+    )?;
+    let (asked2, dispatched2) = post(&f, "Try adding another card.").await?;
+    assert!(dispatched2);
+    let reply2 = reply_to(&f, &asked2).await?;
+    assert_eq!(
+        (reply2.role, reply2.content.as_str()),
+        (ChatRole::Orchestrator, "Read-only override active.")
+    );
+    assert_eq!(cards(&f).await?, 1);
+    Ok(())
+}

@@ -7,6 +7,12 @@ import type {
 import { parseChatMessage, type ChatApiClient } from './chatApiClient';
 import type { DurableEventFrame } from './eventStreamClient';
 
+/**
+ * Safety bound (300 s consult cap + 5 s shutdown grace) after which a sent message stops
+ * showing as waiting if the daemon or reply task ended without posting a note.
+ */
+export const CHAT_REPLY_WAIT_TIMEOUT_MS: number = 305_000;
+
 /** The chat of one open session view. */
 export interface ChatSessionState {
   /**
@@ -25,7 +31,7 @@ export interface ChatThreadState {
   readonly messages: readonly ChatMessage[];
   /** False until the thread's stored messages were listed (a new thread starts listed and empty). */
   readonly loaded: boolean;
-  /** Messages sent from here whose POST answered `dispatched: true` and that no reply names yet. */
+  /** Messages sent from here whose POST answered `dispatched: true` and that no terminal reply names yet. */
   readonly awaitingReply: readonly ChatMessageId[];
 }
 
@@ -57,6 +63,52 @@ export interface ChatStoreState extends ChatStoreData {
 
 const EMPTY_MESSAGES: readonly ChatMessage[] = Object.freeze([]);
 
+const MID_REPLY_SYSTEM_NOTE_PREFIXES: readonly string[] = [
+  'Added card ',
+  'Returned card ',
+  'Moved card ',
+  'Paused the session from the chat.',
+  'This reply cannot use its commands',
+];
+
+function isMidReplySystemNote(content: string): boolean {
+  return MID_REPLY_SYSTEM_NOTE_PREFIXES.some((prefix) => content.startsWith(prefix));
+}
+
+function isTerminalInvocationSystemNote(content: string): boolean {
+  return content === 'The reply was stopped before it was finished.'
+    || content.endsWith('Its run holds the details.')
+    || content.includes(' could not answer:')
+    || content.includes(' could not start:')
+    || content.startsWith('Nobody answers in this chat:')
+    || content.startsWith('Nobody was asked:')
+    || content.includes('so nobody answers in ')
+    || content.endsWith(' cannot run on a CLI.');
+}
+
+/**
+ * Whether `message` closes the wait for the user message it replies to:
+ * - any `orchestrator` or `agent` reply closes it;
+ * - a mid-reply command note or command-less fallback `system` note leaves waiting active;
+ * - a terminal failure, stopped, or unanswered `system` note closes it.
+ */
+export function closesChatReplyWait(message: ChatMessage): boolean {
+  switch (message.role) {
+    case 'user':
+      return false;
+    case 'orchestrator':
+    case 'agent':
+      return true;
+    case 'system':
+      if (isMidReplySystemNote(message.content)) return false;
+      return message.invocation_id == null || isTerminalInvocationSystemNote(message.content);
+    default: {
+      const unreachable: never = message.role;
+      return unreachable;
+    }
+  }
+}
+
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : 'An unexpected error occurred.';
 }
@@ -83,17 +135,53 @@ function mergeMessages(base: readonly ChatMessage[], incoming: readonly ChatMess
   return merged.every((m) => m.seq != null) ? merged.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) : merged;
 }
 
-/** The thread holding `messages`; a message that answers one being waited on ends that wait. */
+interface IndexedUserMessage {
+  readonly index: number;
+  readonly message: ChatMessage;
+}
+
+/**
+ * Filters `awaitingReply` against `messages`: a waiting id is cleared when a terminal reply or
+ * terminal `system` note answers it directly OR answers a newer user message in the thread.
+ */
+function filterAwaitingReply(
+  awaitingReply: readonly ChatMessageId[],
+  messages: readonly ChatMessage[],
+): readonly ChatMessageId[] {
+  if (awaitingReply.length === 0) return awaitingReply;
+  const userById = new Map<ChatMessageId, IndexedUserMessage>();
+  messages.forEach((m, index) => {
+    if (m.role === 'user') userById.set(m.id, { index, message: m });
+  });
+  const directReplied = new Set<ChatMessageId>();
+  const answeredUsers: IndexedUserMessage[] = [];
+  for (const m of messages) {
+    if (!closesChatReplyWait(m) || m.in_reply_to == null) continue;
+    directReplied.add(m.in_reply_to);
+    const target = userById.get(m.in_reply_to);
+    if (target !== undefined) answeredUsers.push(target);
+  }
+  if (directReplied.size === 0) return awaitingReply;
+  const remaining = awaitingReply.filter((waitingId) => {
+    if (directReplied.has(waitingId)) return false;
+    const waiting = userById.get(waitingId);
+    if (waiting === undefined) return true;
+    const wSeq = waiting.message.seq;
+    return !answeredUsers.some((target) => {
+      const tSeq = target.message.seq;
+      return wSeq != null && tSeq != null ? wSeq <= tSeq : waiting.index <= target.index;
+    });
+  });
+  return remaining.length === awaitingReply.length ? awaitingReply : remaining;
+}
+
+/** The thread holding `messages`; a terminal message that answers one being waited on (or a newer user message) ends that wait. */
 function settle(thread: ChatThreadState, messages: readonly ChatMessage[], loaded: boolean): ChatThreadState {
-  if (messages === thread.messages && loaded === thread.loaded) return thread;
-  const replied = new Set(messages.map((m) => m.in_reply_to));
-  const awaitingReply = thread.awaitingReply.filter((id) => !replied.has(id));
-  return {
-    ...thread,
-    messages,
-    loaded,
-    awaitingReply: awaitingReply.length === thread.awaitingReply.length ? thread.awaitingReply : awaitingReply,
-  };
+  const awaitingReply = filterAwaitingReply(thread.awaitingReply, messages);
+  if (messages === thread.messages && loaded === thread.loaded && awaitingReply === thread.awaitingReply) {
+    return thread;
+  }
+  return { ...thread, messages, loaded, awaitingReply };
 }
 
 /** The message of a live `chat_message` event, or null for another event or a malformed one. */
@@ -108,6 +196,16 @@ function chatMessageOfFrame(frame: ChatEventFrame): ChatMessage | null {
 
 export function createChatStore(): UseBoundStore<StoreApi<ChatStoreState>> {
   return create<ChatStoreState>((set, get) => {
+    const waitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const timerKey = (chatId: ChatId, messageId: ChatMessageId): string => `${chatId}\0${messageId}`;
+    const clearWaitTimer = (chatId: ChatId, messageId: ChatMessageId): void => {
+      const key = timerKey(chatId, messageId);
+      const timer = waitTimers.get(key);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        waitTimers.delete(key);
+      }
+    };
     const patchSession = (sessionId: SessionId, patch: Partial<ChatSessionState>): void => {
       set((state) => {
         const current = state.sessions[sessionId];
@@ -119,7 +217,26 @@ export function createChatStore(): UseBoundStore<StoreApi<ChatStoreState>> {
         const thread = state.threads[chatId];
         if (thread === undefined) return state;
         const next = update(thread);
-        return next === thread ? state : { threads: { ...state.threads, [chatId]: next } };
+        if (next === thread) return state;
+        if (next.awaitingReply !== thread.awaitingReply) {
+          for (const id of thread.awaitingReply) {
+            if (!next.awaitingReply.includes(id)) clearWaitTimer(chatId, id);
+          }
+          for (const id of next.awaitingReply) {
+            const key = timerKey(chatId, id);
+            if (!waitTimers.has(key)) {
+              waitTimers.set(key, setTimeout(() => {
+                waitTimers.delete(key);
+                updateThread(chatId, (current) => (
+                  current.awaitingReply.includes(id)
+                    ? { ...current, awaitingReply: current.awaitingReply.filter((w) => w !== id) }
+                    : current
+                ));
+              }, CHAT_REPLY_WAIT_TIMEOUT_MS));
+            }
+          }
+        }
+        return { threads: { ...state.threads, [chatId]: next } };
       });
     };
 
@@ -187,12 +304,16 @@ export function createChatStore(): UseBoundStore<StoreApi<ChatStoreState>> {
           const answer = await client.postMessage(chatId, request);
           const sentId = answer.message.id;
           updateThread(chatId, (thread) => {
-            const next = settle(thread, mergeMessages(thread.messages, [answer.message]), thread.loaded);
-            // A reply may have arrived on the stream before this answer: then nothing is awaited.
-            const waits = answer.dispatched
-              && !next.messages.some((m) => m.in_reply_to === sentId)
-              && !next.awaitingReply.includes(sentId);
-            return waits ? { ...next, awaitingReply: [...next.awaitingReply, sentId] } : next;
+            const candidate = answer.dispatched && !thread.awaitingReply.includes(sentId)
+              ? { ...thread, awaitingReply: [...thread.awaitingReply, sentId] }
+              : thread;
+            const settled = settle(candidate, mergeMessages(thread.messages, [answer.message]), thread.loaded);
+            const sameAwaiting = settled.awaitingReply.length === thread.awaitingReply.length
+              && settled.awaitingReply.every((id, index) => id === thread.awaitingReply[index]);
+            if (!sameAwaiting) return settled;
+            return settled.messages === thread.messages && settled.loaded === thread.loaded
+              ? thread
+              : { ...settled, awaitingReply: thread.awaitingReply };
           });
           return answer;
         } catch (err: unknown) {
@@ -216,10 +337,17 @@ export function createChatStore(): UseBoundStore<StoreApi<ChatStoreState>> {
       },
 
       closeSession: (sessionId) => {
-        set((state) => ({
-          sessions: Object.fromEntries(Object.entries(state.sessions).filter(([id]) => id !== sessionId)),
-          threads: Object.fromEntries(Object.entries(state.threads).filter(([, thread]) => thread.sessionId !== sessionId)),
-        }));
+        set((state) => {
+          for (const [chatId, thread] of Object.entries(state.threads)) {
+            if (thread.sessionId === sessionId) {
+              for (const messageId of thread.awaitingReply) clearWaitTimer(chatId, messageId);
+            }
+          }
+          return {
+            sessions: Object.fromEntries(Object.entries(state.sessions).filter(([id]) => id !== sessionId)),
+            threads: Object.fromEntries(Object.entries(state.threads).filter(([, thread]) => thread.sessionId !== sessionId)),
+          };
+        });
       },
     };
   });

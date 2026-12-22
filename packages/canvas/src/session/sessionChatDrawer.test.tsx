@@ -272,14 +272,17 @@ describe('Session chat drawer (1440x900)', () => {
 
     stream.emit(message('cmg_1'));
     expect(screen.getAllByText('hello there')).toHaveLength(1);
+    // A mid-reply command System note leaves "Waiting for a reply…" visible until the reply arrives.
+    stream.emit(message('cmg_cmd', { role: 'system', content: 'Added card C-1 to the Backlog from the chat: Fix bug', in_reply_to: 'cmg_1', invocation_id: 'inv_1' }));
+    expect(screen.getByTestId('chat-reply-state').textContent).toBe('Waiting for a reply…');
     stream.emit(message('cmg_2', { role: 'agent', agent_node_id: 'agent-dev', content: 'On it.', in_reply_to: 'cmg_1' }));
     stream.emit(message('cmg_3', { role: 'orchestrator', content: 'Noted.' }));
     stream.emit(message('cmg_4', { role: 'system', content: 'Paused session' }));
-    const items = ['cmg_1', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
-    expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'agent', 'orchestrator', 'system']);
-    expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Developer', 'Orchestrator', 'Note Paused session']);
-    expect(new Set(items.map((el) => el.className)).size).toBe(4);
-    expect(items[1]?.className.split(' ')).toContain('border-l');
+    const items = ['cmg_1', 'cmg_cmd', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
+    expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'system', 'agent', 'orchestrator', 'system']);
+    expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Note Added card C-', 'Developer', 'Orchestrator', 'Note Paused session']);
+    expect(new Set(['cmg_1', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`).className)).size).toBe(4);
+    expect(items[2]?.className.split(' ')).toContain('border-l');
     expect(items[0]?.querySelector('time')?.className).toContain('tabular-nums');
     // Messages stored without an attribution read exactly as before.
     expect(screen.queryAllByTestId(/^chat-attribution-/)).toHaveLength(0);
