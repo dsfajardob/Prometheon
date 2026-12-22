@@ -53,7 +53,9 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
+        progress::{
+            active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
+        },
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -1985,7 +1987,8 @@ async fn fill_card_work(
     if !card_runs.is_empty() {
         let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
         let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
-        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let work = graph.into_iter().filter(|n| works_on_cards(&n.kind));
+        let flow_nodes: BTreeSet<NodeId> = work.map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
         node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
         let active = active_nodes(&card_runs, &node_runs);
