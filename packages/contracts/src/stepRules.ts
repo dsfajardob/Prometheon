@@ -29,16 +29,34 @@ export function trimStepText(text: string): string {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
 }
 
-/** Rust's `char::is_alphanumeric` (Alphabetic or Nd/Nl/No), a space, `_` or `-`. */
-const NAME_CHARACTER = /^[\p{Alphabetic}\p{N} _-]$/u;
+/**
+ * The code points beyond ASCII a step name never holds (the engine's `REFUSED_NON_ASCII`):
+ * controls, white space but U+3000, invisible and direction marks, the end of the specials block.
+ * Explicit ranges, no Unicode table, so the two sides cannot drift with a Unicode version.
+ */
+const REFUSED_NON_ASCII: ReadonlyArray<readonly [number, number]> = [
+  [0x80, 0x9f], [0xa0, 0xa0], [0xad, 0xad], [0x1680, 0x1680], [0x2000, 0x200b], [0x200e, 0x200f],
+  [0x2028, 0x202f], [0x205f, 0x2064], [0x2066, 0x2069], [0xfeff, 0xfeff], [0xfff9, 0xffff],
+];
 
-/** Checks a step name: 1 to 40 code points once trimmed, each a letter, a digit, a space, `_` or `-`. */
+function isNameCharacter(character: string): boolean {
+  const code = character.codePointAt(0) ?? 0;
+  if (code < 0x80) return /^[A-Za-z0-9 _-]$/.test(character);
+  // A lone surrogate: a Rust string cannot hold one.
+  if (code >= 0xd800 && code <= 0xdfff) return false;
+  return !REFUSED_NON_ASCII.some(([low, high]) => code >= low && code <= high);
+}
+
+/**
+ * Checks a step name: 1 to 40 code points once trimmed. An ASCII character is a letter, a digit, a
+ * space, `_` or `-`; one beyond ASCII may be of any script, an emoji or a mark, unless refused above.
+ */
 export function stepNameProblem(name: string): StepNameProblem | null {
   // Code points on purpose, as Rust's `chars()`: an emoji of two code points counts two.
   const characters = Array.from(trimStepText(name));
   if (characters.length === 0) return { kind: 'empty' };
   if (characters.length > STEP_NAME_MAX_CHARS) return { kind: 'too_long' };
-  const character = characters.find((c) => !NAME_CHARACTER.test(c));
+  const character = characters.find((c) => !isNameCharacter(c));
   return character === undefined ? null : { kind: 'character', character };
 }
 

@@ -1,13 +1,40 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { FlowEdge, FlowNode, FlowTurnDef, NodeKind } from './bindings';
 import {
-  RESERVED_STEP_IDS, STEP_NAME_MAX_CHARS, stepIdProblem, stepLastNodes, stepNameError, stepNameProblem,
-  stepNameRefusal, stepWaitsForMe,
+  RESERVED_STEP_IDS, stepIdProblem, stepLastNodes, stepNameError, stepNameProblem, stepNameRefusal, stepWaitsForMe,
 } from './stepRules';
 import type { StepNameProblem } from './stepRules';
 
-// The tables of `crates/flow-engine/src/custom_turns.rs` tests, plus the places where JavaScript
-// strings and Rust strings count or trim differently.
+// The tables of `crates/flow-engine/src/custom_turns.rs` tests. The name cases are one file that
+// the Rust test reads too, `tests/fixtures/step-name-cases.json`: it pins both sides and the sentences.
+
+interface NameCase {
+  readonly name: string;
+  readonly problem: StepNameProblem | null;
+  readonly error: string | null;
+}
+
+function nameCase(item: unknown): NameCase {
+  if (typeof item !== 'object' || item === null || !('name' in item) || !('problem' in item) || !('error' in item)) {
+    throw new Error(`not a name case: ${JSON.stringify(item)}`);
+  }
+  const { name, problem, error } = item;
+  if (typeof name !== 'string' || (error !== null && typeof error !== 'string')) throw new Error(`bad case ${JSON.stringify(item)}`);
+  if (problem === null || problem === 'empty' || problem === 'too_long') {
+    return { name, problem: problem === null ? null : { kind: problem }, error };
+  }
+  if (typeof problem === 'object' && 'character' in problem && typeof problem.character === 'string') {
+    return { name, problem: { kind: 'character', character: problem.character }, error };
+  }
+  throw new Error(`unknown problem in ${JSON.stringify(item)}`);
+}
+
+const parsedCases: unknown = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'fixtures', 'step-name-cases.json'), 'utf8'));
+const NAME_CASES: readonly NameCase[] = (Array.isArray(parsedCases) ? parsedCases : []).map(nameCase);
 
 const node = (id: string, kind: NodeKind, step = 's'): FlowNode => ({
   id, label: id, position: { x: 0, y: 0 }, kind, inputs: [], outputs: [], ui_meta: { turn_id: step },
@@ -19,29 +46,17 @@ const edge = (from: string, to: string, kind: FlowEdge['kind'] = 'Forward'): Flo
 });
 
 describe('step name rule (twin of step_name_problem and step_name_error)', () => {
-  const longest = 'é'.repeat(STEP_NAME_MAX_CHARS);
-  it.each(['A', 'Ingest market_2 - día', '  2 Plan  ', longest, '٣ Plan', 'Plan\u0085'])('keeps %j', (name) => {
-    expect(stepNameProblem(name)).toBeNull();
-    expect(stepNameError(name)).toBeNull();
+  it('reads the shared cases', () => {
+    expect(NAME_CASES.length).toBeGreaterThan(30);
   });
 
-  it.each<[string, StepNameProblem, string]>([
-    ['', { kind: 'empty' }, 'A step needs a name'],
-    ['   ', { kind: 'empty' }, 'A step needs a name'],
-    [`${longest}x`, { kind: 'too_long' }, 'A step name has at most 40 characters'],
-    ['x'.repeat(41), { kind: 'too_long' }, 'A step name has at most 40 characters'],
-    ['Implement & Verify', { kind: 'character', character: '&' }, "A step name uses letters, digits, spaces, _ and - only, not '&'"],
-    ['spec.md', { kind: 'character', character: '.' }, "A step name uses letters, digits, spaces, _ and - only, not '.'"],
-    ['a/b', { kind: 'character', character: '/' }, "A step name uses letters, digits, spaces, _ and - only, not '/'"],
-    // Code points, as Rust counts: 39 letters and one emoji are 40 (41 UTF-16 units), so the emoji is the problem.
-    [`${'a'.repeat(39)}😀`, { kind: 'character', character: '😀' }, "A step name uses letters, digits, spaces, _ and - only, not '😀'"],
-    // A combining mark is a code point of its own and no letter (Rust's is_alphanumeric says the same).
-    ['Cafe\u0301', { kind: 'character', character: '\u0301' }, "A step name uses letters, digits, spaces, _ and - only, not '\u0301'"],
-    // Rust's trim keeps U+FEFF (JavaScript's would strip it).
-    ['\uFEFFPlan', { kind: 'character', character: '\uFEFF' }, "A step name uses letters, digits, spaces, _ and - only, not '\uFEFF'"],
-  ])('refuses %j', (name, problem, sentence) => {
+  it.each(NAME_CASES)('gives %j its problem and its sentence', ({ name, problem, error }) => {
     expect(stepNameProblem(name)).toEqual(problem);
-    expect(stepNameError(name)).toBe(sentence);
+    expect(stepNameError(name)).toBe(error);
+  });
+
+  it('refuses a lone surrogate, which a Rust string cannot hold', () => {
+    expect(stepNameProblem('a\uD83Db')).toEqual({ kind: 'character', character: '\uD83D' });
   });
 
   it('refuses where a person writes a name another step has, in any letter case', () => {
