@@ -115,6 +115,9 @@ pub struct PlannedNode {
     pub consult_system_parts: Option<Vec<ComposedPromptPart>>,
     /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
     pub grants: ToolGrantSet,
+    /// The library and plugin MCP servers its command line was built with at run start: the
+    /// names they declare are kept names of its runs.
+    pub mcp_servers: Vec<McpServerSpec>,
 }
 
 fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
@@ -153,6 +156,10 @@ fn plan_one_node(
     snapshot.system_prompt = resolved.system_prompt;
     snapshot.tools = resolved.tools;
     snapshot.budgets = resolved.budgets;
+    // A node's names replace the agent's own, as every override layer does.
+    if resolved.origins.env_names != OverrideLayer::Agent {
+        snapshot.env_names = Some(resolved.env_names);
+    }
     let prompt = ComposedPromptBundle {
         system_parts,
         main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
@@ -163,6 +170,7 @@ fn plan_one_node(
         prompt,
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
     })
 }
 
@@ -710,6 +718,7 @@ impl HarnessAdapter for InvocationBridge {
         // A plugin server starts only while the plugin is still allowed here: otherwise this
         // launch goes without it (its config written again without it) and the run says why.
         let mut req = req;
+        let mut mcp_servers = node.mcp_servers.clone();
         let wired = self.plugin_servers.get(&req.node_id);
         let refusal = match wired {
             Some(wired) => self
@@ -726,6 +735,7 @@ impl HarnessAdapter for InvocationBridge {
                 );
                 return Err(ContractError::Harness(msg));
             }
+            mcp_servers.retain(|server| server.name != id);
             let env = &mut cmd.env;
             for key in flow_engine::library_inject::PLUGIN_ENV_KEYS {
                 if env.set.remove(key).is_some() {
@@ -753,7 +763,8 @@ impl HarnessAdapter for InvocationBridge {
             permissions: snapshot.tools.clone(),
             working_dir: req.workdir.clone(),
             extra_dirs: Vec::new(),
-            mcp_servers: Vec::new(),
+            // Already in the node's own command line; here so the runner keeps their names.
+            mcp_servers,
             scratch_dir: req.scratch_dir.clone(),
             resume_session_id: None,
             fork_session: None,
@@ -938,6 +949,8 @@ impl HarnessAdapter for PreparedRun {
         }
         let mut request = self.request.clone();
         request.tool_access = runner_request.tool_access;
+        // So are the names of the user's variables the runner's filter passed for this attempt.
+        request.command_line.env.inherit_only = runner_request.command_line.env.inherit_only;
         let (tx, mut rx) = mpsc::channel::<RawLogChunk>(256);
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {

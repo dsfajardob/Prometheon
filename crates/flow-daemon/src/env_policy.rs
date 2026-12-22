@@ -6,7 +6,9 @@
 )]
 
 //! The run environment at the daemon (FTR-ENVIRONMENT): the catalog in effect and the start
-//! warnings, both read once at start, and the project policy, start preview and health routes.
+//! warnings, both read once at start, and the project policy, start preview and health routes;
+//! and which variables each process the daemon starts for a run or a check inherits
+//! ([`process_env`]).
 //!
 //! Names only: no value of a variable is stored, answered, logged or put into an error. The
 //! preview reads the daemon's own environment, runs the pure filter
@@ -16,6 +18,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 
@@ -24,18 +27,19 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
 };
 use flow_contracts::{
-    ENV_CATALOG_SCHEMA_VERSION, EnvCatalogFile, EnvCliReadName, EnvFilterRequest, EnvScope,
-    EnvStartPreview, FieldValidationError, HarnessEnvFacts, HarnessId, HarnessRegistry,
-    ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId, StartupWarning, StartupWarningKind,
-    WorkspacePaths,
+    AgentId, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile, EnvCliReadName,
+    EnvFilterRequest, EnvScope, EnvStartPreview, FieldValidationError, HarnessEnvFacts, HarnessId,
+    HarnessRegistry, ProjectAgentOverride, ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId,
+    StartupWarning, StartupWarningKind, WorkspacePaths,
 };
 use flow_engine::env_filter::{filter_process_env, validate_env_patterns};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, error::Category};
 
 use crate::{
     definitions::{merge_json_objects, resolve_definitions_root},
     error::{DaemonError, Spec002ApiError},
+    overrides_db::ALL_AGENTS_SCOPE_KEY,
     projects_routes::open_project_store_for_write,
     routes::AppState,
     secret_scan::{ensure_no_secret, key_variable_names},
@@ -195,25 +199,37 @@ async fn project_root(state: &AppState, id: String) -> Result<PathBuf, Spec002Ap
 /// policy when the file or the key is missing.
 pub(crate) async fn read_project_policy(root: &Path) -> Result<ProjectEnvPolicy, DaemonError> {
     let path = WorkspacePaths::of(root).settings_file;
-    let raw = match tokio::fs::read_to_string(&path).await {
+    settings_key(&mut read_settings_keys(&path).await?, &path, "environment")
+}
+
+/// The keys of the settings file at `path`, read without a lock: none when it is missing.
+async fn read_settings_keys(path: &Path) -> Result<Map<String, Value>, DaemonError> {
+    let raw = match tokio::fs::read_to_string(path).await {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ProjectEnvPolicy::default());
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
         Err(err) => return Err(err.into()),
     };
-    let unreadable = |err: serde_json::Error| {
-        DaemonError::Unprocessable(format!(
-            "{} could not be read ({}). Fix or remove it; it is left as it is.",
-            path.display(),
-            json_reason(&err)
-        ))
-    };
-    let mut file: Map<String, Value> = serde_json::from_str(&raw).map_err(unreadable)?;
-    match file.remove("environment") {
-        None | Some(Value::Null) => Ok(ProjectEnvPolicy::default()),
-        Some(policy) => serde_json::from_value(policy).map_err(unreadable),
+    serde_json::from_str(&raw).map_err(|err| unreadable_settings(path, &err))
+}
+
+/// Key `key` of `file` (the settings file at `path`): the default when missing or null.
+fn settings_key<T: DeserializeOwned + Default>(
+    file: &mut Map<String, Value>,
+    path: &Path,
+    key: &str,
+) -> Result<T, DaemonError> {
+    match file.remove(key) {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value).map_err(|err| unreadable_settings(path, &err)),
     }
+}
+
+fn unreadable_settings(path: &Path, err: &serde_json::Error) -> DaemonError {
+    DaemonError::Unprocessable(format!(
+        "{} could not be read ({}). Fix or remove it; it is left as it is.",
+        path.display(),
+        json_reason(err)
+    ))
 }
 
 /// The environment facts of every registered harness that declares any.
@@ -333,13 +349,119 @@ pub(crate) struct PreviewQuery {
     harnesses: Option<String>,
 }
 
-/// The daemon's own environment as text, and how many variables have a name or a value that
-/// is not UTF-8 (held back: the filter cannot read them).
+/// Who a process the daemon starts is for, as the code that starts it knows it. The pure
+/// filter's request is built only in [`process_env`], so the order of the rules lives in
+/// `flow_engine::env_filter` and nowhere else.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EnvFor<'a> {
+    pub scope: EnvScope,
+    /// The agent whose own rules (`ProjectEnvPolicy::agents`) apply.
+    pub agent_id: Option<&'a AgentId>,
+    /// Names the process keeps anyway: what a wired MCP server, a code node or a custom program
+    /// declares.
+    pub keep_names: &'a [String],
+    /// The agent's own names (its definition, or a node's override), also kept unless a
+    /// project `agent_overrides` entry sets names: those stand in their place.
+    pub own_names: &'a [String],
+    /// The CLI about to run: its sign-in names pass, and its billing names when ticked.
+    pub harness: Option<&'a HarnessId>,
+    /// The only names the process could inherit (a code node or a custom program starts from an
+    /// empty environment); `None`: the daemon's whole environment.
+    pub only: Option<&'a [String]>,
+}
+
+/// How the OS compares variable names: case ignored on Windows only.
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Which of the daemon's variables a process for `target` inherits, by name: the pure filter
+/// over the daemon's environment with the catalog in effect and `policy`. A variable whose name
+/// or value is not UTF-8 is never passed. Values stay in memory here.
+pub(crate) fn process_env(
+    catalog: &EnvCatalogFile,
+    registry: Option<&dyn HarnessRegistry>,
+    policy: &ProjectEnvPolicy,
+    target: &EnvFor<'_>,
+) -> EnvAuditSummary {
+    let (mut host, _) = host_environment();
+    if let Some(only) = target.only {
+        host.retain(|(name, _)| only.iter().any(|n| same_name(n, name)));
+    }
+    let facts = registry.map(harness_facts).unwrap_or_default();
+    let own = target.harness.and_then(|id| facts.get(id));
+    let request = EnvFilterRequest {
+        scope: target.scope,
+        agent_id: target.agent_id.cloned(),
+        keep_names: target.keep_names.to_vec(),
+        login_env_names: own.map(|f| f.login_env_names.clone()).unwrap_or_default(),
+        harness_billing_names: own.map(billing_names).unwrap_or_default(),
+        all_billing_names: all_billing_names(&facts),
+    };
+    filter_process_env(&host, catalog, policy, &request)
+}
+
+/// [`process_env`] under the rules of the workspace at `root`, read now: an edit counts from
+/// the next process on. An agent's process also keeps the project-wide `env_names`, and the
+/// `agent_overrides` entry for it (else for all agents) replaces its own names.
+/// A settings file that cannot be read stops the process (its rules are never skipped); the
+/// reason names the file, never a value.
+pub(crate) async fn workspace_process_env(
+    catalog: &EnvCatalogFile,
+    registry: Option<&dyn HarnessRegistry>,
+    root: &Path,
+    target: &EnvFor<'_>,
+) -> Result<EnvAuditSummary, String> {
+    let path = WorkspacePaths::of(root).settings_file;
+    let rules = async {
+        let mut file = read_settings_keys(&path).await?;
+        let policy: ProjectEnvPolicy = settings_key(&mut file, &path, "environment")?;
+        let mut keep = target.keep_names.to_vec();
+        if let Some(agent) = target.agent_id {
+            keep.extend(settings_key::<Vec<String>>(&mut file, &path, "env_names")?);
+            let layers: Vec<ProjectAgentOverride> =
+                settings_key(&mut file, &path, "agent_overrides")?;
+            // This agent's entry wins over the one for all agents; an empty list keeps none.
+            let set = |id: &str| {
+                (layers.iter().filter(|o| o.agent_id.as_str() == id))
+                    .find_map(|o| o.changes.env_names.as_deref())
+            };
+            let own = set(agent.as_str()).or_else(|| set(ALL_AGENTS_SCOPE_KEY));
+            keep.extend_from_slice(own.unwrap_or(target.own_names));
+        } else {
+            keep.extend_from_slice(target.own_names);
+        }
+        Ok::<_, DaemonError>((policy, keep))
+    };
+    let (policy, keep) = (rules.await)
+        .map_err(|err| format!("The project's environment rules could not be read: {err}"))?;
+    let target = EnvFor {
+        keep_names: &keep,
+        ..*target
+    };
+    Ok(process_env(catalog, registry, &policy, &target))
+}
+
+/// The daemon's own environment as text, and how many variables were left out (held back): a
+/// name or a value that is not UTF-8 (the filter cannot read it), or a name the adapter refuses
+/// to pass, such as the hidden `=C:` of a Windows shell.
 fn host_environment() -> (Vec<(String, String)>, u32) {
+    readable_environment(std::env::vars_os())
+}
+
+fn readable_environment(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> (Vec<(String, String)>, u32) {
     let mut unreadable = 0_u32;
-    let host = std::env::vars_os()
+    let host = vars
         .filter_map(|(name, value)| {
-            if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) {
+            if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string())
+                && adapter_takes(&name)
+            {
                 Some((name, value))
             } else {
                 unreadable = unreadable.saturating_add(1);
@@ -348,6 +470,12 @@ fn host_environment() -> (Vec<(String, String)>, u32) {
         })
         .collect();
     (host, unreadable)
+}
+
+/// A name `flow-harnesses`' adapter passes to a child: not empty, no `=` or NUL in it, no space
+/// around it.
+fn adapter_takes(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.contains(['=', '\0'])
 }
 
 /// What agent runs of the project would not be given: the variables held back from at least
@@ -464,6 +592,15 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_name_the_adapter_refuses_is_left_out_and_counted_never_passed() {
+        let vars = ["PATH", "=C:", " SPACED", "TRAILING ", ""]
+            .map(|name| (OsString::from(name), OsString::from("v")));
+        let (host, left_out) = readable_environment(vars.into_iter());
+        assert_eq!(host, [("PATH".to_owned(), "v".to_owned())]);
+        assert_eq!(left_out, 4);
     }
 
     #[test]

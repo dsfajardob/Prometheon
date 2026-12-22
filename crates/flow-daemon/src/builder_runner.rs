@@ -14,8 +14,14 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::{
-    builder_mcp::*, db::now_unix_ms, emergency_stop::LooseCli, error::Spec002ApiError,
-    event_store::*, routes::AppState, workspace_stores::WorkspaceStore,
+    builder_mcp::*,
+    db::now_unix_ms,
+    emergency_stop::LooseCli,
+    env_policy::{EnvFor, process_env},
+    error::Spec002ApiError,
+    event_store::*,
+    routes::AppState,
+    workspace_stores::WorkspaceStore,
 };
 
 #[derive(Clone, Default)]
@@ -408,6 +414,20 @@ pub(crate) async fn run_builder_turn(
         workspace_root: None,
     });
     cmd.program = program.to_string_lossy().into_owned();
+    // Of the user's variables, only what the run environment filter passes (the default rules:
+    // a Builder turn works in a scratch folder of no project); the MCP address, chat id and
+    // ticket below are set after them.
+    let builder = EnvFor {
+        scope: EnvScope::Agent,
+        agent_id: None,
+        keep_names: &[],
+        own_names: &[],
+        harness: Some(&cli.harness_id),
+        only: None,
+    };
+    let (catalog, registry) = (&st.environment.catalog, st.harness_registry.as_ref());
+    let policy = ProjectEnvPolicy::default();
+    cmd.env.inherit_only = Some(process_env(catalog, Some(registry), &policy, &builder).passed);
     cmd.env
         .set
         .insert("PROMETHEON_BUILDER_MCP_URL".into(), mcp_url);

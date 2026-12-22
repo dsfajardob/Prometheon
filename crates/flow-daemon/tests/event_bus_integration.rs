@@ -934,6 +934,7 @@ mod e2e_session_events {
         });
         let addr: SocketAddr = "127.0.0.1:18080".parse()?;
         let runner = InvocationRunner {
+            environment: Default::default(),
             holds: Some(holds.clone()),
             detection: Some(detection.clone()),
             harnesses: Arc::clone(&harnesses),
