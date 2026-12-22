@@ -5736,9 +5736,9 @@ export type RunProcessRecord = {
 	start_token?: string | null,
 	kind: ProcessKind,
 	/**
-	 *  What is kept of its command line: at most [`PROCESS_COMMAND_MAX_CHARS`] characters, with
-	 *  every secret replaced by the name of the pattern it matched, or the program's name alone
-	 *  where the OS gives no more. Never a value of its environment (hard constraint 2).
+	 *  The program's name, without its folder, at most [`PROCESS_COMMAND_MAX_CHARS`]
+	 *  characters. Nothing of its command line is kept: no argument and no value of its
+	 *  environment (hard constraint 2).
 	 */
 	command: string,
 	first_seen_utc_ms: number,

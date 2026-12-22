@@ -336,10 +336,10 @@ pub trait ProcessWatchPolicy: Send + Sync {
     /// The settings in force for a run that starts now.
     fn settings(&self) -> crate::inside::ProcessWatchSettings;
 
-    /// Pure. The kind of a process, told from `program` (its program name without a folder),
-    /// and the text kept for it: `command_line` cut at
-    /// [`crate::inside::PROCESS_COMMAND_MAX_CHARS`] characters with every secret replaced, or
-    /// `program` alone when the OS gave no command line. `is_run_cli`: it is the run's own CLI.
+    /// Pure. The kind of a process, told from `program` (its program name) and `is_run_cli`
+    /// (it is the run's own CLI) alone, and the text kept for it: the program's name, at most
+    /// [`crate::inside::PROCESS_COMMAND_MAX_CHARS`] characters. The watch calls it with
+    /// `command_line: None`; nothing of a command line is read or kept.
     fn describe(
         &self,
         program: &str,
