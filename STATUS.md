@@ -48,8 +48,10 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - A Claude agent may start sub-agents unless its switch turns them off (INSIDE-03).
 - Close the Emergency Stop window (a small daemon task, to schedule). "Appetite" becomes "Size" on screen (a UI
   rename after LIVE and ATTENTION merge; new text already says "size").
-- Run texts are masked before they are stored: key-shaped values become `[secret removed]` (feature MASKING of
-  EPC-018; pre-flight in `recheck/MASKING.md`).
+- Run texts are masked before they are stored: key-shaped values become `[secret removed]`, and old records
+  are cleaned at the next upgrade (feature MASKING of EPC-018, 7 rows; `recheck/MASKING.md`).
+- One more `claude` run (allowed): a sub-agent keeps its run's tool list and deny rules at 2.1.352, so `Task` is
+  listed beside any other tool unless the agent's switch is off.
 - Keep the commit identity fallback ("Prometheon <prometheon@local>") and the estimates' same-model preference.
 
 ## Line A backlog (small, not in the plan rows)
@@ -85,5 +87,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-507 of 722 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+510 of 723 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
