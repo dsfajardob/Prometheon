@@ -469,6 +469,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: StepId::from("turn_exec"),
                 order_index: 0,
@@ -749,6 +752,9 @@ fn build_single_agent_test_flow(
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 1,

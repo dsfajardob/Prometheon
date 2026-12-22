@@ -966,6 +966,9 @@ mod tests {
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 0,
@@ -1130,6 +1133,9 @@ mod tests {
                 auto_advance: false,
             }],
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 0,
@@ -1397,6 +1403,9 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 1,
@@ -1421,6 +1430,9 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: StepId::from("turn_2"),
                     order_index: 2,

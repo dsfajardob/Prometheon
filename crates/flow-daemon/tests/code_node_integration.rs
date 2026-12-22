@@ -1077,6 +1077,9 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: step_id.clone(),
                 order_index: 1,
@@ -1325,6 +1328,9 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             auto_advance: true,
         }],
         turns: vec![FlowTurnDef {
+            wait_for_me: None,
+            inputs: None,
+            allow_subflow: None,
             allow_off_round_consults: None,
             id: step_id.clone(),
             order_index: 1,

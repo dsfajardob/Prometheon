@@ -367,6 +367,9 @@ mod tests {
 
     fn turn_def(id: &str, output_name: Option<&str>) -> FlowTurnDef {
         FlowTurnDef {
+            wait_for_me: None,
+            inputs: None,
+            allow_subflow: None,
             allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: 0,

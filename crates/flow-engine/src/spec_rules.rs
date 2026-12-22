@@ -1247,6 +1247,9 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
                         id: StepId::new("step_1"),
                         order_index: 1,
@@ -1274,6 +1277,9 @@ mod tests {
                         forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
                         id: StepId::new("step_2"),
                         order_index: 2,

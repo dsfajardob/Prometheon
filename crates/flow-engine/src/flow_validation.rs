@@ -317,6 +317,12 @@ impl<'a> V<'a> {
                 err!(self, "turn_requires_cycle", "Circular req", turn_id: Some(tid.clone()));
             }
         }
+        for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n)) {
+            match found.severity {
+                ValidationSeverity::Error => self.errors.push(found),
+                ValidationSeverity::Warning => self.warnings.push(found),
+            }
+        }
         for turn in self.turns {
             if turn
                 .output_name
@@ -332,9 +338,9 @@ impl<'a> V<'a> {
                 .iter()
                 .filter(|n| in_turn_active(n, &turn.id, self.disabled(n)))
                 .collect();
-            if act.is_empty() {
-                err!(self, "turn_missing_active_node", "No enabled agent", turn_id: Some(turn.id.clone()));
-            } else if let Some(exp) = turn.output_kind
+            // A step with no enabled agent is reported by `step_problems`, declared output or not.
+            if let Some(exp) = turn.output_kind
+                && !act.is_empty()
                 && !act
                     .iter()
                     .any(|n| matches_kind(exp, self.node_kind(n, &turn.id)))
@@ -926,6 +932,9 @@ mod tests {
         out_kind: Option<OutputKind>,
     ) -> FlowTurnDef {
         FlowTurnDef {
+            wait_for_me: None,
+            inputs: None,
+            allow_subflow: None,
             allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: order,
@@ -1207,6 +1216,18 @@ mod tests {
         );
         assert!(res.errors.is_empty());
         assert!(res.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_step_name_that_breaks_the_rule_warns_and_the_flow_stays_valid() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(step) = g.ui_meta.as_mut().and_then(|m| m.turns.first_mut()) {
+            step.title = "Implement & Verify".to_owned();
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.valid, "errors: {:?}", res.errors);
+        assert!(res.warnings.iter().any(|w| w.code == "step_name_invalid"));
     }
 
     #[test]
