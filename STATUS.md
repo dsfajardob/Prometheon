@@ -4,6 +4,16 @@ Updated 2026-12-21. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
+## RESUME HERE (session stopped for quota on 2026-12-21, about 23:25)
+Every sub-agent was stopped and wrote where it stands. Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md`
+(the state of each piece of work, its next step, the five open decisions) and then the note of the task you
+pick up in the same folder. In short: finished but not gated: CONTEXT-02B, CONTEXT-03, KEYS-03C, MASKING-01;
+stopped mid-way with a note: CONTEXT-02, KEYS-03B, CUSTOM-02B, ENVIRONMENT-06B, ATTENTION-02B, the merge of LIVE
+into INSIDE (IN PROGRESS in `.worktrees/INSIDE-LIVE`: never abort it unread), the pre-build checks MIXED, NESTED,
+ART; gates that were running: ASSET-01 and COACH (read their logs). A load-only test fix lives on
+`fix/active-nodes-work-only` (merge it into every worktree at open). The text below "Line A now" is older
+than this block where they differ.
+
 ## User directives active
 1. **Two lines (2026-12-19):** Line A keeps the core spine and reviews Line B before `dev`; Line B
    (Antigravity) runs `docs/plan/LANE-B.md`. Quality stays with Line A.
@@ -90,5 +100,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-538 of 794 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+539 of 794 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
