@@ -1875,11 +1875,23 @@ impl Driver {
         // The attempt before the latest one of each unit: the run a paused session's restart
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
+        let mut contracts_of: Option<BTreeMap<AgentId, OutputContract>> = None;
         for (seq, mut cp) in (0u64..).zip(checkpoints) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
-                keep_outputs(&mut entry, &details);
+                let step = state.turn(&cp.turn_id).map(|t| &t.step);
+                if contracts_of.is_none() && step_needs_agent_contracts(&graph, step) {
+                    let root = &store.paths().workspace_root;
+                    contracts_of = Some(
+                        Box::pin(runs.agent_contracts(root))
+                            .await
+                            .unwrap_or_default(),
+                    );
+                }
+                let empty = BTreeMap::new();
+                let contracts = contracts_of.as_ref().unwrap_or(&empty);
+                keep_outputs(&mut entry, &graph, step, contracts, &details);
             }
             if let (Cp::Succeeded, Some(approved)) = (cp.state, cp.verdict_approved) {
                 let key = UnitKey {
@@ -4250,6 +4262,7 @@ impl Driver {
             });
         let started = match compiled {
             Ok((mut slice, branch)) => {
+                promote_feedback_handoffs(&mut slice.graph);
                 let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
                 self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
@@ -4821,6 +4834,14 @@ impl Driver {
         };
         let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
         let unit_card_id = self.unit_card_id(&key);
+        let contracts = if step_needs_agent_contracts(&self.graph, Some(&step)) {
+            let root = &self.store.paths().workspace_root;
+            Box::pin(self.runs.agent_contracts(root))
+                .await
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let turn_id = key.turn_id.clone();
@@ -4829,7 +4850,13 @@ impl Driver {
                 run_id: run_id.clone(),
                 status,
             };
-            keep_outputs(&mut self.entry, details);
+            keep_outputs(
+                &mut self.entry,
+                &self.graph,
+                Some(&step),
+                &contracts,
+                details,
+            );
             self.record_usage_and_assets(&key, details).await?;
             if let Some(card_id) = &unit_card_id {
                 Box::pin(self.record_card_run(card_id, &run_id)).await;
@@ -4851,9 +4878,8 @@ impl Driver {
         let ran = result.as_ref().ok().map(|d| d.summary.status);
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
-                let nodes = details.nodes.iter().rev();
-                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
-                let last = last.map(|n| n.node_id.clone()).next();
+                let last = pick_step_output_snapshot(&self.graph, &step, &contracts, &details)
+                    .map(|n| n.node_id.clone());
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
@@ -4896,12 +4922,7 @@ impl Driver {
             .as_ref()
             .ok()
             .filter(|d| d.summary.status == RunStatus::Succeeded);
-        let out = ok.and_then(|d| {
-            d.nodes
-                .iter()
-                .rev()
-                .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
-        });
+        let out = ok.and_then(|d| pick_step_output_snapshot(&self.graph, &step, &contracts, d));
         let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
@@ -5134,9 +5155,12 @@ impl Driver {
                 .filter(|n| step.check_by.as_ref() != Some(&n.id))
                 .map(|n| &n.id)
                 .collect();
-            let answers = (ok.iter().flat_map(|d| &d.nodes))
-                .filter(|n| writers.contains(&n.node_id))
-                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let answers = (self.graph.nodes.iter())
+                .filter(|n| writers.contains(&n.id))
+                .filter_map(|n| {
+                    let snap = ok?.nodes.iter().find(|s| s.node_id == n.id)?;
+                    Some((&snap.node_id, snap.outputs.get(&port)?))
+                });
             let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
             let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
             let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
@@ -7226,6 +7250,7 @@ impl Driver {
         node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
         let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
         let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        promote_feedback_handoffs(&mut slice.graph);
         let session = self.session().await.map_err(said)?;
         let brief = step_brief(&check_step, &session.brief);
         let missing = asked_missing(&check_step, session.brief.clone());
@@ -9052,10 +9077,320 @@ fn missing_lines(
         .collect()
 }
 
-fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
+fn node_output_kind(
+    node: &flow_contracts::FlowNode,
+    step_id: &StepId,
+    agents: &BTreeMap<AgentId, OutputContract>,
+) -> Option<OutputKind> {
+    if let Some(kind) = node
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.turn_tasks.as_deref())
+        .and_then(|tasks| tasks.iter().find(|t| &t.turn_id == step_id))
+        .and_then(|t| t.output_kind)
+    {
+        return Some(kind);
+    }
+    match &node.kind {
+        NodeKind::Code { output_kind, .. } => Some(*output_kind),
+        NodeKind::Agent {
+            agent_id,
+            required_output,
+            ..
+        } => required_output
+            .filter(|k| *k != OutputKind::Any)
+            .or_else(|| {
+                agent_id
+                    .as_ref()
+                    .and_then(|id| agents.get(id))
+                    .map(OutputContract::kind)
+            })
+            .or(*required_output),
+        NodeKind::Harness { agent_id, .. } => agent_id
+            .as_ref()
+            .and_then(|id| agents.get(id))
+            .map(OutputContract::kind),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => None,
+    }
+}
+
+/// Whether `node` is switched off in the flow graph itself (`ui_meta.enabled`,
+/// `ui_meta.override_patch.enabled`, or `NodeKind::Agent` overrides).
+#[must_use]
+pub fn node_is_disabled(node: &flow_contracts::FlowNode) -> bool {
+    let ui = node.ui_meta.as_ref();
+    ui.and_then(|m| m.enabled) == Some(false)
+        || ui
+            .and_then(|m| m.override_patch.as_ref())
+            .and_then(|o| o.enabled)
+            == Some(false)
+        || match &node.kind {
+            NodeKind::Agent {
+                overrides: Some(ov),
+                ..
+            } => ov.enabled == Some(false),
+            NodeKind::Agent {
+                overrides: None, ..
+            }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => false,
+        }
+}
+
+fn step_needs_agent_contracts(graph: &FlowGraph, step: Option<&FlowTurnDef>) -> bool {
+    let Some(step) = step.filter(|s| s.output_kind.is_some()) else {
+        return false;
+    };
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off).len() > 1
+}
+
+fn ordered_step_last_nodes<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Vec<&'a flow_contracts::FlowNode> {
+    let off = |n: &flow_contracts::FlowNode| {
+        disabled(n) || node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id)
+    };
+    let last = flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off);
+    let Some(wanted) = step.output_kind else {
+        return last;
+    };
+    let (mut matched, mut rest): (Vec<_>, Vec<_>) = last
+        .into_iter()
+        .partition(|n| node_output_kind(n, &step.id, agents) == Some(wanted));
+    matched.append(&mut rest);
+    matched
+}
+
+/// The node of `graph` that gives `step`'s value: one of [`flow_engine::custom_turns::step_last_nodes`]
+/// (never a loop controller, a router, `step.check_by`, or a node `disabled` marks off); with
+/// several last nodes, the first by `graph.nodes` order whose output kind matches
+/// `step.output_kind`, else the first of them.
+#[must_use]
+pub fn step_value_node<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Option<&'a flow_contracts::FlowNode> {
+    ordered_step_last_nodes(graph, step, agents, disabled)
+        .into_iter()
+        .next()
+}
+
+fn pick_step_output_snapshot<'a>(
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &'a RunDetailsResponse,
+) -> Option<&'a flow_contracts::NodeExecutionSnapshot> {
+    let candidates = ordered_step_last_nodes(graph, step, agents, &node_is_disabled);
+    let has_output = |s: &&flow_contracts::NodeExecutionSnapshot| {
+        !s.outputs.is_empty() && !s.outputs.values().all(FlowValue::is_skip)
+    };
+    candidates
+        .iter()
+        .find_map(|n| {
+            details
+                .nodes
+                .iter()
+                .find(|s| s.node_id == n.id && has_output(s))
+        })
+        .or_else(|| {
+            candidates.iter().find_map(|n| {
+                details
+                    .nodes
+                    .iter()
+                    .find(|s| s.node_id == n.id && !s.outputs.is_empty())
+            })
+        })
+}
+
+fn keep_outputs(
+    entry: &mut EntryInputs,
+    graph: &FlowGraph,
+    step: Option<&FlowTurnDef>,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &RunDetailsResponse,
+) {
+    let Some(step) = step else {
+        for node in &details.nodes {
+            for (port, value) in &node.outputs {
+                entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            }
+        }
+        return;
+    };
+    let kind = step.output_kind.unwrap_or(OutputKind::Any);
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    let last_ids: BTreeSet<&NodeId> =
+        flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off)
+            .into_iter()
+            .map(|n| &n.id)
+            .collect();
+    let winner = pick_step_output_snapshot(graph, step, agents, details);
+    let winner_id = winner.map(|n| &n.node_id);
+    let step_val = winner.and_then(|n| step_value(kind, &n.outputs));
+    let routers_in_step: BTreeSet<&NodeId> = (graph.nodes.iter())
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Router { .. })
+                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+        })
+        .map(|n| &n.id)
+        .collect();
     for node in &details.nodes {
+        if last_ids.contains(&node.node_id) && Some(&node.node_id) != winner_id {
+            entry.retain(|(id, _), v| id != &node.node_id || matches!(v, FlowValue::Workspace(_)));
+            for (port, value) in &node.outputs {
+                if matches!(value, FlowValue::Workspace(_)) {
+                    entry.insert((node.node_id.clone(), port.clone()), value.clone());
+                }
+            }
+            continue;
+        }
         for (port, value) in &node.outputs {
-            entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            let stored = if routers_in_step.contains(&node.node_id)
+                && !value.is_skip()
+                && !matches!(value, FlowValue::Workspace(_))
+            {
+                step_val.as_ref().unwrap_or(value).clone()
+            } else {
+                value.clone()
+            };
+            entry.insert((node.node_id.clone(), port.clone()), stored);
+        }
+        if Some(&node.node_id) == winner_id
+            && let Some(val) = &step_val
+        {
+            entry.insert(
+                (
+                    node.node_id.clone(),
+                    PortId::from(flow_contracts::ports::HARNESS_OUT_RESULT),
+                ),
+                val.clone(),
+            );
+        }
+    }
+}
+
+/// Routes cross-step text/JSON stand-in handoffs targeting an agent's `feedback` port onto its
+/// `prompt` port when nothing else feeds `prompt` and no loop feeds `feedback`, so flows wiring
+/// `result -> feedback` or `text -> feedback` across steps deliver the step value to the prompt.
+fn promote_feedback_handoffs(graph: &mut FlowGraph) {
+    let prompt = PortId::from(flow_contracts::ports::HARNESS_IN_PROMPT);
+    let feedback = PortId::from(flow_contracts::ports::HARNESS_IN_FEEDBACK);
+    let start_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Start {}))
+        .map(|n| n.id.clone())
+        .collect();
+    let loop_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+        .map(|n| n.id.clone())
+        .collect();
+    let stand_in_texts: BTreeMap<NodeId, String> = (graph.nodes.iter())
+        .filter(|n| n.ui_meta.is_none())
+        .filter_map(|n| match &n.kind {
+            NodeKind::Input {
+                value: FlowValue::Text(s),
+            } => Some((n.id.clone(), s.clone())),
+            NodeKind::Input {
+                value: FlowValue::Json(v),
+            } => Some((n.id.clone(), v.to_string())),
+            NodeKind::Input { .. }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => None,
+        })
+        .collect();
+    if stand_in_texts.is_empty() {
+        return;
+    }
+    let eligible: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .filter(|n| {
+            let has_prompt_in = (graph.edges.iter()).any(|e| {
+                e.kind == flow_contracts::EdgeKind::Forward
+                    && e.target_node == n.id
+                    && e.target_port == prompt
+                    && !start_ids.contains(&e.source_node)
+            });
+            let has_loop_fb = (graph.edges.iter()).any(|e| {
+                e.target_node == n.id
+                    && e.target_port == feedback
+                    && loop_ids.contains(&e.source_node)
+            });
+            !has_prompt_in && !has_loop_fb
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    if eligible.is_empty() {
+        return;
+    }
+    let mut promoted_idx = BTreeSet::new();
+    let mut promoted_src = BTreeSet::new();
+    for (idx, edge) in graph.edges.iter().enumerate() {
+        if edge.kind == flow_contracts::EdgeKind::Forward
+            && edge.target_port == feedback
+            && eligible.contains(&edge.target_node)
+            && stand_in_texts.contains_key(&edge.source_node)
+        {
+            promoted_idx.insert(idx);
+            promoted_src.insert(edge.source_node.clone());
+        }
+    }
+    let shared_src: BTreeSet<NodeId> = (graph.edges.iter().enumerate())
+        .filter(|(idx, e)| !promoted_idx.contains(idx) && promoted_src.contains(&e.source_node))
+        .map(|(_, e)| e.source_node.clone())
+        .collect();
+    for src_id in &promoted_src {
+        let Some(text) = stand_in_texts.get(src_id) else {
+            continue;
+        };
+        if shared_src.contains(src_id) {
+            if let Some(orig) = graph.nodes.iter().find(|n| &n.id == src_id).cloned() {
+                let mut copy = orig;
+                copy.id = NodeId::from(format!("{src_id}__prompt"));
+                copy.kind = NodeKind::Input {
+                    value: FlowValue::Text(text.clone()),
+                };
+                for port in &mut copy.outputs {
+                    port.data_type = flow_contracts::PortDataType::Text;
+                }
+                graph.nodes.push(copy);
+            }
+        } else if let Some(node) = graph.nodes.iter_mut().find(|n| &n.id == src_id) {
+            node.kind = NodeKind::Input {
+                value: FlowValue::Text(text.clone()),
+            };
+            for port in &mut node.outputs {
+                port.data_type = flow_contracts::PortDataType::Text;
+            }
+        }
+    }
+    for idx in promoted_idx {
+        if let Some(edge) = graph.edges.get_mut(idx) {
+            if shared_src.contains(&edge.source_node) {
+                edge.source_node = NodeId::from(format!("{}__prompt", edge.source_node));
+            }
+            edge.target_port = prompt.clone();
         }
     }
 }
