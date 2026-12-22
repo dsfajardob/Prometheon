@@ -11,8 +11,9 @@
 //! and its usage, read-only in the workspace root, on a CLI that holds a reply to its tool
 //! limits only; its commands reach the CLI with a ticket in the environment only, at most 20
 //! changes a reply, a CLI without a tool server answers with none, and a fallback that cannot
-//! take them is told so; a session paused for a reason or ended starts no CLI and says why; a
-//! failed run, Stop now, Cancel and an emergency stop leave one plain note;
+//! take them is told so; one reply runs at a time in a thread, a message that comes meanwhile
+//! gets one follow-up; a session paused for a reason or ended starts no CLI and says why; a
+//! failed run, Stop now, Cancel, an emergency stop and a stopping daemon leave one plain note;
 //! the settings are checked, stored whole and read fresh on every request.
 
 mod support;
@@ -305,6 +306,16 @@ async fn agent(
     model: &str,
     commands: &[Kind],
 ) -> TestResult<AgentId> {
+    agent_timed(f, (name, provider, model), commands, 60).await
+}
+
+/// [`agent`] with a time budget of `secs`.
+async fn agent_timed(
+    f: &Fixture,
+    (name, provider, model): (&str, &str, &str),
+    commands: &[Kind],
+    secs: u32,
+) -> TestResult<AgentId> {
     let request = CreateAgentProfileRequest {
         project_id: None,
         name: name.to_owned(),
@@ -326,7 +337,7 @@ async fn agent(
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {
-            timeout_secs: NonZeroU32::MIN.saturating_add(59),
+            timeout_secs: NonZeroU32::new(secs).ok_or("no time")?,
             max_turns: None,
             max_consults: None,
         },
@@ -366,6 +377,30 @@ async fn launched_with_responder(f: &Fixture, agent: &AgentId) -> TestResult {
         .execute(store.db().pool())
         .await?;
     Ok(())
+}
+
+/// The pid of the run of `binary` that started after the record `before` (none: any), once its
+/// record is written.
+async fn started(f: &Fixture, binary: &str, before: Option<&str>) -> TestResult<String> {
+    let (rec, since) = (f.rec().join(format!("{binary}.rec")), Instant::now());
+    loop {
+        let text = std::fs::read_to_string(&rec).unwrap_or_default();
+        let pid = text.lines().find_map(|l| l.strip_prefix("PID "));
+        if let Some(pid) = pid.filter(|pid| Some(*pid) != before) {
+            return Ok(pid.to_owned());
+        }
+        if since.elapsed() > Duration::from_secs(20) {
+            return Err(format!("no new {binary} run").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether a process of the group led by `pid` still runs.
+fn group_runs(pid: &str) -> TestResult<bool> {
+    let mut pgrep = std::process::Command::new("pgrep");
+    pgrep.args(["-g", pid]).stdout(std::process::Stdio::null());
+    Ok(pgrep.status()?.success())
 }
 
 /// What a fake CLI's process got: its record, then its stdin.
@@ -783,6 +818,144 @@ async fn cancel_cuts_a_reply_in_flight() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_emergency_stop_cuts_a_reply_in_flight() -> TestResult {
     a_reply_is_cut_by("/api/emergency-stop").await
+}
+
+/// Acceptance: one reply runs at a time in a thread. Three messages in a row start two CLIs,
+/// one after the other: the second answers the newest message with all three and the first
+/// answer in its prompt, and the message in between gets no reply of its own. Each message is
+/// dispatched by a responder made for it, so the bound holds only from the app state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_messages_in_a_row_start_two_clis_one_after_the_other() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
+        (
+            "FAKE_CLI_STREAM_FIXTURE",
+            claude_result(&f, "First answer.")?,
+        ),
+    ];
+    f.script("claude", &slow)?;
+    let (first, _) = post(&f, "Message one.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+        "result": "Second answer.", "usage": { "input_tokens": 9, "output_tokens": 3 } });
+    let second = f.stream("claude-2.jsonl", &[result])?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", second)])?;
+    let (between, two) = post(&f, "Message two.").await?;
+    let (newest, three) = post(&f, "Message three.").await?;
+    assert!(two && three, "a waiting message is answered later");
+    let answer = reply_to(&f, &newest).await?;
+    let answered = (answer.role, answer.content.as_str());
+    assert_eq!(answered, (ChatRole::Orchestrator, "Second answer."));
+    assert_eq!(reply_to(&f, &first).await?.content, "First answer.");
+    started(&f, "claude", Some(&pid)).await?;
+    let prompt = std::fs::read_to_string(f.rec().join("claude.rec.stdin"))?;
+    for text in [
+        "Message one.",
+        "Message two.",
+        "Message three.",
+        "First answer.",
+    ] {
+        assert!(prompt.contains(text), "{text} is not in {prompt}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let all = messages(&f).await?;
+    let to_between = all
+        .iter()
+        .filter(|m| m.in_reply_to.as_ref() == Some(&between.id));
+    assert_eq!(to_between.count(), 0);
+    let mut ran = runs(&f).await?;
+    ran.sort_by_key(|r| r.started_at_utc_ms);
+    let [one, two] = ran.as_slice() else {
+        return Err(format!("{} runs", ran.len()).into());
+    };
+    let ended = one.started_at_utc_ms + i64::try_from(one.duration_ms)?;
+    assert!(two.started_at_utc_ms >= ended, "the two runs overlap");
+    Ok(())
+}
+
+/// Acceptance: a pause that lands while a reply runs lets that reply finish; the message that
+/// came meanwhile starts nothing and gets no note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_while_a_reply_runs_leaves_its_follow_up_unstarted() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Answered.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (first, _) = post(&f, "Message one.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let (waiting, dispatched) = post(&f, "Message two.").await?;
+    assert!(dispatched);
+    let pause = format!("/api/sessions/{}/pause", f.sid);
+    api(&f.d, Method::POST, &pause, json!({})).await?;
+    assert_eq!(reply_to(&f, &first).await?.content, "Answered.");
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let all = messages(&f).await?;
+    let to_waiting = all
+        .iter()
+        .filter(|m| m.in_reply_to.as_ref() == Some(&waiting.id));
+    assert_eq!(to_waiting.count(), 0);
+    assert_eq!(runs(&f).await?.len(), 1);
+    let rec = std::fs::read_to_string(f.rec().join("claude.rec"))?;
+    assert!(rec.contains(&format!("PID {pid}")), "a second CLI started");
+    Ok(())
+}
+
+/// Acceptance: a reply that outlives its time is cut, with one plain note and no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_over_its_time_is_cut_with_one_note() -> TestResult {
+    let f = fixture().await?;
+    let who = ("Quick", "ClaudeCode", "claude-sonnet-4-6");
+    let quick = agent_timed(&f, who, &[Kind::SessionState], 1).await?;
+    let body = json!({ "agent_id": quick });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "10000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Too late.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (asked, _) = post(&f, "Take your time.").await?;
+    let note = reply_to(&f, &asked).await?;
+    let late = "Quick could not answer: it took longer than a reply may take. Its run holds the \
+                details.";
+    assert_eq!((note.role, note.content.as_str()), (ChatRole::System, late));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    replies_to(&f, &asked, 1).await?;
+    Ok(())
+}
+
+/// Acceptance: a stopping daemon cuts the reply in flight and waits for it: when the stop
+/// returns the reply's process group is gone and its note is stored, and a daemon opens on the
+/// same data folder at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopping_daemon_cuts_its_reply_and_frees_its_data_folder() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Too late.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (asked, _) = post(&f, "Take your time.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let Fixture { tmp, d, sid, .. } = f;
+    d.shutdown().await;
+    assert!(!group_runs(&pid)?, "{pid} outlived the daemon");
+    let d = daemon(tmp.path()).await?;
+    let uri = format!("/api/chats/{}/messages", default_chat_id(&sid));
+    let listed = api(&d, Method::GET, &uri, Value::Null).await?;
+    let listed: Vec<ChatMessage> = serde_json::from_value(listed["messages"].clone())?;
+    let notes: Vec<&ChatMessage> = (listed.iter())
+        .filter(|m| m.in_reply_to.as_ref() == Some(&asked.id))
+        .collect();
+    let cut = "The reply was stopped before it was finished.";
+    assert!(
+        matches!(notes.as_slice(), [note] if note.content == cut),
+        "{notes:?}"
+    );
+    d.shutdown().await;
+    Ok(())
 }
 
 /// Acceptance: the settings are checked against the agents and the CLIs (a 422 names the key),

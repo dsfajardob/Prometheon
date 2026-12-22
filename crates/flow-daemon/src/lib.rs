@@ -228,7 +228,7 @@ impl RunningDaemon {
     }
 
     /// Gracefully cuts active runs (each kept as a server-stopped cut run, its uncommitted
-    /// changes saved to the workspace CAS), pauses the sessions it stopped for the restart and
+    /// changes saved to the workspace CAS) and the chat replies in flight, pauses the sessions it stopped for the restart and
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
@@ -251,6 +251,8 @@ impl RunningDaemon {
             tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
         self.state.run_manager.cancel_all_active().await;
+        // The chat replies in flight are cut and awaited, notes stored, before the stores close.
+        self.state.run_manager.coordinator_runs().shutdown().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();

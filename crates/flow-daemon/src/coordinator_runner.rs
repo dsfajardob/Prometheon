@@ -8,24 +8,28 @@
 //! Who answers a plain session chat message (ORCHESTRATOR-04): one CLI run of the flow's
 //! default responder or the app's coordinator, through the invocation runner, in the session's
 //! own folder, only on a CLI whose class holds it to its tool limits, with the served commands
-//! it declares. A session paused for a reason, an ended one and an emergency stop under way
-//! start no CLI: one `System` note says why, in the agent's name and never with the run's raw
-//! error. Stop now and Cancel of the session, and an emergency stop, cut a reply in flight.
+//! it declares. One reply runs at a time in a chat thread: a message that comes meanwhile is
+//! answered by one follow-up when it ends. A session paused for a reason, an ended one and an
+//! emergency stop under way start no CLI: one `System` note says why, in the agent's name and
+//! never with the run's raw error. Stop now and Cancel of the session, an emergency stop and a
+//! daemon that stops cut a reply in flight.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
     AgentAttribution, AgentId, AgentInvocation, AgentNotRunnableReason as NotRunnable,
     AgentProfile, ArtifactFilter, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID,
-    ChatDispatchHook, ChatDispatchRequest, ChatMessage, ChatRole, ChatRoute, ComposedPromptBundle,
-    ComposedPromptPart, ContractError, ContractResult, ConversationMode,
+    ChatDispatchHook, ChatDispatchRequest, ChatId, ChatMessage, ChatMessageId, ChatRole, ChatRoute,
+    ComposedPromptBundle, ComposedPromptPart, ContractError, ContractResult, ConversationMode,
     CoordinatorCommandKind as Kind, CoordinatorSettings, CoordinatorUnavailable as Unavailable,
-    DefaultCli, DefaultCliStatus, HarnessDescriptor, HarnessId, NodeId, ProjectId,
-    PromptPartOrigin, RunId, Session, SessionId, ToolGrantSet, ToolPermissions,
+    DefaultCli, DefaultCliStatus, HarnessDescriptor, HarnessId, InvocationBudgets, NodeId,
+    ProjectId, PromptPartOrigin, RunId, Session, SessionId, ToolGrantSet, ToolPermissions,
     generate_prefixed_ulid,
     harness::AdapterErrorClass as Class,
     session_runtime::{InvocationKind, InvocationPlan},
@@ -41,7 +45,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     agent_configs::export_agent_config_file,
     chat_db::{NewChatMessage, post_chat_message},
+    consultations::CONSULT_TIMEOUT_SECS,
     coordinator_tools::{served, session_state_json},
+    emergency_stop::LooseCli,
     error::Spec002ApiError,
     invocation_runner::{CoordinatorReply, InvocationRequest},
     preferences_routes::effective_preferences,
@@ -61,27 +67,129 @@ const NO_COMMANDS_NOTE: &str =
 const NO_SETTINGS: &str = "Nobody answers in this chat: the app's settings could not be read.";
 const NO_AGENTS: &str = "Nobody answers in this chat: the agents could not be read.";
 const NO_THREAD: &str = "Nobody answers in this chat: the chat could not be read.";
+const STOPPING: &str = "The app is stopping, so nobody answers in this chat now.";
+/// How long a stopping daemon waits for each reply it cut to end and store its note.
+const REPLY_STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// The session chat replies in flight, by session: Stop now and Cancel cut them.
+/// The chat replies in flight: at most one per chat thread, each with the newest message that
+/// came meanwhile. It lives in the app state and holds ids, tokens and task handles only: the
+/// responder is made at each message, so a bound kept there would never bite.
 #[derive(Debug, Default)]
-pub struct CoordinatorRuns(Mutex<Vec<(SessionId, CancellationToken)>>);
+pub struct CoordinatorRuns(Mutex<Replies>);
+
+#[derive(Debug, Default)]
+struct Replies {
+    threads: Vec<Thread>,
+    next_id: u64,
+    /// Every reply task, so a stopping daemon can wait for it.
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    closed: bool,
+}
+
+/// A chat thread with a reply in flight; `id` tells this claim from a later one after a cut.
+#[derive(Debug)]
+struct Thread {
+    session_id: SessionId,
+    chat_id: ChatId,
+    id: u64,
+    token: CancellationToken,
+    /// The newest message that came while the reply ran: one follow-up answers it.
+    waiting: Option<ChatMessageId>,
+}
+
+/// What [`CoordinatorRuns::claim`] did with a message.
+enum Claim {
+    Started,
+    Waits,
+    Closed,
+}
 
 impl CoordinatorRuns {
-    fn add(&self, session_id: SessionId, token: CancellationToken) {
-        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.retain(|(_, token)| !token.is_cancelled());
-        runs.push((session_id, token));
+    fn lock(&self) -> std::sync::MutexGuard<'_, Replies> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Cuts every reply in flight in session `session_id`.
-    pub fn cut(&self, session_id: &SessionId) {
-        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.retain(|(sid, token)| {
-            if sid == session_id {
-                token.cancel();
-            }
-            !token.is_cancelled()
+    /// Starts the reply task (`spawn`, given the claim's id) when no reply runs in the thread;
+    /// otherwise `message` waits for the follow-up, in place of any message waiting before.
+    fn claim(
+        &self,
+        reply: &CoordinatorReply,
+        token: CancellationToken,
+        spawn: impl FnOnce(u64) -> tokio::task::JoinHandle<()>,
+    ) -> Claim {
+        let mut replies = self.lock();
+        if replies.closed {
+            return Claim::Closed;
+        }
+        let chat = &reply.chat_id;
+        if let Some(thread) = replies.threads.iter_mut().find(|t| &t.chat_id == chat) {
+            thread.waiting = Some(reply.in_reply_to.clone());
+            return Claim::Waits;
+        }
+        let id = replies.next_id;
+        replies.next_id = id.wrapping_add(1);
+        let (session_id, chat_id) = (reply.session_id.clone(), chat.clone());
+        let waiting = None;
+        (replies.threads).push(Thread {
+            session_id,
+            chat_id,
+            id,
+            token,
+            waiting,
         });
+        replies.tasks.retain(|task| !task.is_finished());
+        // Spawned under the lock, so a stopping daemon cannot miss the task.
+        replies.tasks.push(spawn(id));
+        Claim::Started
+    }
+
+    /// The message the follow-up answers, after claim `id`'s reply ended; `None` ends the claim
+    /// (nothing waits, or the thread was cut or the daemon is stopping).
+    fn next(&self, chat_id: &ChatId, id: u64) -> Option<ChatMessageId> {
+        let mut replies = self.lock();
+        let at = (replies.threads.iter()).position(|t| &t.chat_id == chat_id && t.id == id)?;
+        let waiting = replies.threads.get_mut(at).and_then(|t| t.waiting.take());
+        if waiting.is_none() {
+            replies.threads.remove(at);
+        }
+        waiting
+    }
+
+    /// Gives claim `id` the token of its follow-up; `false` when the thread was cut meanwhile.
+    fn arm(&self, chat_id: &ChatId, id: u64, token: CancellationToken) -> bool {
+        let mut replies = self.lock();
+        let thread = (replies.threads.iter_mut()).find(|t| &t.chat_id == chat_id && t.id == id);
+        thread.map(|t| t.token = token).is_some()
+    }
+
+    /// Cuts every reply in flight in session `session_id` and drops the message it waits with.
+    pub fn cut(&self, session_id: &SessionId) {
+        let mut replies = self.lock();
+        replies.threads.retain(|thread| {
+            let cut = &thread.session_id == session_id;
+            if cut {
+                thread.token.cancel();
+            }
+            !cut
+        });
+    }
+
+    /// A stopping daemon: no reply starts any more, every reply in flight is cut, and each
+    /// task is awaited (its note stored) for at most [`REPLY_STOP_WAIT`].
+    pub async fn shutdown(&self) {
+        let tasks = {
+            let mut replies = self.lock();
+            replies.closed = true;
+            for thread in replies.threads.drain(..) {
+                thread.token.cancel();
+            }
+            std::mem::take(&mut replies.tasks)
+        };
+        for task in tasks {
+            if tokio::time::timeout(REPLY_STOP_WAIT, task).await.is_err() {
+                tracing::warn!("a chat reply did not end in time at shutdown");
+            }
+        }
     }
 }
 
@@ -264,7 +372,18 @@ impl ChatDispatchHook for CoordinatorResponder {
     }
 }
 
-/// Starts the reply to `to` and returns at once. `Err`: why nobody answers, in words.
+/// A reply ready to run: who answers, the prompt and where the answer goes.
+struct Prepared {
+    session: Session,
+    resolved: ResolvedCoordinator,
+    prompt: ComposedPromptBundle,
+    reply: CoordinatorReply,
+    loose: LooseCli,
+    cancel: CancellationToken,
+}
+
+/// Starts the reply to `to` and returns at once, or leaves the message for the follow-up of
+/// the reply running in its thread. `Err`: why nobody answers, in words.
 async fn start_reply(
     state: &AppState,
     store: &Arc<WorkspaceStore>,
@@ -276,32 +395,120 @@ async fn start_reply(
     check_coordinator_session_eligibility(session.status, reason).map_err(str::to_owned)?;
     let loose = state.emergency_stop.loose_clis().start();
     let loose = loose.ok_or_else(|| EMERGENCY_STOP.to_owned())?;
+    let cancel = loose.token().child_token();
+    let ready = prepare(
+        state,
+        store,
+        session,
+        to,
+        responder.as_ref(),
+        (loose, cancel.clone()),
+    );
+    let (ready, runs) = (ready.await?, state.run_manager.coordinator_runs());
+    let (state, store) = (state.clone(), Arc::clone(store));
+    let claim = runs.claim(to, cancel, |id| {
+        tokio::spawn(answer_thread(state, store, responder, id, ready))
+    });
+    match claim {
+        Claim::Started | Claim::Waits => Ok(()),
+        Claim::Closed => Err(STOPPING.to_owned()),
+    }
+}
+
+/// Who answers `to` and its prompt: the newest messages up to it, the session state and the
+/// reply's commands; it will run under `run` (its loose-CLI handle and its token). Nothing starts.
+async fn prepare(
+    state: &AppState,
+    store: &WorkspaceStore,
+    session: &Session,
+    to: &CoordinatorReply,
+    responder: Option<&AgentId>,
+    run: (LooseCli, CancellationToken),
+) -> Result<Prepared, String> {
     let settings = read_coordinator_settings(&state.data_dir).await;
     let settings = settings.map_err(|_| NO_SETTINGS.to_owned())?;
     let facts = read_facts(state, session.project_id.as_ref()).await;
     let resolved = facts
         .map_err(|_| NO_AGENTS.to_owned())?
-        .reply(responder.as_ref(), &settings)?;
+        .reply(responder, &settings)?;
     // The newest messages up to the one answered, one more than a prompt shows.
     let limit = u32::try_from(COORDINATOR_CHAT_HISTORY_MAX + 1).unwrap_or(u32::MAX);
     let thread = (store.db()).list_chat_messages_up_to(&to.chat_id, &to.in_reply_to, limit);
-    let thread = thread.await.map_err(|_| NO_THREAD.to_owned())?;
+    let mut thread = thread.await.map_err(|_| NO_THREAD.to_owned())?;
+    // The message answered comes last, after a reply that ended while it waited.
+    thread.sort_by_key(|m| m.id == to.in_reply_to);
     let reply = CoordinatorReply {
         commands: served_commands(&resolved),
         ..to.clone()
     };
     let prompt = reply_prompt(store, session, &thread, &reply.commands).await;
+    let ((loose, cancel), session) = (run, session.clone());
+    Ok(Prepared {
+        session,
+        resolved,
+        prompt,
+        reply,
+        loose,
+        cancel,
+    })
+}
+
+/// Runs claim `id`'s reply, then one follow-up at a time for the newest message that came
+/// while the one before ran, until none waits.
+async fn answer_thread(
+    state: AppState,
+    store: Arc<WorkspaceStore>,
+    responder: Option<AgentId>,
+    id: u64,
+    first: Prepared,
+) {
+    let (session_id, chat_id) = (first.session.id.clone(), first.reply.chat_id.clone());
+    let mut ready = Some(first);
+    while let Some(now) = ready.take() {
+        let (to, cancel) = (now.reply.clone(), now.cancel);
+        let answer = run_coordinator(&state, &store, &now.resolved, now.prompt, to, cancel).await;
+        drop(now.loose);
+        post_reply(&store, &now.session, &now.reply, answer).await;
+        while ready.is_none() {
+            let runs = state.run_manager.coordinator_runs();
+            let waiting = runs.next(&chat_id, id);
+            let Some(waiting) = waiting else { return };
+            let to = CoordinatorReply {
+                session_id: session_id.clone(),
+                chat_id: chat_id.clone(),
+                in_reply_to: waiting,
+                commands: Vec::new(),
+            };
+            ready = follow_up(&state, &store, &to, responder.as_ref(), id).await;
+        }
+    }
+}
+
+/// The follow-up reply to `to`, checked again now. `None`: nobody answers it, silently when
+/// the session no longer takes a reply, a stop is under way or the thread was cut, with one
+/// note for any other reason.
+async fn follow_up(
+    state: &AppState,
+    store: &WorkspaceStore,
+    to: &CoordinatorReply,
+    responder: Option<&AgentId>,
+    id: u64,
+) -> Option<Prepared> {
+    let session = store.db().get_session(&to.session_id, None).await.ok()??;
+    let reason = session.pause_reason.as_ref();
+    check_coordinator_session_eligibility(session.status, reason).ok()?;
+    let loose = state.emergency_stop.loose_clis().start()?;
     let cancel = loose.token().child_token();
-    (state.run_manager.coordinator_runs()).add(session.id.clone(), cancel.clone());
-    let (state, store, session) = (state.clone(), Arc::clone(store), session.clone());
-    tokio::spawn(async move {
-        let (to, cut) = (reply.clone(), cancel.clone());
-        let answer = run_coordinator(&state, &store, &resolved, prompt, to, cut).await;
-        cancel.cancel();
-        drop(loose);
-        post_reply(&store, &session, &reply, answer).await;
-    });
-    Ok(())
+    if !(state.run_manager.coordinator_runs()).arm(&to.chat_id, id, cancel.clone()) {
+        return None;
+    }
+    match prepare(state, store, &session, to, responder, (loose, cancel)).await {
+        Ok(ready) => Some(ready),
+        Err(why) => {
+            post_reply(store, &session, to, Err((why, None))).await;
+            None
+        }
+    }
 }
 
 /// The reply's prompt: the thread up to the message answered (the newest of it), the session
@@ -390,7 +597,8 @@ pub(crate) async fn run_coordinator(
         snapshot.harness_class = backend.class_name().to_owned();
     }
     (snapshot.provider, snapshot.model) = (s.provider.clone(), s.model.clone().unwrap_or_default());
-    (snapshot.effort, snapshot.budgets) = (s.effort.clone(), s.budgets.clone());
+    let budgets = reply_budgets(&s.budgets);
+    (snapshot.effort, snapshot.budgets) = (s.effort.clone(), budgets.clone());
     snapshot.system_prompt.clone_from(&s.system_prompt);
     snapshot.fallbacks = Some(resolved.fallbacks.clone());
     let own = ComposedPromptPart {
@@ -457,7 +665,7 @@ pub(crate) async fn run_coordinator(
         agent_snapshot: snapshot,
         prompt,
         invocation,
-        budgets: s.budgets.clone(),
+        budgets,
         grants: ToolGrantSet::default(),
         expected_output: None,
         start_ref: None,
@@ -487,6 +695,15 @@ pub(crate) async fn run_coordinator(
     Ok((text, attribution, invocation_id))
 }
 
+/// A reply's budgets: the agent's, with its time at most a consult's ([`CONSULT_TIMEOUT_SECS`]).
+fn reply_budgets(budgets: &InvocationBudgets) -> InvocationBudgets {
+    let cap = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
+    InvocationBudgets {
+        timeout_secs: budgets.timeout_secs.min(cap),
+        ..budgets.clone()
+    }
+}
+
 /// The CLI and model a moved run ended on, from its recorded agent snapshot.
 async fn ran_on(store: &WorkspaceStore, invocation_id: &str) -> Option<(HarnessId, String)> {
     let row = sqlx::query("SELECT agent_snapshot_json FROM invocations WHERE id = ?1")
@@ -499,4 +716,24 @@ async fn ran_on(store: &WorkspaceStore, invocation_id: &str) -> Option<(HarnessI
     let text = |key: &str| snapshot.get(key)?.as_str().map(str::to_owned);
     let provider = HarnessId::new(text("provider")?);
     Some((provider, text("model").unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replys_time_is_the_smaller_of_its_budget_and_a_consults() {
+        let secs = |n| NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN);
+        let budgets = |n| InvocationBudgets {
+            timeout_secs: secs(n),
+            max_turns: None,
+            max_consults: None,
+        };
+        assert_eq!(
+            reply_budgets(&budgets(3600)).timeout_secs,
+            secs(CONSULT_TIMEOUT_SECS)
+        );
+        assert_eq!(reply_budgets(&budgets(60)).timeout_secs, secs(60));
+    }
 }
