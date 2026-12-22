@@ -461,7 +461,7 @@ fn review_targets(snapshot: &ReviewSnapshot<'_>) -> Vec<(T, Option<String>)> {
         let talk_lines = flow.ui_meta.iter().flat_map(|m| m.talk_lines.iter());
         // A talk line's id is free text in a flow file: only a safe one goes into the prompt.
         let safe = |id: &str| {
-            (1..=64).contains(&id.len())
+            (1..=200).contains(&id.len())
                 && (id.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         };
         for line in talk_lines.flatten().filter(|l| safe(l.id.as_str())) {

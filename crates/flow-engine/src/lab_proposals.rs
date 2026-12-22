@@ -135,7 +135,7 @@ fn unfenced(reply: &str) -> &str {
     let Some((tag, body)) = inner.and_then(|i| i.split_once('\n')) else {
         return reply;
     };
-    if matches!(tag.trim(), "" | "json") && !body.contains("```") {
+    if matches!(tag.trim(), "" | "json") {
         body
     } else {
         reply

@@ -24,8 +24,9 @@ use crate::error::{DaemonError, Spec002ApiError};
 
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
-/// The `detail` of a review that a stopped daemon left running.
-pub const LEFT_RUNNING: &str = "The daemon stopped while this review ran.";
+/// The `detail` of a review that a stopped daemon or turning off the plugin left running.
+pub const LEFT_RUNNING: &str =
+    "This review did not finish: the daemon stopped, or the plugin was turned off, while it ran.";
 
 /// What a record rests on, as its first column.
 fn source_key(source: &LabReviewSource) -> ApiResult<String> {
