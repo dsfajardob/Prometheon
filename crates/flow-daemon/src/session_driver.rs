@@ -18,15 +18,15 @@ use flow_contracts::{
     BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
     CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
     DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
-    OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
-    StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    EventStore, FLOW_INPUT_SOURCE, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
+    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
     TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
     TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
@@ -44,6 +44,7 @@ use flow_engine::{
             round_move, start_move,
         },
         cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
+        custom_turns::{missing_fields, step_brief, step_input},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -52,7 +53,7 @@ use flow_engine::{
             round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
-        gates::cards_under_review,
+        gates::{EngineGate, GateStep, cards_under_review, declared_gates, gate_step},
         integration::{
             FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_blocks_duplicate, follow_up_card,
             follow_ups, integration_card, integration_due, integration_end, integration_step,
@@ -1439,6 +1440,11 @@ impl Driver {
                     continue;
                 };
                 let gate = (self.state.gates.iter()).find(|g| &g.gate.gate_id == gate_id);
+                // Only the person passes a step that waits for them, whatever YOLO allows.
+                if gate.is_some_and(|g| g.gate.kind == GateKind::PreTurnWaitForMe) {
+                    tracing::warn!(session = %self.sid, gate = %gate_id, "YOLO left a Wait for me gate");
+                    continue;
+                }
                 let reviewed = gate.map(|g| cards_under_review(&self.state, &g.gate));
                 let (id, decision) = (gate_id.clone(), decision.clone());
                 let by = Actor::System;
@@ -1613,8 +1619,12 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
-        // Each turn runs the step it was launched for ([`turn_steps`]).
-        let steps = &snap.flow.turns;
+        // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
+        // it: an entry for a node that is off narrows what stands in for it, its checker's too.
+        let steps = graph
+            .ui_meta
+            .as_ref()
+            .map_or(&snap.flow.turns, |m| &m.turns);
         let mut planned = Vec::new();
         for (turn, step) in turn_steps(&session.turns, steps) {
             match step {
@@ -1623,14 +1633,12 @@ impl Driver {
                 }
                 Some(_) if turn.status == TurnStatus::Skipped => {}
                 Some(step) => {
-                    // "Wait for me" on a turn asks the user before it starts, unless its step
-                    // already declares a gate of its own.
+                    // "Wait for me" on a turn asks the person before its step starts in every
+                    // round, unless the step declares a gate of its own (the launch ticks it
+                    // for those). A step that waits in the flow waits whatever the tick says.
                     let mut step = step.clone();
                     if turn.human_gate && step.gate.is_none() {
-                        step.gate = Some(StepGateDef {
-                            kind: GateKind::PreTurnWaitForMe,
-                            prompt: None,
-                        });
+                        step.wait_for_me = Some(true);
                     }
                     planned.push(PlannedTurn {
                         turn_id: turn.id.clone(),
@@ -1794,10 +1802,8 @@ impl Driver {
         for (mut gate, _) in gates.filter(|(g, open)| {
             g.closed_note.is_none() && (!*open || gate_closed_by(&session, g).is_none())
         }) {
-            state.round = opened_in
-                .get(&gate.gate_id)
-                .copied()
-                .unwrap_or(logged.round);
+            // A gate with no logged opening never passes this round's step: round 0.
+            state.round = opened_in.get(&gate.gate_id).copied().unwrap_or(0);
             gate.version = NonZeroU32::MIN;
             let gate_id = gate.gate_id.clone();
             let decided = decisions.iter().filter(|d| d.gate_id == gate_id);
@@ -1869,11 +1875,23 @@ impl Driver {
         // The attempt before the latest one of each unit: the run a paused session's restart
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
+        let mut contracts_of: Option<BTreeMap<AgentId, OutputContract>> = None;
         for (seq, mut cp) in (0u64..).zip(checkpoints) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
-                keep_outputs(&mut entry, &details);
+                let step = state.turn(&cp.turn_id).map(|t| &t.step);
+                if contracts_of.is_none() && step_needs_agent_contracts(&graph, step) {
+                    let root = &store.paths().workspace_root;
+                    contracts_of = Some(
+                        Box::pin(runs.agent_contracts(root))
+                            .await
+                            .unwrap_or_default(),
+                    );
+                }
+                let empty = BTreeMap::new();
+                let contracts = contracts_of.as_ref().unwrap_or(&empty);
+                keep_outputs(&mut entry, &graph, step, contracts, &details);
             }
             if let (Cp::Succeeded, Some(approved)) = (cp.state, cp.verdict_approved) {
                 let key = UnitKey {
@@ -2315,6 +2333,11 @@ impl Driver {
                 step_id,
                 round,
             } => {
+                if self.waits_unasked(&key.turn_id) {
+                    let (sid, turn) = (&self.sid, &key.turn_id);
+                    tracing::warn!(session = %sid, turn = %turn, "a step that waits for the person was asked to start before its gate passed");
+                    return Ok(false);
+                }
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
@@ -2459,6 +2482,9 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    // Before the session reads as completed: whoever sees "Completed" also
+                    // finds the last round's dashboard points.
+                    self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
@@ -2473,7 +2499,6 @@ impl Driver {
                         }
                     })
                     .await?;
-                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = round_integrated_trigger(&self.state);
@@ -2577,10 +2602,18 @@ impl Driver {
         card_id: Option<CardId>,
     ) -> Result<(), DaemonError> {
         let step = self.step(&turn_id)?;
-        let prompt = step
-            .gate
-            .and_then(|g| g.prompt)
-            .unwrap_or_else(|| format!("Decide on '{}' before the session goes on", step.title));
+        // The gate before a step asks in its own words, never in those of the gate after it.
+        let wait = kind == GateKind::PreTurnWaitForMe;
+        let own = (step.gate).filter(|g| !wait || g.kind == GateKind::PreTurnWaitForMe);
+        let prompt = match own.and_then(|g| g.prompt) {
+            Some(prompt) => prompt,
+            None if wait => format!(
+                "'{}' waits for you before it starts. Continue lets this step run for this \
+                 round, every card and every rerun; Stop here ends the session",
+                step.title
+            ),
+            None => format!("Decide on '{}' before the session goes on", step.title),
+        };
         let gate = OpenGate {
             gate_id: GateId::new(generate_prefixed_ulid("gat")),
             session_id: self.sid.clone(),
@@ -4069,9 +4102,11 @@ impl Driver {
         let step = self.step(&key.turn_id)?;
         self.documents_in(&key.turn_id).await;
         let session = self.store.db().get_session(&self.sid, None).await?;
-        let (brief, cards) = (session.as_ref())
+        let (asked, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
+        // The step takes of what the session was asked only what it asks for.
+        let (brief, asked_missing) = (step_brief(&step, &asked), asked_missing(&step, asked));
         let unit_card_id = self.unit_card_id(&key);
         let card = cards
             .into_iter()
@@ -4227,6 +4262,9 @@ impl Driver {
             });
         let started = match compiled {
             Ok((mut slice, branch)) => {
+                promote_feedback_handoffs(&mut slice.graph);
+                let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
+                self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
@@ -4796,6 +4834,14 @@ impl Driver {
         };
         let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
         let unit_card_id = self.unit_card_id(&key);
+        let contracts = if step_needs_agent_contracts(&self.graph, Some(&step)) {
+            let root = &self.store.paths().workspace_root;
+            Box::pin(self.runs.agent_contracts(root))
+                .await
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let turn_id = key.turn_id.clone();
@@ -4804,7 +4850,13 @@ impl Driver {
                 run_id: run_id.clone(),
                 status,
             };
-            keep_outputs(&mut self.entry, details);
+            keep_outputs(
+                &mut self.entry,
+                &self.graph,
+                Some(&step),
+                &contracts,
+                details,
+            );
             self.record_usage_and_assets(&key, details).await?;
             if let Some(card_id) = &unit_card_id {
                 Box::pin(self.record_card_run(card_id, &run_id)).await;
@@ -4826,9 +4878,8 @@ impl Driver {
         let ran = result.as_ref().ok().map(|d| d.summary.status);
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
-                let nodes = details.nodes.iter().rev();
-                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
-                let last = last.map(|n| n.node_id.clone()).next();
+                let last = pick_step_output_snapshot(&self.graph, &step, &contracts, &details)
+                    .map(|n| n.node_id.clone());
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
@@ -4871,12 +4922,7 @@ impl Driver {
             .as_ref()
             .ok()
             .filter(|d| d.summary.status == RunStatus::Succeeded);
-        let out = ok.and_then(|d| {
-            d.nodes
-                .iter()
-                .rev()
-                .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
-        });
+        let out = ok.and_then(|d| pick_step_output_snapshot(&self.graph, &step, &contracts, d));
         let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
@@ -5109,9 +5155,12 @@ impl Driver {
                 .filter(|n| step.check_by.as_ref() != Some(&n.id))
                 .map(|n| &n.id)
                 .collect();
-            let answers = (ok.iter().flat_map(|d| &d.nodes))
-                .filter(|n| writers.contains(&n.node_id))
-                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let answers = (self.graph.nodes.iter())
+                .filter(|n| writers.contains(&n.id))
+                .filter_map(|n| {
+                    let snap = ok?.nodes.iter().find(|s| s.node_id == n.id)?;
+                    Some((&snap.node_id, snap.outputs.get(&port)?))
+                });
             let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
             let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
             let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
@@ -7178,10 +7227,13 @@ impl Driver {
         checker: &NodeId,
         grants: ToolGrantSet,
     ) -> Result<RunId, String> {
+        // It never waits for the person (its step's gate let it in) and takes no more of each
+        // value than its step does.
         let check_step = FlowTurnDef {
             id: StepId::from(format!("{}__check", step.id)),
             requires: None,
             gate: None,
+            wait_for_me: None,
             step_mode: None,
             prerequisite_outputs: None,
             app_tools: Some(grants.tools),
@@ -7198,17 +7250,22 @@ impl Driver {
         node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
         let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
         let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        promote_feedback_handoffs(&mut slice.graph);
+        let session = self.session().await.map_err(said)?;
+        let brief = step_brief(&check_step, &session.brief);
+        let missing = asked_missing(&check_step, session.brief.clone());
+        let lines = missing_lines(&self.graph, missing, &slice.missing_fields);
+        self.say_missing(turn_id, lines).await.map_err(said)?;
         if let Some(meta) = slice.graph.ui_meta.as_mut() {
             meta.turns = vec![check_step];
         }
-        let session = self.session().await.map_err(said)?;
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
         let base = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
-            brief: session.brief,
+            brief,
             card: None,
             repair: None,
             feedback: None,
@@ -7331,15 +7388,43 @@ impl Driver {
         Ok(stored.revision())
     }
 
-    /// Completes the turn: it is done.
+    /// Completes the turn: it is done. A "Wait for me" gate of it still open (no card was left
+    /// to enter its step) is closed here, once, with a note: it leaves the state and never
+    /// counts as Continue, so a later way into the step this round asks again.
     async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
         let is_integration = self.state.integration_turn.as_ref() == Some(turn_id);
+        let left = |g: &EngineGate| {
+            g.decision.is_none()
+                && g.gate.kind == GateKind::PreTurnWaitForMe
+                && g.gate.turn_id.as_ref() == Some(turn_id)
+        };
+        let closing: Vec<GateId> = (self.state.gates.iter())
+            .filter(|g| left(g))
+            .map(|g| g.gate.gate_id.clone())
+            .collect();
+        for gate_id in &closing {
+            sqlx::query(
+                "UPDATE session_gates SET version = version + 1, is_open = 0,
+                    gate_json = json_set(gate_json, '$.closed_note', ?1, '$.version', version + 1),
+                    updated_at_utc_ms = ?2 WHERE gate_id = ?3 AND is_open = 1",
+            )
+            .bind(WAIT_CLOSED)
+            .bind(now_utc_ms())
+            .bind(gate_id.as_str())
+            .execute(self.store.db().pool())
+            .await?;
+        }
+        self.state.gates.retain(|g| !left(g));
         self.apply(EngineEvent::TurnCompleted {
             turn_id: turn_id.clone(),
         })?;
         let status = TurnStatus::Done;
         self.edit_turn(turn_id, |t, now| {
-            apply_turn_status_transition(t, status, now)
+            apply_turn_status_transition(t, status, now);
+            if !closing.is_empty() {
+                t.activity
+                    .push(make_turn_activity_item(WAIT_CLOSED.to_owned(), now));
+            }
         })
         .await?;
         let turn_id = turn_id.clone();
@@ -7350,6 +7435,36 @@ impl Driver {
             Box::pin(self.deliver_when_due(&[round_end])).await;
         }
         Ok(())
+    }
+
+    /// Whether the turn's step waits for the person and may not start now: its gate of this
+    /// round has not passed and no unit of it is in this round ([`decide`]'s own rule, kept here
+    /// so a start never goes past the person even if the engine slips).
+    fn waits_unasked(&self, turn_id: &TurnId) -> bool {
+        let Some(turn) = self.state.turn(turn_id) else {
+            return false;
+        };
+        let round = self.state.round;
+        let in_round =
+            (self.state.units.iter()).any(|((t, _), u)| t == turn_id && u.round == round);
+        let passed =
+            gate_step(&self.state, turn_id, GateKind::PreTurnWaitForMe) == GateStep::Passed;
+        declared_gates(turn).0.is_some() && !in_round && !passed
+    }
+
+    /// Says each of `lines` on the turn once (a line it already holds is not said again).
+    async fn say_missing(&self, turn_id: &TurnId, lines: Vec<String>) -> Result<(), DaemonError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.edit_turn(turn_id, |t, now| {
+            for text in &lines {
+                if !t.activity.iter().any(|a| &a.text == text) {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            }
+        })
+        .await
     }
 
     /// Says `text` on the turn, moving it to `status` when given.
@@ -8918,10 +9033,364 @@ fn asset_kind(mime: &str) -> AssetKind {
     }
 }
 
-fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
+/// The note on a "Wait for me" gate closed because its step completed without it.
+const WAIT_CLOSED: &str = "Closed: the step had nothing left to run this round";
+
+/// The fields `step` asks for of what the session was asked (`asked`) that it does not have.
+fn asked_missing(step: &FlowTurnDef, asked: String) -> Vec<String> {
+    missing_fields(step_input(step, FLOW_INPUT_SOURCE), &FlowValue::Text(asked))
+}
+
+/// One line per value a step asked fields of and did not get them all from: the field names
+/// only, never a value. `asked` are those of what the session was asked; `handed` are by the
+/// node and port that handed the value on (labelled by `graph`'s node).
+fn missing_lines(
+    graph: &FlowGraph,
+    asked: Vec<String>,
+    handed: &BTreeMap<(NodeId, PortId), Vec<String>>,
+) -> Vec<String> {
+    let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !asked.is_empty() {
+        by_source.insert("what you asked for".to_owned(), asked);
+    }
+    for ((node, _), fields) in handed {
+        let found = graph.nodes.iter().find(|n| &n.id == node);
+        let label = found.map_or(node.as_str(), |n| n.label.as_str());
+        let names = by_source
+            .entry(format!("the output of '{label}'"))
+            .or_default();
+        names.extend(fields.iter().cloned());
+    }
+    (by_source.into_iter())
+        .map(|(source, fields)| {
+            let mut names: Vec<&str> = Vec::new();
+            for name in fields.iter().map(|f| f.trim()) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            format!(
+                "Not found in {source}: {}. The step goes on without them",
+                names.join(", ")
+            )
+        })
+        .collect()
+}
+
+fn node_output_kind(
+    node: &flow_contracts::FlowNode,
+    step_id: &StepId,
+    agents: &BTreeMap<AgentId, OutputContract>,
+) -> Option<OutputKind> {
+    if let Some(kind) = node
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.turn_tasks.as_deref())
+        .and_then(|tasks| tasks.iter().find(|t| &t.turn_id == step_id))
+        .and_then(|t| t.output_kind)
+    {
+        return Some(kind);
+    }
+    match &node.kind {
+        NodeKind::Code { output_kind, .. } => Some(*output_kind),
+        NodeKind::Agent {
+            agent_id,
+            required_output,
+            ..
+        } => required_output
+            .filter(|k| *k != OutputKind::Any)
+            .or_else(|| {
+                agent_id
+                    .as_ref()
+                    .and_then(|id| agents.get(id))
+                    .map(OutputContract::kind)
+            })
+            .or(*required_output),
+        NodeKind::Harness { agent_id, .. } => agent_id
+            .as_ref()
+            .and_then(|id| agents.get(id))
+            .map(OutputContract::kind),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => None,
+    }
+}
+
+/// Whether `node` is switched off in the flow graph itself (`ui_meta.enabled`,
+/// `ui_meta.override_patch.enabled`, or `NodeKind::Agent` overrides).
+#[must_use]
+pub fn node_is_disabled(node: &flow_contracts::FlowNode) -> bool {
+    let ui = node.ui_meta.as_ref();
+    ui.and_then(|m| m.enabled) == Some(false)
+        || ui
+            .and_then(|m| m.override_patch.as_ref())
+            .and_then(|o| o.enabled)
+            == Some(false)
+        || match &node.kind {
+            NodeKind::Agent {
+                overrides: Some(ov),
+                ..
+            } => ov.enabled == Some(false),
+            NodeKind::Agent {
+                overrides: None, ..
+            }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => false,
+        }
+}
+
+fn step_needs_agent_contracts(graph: &FlowGraph, step: Option<&FlowTurnDef>) -> bool {
+    let Some(step) = step.filter(|s| s.output_kind.is_some()) else {
+        return false;
+    };
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off).len() > 1
+}
+
+fn ordered_step_last_nodes<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Vec<&'a flow_contracts::FlowNode> {
+    let off = |n: &flow_contracts::FlowNode| {
+        disabled(n) || node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id)
+    };
+    let last = flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off);
+    let Some(wanted) = step.output_kind else {
+        return last;
+    };
+    let (mut matched, mut rest): (Vec<_>, Vec<_>) = last
+        .into_iter()
+        .partition(|n| node_output_kind(n, &step.id, agents) == Some(wanted));
+    matched.append(&mut rest);
+    matched
+}
+
+/// The node of `graph` that gives `step`'s value: one of [`flow_engine::custom_turns::step_last_nodes`]
+/// (never a loop controller, a router, `step.check_by`, or a node `disabled` marks off); with
+/// several last nodes, the first by `graph.nodes` order whose output kind matches
+/// `step.output_kind`, else the first of them.
+#[must_use]
+pub fn step_value_node<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Option<&'a flow_contracts::FlowNode> {
+    ordered_step_last_nodes(graph, step, agents, disabled)
+        .into_iter()
+        .next()
+}
+
+fn pick_step_output_snapshot<'a>(
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &'a RunDetailsResponse,
+) -> Option<&'a flow_contracts::NodeExecutionSnapshot> {
+    let candidates = ordered_step_last_nodes(graph, step, agents, &node_is_disabled);
+    let has_output = |s: &&flow_contracts::NodeExecutionSnapshot| {
+        !s.outputs.is_empty() && !s.outputs.values().all(FlowValue::is_skip)
+    };
+    candidates
+        .iter()
+        .find_map(|n| {
+            details
+                .nodes
+                .iter()
+                .find(|s| s.node_id == n.id && has_output(s))
+        })
+        .or_else(|| {
+            candidates.iter().find_map(|n| {
+                details
+                    .nodes
+                    .iter()
+                    .find(|s| s.node_id == n.id && !s.outputs.is_empty())
+            })
+        })
+}
+
+fn keep_outputs(
+    entry: &mut EntryInputs,
+    graph: &FlowGraph,
+    step: Option<&FlowTurnDef>,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &RunDetailsResponse,
+) {
+    let Some(step) = step else {
+        for node in &details.nodes {
+            for (port, value) in &node.outputs {
+                entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            }
+        }
+        return;
+    };
+    let kind = step.output_kind.unwrap_or(OutputKind::Any);
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    let last_ids: BTreeSet<&NodeId> =
+        flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off)
+            .into_iter()
+            .map(|n| &n.id)
+            .collect();
+    let winner = pick_step_output_snapshot(graph, step, agents, details);
+    let winner_id = winner.map(|n| &n.node_id);
+    let step_val = winner.and_then(|n| step_value(kind, &n.outputs));
+    let routers_in_step: BTreeSet<&NodeId> = (graph.nodes.iter())
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Router { .. })
+                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+        })
+        .map(|n| &n.id)
+        .collect();
     for node in &details.nodes {
+        if last_ids.contains(&node.node_id) && Some(&node.node_id) != winner_id {
+            entry.retain(|(id, _), v| id != &node.node_id || matches!(v, FlowValue::Workspace(_)));
+            for (port, value) in &node.outputs {
+                if matches!(value, FlowValue::Workspace(_)) {
+                    entry.insert((node.node_id.clone(), port.clone()), value.clone());
+                }
+            }
+            continue;
+        }
         for (port, value) in &node.outputs {
-            entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            let stored = if routers_in_step.contains(&node.node_id)
+                && !value.is_skip()
+                && !matches!(value, FlowValue::Workspace(_))
+            {
+                step_val.as_ref().unwrap_or(value).clone()
+            } else {
+                value.clone()
+            };
+            entry.insert((node.node_id.clone(), port.clone()), stored);
+        }
+        if Some(&node.node_id) == winner_id
+            && let Some(val) = &step_val
+        {
+            entry.insert(
+                (
+                    node.node_id.clone(),
+                    PortId::from(flow_contracts::ports::HARNESS_OUT_RESULT),
+                ),
+                val.clone(),
+            );
+        }
+    }
+}
+
+/// Routes cross-step text/JSON stand-in handoffs targeting an agent's `feedback` port onto its
+/// `prompt` port when nothing else feeds `prompt` and no loop feeds `feedback`, so flows wiring
+/// `result -> feedback` or `text -> feedback` across steps deliver the step value to the prompt.
+fn promote_feedback_handoffs(graph: &mut FlowGraph) {
+    let prompt = PortId::from(flow_contracts::ports::HARNESS_IN_PROMPT);
+    let feedback = PortId::from(flow_contracts::ports::HARNESS_IN_FEEDBACK);
+    let start_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Start {}))
+        .map(|n| n.id.clone())
+        .collect();
+    let loop_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+        .map(|n| n.id.clone())
+        .collect();
+    let stand_in_texts: BTreeMap<NodeId, String> = (graph.nodes.iter())
+        .filter(|n| n.ui_meta.is_none())
+        .filter_map(|n| match &n.kind {
+            NodeKind::Input {
+                value: FlowValue::Text(s),
+            } => Some((n.id.clone(), s.clone())),
+            NodeKind::Input {
+                value: FlowValue::Json(v),
+            } => Some((n.id.clone(), v.to_string())),
+            NodeKind::Input { .. }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => None,
+        })
+        .collect();
+    if stand_in_texts.is_empty() {
+        return;
+    }
+    let eligible: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .filter(|n| {
+            let has_prompt_in = (graph.edges.iter()).any(|e| {
+                e.kind == flow_contracts::EdgeKind::Forward
+                    && e.target_node == n.id
+                    && e.target_port == prompt
+                    && !start_ids.contains(&e.source_node)
+            });
+            let has_loop_fb = (graph.edges.iter()).any(|e| {
+                e.target_node == n.id
+                    && e.target_port == feedback
+                    && loop_ids.contains(&e.source_node)
+            });
+            !has_prompt_in && !has_loop_fb
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    if eligible.is_empty() {
+        return;
+    }
+    let mut promoted_idx = BTreeSet::new();
+    let mut promoted_src = BTreeSet::new();
+    for (idx, edge) in graph.edges.iter().enumerate() {
+        if edge.kind == flow_contracts::EdgeKind::Forward
+            && edge.target_port == feedback
+            && eligible.contains(&edge.target_node)
+            && stand_in_texts.contains_key(&edge.source_node)
+        {
+            promoted_idx.insert(idx);
+            promoted_src.insert(edge.source_node.clone());
+        }
+    }
+    let shared_src: BTreeSet<NodeId> = (graph.edges.iter().enumerate())
+        .filter(|(idx, e)| !promoted_idx.contains(idx) && promoted_src.contains(&e.source_node))
+        .map(|(_, e)| e.source_node.clone())
+        .collect();
+    for src_id in &promoted_src {
+        let Some(text) = stand_in_texts.get(src_id) else {
+            continue;
+        };
+        if shared_src.contains(src_id) {
+            if let Some(orig) = graph.nodes.iter().find(|n| &n.id == src_id).cloned() {
+                let mut copy = orig;
+                copy.id = NodeId::from(format!("{src_id}__prompt"));
+                copy.kind = NodeKind::Input {
+                    value: FlowValue::Text(text.clone()),
+                };
+                for port in &mut copy.outputs {
+                    port.data_type = flow_contracts::PortDataType::Text;
+                }
+                graph.nodes.push(copy);
+            }
+        } else if let Some(node) = graph.nodes.iter_mut().find(|n| &n.id == src_id) {
+            node.kind = NodeKind::Input {
+                value: FlowValue::Text(text.clone()),
+            };
+            for port in &mut node.outputs {
+                port.data_type = flow_contracts::PortDataType::Text;
+            }
+        }
+    }
+    for idx in promoted_idx {
+        if let Some(edge) = graph.edges.get_mut(idx) {
+            if shared_src.contains(&edge.source_node) {
+                edge.source_node = NodeId::from(format!("{}__prompt", edge.source_node));
+            }
+            edge.target_port = prompt.clone();
         }
     }
 }

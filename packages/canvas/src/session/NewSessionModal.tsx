@@ -650,9 +650,21 @@ function NewSessionModalBody(
 
   const selectedFlowProducesCode = useMemo<boolean>(() => {
     const flow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
-    if (flow !== undefined) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+    if (flow !== undefined) {
+      if (!flowLaunch) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+      const projOff = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
+      const repOff = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
+      const offIds = flow.nodes
+        .filter((node) => {
+          const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
+          if (override === true) return false;
+          return override === false || choices.disabled_node_ids?.includes(node.id) === true || isFlowNodeDisabled(node) || projOff.has(node.id) || repOff.has(node.id);
+        })
+        .map((n) => n.id);
+      return flowOutputsCode(flow, agents, offIds);
+    }
     return turns.some((t) => (t.requirement !== 'None' && t.expectedKind === 'Code') || t.agentNames.some((n) => agents.find((a) => a.name === n)?.output_contract.kind === 'code'));
-  }, [selectedFlowId, resolvedFlows, agents, chosenProject, turns]);
+  }, [selectedFlowId, resolvedFlows, flowLaunch, choices, preflight, agents, chosenProject, turns]);
 
   const folderScopeError = useMemo<string | null>(() => {
     if (chosenProject === undefined) return null;
@@ -1321,9 +1333,16 @@ function NewSessionModalBody(
             )}
 
             <section className="space-y-2" data-testid="new-session-folder-scope">
-              <SectionHeading title="Linked folders" count={chosenProject?.linked_folders.length ?? 0} />
+              <SectionHeading
+                title={selectedFlowProducesCode ? 'Linked folders' : 'Folders its agents may read'}
+                count={chosenProject?.linked_folders.length ?? 0}
+              />
               {chosenProject === undefined ? (
-                <p className="text-[11px] text-muted-foreground">Choose a project to configure folder scope and target branches.</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {selectedFlowProducesCode
+                    ? 'Choose a project to configure folder scope and target branches.'
+                    : 'Choose a project to configure folder scope.'}
+                </p>
               ) : chosenProject.linked_folders.length === 0 ? (
                 <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">No linked folders on this project.</p>
               ) : (
@@ -1365,7 +1384,7 @@ function NewSessionModalBody(
               ) : null}
             </section>
 
-            {chosenProject !== undefined ? (
+            {chosenProject !== undefined && selectedFlowProducesCode ? (
               <section className="space-y-1.5" data-testid="new-session-delivery">
                 <button
                   type="button"

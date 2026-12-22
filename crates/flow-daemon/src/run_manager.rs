@@ -1050,6 +1050,121 @@ fn root_path_validation_error(code: &str, message: String) -> StartRunError {
     ))
 }
 
+fn plain_graph_disabled_ids(
+    flow: &FlowGraph,
+    disabled_nodes: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    flow.nodes
+        .iter()
+        .filter(|n| {
+            let ui = n.ui_meta.as_ref();
+            let ov_off = matches!(
+                &n.kind,
+                NodeKind::Agent {
+                    overrides: Some(ov),
+                    ..
+                } if ov.enabled == Some(false)
+            );
+            disabled_nodes.contains(&n.id)
+                || ov_off
+                || ui.is_some_and(|m| {
+                    m.enabled == Some(false)
+                        || (m.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false))
+                })
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+fn plain_config_disabled_ids(
+    config: &FlowConfigFile,
+    disabled_nodes: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    let agent_off = config
+        .agents
+        .iter()
+        .filter(|a| {
+            disabled_nodes.contains(&a.node_id)
+                || a.enabled == Some(false)
+                || a.overrides
+                    .as_ref()
+                    .is_some_and(|o| o.enabled == Some(false))
+                || (a.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false))
+        })
+        .map(|a| a.node_id.clone());
+    let code_off = config
+        .code_nodes
+        .iter()
+        .flatten()
+        .filter(|c| disabled_nodes.contains(&c.node_id) || c.enabled == Some(false))
+        .map(|c| c.node_id.clone());
+    let router_off = config
+        .routers
+        .iter()
+        .flatten()
+        .filter(|r| disabled_nodes.contains(&r.node_id) || r.enabled == Some(false))
+        .map(|r| r.node_id.clone());
+    disabled_nodes
+        .iter()
+        .cloned()
+        .chain(agent_off)
+        .chain(code_off)
+        .chain(router_off)
+        .collect()
+}
+
+/// Why a plain run of a flow (outside a session) does not start: it asks no one and narrows
+/// nothing, so a flow with a step or review node that waits for the person, or a step that
+/// takes less than all of a value, runs only as a session. `None` for a session's run and any
+/// other flow.
+fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
+    const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
+    let (steps, has_human_review) = match launch {
+        RunLaunch::Graph {
+            flow,
+            session: None,
+            ..
+        } => {
+            let steps = flow
+                .ui_meta
+                .as_ref()
+                .map_or(&[][..], |m| m.turns.as_slice());
+            let off = plain_graph_disabled_ids(flow, disabled_nodes);
+            let review = flow.nodes.iter().any(|n| {
+                !off.contains(&n.id)
+                    && n.ui_meta.as_ref().and_then(|m| m.gate_role)
+                        == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (steps, review)
+        }
+        RunLaunch::Config { config, .. } => {
+            let off = plain_config_disabled_ids(config, disabled_nodes);
+            let review = config.agents.iter().any(|a| {
+                !off.contains(&a.node_id)
+                    && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (config.turns.as_slice(), review)
+        }
+        RunLaunch::Graph {
+            session: Some(_), ..
+        }
+        | RunLaunch::Trial { .. } => (&[][..], false),
+    };
+    if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
+        return Some(WAITS_MSG.to_owned());
+    }
+    let narrows = |s: &&flow_contracts::FlowTurnDef| {
+        let mut entries = s.inputs.iter().flatten();
+        entries.any(|i| !matches!(i, flow_contracts::StepInputDef::Whole { .. }))
+    };
+    steps.iter().find(narrows).map(|s| {
+        format!(
+            "Step '{}' takes only part of what it is handed. Start it as a session.",
+            s.title
+        )
+    })
+}
+
 fn is_legacy_unauthored_only_code(code: &str) -> bool {
     matches!(
         code,
@@ -1531,6 +1646,26 @@ impl RunManager {
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root, true)
             .await?;
+        let mut disabled_nodes = match &launch {
+            RunLaunch::Graph { flow, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await
+            }
+            RunLaunch::Config { config, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &config.flow_id).await
+            }
+            RunLaunch::Trial { .. } => BTreeSet::new(),
+        };
+        if !is_trial
+            && let Some(proj_off) = project_ctx
+                .as_ref()
+                .and_then(|(proj, _)| proj.settings.as_ref())
+                .and_then(|s| s.disabled_node_ids.as_ref())
+        {
+            disabled_nodes.extend(proj_off.iter().cloned());
+        }
+        if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
+            return Err(DaemonError::Unprocessable(why).into());
+        }
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
@@ -1591,8 +1726,47 @@ impl RunManager {
                     .collect();
                 let harnesses =
                     build_harness_overviews(self.harness_registry.descriptors(), detections);
+                let effective_disabled = plain_config_disabled_ids(&config, &disabled_nodes);
+                let effective_config = if effective_disabled.is_empty() {
+                    config
+                } else {
+                    use flow_contracts::FlowEngineBackend as _;
+                    let bad_cfg = |err: ContractError| {
+                        StartRunError::Spec002(Spec002ApiError::unprocessable(
+                            format!("Flow '{}' is not ready to run", config.name),
+                            vec![FieldValidationError {
+                                field: "flow".to_owned(),
+                                code: "invalid_flow_config".to_owned(),
+                                message: err.to_string(),
+                            }],
+                        ))
+                    };
+                    let compiled = flow_engine::TurnRoundFlowEngine
+                        .compile_config_to_graph(&config)
+                        .map_err(bad_cfg)?;
+                    let bypassed =
+                        flow_engine::bypass_disabled_nodes(&compiled, &effective_disabled);
+                    let mut extracted = flow_engine::TurnRoundFlowEngine
+                        .extract_config_file(&bypassed, config.is_template)
+                        .map_err(bad_cfg)?;
+                    if extracted.agents.is_empty()
+                        && extracted.code_nodes.as_ref().is_none_or(Vec::is_empty)
+                    {
+                        return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+                            format!("Flow '{}' has no enabled agents to run", config.name),
+                            vec![FieldValidationError {
+                                field: "agents".to_owned(),
+                                code: "no_enabled_agents".to_owned(),
+                                message: "At least one agent must remain enabled".to_owned(),
+                            }],
+                        )));
+                    }
+                    extracted.appetite.clone_from(&config.appetite);
+                    extracted.definition_version = config.definition_version;
+                    extracted
+                };
                 let mut bound = bind_flow_config(
-                    &config,
+                    &effective_config,
                     &binding,
                     &agents_hash,
                     &harnesses,
@@ -1602,11 +1776,11 @@ impl RunManager {
                 )
                 .map_err(|fields| {
                     StartRunError::Spec002(Spec002ApiError::unprocessable(
-                        format!("Flow '{}' is not ready to run", config.name),
+                        format!("Flow '{}' is not ready to run", effective_config.name),
                         fields,
                     ))
                 })?;
-                bound.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
+                bound.id = FlowId::from(format!("{}_{}", effective_config.flow_id, project.id));
                 bound
             }
             RunLaunch::Graph {
@@ -1638,8 +1812,6 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let disabled_nodes =
-                    read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await;
                 let diag = validate_flow_diagnostics(
                     &flow,
                     &ValidationContext {
@@ -1668,6 +1840,12 @@ impl RunManager {
                         validation_errors,
                         fields,
                     });
+                }
+                if session.is_none() {
+                    let effective_disabled = plain_graph_disabled_ids(&flow, &disabled_nodes);
+                    if !effective_disabled.is_empty() {
+                        flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
+                    }
                 }
                 bind_flow_graph(
                     flow,

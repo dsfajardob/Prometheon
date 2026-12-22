@@ -701,12 +701,12 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
 
     useFlowGraphStore
       .getState()
-      .renameFlowTurn('turn_1_spec', '1 Discovery & Spec');
+      .renameFlowTurn('turn_1_spec', '1 Discovery and Spec');
     expect(
       useFlowGraphStore
         .getState()
         .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec')?.title,
-    ).toBe('1 Discovery & Spec');
+    ).toBe('1 Discovery and Spec');
     expect(useFlowGraphStore.getState().isDirty).toBe(true);
 
     // 2. moveTurnNodes translates turn_3_impl LoopController + all packaged loop members snapped to 20px
@@ -958,6 +958,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     };
     const turn: Required<FlowTurnDef> = {
       id: 'turn_1', order_index: 0, title: 'Review', description: 'Check the work', output_name: 'verdict', output_kind: 'Verdict',
+      wait_for_me: true, inputs: [{ mode: 'none', source: 'input' }, { mode: 'selected_fields', source: 'agent_0', fields: ['price'] }], allow_subflow: false,
       conversation_turns: 2, gate: { kind: 'approve_output', prompt: 'Ship it?' }, requires: ['turn_0'],
       app_tools: ['ask_agent', 'host_module_tool', 'plugin_tool'], optional: true, parallel_fan_out: false, conversations_allowed: true,
       skippable_when: 'input_is_spec', step_mode: 'standard', prerequisite_outputs: ['spec'], max_parallel_cards: 2, check_by: 'agent_1',

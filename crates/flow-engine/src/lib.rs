@@ -23,6 +23,7 @@ pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
+pub mod custom_turns;
 pub mod dashboard_pins;
 pub mod default_cli;
 pub mod disabled_effects;

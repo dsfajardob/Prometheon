@@ -743,6 +743,53 @@ where
     Ok(Some(out))
 }
 
+/// The longest name a step may have, in characters (`FlowTurnDef::title`).
+pub const STEP_NAME_MAX_CHARS: usize = 40;
+
+/// Names the flow protocol keeps for itself; no step id is one of them. `input`, `round`,
+/// `previous` and `given` open a name of the flow context; `none`, `end` and `next_round` are
+/// where a route may point.
+pub const RESERVED_STEP_IDS: [&str; 7] = [
+    "input",
+    "round",
+    "previous",
+    "given",
+    "none",
+    "end",
+    "next_round",
+];
+
+/// What the session was asked, as a source a step takes from (`StepInputDef`).
+pub const FLOW_INPUT_SOURCE: &str = "input";
+
+/// How much a step takes of one value in its reach (`FlowTurnDef::inputs`). `source` is
+/// [`FLOW_INPUT_SOURCE`] or the id of a node of an earlier step. An entry narrows a value and
+/// never brings one in reach: a forward edge into the step does that, and what the session was
+/// asked is always in reach. A value with no entry is taken whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StepInputDef {
+    /// The whole value.
+    Whole { source: String },
+    /// Only the named top-level fields of a structured value. A field the value does not have
+    /// is left out; a value that is not structured hands nothing.
+    SelectedFields { source: String, fields: Vec<String> },
+    /// Nothing of it. The edge still orders the two steps.
+    None { source: String },
+}
+
+impl StepInputDef {
+    /// The value this entry narrows.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Whole { source }
+            | Self::SelectedFields { source, .. }
+            | Self::None { source } => source,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTurnDef {
     pub id: StepId,
@@ -758,6 +805,19 @@ pub struct FlowTurnDef {
     /// The decision this step waits for once its output is in. `None` means it goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<StepGateDef>,
+    /// "Wait for me": the session waits before this step starts, in every round, until the
+    /// person says Continue or Stop here. Nothing decides it for them, YOLO included. Continue
+    /// lets the step run for that round, reruns included (a repair, a review's re-entry, a card
+    /// sent back, a resume after a cut): none asks again; a new round always asks. `None` means
+    /// no. Read it through [`FlowTurnDef::waits_for_me`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_me: Option<bool>,
+    /// How much this step takes of each value in its reach. `None` means all of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<StepInputDef>>,
+    /// Whether a node of this step may run another flow. `None` means yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subflow: Option<bool>,
     /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
     #[serde(
         default,
@@ -816,6 +876,16 @@ pub struct FlowTurnDef {
     /// (D-028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_off_round_consults: Option<bool>,
+}
+
+impl FlowTurnDef {
+    /// Whether the session waits for the person before this step starts: `wait_for_me`, or the
+    /// older spelling, a `gate` of kind `PreTurnWaitForMe`.
+    #[must_use]
+    pub fn waits_for_me(&self) -> bool {
+        self.wait_for_me == Some(true)
+            || matches!(&self.gate, Some(gate) if gate.kind == GateKind::PreTurnWaitForMe)
+    }
 }
 
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
@@ -2056,6 +2126,9 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
@@ -2080,6 +2153,9 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
