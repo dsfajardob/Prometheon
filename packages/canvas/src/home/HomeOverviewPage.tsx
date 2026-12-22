@@ -180,6 +180,11 @@ function getAttentionDecision(
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return null;
     default:
       return kind satisfies never;
@@ -201,6 +206,11 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return 'bg-status-warning';
     default:
       return kind satisfies never;

@@ -265,6 +265,11 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionPreflightResponse>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
+        // ATTENTION-01: the snapshot of "Needs you" and "What happened", and its stream frame
+        .register::<crate::attention::ActivityKind>()
+        .register::<crate::attention::ActivityFeedItem>()
+        .register::<crate::attention::AttentionSnapshot>()
+        .register::<crate::attention::AttentionChangedFrame>()
         .register::<CreateSessionTurnInput>()
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()

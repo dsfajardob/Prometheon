@@ -927,6 +927,11 @@ pub fn attention_items(held: &HeldBreakpoints, sessions: &[Session]) -> Vec<Atte
             gate: None,
             trigger_id: None,
             breakpoint_id: Some(id.clone()),
+            reason: None,
+            card_id: None,
+            agent_id: None,
+            harness_id: None,
+            flow_id: None,
         })
     };
     held.iter().filter_map(item).collect()

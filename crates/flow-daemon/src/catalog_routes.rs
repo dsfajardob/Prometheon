@@ -355,6 +355,11 @@ pub(crate) async fn removed_model_attention_items(
                 gate: None,
                 trigger_id: None,
                 breakpoint_id: None,
+                reason: None,
+                card_id: None,
+                agent_id: None,
+                harness_id: None,
+                flow_id: None,
             }
         })
         .collect();

@@ -6,6 +6,7 @@
 )]
 
 pub mod agent_cards;
+pub mod attention;
 pub mod builder;
 pub mod catalog;
 pub mod chat;
@@ -40,6 +41,10 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use attention::{
+    ACTIVITY_FEED_MAX_ITEMS, ACTIVITY_FEED_WINDOW_MS, ActivityFeedItem, ActivityKind,
+    AttentionChangedFrame, AttentionSnapshot,
+};
 pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
