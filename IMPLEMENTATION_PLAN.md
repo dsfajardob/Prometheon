@@ -3337,7 +3337,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - LAB: [x]LAB-01 [x]LAB-02 [x]LAB-03 [x]LAB-04 [x]LAB-05 [x]LAB-06
 - PROMPTVER: [x]PVER-01 [x]PVER-02
 - LABSCORE: [x]RUBRIC-01 [x]RUBRIC-02
-- COACH: [x]COACH-01 [x]COACH-02 [x]COACH-02B [x]COACH-03 [x]COACH-03B [ ]COACH-04 [x]COACH-05
+- COACH: [x]COACH-01 [x]COACH-02 [x]COACH-02B [x]COACH-03 [x]COACH-03B [x]COACH-04 [x]COACH-05
 
 **EPC-019**
 - INSTALL: [ ]INSTALL-01 [ ]INSTALL-02 [ ]INSTALL-03 [ ]INSTALL-04 [ ]INSTALL-05
