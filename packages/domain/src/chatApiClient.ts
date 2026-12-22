@@ -1,11 +1,11 @@
 import type {
-  ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessagesResponse, ChatRole, ChatRoute,
+  AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessagesResponse, ChatRole, ChatRoute,
   ChatThread, CreateChatThreadRequest, PostChatMessageRequest, PostChatMessageResponse,
   SessionChatsResponse, SessionId,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
-  expectStringArray, fetchJson, normalizeBaseUrl,
+  expectStringArray, fetchJson, isRecord, normalizeBaseUrl,
 } from './wireHelpers';
 
 /** The session chat routes: a session's threads, one more thread, a thread's messages, a new message. */
@@ -26,6 +26,18 @@ function parseChatRole(value: unknown, field: string): ChatRole {
   return found;
 }
 
+/**
+ * Who wrote a message or answers a thread. Shown, never acted on: a missing or malformed value
+ * reads as absent (an older daemon, a record stored before attributions), never as an error.
+ */
+function parseAttribution(value: unknown): AgentAttribution | undefined {
+  if (!isRecord(value)) return undefined;
+  const { agent_id, agent_name, harness_id, harness_display_name, model_id } = value;
+  if (typeof agent_id !== 'string' || typeof agent_name !== 'string' || typeof harness_id !== 'string' || typeof harness_display_name !== 'string') return undefined;
+  if (model_id !== undefined && model_id !== null && typeof model_id !== 'string') return undefined;
+  return { agent_id, agent_name, harness_id, harness_display_name, ...(typeof model_id === 'string' ? { model_id } : {}) };
+}
+
 export function parseChatThread(value: unknown, field: string = 'ChatThread'): ChatThread {
   const rec = expectRecord(value, field);
   return {
@@ -41,6 +53,7 @@ export function parseChatThread(value: unknown, field: string = 'ChatThread'): C
 export function parseChatMessage(value: unknown, field: string = 'ChatMessage'): ChatMessage {
   const rec = expectRecord(value, field);
   const opt = (key: string): string | null => expectNullableString(rec[key], `${field}.${key}`);
+  const attribution = parseAttribution(rec['attribution']);
   return {
     id: expectString(rec['id'], `${field}.id`),
     chat_id: expectString(rec['chat_id'], `${field}.chat_id`),
@@ -52,6 +65,7 @@ export function parseChatMessage(value: unknown, field: string = 'ChatMessage'):
     ...(rec['invocation_id'] !== undefined ? { invocation_id: opt('invocation_id') } : {}),
     created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${field}.created_at_utc_ms`),
     ...(rec['seq'] !== undefined ? { seq: expectNullableNumber(rec['seq'], `${field}.seq`) } : {}),
+    ...(attribution !== undefined ? { attribution } : {}),
   };
 }
 
@@ -103,12 +117,14 @@ function parseMessageList(value: unknown, field: string): ChatMessage[] {
 export function parseSessionChatsResponse(value: unknown, field: string = 'SessionChatsResponse'): SessionChatsResponse {
   const rec = expectRecord(value, field);
   const responder = rec['default_responder_agent_id'];
+  const answers = parseAttribution(rec['responder']);
   return {
     chats: expectArray(rec['chats'], `${field}.chats`).map((item, index) => parseChatThread(item, `${field}.chats[${String(index)}]`)),
     mention_targets: expectArray(rec['mention_targets'], `${field}.mention_targets`)
       .map((item, index) => parseChatMentionTarget(item, `${field}.mention_targets[${String(index)}]`)),
     ...(responder !== undefined ? { default_responder_agent_id: expectNullableString(responder, `${field}.default_responder_agent_id`) } : {}),
     limits: parseChatLimits(rec['limits'], `${field}.limits`),
+    ...(answers !== undefined ? { responder: answers } : {}),
   };
 }
 

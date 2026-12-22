@@ -52,10 +52,14 @@ export interface YoloSwitchesPopoverProps {
   readonly openUp?: boolean | undefined;
   /** YOLO is on with the flow's default switches, not known here yet. */
   readonly flowDefaults?: boolean | undefined;
+  /** Says how these switches differ from the agent that answers the session's chat. */
+  readonly explainChat?: boolean | undefined;
 }
 
+const CHAT_HELP = 'Each switch is a fixed rule: it decides only its own stop, the same way every time. The agent that answers the chat uses its own judgment, and it never approves, merges, chooses cards or cancels for you.';
+
 export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactElement {
-  const { value, onToggle, error, testId, openUp = false, flowDefaults = false } = props;
+  const { value, onToggle, error, testId, openUp = false, flowDefaults = false, explainChat = false } = props;
   const enabled = flowDefaults || isYoloOn(value);
   return (
     <Popover>
@@ -93,6 +97,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
               </label>
             );
           })}
+          {explainChat ? <p data-testid={`${testId}-chat-help`} className="text-xs text-muted-foreground">{CHAT_HELP}</p> : null}
           {error !== undefined ? (
             <p role="alert" data-testid={`${testId}-error`} className="text-xs text-destructive">{error}</p>
           ) : null}

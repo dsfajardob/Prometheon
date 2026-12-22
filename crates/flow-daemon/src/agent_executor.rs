@@ -866,6 +866,7 @@ impl HarnessAdapter for InvocationBridge {
             check_command: None,
             publish_node_events: false,
             cancel,
+            coordinator: None,
         };
         let result = runner.run(&self.store, request).await;
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());

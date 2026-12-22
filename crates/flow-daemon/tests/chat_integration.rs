@@ -50,7 +50,11 @@ async fn boot(data: &Path) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(support::start_daemon_without_clis(support::accepted(config)).await?)
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    // These tests are about storing and routing: nobody answers (the coordinator's replies are
+    // tested in `coordinator_chat_integration`).
+    d.state().set_chat_dispatch(None);
+    Ok(d)
 }
 
 async fn send_raw(
@@ -667,10 +671,7 @@ async fn an_unknown_mention_gets_a_note_and_the_hook_is_called_after_the_commit(
         calls: Mutex::default(),
     });
     let hook: Arc<dyn ChatDispatchHook> = recorder.clone();
-    d.state()
-        .chat_dispatch
-        .set(hook)
-        .map_err(|_| "a hook was registered already")?;
+    d.state().set_chat_dispatch(Some(hook));
 
     let unknown = post(&d, &default, json!({ "content": "@nobody hi" })).await?;
     let names = vec!["Dev".to_owned(), "Reviewer".to_owned()];

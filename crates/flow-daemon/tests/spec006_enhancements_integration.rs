@@ -1258,6 +1258,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         keep_unfinished_branch: None,
         later: None,
         preselected: None,
+        chat_draft: None,
+        dismiss_chat_return: None,
         title: None,
         brief: None,
         acceptance_criteria: None,

@@ -1222,6 +1222,7 @@ export function parseQuestionAskingPolicy(value: unknown, field: string): Questi
 const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
   ask_agent: true, ask_user: true, submit_output: true, save_artifact: true, get_artifact: true,
   state_get: true, state_set: true, open_context: true, report_kpi: true, host_module_tool: true, plugin_tool: true,
+  coordinator_command: true,
 };
 
 function isAgentToolName(value: string): value is AgentToolName {

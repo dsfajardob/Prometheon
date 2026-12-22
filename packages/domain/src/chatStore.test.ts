@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   ChatMessage, ChatThread, PostChatMessageResponse, SessionChatsResponse, SessionEvent,
 } from '@prometheon/contracts';
-import { createChatApiClient, parseChatMessage, type ChatApiClient } from './chatApiClient';
-import { createChatStore } from './chatStore';
+import { createChatApiClient, parseChatMessage, parseSessionChatsResponse, type ChatApiClient } from './chatApiClient';
+import { CHAT_REPLY_WAIT_TIMEOUT_MS, createChatStore } from './chatStore';
 import { parseDurableEventFrame, type DurableEventFrame } from './eventStreamClient';
 
 const SESSION = 'ses_1';
@@ -60,7 +60,10 @@ async function openStore(client: ChatApiClient): Promise<ReturnType<typeof creat
 const idsOf = (store: ReturnType<typeof createChatStore>): string[] =>
   (store.getState().threads[DEFAULT_CHAT]?.messages ?? []).map((m) => m.id);
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('chatApiClient', () => {
   it('calls the four chat routes and refuses a malformed answer', async () => {
@@ -87,6 +90,21 @@ describe('chatApiClient', () => {
     expect((await client.postMessage('cht_2', { content: '@n q' })).route).toEqual({ kind: 'direct_consult', node_id: 'n', agent_id: 'a', question: 'q' });
     await expect(client.listMessages('bad')).rejects.toThrow('role');
     await expect(client.postMessage('bad', { content: 'x' })).rejects.toThrow('route');
+  });
+
+  it('carries who wrote a message and who answers the session; a missing or malformed one reads as absent', () => {
+    const noModel = { agent_id: 'agt_chat', agent_name: 'Planner', harness_id: 'fake_cli', harness_display_name: 'Fake CLI' };
+    const who = { ...noModel, model_id: 'fast-1' };
+    expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: who }).attribution).toEqual(who);
+    expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: { ...who, model_id: null } }).attribution).toEqual(noModel);
+    expect(parseSessionChatsResponse({ ...LISTING, responder: who }).responder).toEqual(who);
+    // As an older daemon answers, and as a broken value: exactly what it was before, no throw.
+    expect(parseChatMessage(reply('cmg_1', 'cmg_0'))).toEqual(reply('cmg_1', 'cmg_0'));
+    expect(parseSessionChatsResponse(LISTING)).toEqual(LISTING);
+    for (const broken of [null, 'Planner', [who], { ...who, agent_name: 7 }, { ...who, model_id: 3 }, { agent_id: 'agt_chat' }]) {
+      expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: broken })).toEqual(reply('cmg_1', 'cmg_0'));
+      expect(parseSessionChatsResponse({ ...LISTING, responder: broken })).toEqual(LISTING);
+    }
   });
 });
 
@@ -144,6 +162,81 @@ describe('chatStore', () => {
     expect(waiting()).toBe(before);
     store.getState().applyFrame(chatFrame(reply('cmg_r', 'cmg_1')));
     expect(waiting()).toBe(after);
+  });
+
+  it('keeps waiting across mid-reply command System notes until the reply or a terminal failure note arrives', async () => {
+    let count = 0;
+    const client = fakeClient(() => {
+      count += 1;
+      return Promise.resolve(answer(msg(`cmg_${String(count)}`), true));
+    });
+    const store = await openStore(client);
+    const waiting = (id: string): boolean => store.getState().threads[DEFAULT_CHAT]?.awaitingReply.includes(id) ?? false;
+
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'add two cards' });
+    expect(waiting('cmg_1')).toBe(true);
+
+    for (const [id, content] of [
+      ['cmg_n1', 'Added card C-1 to the Backlog from the chat: Write tests'],
+      ['cmg_n1d', 'Added draft card C-1 to the Backlog from the chat (accept it on the Board to run): Write tests'],
+      ['cmg_n1s', 'Added 1 draft card from Zebra to the Backlog (accept it on the Board to run): C-2.'],
+      ['cmg_n1a', 'Asked Zebra for more cards; they will arrive in the Backlog when ready.'],
+      ['cmg_n2', 'Returned card C-2 to the Backlog from the chat.'],
+      ['cmg_n2r', 'Asked to return running card C-2 to the Backlog from the chat — confirm on the Board before stopping its work.'],
+      ['cmg_n3', 'Moved card C-3 to the Backlog from the chat.'],
+      ['cmg_n4', 'Paused the session from the chat. Work already started finishes first.'],
+      ['cmg_n5', 'This reply cannot use its commands, so it answers in words only and changes nothing.'],
+    ] as const) {
+      store.getState().applyFrame(chatFrame(msg(id, { role: 'system', in_reply_to: 'cmg_1', invocation_id: 'inv_1', content })));
+      expect(waiting('cmg_1'), content).toBe(true);
+    }
+
+    store.getState().applyFrame(chatFrame(reply('cmg_r1', 'cmg_1')));
+    expect(waiting('cmg_1')).toBe(false);
+
+    // Terminal failure / stopped System notes (with or without invocation_id) DO end the wait.
+    for (const [noteId, content, invocationId] of [
+      ['cmg_fail', 'Orchestrator could not answer: its run failed. Its run holds the details.', 'inv_2'],
+      ['cmg_cut', 'The reply was stopped before it was finished.', 'inv_3'],
+      ['cmg_paused', 'The session is paused, so nobody answers in its chat. Resume is in the session\'s controls, at the top of the session.', undefined],
+    ] as const) {
+      const sent = await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'status?' });
+      const sentId = sent?.message.id ?? '';
+      expect(waiting(sentId)).toBe(true);
+      store.getState().applyFrame(chatFrame(msg(noteId, {
+        role: 'system',
+        in_reply_to: sentId,
+        ...(invocationId !== undefined ? { invocation_id: invocationId } : {}),
+        content,
+      })));
+      expect(waiting(sentId), content).toBe(false);
+    }
+  });
+
+  it('clears earlier waiting messages when a reply answers a newer user message, or after the 305s safety timeout', async () => {
+    vi.useFakeTimers();
+    let count = 0;
+    const client = fakeClient(() => {
+      count += 1;
+      return Promise.resolve(answer(msg(`cmg_${String(count)}`, { seq: count }), true));
+    });
+    const store = await openStore(client);
+    const waiting = (): readonly string[] => store.getState().threads[DEFAULT_CHAT]?.awaitingReply ?? [];
+
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'one' });
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'two' });
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'three' });
+    expect(waiting()).toEqual(['cmg_1', 'cmg_2', 'cmg_3']);
+
+    // Follow-up reply answers cmg_2 (superseding cmg_1), while cmg_3 (sent later) stays waiting.
+    store.getState().applyFrame(chatFrame(msg('cmg_r2', { role: 'agent', agent_node_id: 'node_dev', in_reply_to: 'cmg_2', seq: 4 })));
+    expect(waiting()).toEqual(['cmg_3']);
+
+    // If no reply or note ever arrives for cmg_3, the 305_000 ms safety timeout clears it cleanly.
+    vi.advanceTimersByTime(CHAT_REPLY_WAIT_TIMEOUT_MS - 1);
+    expect(waiting()).toEqual(['cmg_3']);
+    vi.advanceTimersByTime(1);
+    expect(waiting()).toEqual([]);
   });
 
   it('shows messages in the store\'s order when they carry it, whatever order they arrive in', async () => {

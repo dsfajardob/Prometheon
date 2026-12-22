@@ -16,6 +16,40 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**  One row of "What happened". Derived from one stored event and never stored itself. */
+export type ActivityFeedItem = {
+	/**  Stable for the event it comes from, and unique across every workspace. */
+	id: string,
+	kind: ActivityKind,
+	/**  What happened, in one sentence a person understands. */
+	sentence: string,
+	/**  The session to open; missing when the row belongs to no session. */
+	session_id?: SessionId | null,
+	session_title: string,
+	project_id?: ProjectId | null,
+	project_name: string,
+	/**  The turn it happened in, when it happened in one. */
+	turn_id?: TurnId | null,
+	at_utc_ms: number,
+};
+
+/**  What a row of "What happened" tells. These only inform: none of them waits for the person. */
+export type ActivityKind = 
+/**
+ *  A session ended: it finished, failed, was stopped (by the person or at its round
+ *  limit) or was cancelled.
+ */
+"session_ended" | 
+/**  A session's active work went past its appetite; work goes on. */
+"appetite_exceeded" | 
+/**  A session's work reached a folder's target branch. */
+"delivered" | 
+/**
+ *  Something was decided without the person: a gate resolved by the session's own rules,
+ *  or a question answered by an agent or by its default.
+ */
+"decided_for_you";
+
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
 /**  The engine itself: a rule of the flow, an automatic approval, a timer. */
@@ -430,7 +464,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
-"plugin_tool";
+"plugin_tool" | 
+/**
+ *  A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
+ *  are logged. Never granted: commands come only from the coordinator ticket's declared set.
+ */
+"coordinator_command";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -705,9 +744,32 @@ export type AttemptEnd =
 /**  The daemon stopped while it ran. */
 "shutdown";
 
+/**
+ *  `attention.changed`: the frame the global stream sends a client that asked for it
+ *  (`GET /ws/global?attention=1`) when what waits for the person, or what happened, is no
+ *  longer what was last sent.
+ * 
+ *  It carries the whole new snapshot, so a client replaces its lists and reads nothing again.
+ *  It is not an event of any store: it is never written, never replayed and has no sequence
+ *  number (`seq` is 0, as on every frame that is not a stored event). A client reads
+ *  `GET /api/attention` once when its socket opens and is kept current by these frames. It is
+ *  told from the stream's other frames by its `attention` field.
+ */
+export type AttentionChangedFrame = {
+	seq: number,
+	ts_utc_ms: number,
+	attention: AttentionSnapshot,
+};
+
+/**
+ *  One row of "Needs you". Derived, never stored: it is there while its record waits and gone
+ *  when that record is settled.
+ */
 export type AttentionItem = {
+	/**  Stable while the same thing waits, and unique across every workspace. */
 	id: string,
 	kind: AttentionKind,
+	/**  Empty when the item belongs to no session (a trigger, an agent, a flow, a held CLI). */
 	session_id: SessionId,
 	session_title: string,
 	project_id?: ProjectId | null,
@@ -729,9 +791,43 @@ export type AttentionItem = {
 	 *  inspector without reading the item's id.
 	 */
 	breakpoint_id?: BreakpointId | null,
+	/**
+	 *  Why it waits, in words a person understands, when `sentence` does not say it: the
+	 *  failure, the refusal, the first question, the check that held a trigger back.
+	 */
+	reason?: string | null,
+	/**  The card the item is about (`card_code` is what the person reads). */
+	card_id?: CardId | null,
+	/**  The agent to open for `ModelRemoved`, `UnreadProgram` and `QuotaWarning`. */
+	agent_id?: AgentId | null,
+	/**  The CLI of a `QuotaExhausted` or `ModelRemoved` item. */
+	harness_id?: HarnessId | null,
+	/**  The flow to open for `UnreadCodeNode`. */
+	flow_id?: FlowId | null,
 };
 
-export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
+/**
+ *  What an item of "Needs you" is about. One kind per record that says "this waits for the
+ *  person"; a kind is added with the feature that builds its record, never before.
+ */
+export type AttentionKind = 
+/**
+ *  An open gate waits for a decision: cards to select, a card or an output to review,
+ *  a fix or a delivery to approve. Which one is `AttentionItem::gate`'s `kind`; a card
+ *  in Human review that no gate holds is of this kind too.
+ */
+"HumanReviewGate" | 
+/**  A turn waits for the person and no gate, question or failed check says why. */
+"TurnWaitingForYou" | "BlockedCard" | 
+/**  A turn failed, or its check failed with no retry left. */
+"FailedTurn" | 
+/**
+ *  Agents asked the person: one item per card that waits for answers, and one per turn
+ *  for the questions that belong to no card, however many questions wait there.
+ */
+"AgentQuestion" | 
+/**  A quota window kept on an agent is nearly used up. It informs and waits for nothing. */
+"QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
 "ModelRemoved" | 
 /**  A session holds at a breakpoint before a node runs. */
@@ -739,7 +835,52 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
 "BlockedTrigger" | 
 /**  A session's active work went past its appetite. Work goes on; the user is told once. */
-"AppetiteExceeded";
+"AppetiteExceeded" | 
+/**
+ *  A session is paused (by the person, a restart, a stop of everything, a limit or a
+ *  failure) and goes on only when the person resumes it.
+ */
+"SessionPaused" | 
+/**
+ *  The latest delivery of a session's work into a folder's target branch did not go
+ *  through (a conflict, or a refusal with its reason): the work waits on the session's
+ *  branch.
+ */
+"DeliveryWaiting" | 
+/**
+ *  A CLI is held in a project (out of quota, down or logged out): the work that needs
+ *  it waits until it answers again or the person gives that work another model.
+ */
+"QuotaExhausted" | 
+/**  A custom agent's program was never read and approved by the person, or changed since. */
+"UnreadProgram" | 
+/**  A flow holds code nodes whose script the person has not read and approved. */
+"UnreadCodeNode";
+
+/**
+ *  What `GET /api/attention` answers: everything that waits for the person and what happened
+ *  lately, over every known workspace.
+ * 
+ *  Order, the same in each list: newest first (`waiting_since_utc_ms`, or `at_utc_ms`,
+ *  descending), then by `id`.
+ */
+export type AttentionSnapshot = {
+	/**
+	 *  What waits for the person. Its length is the number beside Home in the sidebar and in
+	 *  the title of the browser's tab.
+	 */
+	items: AttentionItem[],
+	/**
+	 *  What the person should know and that asks nothing of them (`AppetiteExceeded`,
+	 *  `QuotaWarning`): shown after `items`, never counted.
+	 */
+	notices: AttentionItem[],
+	/**
+	 *  "What happened": at most [`ACTIVITY_FEED_MAX_ITEMS`] rows of the last
+	 *  [`ACTIVITY_FEED_WINDOW_MS`].
+	 */
+	activity: ActivityFeedItem[],
+};
 
 /**
  *  The owners a card in one folder of a session may get, computed from the flow's router edges
@@ -1312,8 +1453,9 @@ export type ChatMessage = {
 	 */
 	in_reply_to?: ChatMessageId | null,
 	/**
-	 *  The CLI run that wrote the message (`GET /api/invocations/{id}`), written by whoever ran
-	 *  the responder. `None` on a user's or a `System` message.
+	 *  The CLI run the message comes from (`GET /api/invocations/{id}`): the run that wrote a
+	 *  reply, or the run whose command a `System` note records. Set by whoever ran the
+	 *  responder. `None` on a user's message and on a `System` message no command made.
 	 */
 	invocation_id?: string | null,
 	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
@@ -1826,6 +1968,7 @@ export type CreateSessionCardRequest = {
 	author_name?: string | null,
 	round?: number | null,
 	size?: CardSize | null,
+	chat_draft?: boolean | null,
 };
 
 export type CreateSessionRequest = {
@@ -3279,6 +3422,13 @@ export type HarnessCapabilities = {
 	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
 	 */
 	live_tool_events?: boolean,
+	/**
+	 *  Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+	 *  off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+	 *  read-only run can still read every file the person can (it runs as the person):
+	 *  read-only means it changes nothing.
+	 */
+	holds_tool_limits?: boolean,
 };
 
 /**
@@ -3652,6 +3802,7 @@ export type InspectedToolCall = {
 	duration_ms: number,
 	module_tool?: string | null,
 	plugin_tool?: string | null,
+	coordinator_command?: string | null,
 	consult_invocation_id?: string | null,
 	args_blob?: InspectableBlobRef | null,
 	result_blob?: InspectableBlobRef | null,
@@ -6347,6 +6498,18 @@ export type SessionCard = {
 	 *  when the session is read.
 	 */
 	chosen_for_round?: boolean | null,
+	/**
+	 *  Created by the chat coordinator and waiting on the Backlog until a person clicks
+	 *  Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+	 *  driver until accepted (`None`). Kept in the workspace store.
+	 */
+	chat_draft?: boolean | null,
+	/**
+	 *  Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+	 *  card, awaiting user confirmation on the Board before cutting running work. Kept in
+	 *  the workspace store.
+	 */
+	pending_chat_return?: string | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
@@ -6427,8 +6590,11 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
-/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
-{ type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+ *  Backlog, with an optional comment kept on its move.
+ */
+{ type: "return_card"; card_id: CardId; comment?: string | null; from_chat?: boolean | null } | 
 /**
  *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
  *  added or taken off): refused, with nothing changed, while the run holds the card.
@@ -7542,6 +7708,8 @@ export type ToolCallRecord = {
 	module_tool?: string | null,
 	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
 	plugin_tool?: string | null,
+	/**  `<command>` when `tool` is `coordinator_command`. */
+	coordinator_command?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */
@@ -7913,6 +8081,10 @@ export type UpdateSessionCardRequest = {
 	later?: boolean | null,
 	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
 	preselected?: boolean | null,
+	/**  Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`). */
+	chat_draft?: boolean | null,
+	/**  Clears `card.pending_chat_return` (`true`) without stopping the card's running work. */
+	dismiss_chat_return?: boolean | null,
 };
 
 export type UpdateSessionRequest = {

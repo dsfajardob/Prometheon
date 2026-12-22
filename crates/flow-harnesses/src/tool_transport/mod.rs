@@ -109,6 +109,34 @@ pub fn plan_tool_run(
     }
 }
 
+/// Pure. Wires a session chat reply to the coordinator's tool server at `url` (the full
+/// loopback URL of its MCP endpoint): one MCP server, the `prometheon-tool mcp` stdio bridge,
+/// and no other (neither the run's nor the agent's own). `None` when the harness takes no
+/// MCP server: the reply then runs without commands.
+#[must_use]
+pub fn plan_coordinator_run(
+    backend: &dyn CliHarnessBackend,
+    invocation: &AgentInvocation,
+    url: &str,
+    helper: &Path,
+) -> Option<ToolRunPlan> {
+    let mcp = McpToolTransport::new(helper.to_path_buf());
+    if !mcp.supports(&backend.harness_capabilities()) {
+        return None;
+    }
+    let base_url = String::new();
+    let mut wiring = mcp.wiring(&ToolEndpoint { base_url }, &[]);
+    (wiring.env.set).insert(URL_VAR.to_owned(), url.to_owned());
+    let mut invocation = invocation.clone();
+    invocation.mcp_servers.clone_from(&wiring.mcp_servers);
+    Some(ToolRunPlan {
+        command_line: backend.build_invocation(&invocation),
+        wiring,
+        grants: ToolGrantSet::default(),
+        transport: mcp.name(),
+    })
+}
+
 /// The folder the helper is put in front of `PATH` from.
 fn helper_dir(helper: &Path) -> Vec<PathBuf> {
     helper.parent().map(Path::to_path_buf).into_iter().collect()

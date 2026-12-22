@@ -72,6 +72,8 @@ impl_cli_harness_backend! {
                 cost_reporting: true,
                 web_tools: true,
                 permission_rules: true,
+                // `--tools` names every built-in tool the run keeps (confirmed for 2.1.345).
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }

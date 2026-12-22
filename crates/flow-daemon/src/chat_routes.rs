@@ -138,13 +138,14 @@ async fn list_chats(
         );
     }
     let (mention_targets, default_responder_agent_id) = session_routing(&session);
+    let responder = default_responder_agent_id.as_ref();
+    let responder = crate::coordinator_runner::responder_of(&state, &session, responder).await;
     Ok(Json(SessionChatsResponse {
         chats,
         mention_targets,
         default_responder_agent_id,
         limits: chat_limits(),
-        // Who answers is resolved by ORCHESTRATOR-04; absent until then.
-        responder: None,
+        responder,
     }))
 }
 
@@ -291,7 +292,7 @@ async fn post_message(
                 route: route.clone(),
                 active_card_id: req.active_card_id,
             };
-            dispatch(state.chat_dispatch.get(), request).await
+            dispatch(state.chat_dispatch_hook().as_ref(), request).await
         }
     };
     Ok(Json(PostChatMessageResponse {

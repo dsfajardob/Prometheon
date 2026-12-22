@@ -11,13 +11,14 @@ import type {
 import { selectPluginSurfaces } from '@prometheon/contracts';
 import {
   APP_PAGES,
-  computeAttentionItems,
   createSpec002ApiClient,
   createSpec003ApiClient,
   useAgentRosterStore,
   useNavigationStore,
   usePluginsStore,
   useProjectStore,
+  selectAttentionCount,
+  useAttentionStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -226,10 +227,6 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     })),
     [shownPluginId, activeProjectId],
   );
-  const sessions = useSessionStore((state) => state.sessions);
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-  const gates = useSessionStore((state) => state.gates);
-
   const resolvedSpec002Client = useMemo<Spec002ApiClient>(
     () => spec002Client ?? createSpec002ApiClient(resolveApiBaseUrl()),
     [spec002Client],
@@ -253,10 +250,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   };
   const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'Pause every session, cut its runs and hold triggers back';
 
-  const attentionCount = useMemo<number>(
-    () => computeAttentionItems(sessions, allAgents, gates ?? []).length + daemonAttention.length,
-    [sessions, allAgents, gates, daemonAttention],
-  );
+  const attentionCount = useAttentionStore(selectAttentionCount);
 
   const sortedWorkspaceProjects = useMemo<readonly Project[]>(
     () => sortProjectsByRecency(projects),

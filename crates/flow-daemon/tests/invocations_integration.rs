@@ -424,6 +424,7 @@ async fn setup_harness(mode: ScriptMode) -> TestResult<TestHarness> {
         ))),
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(id_probe)).await,
         plugin_clone_dir: std::env::temp_dir(),
+        attention: Arc::default(),
         chat_dispatch: Arc::default(),
     };
     let router = build_router(state, None, OriginPolicy::new(addr, &[]));
@@ -655,6 +656,7 @@ async fn loop_iterations_persist_distinct_rows_and_preserve_immutable_agent_snap
                     check_command: None,
                     publish_node_events: true,
                     cancel: CancellationToken::new(),
+                    coordinator: None,
                 },
             )
             .await;
@@ -839,6 +841,7 @@ async fn oversized_payloads_offload_to_cas_with_truncated_previews_and_asset_dow
                 check_command: None,
                 publish_node_events: true,
                 cancel: CancellationToken::new(),
+                coordinator: None,
             },
         )
         .await;
@@ -1212,6 +1215,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
                 check_command: None,
                 publish_node_events: true,
                 cancel,
+                coordinator: None,
             },
         )
         .await;

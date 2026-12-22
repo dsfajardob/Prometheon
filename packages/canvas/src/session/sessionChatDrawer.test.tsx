@@ -2,10 +2,15 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactRecord, ChatMessage, ChatThread, InvocationRecord, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse, SessionViewTab } from '@prometheon/contracts';
-import { useChatStore, useSessionStore } from '@prometheon/domain';
+import type {
+  AgentAttribution, ArtifactRecord, ChatMessage, ChatThread, HarnessOverview, InvocationRecord, PostChatMessageRequest, PostChatMessageResponse,
+  SessionChatsResponse, SessionViewTab,
+} from '@prometheon/contracts';
+import {
+  COORDINATOR_NODE_ID, createSpec003ApiClient, createStarterAgents, useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+} from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
-import { makeSession, makeTurn } from '@prometheon/domain/testing';
+import { makeHarnessOverviewsFromDefinitions, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { SessionChatDrawer, SessionChatToggle } from './SessionChatDrawer';
 import type { ChatDrafts } from './SessionChatDrawer';
 import { SessionWorkspace } from './SessionWorkspace';
@@ -28,11 +33,11 @@ function message(id: string, overrides: Partial<ChatMessage> = {}): ChatMessage 
   return { id, chat_id: DEFAULT_ID, role: 'user', content: 'hello there', attachment_ids: [], created_at_utc_ms: 1_765_000_000_000, ...overrides };
 }
 
-function fakeClient(answer: (request: PostChatMessageRequest) => PostChatMessageResponse, stored: readonly ChatMessage[][] = []) {
+function fakeClient(answer: (request: PostChatMessageRequest) => PostChatMessageResponse, stored: readonly ChatMessage[][] = [], listing: SessionChatsResponse = LISTING) {
   let lists = 0;
-  let threads: ChatThread[] = LISTING.chats;
+  let threads: ChatThread[] = listing.chats;
   return {
-    listChats: vi.fn(() => Promise.resolve({ ...LISTING, chats: threads })),
+    listChats: vi.fn(() => Promise.resolve({ ...listing, chats: threads })),
     createChat: vi.fn((sessionId: string) => {
       const created: ChatThread = { id: 'cht_second', session_id: sessionId, title: 'Chat 2', is_default: false, created_at_utc_ms: 2 };
       threads = [...threads, created];
@@ -133,7 +138,18 @@ afterEach(() => {
   vi.restoreAllMocks();
   useChatStore.setState({ sessions: {}, threads: {} });
   useSessionStore.setState({ artifactsClient: null });
+  useAgentRosterStore.setState({ agents: [], harnesses: [] });
+  useNavigationStore.getState().resetNavigation();
 });
+
+/** A CLI of this computer as the roster has it, with one model of its own. */
+function fakeHarness(): HarnessOverview {
+  const base = makeHarnessOverviewsFromDefinitions()[0];
+  if (base === undefined) throw new Error('a harness ships');
+  return { ...base, descriptor: { ...base.descriptor, harness_id: 'fake_cli', display_name: 'Fake CLI', models: [{ id: 'fast-1', label: 'Fast One', efforts: [] }] } };
+}
+
+const PLANNER: AgentAttribution = { agent_id: 'agt_chat', agent_name: 'Planner', harness_id: 'fake_cli', harness_display_name: 'Fake CLI', model_id: 'fast-1' };
 
 describe('Session chat drawer (1440x900)', () => {
   it('opens on the default thread at 384px with the composer focused, and starts another thread by its button only', async () => {
@@ -146,6 +162,8 @@ describe('Session chat drawer (1440x900)', () => {
     // One thread: nothing to switch to, and the header says "Chat" once.
     expect(screen.queryByTestId('chat-thread-switcher')).toBeNull();
     expect(screen.getByTestId('session-chat-drawer').querySelector('header')?.textContent).toBe('Chat');
+    // A listing without who answers (an older daemon, nobody set) adds no line.
+    expect(screen.queryByTestId('chat-responder')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     await waitFor(() => { expect(selectedThread()).toBe('cht_second'); });
@@ -279,15 +297,20 @@ describe('Session chat drawer (1440x900)', () => {
 
     stream.emit(message('cmg_1'));
     expect(screen.getAllByText('hello there')).toHaveLength(1);
+    // A mid-reply command System note leaves "Waiting for a reply…" visible until the reply arrives.
+    stream.emit(message('cmg_cmd', { role: 'system', content: 'Added card C-1 to the Backlog from the chat: Fix bug', in_reply_to: 'cmg_1', invocation_id: 'inv_1' }));
+    expect(screen.getByTestId('chat-reply-state').textContent).toBe('Waiting for a reply…');
     stream.emit(message('cmg_2', { role: 'agent', agent_node_id: 'agent-dev', content: 'On it.', in_reply_to: 'cmg_1' }));
     stream.emit(message('cmg_3', { role: 'orchestrator', content: 'Noted.' }));
     stream.emit(message('cmg_4', { role: 'system', content: 'Paused session' }));
-    const items = ['cmg_1', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
-    expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'agent', 'orchestrator', 'system']);
-    expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Developer', 'Orchestrator', 'Note Paused session']);
-    expect(new Set(items.map((el) => el.className)).size).toBe(4);
-    expect(items[1]?.className.split(' ')).toContain('border-l');
+    const items = ['cmg_1', 'cmg_cmd', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
+    expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'system', 'agent', 'orchestrator', 'system']);
+    expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Note Added card C-', 'Developer', 'Orchestrator', 'Note Paused session']);
+    expect(new Set(['cmg_1', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`).className)).size).toBe(4);
+    expect(items[2]?.className.split(' ')).toContain('border-l');
     expect(items[0]?.querySelector('time')?.className).toContain('tabular-nums');
+    // Messages stored without an attribution read exactly as before.
+    expect(screen.queryAllByTestId(/^chat-attribution-/)).toHaveLength(0);
     expect(screen.queryByTestId('chat-reply-state')).toBeNull();
     // A keystroke draws the composer again, not every message.
     const clock = vi.spyOn(Date.prototype, 'toLocaleTimeString');
@@ -483,6 +506,94 @@ describe('Session chat drawer (1440x900)', () => {
     expect(document.activeElement).toBe(slot);
     fireEvent.keyDown(slot, { key: 'c' });
     expect(screen.getByTestId('session-chat-drawer')).toBeTruthy();
+  });
+
+  it('names who answers and who answered, each on one muted line, linking to Settings > Orchestrator', async () => {
+    useAgentRosterStore.setState({ harnesses: [fakeHarness()] });
+    const stored = [
+      message('cmg_u'),
+      message('cmg_o', { role: 'orchestrator', content: 'Two cards wait.', in_reply_to: 'cmg_u', attribution: { ...PLANNER, model_id: null } }),
+      message('cmg_a', { role: 'agent', agent_node_id: 'agent-dev', content: 'Done.', attribution: { ...PLANNER, agent_name: 'Developer', harness_id: 'other_cli', harness_display_name: 'Other CLI', model_id: 'big-2' } }),
+      message('cmg_n', { role: 'system', content: 'Paused.', attribution: PLANNER }),
+    ];
+    const { container } = await renderDrawer(fakeClient(notDispatched, [stored], { ...LISTING, responder: PLANNER }));
+    const responder = await screen.findByTestId('chat-responder');
+    // The model by its label in that CLI's descriptor; the CLI's own default by those words; an unknown model by its id.
+    expect(responder.textContent).toBe('Replies from Planner · Fake CLI · Fast One');
+    expect(responder.className).toContain('text-muted-foreground');
+    expect(screen.getByTestId('session-chat-drawer').querySelector('header')?.textContent).toBe('Chat');
+    expect((await screen.findByTestId('chat-attribution-cmg_o')).textContent).toBe('Planner · Fake CLI · default model');
+    expect(screen.getByTestId('chat-attribution-cmg_a').textContent).toBe('Developer · Other CLI · big-2');
+    expect(screen.getByTestId('chat-attribution-cmg_a').tagName).toBe('SPAN');
+    // A person's message and a note carry no such line.
+    expect(screen.queryAllByTestId(/^chat-attribution-/).map((el) => el.dataset['testid'])).toEqual(['chat-attribution-cmg_o', 'chat-attribution-cmg_a']);
+
+    for (const link of ['chat-responder-link', 'chat-attribution-cmg_o']) {
+      useNavigationStore.getState().resetNavigation();
+      fireEvent.click(screen.getByTestId(link));
+      expect(useNavigationStore.getState()).toMatchObject({ activePage: 'settings', settingsSectionId: 'orchestrator' });
+    }
+    expect(screen.queryByTestId('chat-responder-codex-note')).toBeNull();
+    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+  });
+
+  it('shows the muted Codex sandbox and local MCP/plugin note under Replies from when Codex answers', async () => {
+    const codexResponder: AgentAttribution = {
+      agent_id: 'agt_chat',
+      agent_name: 'Orchestrator',
+      harness_id: 'Codex',
+      harness_display_name: 'Codex',
+      model_id: 'gpt-5.4',
+    };
+    const { container } = await renderDrawer(fakeClient(notDispatched, [], { ...LISTING, responder: codexResponder }));
+    expect((await screen.findByTestId('chat-responder')).textContent).toBe('Replies from Orchestrator · Codex · gpt-5.4');
+    const note = screen.getByTestId('chat-responder-codex-note');
+    expect(note.textContent).toBe('Read-only shell sandbox; your local Codex MCP servers and plugins remain reachable.');
+    expect(note.className).toContain('text-muted-foreground');
+    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+  });
+
+  it('says in the YOLO controls of a session with a chat that switches are rules and the chat agent judges', () => {
+    const view = (chat: boolean): ReactElement => (
+      <SessionWorkspace session={makeSession({ id: SESSION_ID })} activeTab="summary" agents={[]} onChangeTab={() => {}} onBackToHome={() => {}} chatClient={chat ? fakeClient(notDispatched) : undefined} eventStreamClient={null} />
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    const help = within(screen.getByTestId('session-yolo-toggle-popover')).getByTestId('session-yolo-toggle-chat-help');
+    expect(help.textContent).toMatch(/^Each switch is a fixed rule: .+ The agent that answers the chat uses its own judgment, and it never approves, merges, chooses cards or cancels for you\.$/);
+    expect(help.textContent).not.toMatch(/coordinator|resume/i);
+    rerender(view(false));
+    expect(screen.queryByTestId('session-yolo-toggle-chat-help')).toBeNull();
+  });
+
+  it('shows what the chat agent spent as one Usage row, and no row for a session whose chat never answered', async () => {
+    const starter = createStarterAgents(1)[0];
+    if (starter === undefined) throw new Error('a starter agent ships');
+    useAgentRosterStore.setState({ agents: [{ ...starter, id: 'agt_chat', name: 'Planner' }] });
+    const run = (id: string, nodeId: string): InvocationRecord => ({
+      id, run_id: `run_${id}`, node_id: nodeId, agent_id: 'agt_chat', iteration: 0, is_demo: false, succeeded: true, started_at_utc_ms: 1,
+      duration_ms: 4_000, input_tokens: 1_200, output_tokens: 300, incomplete_metrics: false, kind: 'consult', session_id: SESSION_ID,
+    });
+    let stored: InvocationRecord[] = [run('inv_1', COORDINATOR_NODE_ID), run('inv_2', COORDINATOR_NODE_ID), run('inv_3', 'agent-dev')];
+    const listSessionInvocations = vi.fn(() => Promise.resolve(stored));
+    const spec003Client = { ...createSpec003ApiClient('http://daemon.test'), listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })), listSessionInvocations };
+    const view = (id: string): ReactElement => (
+      <SessionWorkspace session={makeSession({ id })} activeTab="usage" agents={[]} spec003Client={spec003Client} apiBaseUrl="http://daemon.test" onChangeTab={() => {}} onBackToHome={() => {}} />
+    );
+    const { rerender, container } = render(view(SESSION_ID));
+    const row = (await screen.findByText('Planner')).closest('tr');
+    expect(listSessionInvocations).toHaveBeenCalledWith(SESSION_ID);
+    const cells = Array.from(row?.querySelectorAll('td') ?? []).map((td) => td.textContent);
+    // Work, answers, input, output, cached, time, average: the two replies only.
+    expect(cells.slice(1, 8)).toEqual(['0', '2', '2,400', '600', '0', '8 s', '4 s']);
+    expect(row?.closest('tbody')?.className).toContain('tabular-nums');
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+
+    stored = [run('inv_3', 'agent-dev')];
+    rerender(view('ses_quiet'));
+    expect(await screen.findByText('No agent usage recorded in this session yet.')).toBeTruthy();
+    expect(screen.queryByText('Planner')).toBeNull();
   });
 
   it('opens beside the session views from the header, stays across every view, C toggles only when nobody types and off a diff line, and closing keeps the draft', async () => {

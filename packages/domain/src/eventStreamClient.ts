@@ -1,6 +1,8 @@
 import type {
   CardId, EphemeralEvent, EphemeralPayload, LogStream, NodeId, RunId, SessionId, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
+import { parseAttentionChangedFrame } from './attentionApiClient';
+import type { AttentionFrame } from './attentionApiClient';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -39,11 +41,14 @@ export interface DurableEventFrame {
 
 export type ParsedEventStreamFrame =
   | { readonly kind: 'durable'; readonly frame: DurableEventFrame }
-  | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent };
+  | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent }
+  /** The whole new "what waits for you", sent only to `/ws/global?attention=1`; it is no stored event. */
+  | { readonly kind: 'attention'; readonly frame: AttentionFrame };
 
 export interface EventStreamListener {
   readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
   readonly onEphemeral?: ((event: EphemeralEvent) => void) | undefined;
+  readonly onAttention?: ((frame: AttentionFrame) => void) | undefined;
   readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
@@ -153,6 +158,8 @@ export function parseDurableEventFrame(value: unknown, field: string = 'StoredEv
 
 export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame {
   const rec = expectRecord(value, 'EventStreamFrame');
+  // Told by its field before the `seq` test: its `seq` is 0 as on a live delta's.
+  if ('attention' in rec) return { kind: 'attention', frame: parseAttentionChangedFrame(rec) };
   return expectNumber(rec['seq'], 'EventStreamFrame.seq') === 0
     ? { kind: 'ephemeral', event: parseEphemeralEvent(rec) }
     : { kind: 'durable', frame: parseDurableEventFrame(rec) };
@@ -211,8 +218,10 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
       if (disposed) return;
       setState('connecting');
       const since = reconnectCursor();
-      const query = tailNextOpen ? '?tail=true' : (since > 0 ? `?since_seq=${String(since)}` : '');
-      const current = factory(`${basePath}${query}`);
+      const cursor = tailNextOpen ? 'tail=true' : (since > 0 ? `since_seq=${String(since)}` : '');
+      // The global stream always asks for the attention frames; they carry no cursor.
+      const query = [isGlobal ? 'attention=1' : '', cursor].filter((part) => part !== '').join('&');
+      const current = factory(query === '' ? basePath : `${basePath}?${query}`);
       socket = current;
       current.addEventListener('open', (): void => {
         if (disposed || socket !== current) return;
@@ -228,6 +237,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         try {
           const frame = parseEventStreamFrame(JSON.parse(event['data']));
           if (frame.kind === 'ephemeral') { for (const l of [...listeners]) l.onEphemeral?.(frame.event); return; }
+          if (frame.kind === 'attention') { for (const l of [...listeners]) l.onAttention?.(frame.frame); return; }
           if (isGlobal) {
             const scopeKey = frame.frame.session_id ?? '';
             const prev = lastSeqBySession.get(scopeKey) ?? 0;
