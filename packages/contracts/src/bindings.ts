@@ -2006,7 +2006,8 @@ export type EnvCatalogFile = {
 	secret_names?: string[],
 	/**
 	 *  Names (or patterns) the two lists above would hold back but that are no secrets. Wins
-	 *  over both, never over a billing variable or a project's `hold_back`.
+	 *  over both, never over a billing variable of the CLI about to run or a project's
+	 *  `hold_back`.
 	 */
 	not_secret_names?: string[],
 	/**
@@ -3070,8 +3071,9 @@ export type HarnessDefinitionFile = {
 	login_env_names?: string[] | null,
 	/**
 	 *  Environment variables that make this CLI bill another account than the user's plan (an
-	 *  API key that bills per token). Held back from every process unless the project ticks
-	 *  the name. `None`: none are known.
+	 *  API key that bills per token). Held back from this CLI's runs unless the project ticks
+	 *  the name. `None`: none are known, so its runs are held to every name any CLI declares;
+	 *  an empty list: it reads none.
 	 */
 	billing_env_vars?: BillingEnvVar[] | null,
 	/**
@@ -3129,6 +3131,11 @@ export type HarnessEnvFacts = {
 	 */
 	login_env_names?: string[],
 	billing_env_vars?: BillingEnvVar[],
+	/**
+	 *  The file has no `billing_env_vars` at all (an empty list is a list): nobody said which
+	 *  keys change who pays for this CLI, so its runs hold back every name any CLI declares.
+	 */
+	billing_undeclared?: boolean,
 	/**  What this CLI cannot be told to leave out of a run, one plain sentence each. */
 	isolation_limits?: string[],
 };

@@ -26,6 +26,7 @@ const cliName = (harnesses: readonly HarnessOverview[], id: string): string =>
 const billingRows = (env: ProjectEnvironmentResponse): readonly { readonly harnessId: string; readonly name: string; readonly effect: string }[] =>
   Object.entries(env.harnesses ?? {}).flatMap(([harnessId, facts]) => (facts.billing_env_vars ?? []).map((v) => ({ harnessId, ...v })));
 const rowKey = (harnessId: string, name: string): string => `${harnessId}:${name.toUpperCase()}`;
+const andList = (names: readonly string[]): string => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`;
 const isTicked = (policy: ProjectEnvPolicy, name: string): boolean => (policy.billing_opt_in ?? []).some((n) => n.toUpperCase() === name.toUpperCase());
 
 /** Where the daemon's 422 names this group's lists: `hold_back`, `check.pass`, `agents.<id>.hold_back`. */
@@ -197,6 +198,12 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
   const billing = billingRows(env).filter((b) => isTicked(policy, b.name) || offeredRows.includes(rowKey(b.harnessId, b.name)));
   const billingClis = [...new Set(billing.map((b) => cliName(harnesses, b.harnessId)))];
   const onlyCli = billingClis.length === 1 ? billingClis[0] : undefined;
+  // A CLI whose file has no list of keys that bill (none at all, not an empty one) is held to all.
+  const noList = harnesses.map((h) => h.descriptor).filter((d) => {
+    const facts = env.harnesses?.[d.harness_id];
+    return facts === undefined || facts.billing_undeclared === true;
+  }).map((d) => d.display_name);
+  const one = noList.length === 1;
   const ticked = policy.billing_opt_in ?? [];
   const agentIds = [...new Set([...Object.keys(policy.agents ?? {}), ...opened])];
   const addable: readonly AgentProfile[] = roster.filter((a) => !agentIds.includes(a.id));
@@ -235,7 +242,9 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
           <fieldset data-testid="env-billing" className="space-y-1.5">
             <legend className="text-xs font-medium text-foreground">Changes who pays</legend>
             <p data-testid="env-billing-rule" className="text-xs text-muted-foreground">
-              {`Held back from ${onlyCli ?? 'the CLI named beside it'} unless you tick it here; other agents get it only if their own settings name it or you pass it on above.`}
+              {`Held back from ${onlyCli ?? 'the CLI named beside it'} unless you tick it here; agents on another CLI, code steps and checks get it only if their own settings or a tool server name it, or you pass it on above.`}
+              {noList.length > 0 ? ` With no list of ${one ? 'its' : 'their'} own, ${andList(noList)} ${one ? 'is' : 'are'} held to every key here unless ticked.` : null}
+              {' A CLI that an agent starts by itself gets whatever that agent was given.'}
             </p>
             {billing.map((b) => {
               const on = isTicked(policy, b.name);

@@ -38,7 +38,8 @@ pub struct EnvCatalogFile {
     #[serde(default)]
     pub secret_names: Vec<String>,
     /// Names (or patterns) the two lists above would hold back but that are no secrets. Wins
-    /// over both, never over a billing variable or a project's `hold_back`.
+    /// over both, never over a billing variable of the CLI about to run or a project's
+    /// `hold_back`.
     #[serde(default)]
     pub not_secret_names: Vec<String>,
     /// What a strict project still passes on: the paths a process needs to start, the shell,
@@ -167,8 +168,9 @@ pub struct EnvFilterRequest {
     pub keep_names: Vec<String>,
     /// `login_env_names` of the harness about to run. Empty when the process is no CLI harness.
     pub login_env_names: Vec<String>,
-    /// Billing variable names of the harness about to run, and of no other: held back unless
-    /// ticked. Empty when the process is no CLI harness.
+    /// Billing variable names the harness about to run is held to: its own, or every declared
+    /// one when its file has no list. Held back unless ticked. Empty when the process is no CLI
+    /// harness.
     pub harness_billing_names: Vec<String>,
 }
 
@@ -191,6 +193,10 @@ pub struct HarnessEnvFacts {
     pub login_env_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub billing_env_vars: Vec<BillingEnvVar>,
+    /// The file has no `billing_env_vars` at all (an empty list is a list): nobody said which
+    /// keys change who pays for this CLI, so its runs hold back every name any CLI declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billing_undeclared: bool,
     /// What this CLI cannot be told to leave out of a run, one plain sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub isolation_limits: Vec<String>,

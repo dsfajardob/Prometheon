@@ -8,7 +8,7 @@
 //! The run environment at the daemon (ENVIRONMENT-04, ENVIRONMENT-06): the catalog overlay, the
 //! project policy routes, the start preview, the start warning, and which CLI a key that bills
 //! is held back from. Every daemon has its own data folder and an ephemeral port; only the last
-//! test starts CLIs, and those are fake scripts that write the NAMES they see.
+//! two tests start CLIs, and those are fake scripts that write the NAMES they see.
 
 mod support;
 
@@ -31,8 +31,7 @@ use flow_contracts::{
     BillingEnvVar, CliHarnessBackend, CliProviderDetector, EnvAuditSummary, EnvCatalogFile,
     EnvHeldBackReason, EnvStartPreview, HarnessDescriptor, HarnessDetection, HarnessEnvFacts,
     HarnessId, HarnessRegistry, LoginState, ProjectEnvPolicy, ProjectEnvironmentResponse, RunId,
-    RunStatus, StartRunResponse, TrialRunView, WorkspacePaths,
-    session_runtime::InvocationDetailResponse,
+    RunStatus, StartRunResponse, WorkspacePaths, session_runtime::InvocationDetailResponse,
 };
 use flow_daemon::{
     AppState, DaemonConfig, OriginPolicy, RunningDaemon, build_router, start_daemon_with_detector,
@@ -281,8 +280,8 @@ async fn the_policy_round_trips_through_the_settings_file_and_bad_fields_answer_
     Ok(())
 }
 
-/// The daemon's registry with environment facts declared for one harness: no shipped
-/// descriptor declares any on this branch.
+/// The daemon's registry with made-up environment facts for one harness and none for the
+/// others.
 struct WithFacts {
     inner: Arc<dyn HarnessRegistry>,
     id: HarnessId,
@@ -372,7 +371,7 @@ async fn the_preview_answers_counts_and_names_and_no_value_reaches_a_body_or_a_l
             name: billing.clone(),
             effect: "Bills another account than the user's plan.".to_owned(),
         }],
-        isolation_limits: Vec::new(),
+        ..HarnessEnvFacts::default()
     };
     let registry = WithFacts {
         inner,
@@ -470,8 +469,19 @@ async fn health_warns_when_the_data_folder_is_inside_a_git_repository() -> TestR
 
 /// A key that Pi's shipped descriptor declares as changing who pays and Claude Code's does not.
 const PI_KEY: &str = "OPENAI_API_KEY";
-/// The value of [`PI_KEY`] in the test's child process: obviously no key, never printed.
+/// A key that looks like no secret, declared as changing who pays for Hermes by a user's file.
+const PLAIN_KEY: &str = "ENV06_PLAIN_BILLING";
+/// The sign-in variables of Pi and of Claude Code in their shipped descriptors.
+const PI_LOGIN: &str = "ANTHROPIC_OAUTH_TOKEN";
+const CLAUDE_LOGIN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// The value of each of them in the test's child process: obviously no key, never printed.
 const FAKE_VALUE: &str = "not-a-key-000";
+const FAKE_ENV: [(&str, &str); 4] = [
+    (PI_KEY, FAKE_VALUE),
+    (PLAIN_KEY, FAKE_VALUE),
+    (PI_LOGIN, FAKE_VALUE),
+    (CLAUDE_LOGIN, FAKE_VALUE),
+];
 /// Appends one run's variable NAMES to the file next to the script (`$0.names`).
 const RECORD: &str =
     "{ echo '---RUN---'; awk 'BEGIN { for (k in ENVIRON) print k }'; } >> \"$0.names\"";
@@ -494,6 +504,44 @@ impl CliProviderDetector for At {
             })
             .collect()
     }
+}
+
+/// A daemon over `tmp/data` holding the user's harness `files`, that finds each CLI of `clis`
+/// (id, binary) at a fake script in `tmp/bin` which writes the NAMES it sees; and the scripts.
+async fn fake_clis(
+    tmp: &Path,
+    clis: &[(&'static str, &str)],
+    files: &[(&str, Value)],
+) -> TestResult<(RunningDaemon, Vec<(&'static str, PathBuf)>)> {
+    let (bin, data) = (tmp.join("bin"), tmp.join("data"));
+    for dir in [&bin, &data.join("harnesses"), &tmp.join("ws")] {
+        std::fs::create_dir_all(dir)?;
+    }
+    for (id, file) in files {
+        let path = data.join("harnesses").join(format!("{id}.json"));
+        std::fs::write(path, file.to_string())?;
+    }
+    let mut scripts = Vec::new();
+    for (id, binary) in clis {
+        let script = bin.join(binary);
+        let body = format!("#!/usr/bin/env sh\ncat >/dev/null\n{RECORD}\n");
+        std::fs::write(&script, body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
+        scripts.push((*id, script));
+    }
+    let config = DaemonConfig {
+        data_dir: data,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(At(scripts.clone()));
+    let daemon = start_daemon_with_detector(support::accepted(config), detector).await?;
+    Ok((daemon, scripts))
 }
 
 /// The NAMES each run of `script` saw, one set per run.
@@ -521,6 +569,12 @@ fn any_file_holds(dir: &Path, needle: &[u8]) -> TestResult<bool> {
     Ok(false)
 }
 
+fn held_for(audit: &EnvAuditSummary, name: &str) -> Option<EnvHeldBackReason> {
+    (audit.held_back.iter())
+        .find(|held| held.name == name)
+        .map(|held| held.reason)
+}
+
 /// Every answer body of one daemon, to look for the value in at the end.
 struct Calls<'a> {
     daemon: &'a RunningDaemon,
@@ -537,34 +591,55 @@ impl Calls<'_> {
         Ok(parsed)
     }
 
-    /// One trial of `agent` in `ws`, through the daemon: the audit of its invocation.
-    async fn trial(&mut self, agent: &str, ws: &Path) -> TestResult<EnvAuditSummary> {
-        let (uri, body) = (
-            format!("/api/agents/{agent}/test"),
-            json!({ "workspace_root": ws, "brief": "Look around" }),
-        );
-        let started: StartRunResponse =
-            serde_json::from_value(self.ok(Method::POST, &uri, Some(body)).await?)?;
-        let run: RunId = started.run_id;
+    async fn project(&mut self, root: &Path) -> TestResult<String> {
+        let body = json!({ "name": "Env", "description": "", "root_path": root });
+        let project = self.ok(Method::POST, "/api/projects", Some(body)).await?;
+        Ok(project["id"].as_str().ok_or("no project id")?.to_owned())
+    }
+
+    /// A global agent on `provider` whose own names are `env_names`.
+    async fn agent(
+        &mut self,
+        provider: &str,
+        model: &str,
+        env_names: &[&str],
+    ) -> TestResult<String> {
+        let tools = json!({ "read": true, "edit": false, "shell": false, "web": false,
+            "library_item_ids": [] });
+        let ui_meta = json!({ "category": "Dev", "archived": false, "brain_write": false,
+            "stop_on_repeat": false, "fallback_models": [], "fallback_when_judging": false,
+            "quota_windows": [], "env_names": env_names });
+        let body = json!({ "name": format!("Env {provider}"), "role": "Engineer",
+            "runtime": { "runtime_kind": "cli_harness", "provider": provider, "model": model,
+                "system_prompt": "", "main_prompt": "{{brief}}", "tools": tools },
+            "output_contract": { "kind": "text", "expected_files": [] },
+            "budgets": { "timeout_secs": 30 }, "ui_meta": ui_meta });
+        let made = self.ok(Method::POST, "/api/agents", Some(body)).await?;
+        Ok(made["id"].as_str().ok_or("no agent id")?.to_owned())
+    }
+
+    /// The audit of the first invocation of `run` once it has ended; `status` points at its
+    /// status in the answer of `view`.
+    async fn audit(
+        &mut self,
+        run: &RunId,
+        view: &str,
+        status: &str,
+    ) -> TestResult<EnvAuditSummary> {
         let mut ended = false;
         for _ in 0..300 {
-            let view = self
-                .ok(Method::GET, &format!("/api/trials/{run}"), None)
-                .await?;
-            let status = serde_json::from_value::<TrialRunView>(view)?
-                .run
-                .summary
-                .status;
+            let answer = self.ok(Method::GET, view, None).await?;
+            let now = (answer.pointer(status).cloned()).map(serde_json::from_value::<RunStatus>);
             ended = matches!(
-                status,
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                now.transpose()?,
+                Some(RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled)
             );
             if ended {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(ended, "the trial did not end");
+        assert!(ended, "the run did not end");
         let listed = (self.ok(Method::GET, &format!("/api/runs/{run}/invocations"), None)).await?;
         let id = listed[0]["id"].as_str().ok_or("no invocation")?.to_owned();
         let detail = self
@@ -573,123 +648,232 @@ impl Calls<'_> {
         let detail: InvocationDetailResponse = serde_json::from_value(detail)?;
         Ok(detail.env_audit.ok_or("the invocation has no audit")?)
     }
+
+    /// One trial of `agent` in `ws`, through the daemon: the audit of its invocation.
+    async fn trial(&mut self, agent: &str, ws: &Path) -> TestResult<EnvAuditSummary> {
+        let (uri, body) = (
+            format!("/api/agents/{agent}/test"),
+            json!({ "workspace_root": ws, "brief": "Look around" }),
+        );
+        let started: StartRunResponse =
+            serde_json::from_value(self.ok(Method::POST, &uri, Some(body)).await?)?;
+        let run = started.run_id;
+        let view = format!("/api/trials/{run}");
+        self.audit(&run, &view, "/run/summary/status").await
+    }
+
+    /// One run of the flow file `flow` in `project`: the audit of its first invocation.
+    async fn flow_run(&mut self, project: &str, flow: &str) -> TestResult<EnvAuditSummary> {
+        let uri = format!("/api/projects/{project}/flows/{flow}/runs");
+        let body = json!({ "brief": "Look around", "spec_id": null });
+        let started: StartRunResponse =
+            serde_json::from_value(self.ok(Method::POST, &uri, Some(body)).await?)?;
+        let run = started.run_id;
+        let view = format!("/api/runs/{run}");
+        self.audit(&run, &view, "/summary/status").await
+    }
+}
+
+/// Asserts that neither one of `bodies`, a log line nor a file under `dir` held the fake value.
+fn no_value_anywhere(bodies: &[String], dir: &Path) -> TestResult {
+    let in_body = bodies.iter().any(|b| b.contains(FAKE_VALUE));
+    assert!(!in_body, "a body held the value");
+    assert!(!logs().contains(FAKE_VALUE), "a log line held the value");
+    let stored = any_file_holds(dir, FAKE_VALUE.as_bytes())?;
+    assert!(!stored, "a stored record or a file held the value");
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_key_that_bills_is_held_from_the_cli_that_declares_it_and_ordinary_for_another()
--> TestResult {
+async fn a_key_that_bills_is_held_from_each_cli_held_to_it_and_ordinary_for_another() -> TestResult
+{
     if std::env::var(PI_KEY).ok().as_deref() != Some(FAKE_VALUE) {
         return run_in_child(
-            "a_key_that_bills_is_held_from_the_cli_that_declares_it_and_ordinary_for_another",
-            &[(PI_KEY, FAKE_VALUE)],
+            "a_key_that_bills_is_held_from_each_cli_held_to_it_and_ordinary_for_another",
+            &FAKE_ENV,
         );
     }
     logs();
     let tmp = TempDir::new()?;
-    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
-    for dir in [&bin, &ws] {
-        std::fs::create_dir_all(dir)?;
-    }
-    let clis = [("Pi", bin.join("pi")), ("ClaudeCode", bin.join("claude"))];
-    for (_, script) in &clis {
-        std::fs::write(
-            script,
-            format!("#!/usr/bin/env sh\ncat >/dev/null\n{RECORD}\n"),
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    let config = DaemonConfig {
-        data_dir: tmp.path().join("data"),
-        port: 0,
-        git_config_global: support::test_git_config(),
-        ..DaemonConfig::default()
-    };
-    let detector = Arc::new(At(clis.to_vec()));
-    let daemon = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let ws = tmp.path().join("ws");
+    // The user's own harness files: Hermes lists a key, OpenCode an empty list (it reads none).
+    let effect = "Bills another account than your plan.";
+    let plain = json!([{ "name": PLAIN_KEY, "effect": effect }]);
+    let files = [
+        (
+            "Hermes",
+            json!({ "harness_id": "Hermes", "billing_env_vars": plain }),
+        ),
+        (
+            "OpenCode",
+            json!({ "harness_id": "OpenCode", "billing_env_vars": [] }),
+        ),
+    ];
+    let clis = [
+        ("Pi", "pi"),
+        ("ClaudeCode", "claude"),
+        ("Codex", "codex"),
+        ("OpenCode", "opencode"),
+    ];
+    let (daemon, scripts) = fake_clis(tmp.path(), &clis, &files).await?;
     let mut calls = Calls {
         daemon: &daemon,
         bodies: Vec::new(),
     };
-    let project = json!({ "name": "Env", "description": "", "root_path": ws });
-    let project = calls
-        .ok(Method::POST, "/api/projects", Some(project))
-        .await?;
-    let id = project["id"].as_str().ok_or("no project id")?;
+    let id = calls.project(&ws).await?;
     let env_uri = format!("/api/projects/{id}/environment");
-    // The shipped descriptors: Pi declares the key as changing who pays, Claude Code does not.
     let env = calls.ok(Method::GET, &env_uri, None).await?;
     let env: ProjectEnvironmentResponse = serde_json::from_value(env)?;
-    let declares = |id: &str| {
-        (env.harnesses.get(&HarnessId::new(id)))
-            .is_some_and(|facts| facts.billing_env_vars.iter().any(|var| var.name == PI_KEY))
-    };
+    let facts = |cli: &str| (env.harnesses.get(&HarnessId::new(cli)).cloned()).unwrap_or_default();
+    let declares = |cli: &str, key: &str| facts(cli).billing_env_vars.iter().any(|v| v.name == key);
+    let lists = declares("Pi", PI_KEY) && declares("Hermes", PLAIN_KEY);
     assert!(
-        declares("Pi") && !declares("ClaudeCode"),
+        lists && !declares("ClaudeCode", PI_KEY),
         "the descriptors changed"
     );
+    // Codex's file has no list at all; OpenCode's has an empty one.
+    let undeclared = ["Codex", "OpenCode"].map(|cli| facts(cli).billing_undeclared);
+    assert_eq!(undeclared, [true, false]);
 
-    // One agent on each CLI, each naming the key as its own.
+    // One agent on each CLI, each naming both keys as its own.
     let mut agents = BTreeMap::new();
-    for (provider, model) in [("Pi", "pi-model"), ("ClaudeCode", "claude-sonnet-4-6")] {
-        let tools = json!({ "read": true, "edit": false, "shell": false, "web": false,
-            "library_item_ids": [] });
-        let ui_meta = json!({ "category": "Dev", "archived": false, "brain_write": false,
-            "stop_on_repeat": false, "fallback_models": [], "fallback_when_judging": false,
-            "quota_windows": [], "env_names": [PI_KEY] });
-        let body = json!({ "name": format!("Env {provider}"), "role": "Engineer",
-            "runtime": { "runtime_kind": "cli_harness", "provider": provider, "model": model,
-                "system_prompt": "", "main_prompt": "{{brief}}", "tools": tools },
-            "output_contract": { "kind": "text", "expected_files": [] },
-            "budgets": { "timeout_secs": 30 }, "ui_meta": ui_meta });
-        let made = calls.ok(Method::POST, "/api/agents", Some(body)).await?;
-        agents.insert(
-            provider,
-            made["id"].as_str().ok_or("no agent id")?.to_owned(),
-        );
+    let models = [
+        "pi-model",
+        "claude-sonnet-4-6",
+        "gpt-5.4",
+        "opencode-default",
+    ];
+    for ((provider, _), model) in clis.iter().zip(models) {
+        let agent = calls.agent(provider, model, &[PI_KEY, PLAIN_KEY]).await?;
+        agents.insert(*provider, agent);
     }
 
-    let ticked = json!({ "strict_mode": true, "billing_opt_in": [PI_KEY] });
-    // (the project's rules, the CLI, whether its runs see the key, whether it is a ticked one)
-    let cases = [
-        // Pi without the tick: held back although its agent names the key.
-        (json!({}), 0, false, false),
-        // Claude Code: one of its agent's own names, no tick needed.
-        (json!({}), 1, true, false),
-        // Ticked, in a strict project: Pi gets it as a ticked key, Claude Code as before.
-        (ticked.clone(), 0, true, true),
-        (ticked, 1, true, false),
+    let none = json!({});
+    let ticked = json!({ "strict_mode": true, "billing_opt_in": [PI_KEY, PLAIN_KEY] });
+    // (the project's rules, the CLI, the keys held back from it for billing, the ticked keys it
+    // is given; both sorted by name)
+    let cases: [(&Value, usize, &[&str], &[&str]); 8] = [
+        // Pi holds its own key although its agent names it; the other key is ordinary to it.
+        (&none, 0, &[PI_KEY], &[]),
+        // Claude Code's list has neither: both are its agent's own names.
+        (&none, 1, &[], &[]),
+        // Codex has no list, so it is held to every declared key, the plain one too.
+        (&none, 2, &[PLAIN_KEY, PI_KEY], &[]),
+        // OpenCode's empty list says it reads none.
+        (&none, 3, &[], &[]),
+        // Ticked, in a strict project: each CLI held to a key gets it as a ticked one.
+        (&ticked, 0, &[], &[PI_KEY]),
+        (&ticked, 1, &[], &[]),
+        (&ticked, 2, &[], &[PLAIN_KEY, PI_KEY]),
+        (&ticked, 3, &[], &[]),
     ];
-    for (rules, cli, sees, ticked) in cases {
-        calls.ok(Method::PUT, &env_uri, Some(rules)).await?;
-        let (provider, script) = &clis[cli];
+    for (rules, cli, held, ticked) in cases {
+        calls.ok(Method::PUT, &env_uri, Some(rules.clone())).await?;
+        let (provider, script) = &scripts[cli];
+        let uri = format!("{env_uri}/preview?harnesses={provider}");
+        let preview: EnvStartPreview =
+            serde_json::from_value(calls.ok(Method::GET, &uri, None).await?)?;
         let before = names_of(script).len();
         let audit = calls.trial(&agents[provider], &ws).await?;
         let runs = names_of(script);
         assert!(runs.len() > before, "{provider} did not run");
-        for ran in &runs[before..] {
-            assert_eq!(ran.contains(PI_KEY), sees, "what {provider} saw");
+        for name in [PI_KEY, PLAIN_KEY] {
+            let sees = !held.contains(&name);
+            for ran in &runs[before..] {
+                assert_eq!(ran.contains(name), sees, "{provider} and {name}");
+            }
+            assert_eq!(
+                audit.passed.iter().any(|n| n == name),
+                sees,
+                "{provider}: {name}"
+            );
         }
-        assert_eq!(audit.passed.iter().any(|n| n == PI_KEY), sees, "{provider}");
-        let reason = (audit.held_back.iter())
-            .find(|held| held.name == PI_KEY)
-            .map(|held| held.reason);
-        let held = (!sees).then_some(EnvHeldBackReason::Billing);
-        assert_eq!(reason, held, "why {provider} was not given it");
-        assert_eq!(audit.billing_passed == [PI_KEY], ticked, "{provider}");
+        let billing = |reasons: Vec<(&str, EnvHeldBackReason)>| -> Vec<String> {
+            (reasons.into_iter())
+                .filter(|(_, reason)| *reason == EnvHeldBackReason::Billing)
+                .map(|(name, _)| name.to_owned())
+                .collect()
+        };
+        let at_start = billing(
+            audit
+                .held_back
+                .iter()
+                .map(|h| (h.name.as_str(), h.reason))
+                .collect(),
+        );
+        assert_eq!(at_start, held, "why {provider} was not given them");
+        // The start preview names the same keys as held back from it.
+        let previewed = billing(
+            preview
+                .cli_read
+                .iter()
+                .map(|r| (r.name.as_str(), r.reason))
+                .collect(),
+        );
+        assert_eq!(previewed, held, "the preview for {provider}");
+        assert_eq!(audit.billing_passed, ticked, "{provider}");
     }
 
     let bodies = std::mem::take(&mut calls.bodies);
     daemon.shutdown().await;
+    no_value_anywhere(&bodies, tmp.path())
+}
+
+#[tokio::test]
+async fn a_flow_file_step_is_filtered_for_the_cli_that_runs_with_the_names_the_step_sets()
+-> TestResult {
+    if std::env::var(PI_KEY).ok().as_deref() != Some(FAKE_VALUE) {
+        return run_in_child(
+            "a_flow_file_step_is_filtered_for_the_cli_that_runs_with_the_names_the_step_sets",
+            &FAKE_ENV,
+        );
+    }
+    logs();
+    let tmp = TempDir::new()?;
+    let clis = [("Pi", "pi"), ("ClaudeCode", "claude")];
+    let (daemon, scripts) = fake_clis(tmp.path(), &clis, &[]).await?;
+    let mut calls = Calls {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let id = calls.project(&tmp.path().join("ws")).await?;
+    // A Claude Code agent that names nothing, in a flow file whose step asks for Pi and names
+    // Pi's key. A step does not change its agent's CLI: Claude Code runs, filtered as Claude
+    // Code, and the step's own names reach it.
+    let agent = calls.agent("ClaudeCode", "claude-sonnet-4-6", &[]).await?;
+    let mut flow: Value = serde_json::from_str(include_str!(
+        "../../../definitions/flows/flw_single_agent.json"
+    ))?;
+    flow["flow_id"] = json!("flw_env06_step");
+    flow["is_template"] = json!(false);
+    flow["agents"][0]["agent_id"] = json!(agent);
+    flow["agents"][0]["overrides"] = json!({ "provider": "Pi", "env_names": [PI_KEY] });
+    calls
+        .ok(Method::POST, "/api/flows/import", Some(flow))
+        .await?;
+    let slots = json!({ "slot_assignments": { "worker": agent } });
+    let binding = format!("/api/projects/{id}/flows/flw_env06_step");
+    calls.ok(Method::PUT, &binding, Some(slots)).await?;
+
+    let audit = calls.flow_run(&id, "flw_env06_step").await?;
+    let (pi, claude) = (names_of(&scripts[0].1), names_of(&scripts[1].1));
     assert!(
-        bodies.iter().all(|b| !b.contains(FAKE_VALUE)),
-        "a body held the value"
+        !claude.is_empty() && pi.is_empty(),
+        "another CLI than its agent's ran"
     );
-    assert!(!logs().contains(FAKE_VALUE), "a log line held the value");
-    let stored = any_file_holds(tmp.path(), FAKE_VALUE.as_bytes())?;
-    assert!(!stored, "a stored record or a file held the value");
-    Ok(())
+    for ran in &claude {
+        assert!(
+            ran.contains(CLAUDE_LOGIN) && !ran.contains(PI_LOGIN),
+            "the sign-in names"
+        );
+        assert!(ran.contains(PI_KEY), "the step's own name");
+    }
+    assert!(audit.passed.iter().any(|n| n == PI_KEY));
+    let secret = Some(EnvHeldBackReason::SecretName);
+    assert_eq!(held_for(&audit, PI_LOGIN), secret);
+    assert!(audit.billing_passed.is_empty());
+
+    let bodies = std::mem::take(&mut calls.bodies);
+    daemon.shutdown().await;
+    no_value_anywhere(&bodies, tmp.path())
 }

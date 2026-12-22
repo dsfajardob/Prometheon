@@ -168,7 +168,7 @@ fn run_in_child(test: &str, extra: &[(&str, &OsStr)]) -> TestResult {
             child.env(kept, kept_value);
         }
     }
-    for suffix in ["TOKEN", "PLAIN", "BILLING"] {
+    for suffix in ["TOKEN", "PLAIN", "BILLING", "BILLING_TOKEN"] {
         child.env(probe(suffix), &value);
     }
     child.env(USER_FLOW, &value);
@@ -666,8 +666,9 @@ impl CliHarnessBackend for EnvCli {
     }
 }
 
-/// `envcli_a` and `envcli_b`; only `envcli_a` declares the billing probe variable and a sign-in
-/// name ([`login`]).
+/// `envcli_a` and `envcli_b`; only `envcli_a` declares billing variables (one that looks like
+/// a secret, one that does not) and a sign-in name ([`login`]). `envcli_b` lists none: an empty
+/// list, so it is held to nothing.
 struct EnvClis;
 
 /// The sign-in variable of `envcli_a`: it looks like a secret.
@@ -690,14 +691,20 @@ impl HarnessRegistry for EnvClis {
         None
     }
     fn env_facts(&self, id: &HarnessId) -> Option<HarnessEnvFacts> {
-        (id.as_str() == CLI_A).then(|| HarnessEnvFacts {
+        let billing = ["BILLING", "BILLING_TOKEN"].map(|suffix| BillingEnvVar {
+            name: probe(suffix),
+            effect: "Bills another account than the user's plan.".to_owned(),
+        });
+        let a = HarnessEnvFacts {
             login_env_names: vec![login()],
-            billing_env_vars: vec![BillingEnvVar {
-                name: probe("BILLING"),
-                effect: "Bills another account than the user's plan.".to_owned(),
-            }],
-            isolation_limits: Vec::new(),
-        })
+            billing_env_vars: billing.to_vec(),
+            ..HarnessEnvFacts::default()
+        };
+        match id.as_str() {
+            CLI_A => Some(a),
+            CLI_B => Some(HarnessEnvFacts::default()),
+            _ => None,
+        }
     }
 }
 
@@ -781,12 +788,13 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
         )?;
     }
     let (token, plain, billing) = (probe("TOKEN"), probe("PLAIN"), probe("BILLING"));
+    let secret_billing = probe("BILLING_TOKEN");
     let settings = WorkspacePaths::of(&ws).settings_file;
     std::fs::create_dir_all(settings.parent().ok_or("no .prometheon")?)?;
     // The daemon's own names (run ids, scratch folder, tool ticket) are set after the filter.
     let own = ["FLOW_*", "TMPDIR", "PROMETHEON_*"];
     let rules = json!({ "environment": { "hold_back": own,
-        "billing_opt_in": [billing], "check": { "hold_back": [plain] } } });
+        "billing_opt_in": [billing, secret_billing], "check": { "hold_back": [plain] } } });
     std::fs::write(&settings, rules.to_string())?;
 
     let registry: Arc<dyn HarnessRegistry> = Arc::new(EnvClis);
@@ -827,23 +835,26 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
 
     let [a, b] = scripts.map(|script| names_of(&script));
     assert!(!a.is_empty() && !b.is_empty(), "a CLI did not run");
-    // The ticked billing variable and the sign-in name reach the CLI that declares them; to the
-    // other CLI and the check the billing name is an ordinary one, and this one looks like no
-    // secret. The agent's own name reaches only its agent; the check rules hold back nothing of
-    // an agent run.
+    // The ticked billing variables and the sign-in name reach the CLI that declares them; to
+    // the other CLI (an empty list) and the check a billing name is an ordinary one: passed when
+    // it looks like no secret, held when it does. The agent's own name reaches only its agent;
+    // the check rules hold back nothing of an agent run.
     let own = ["FLOW_RUN_ID", "TMPDIR", "PROMETHEON_RUN_TICKET"];
     for ran in &a {
-        assert_sees(ran, &["PATH", &billing, &login, &token, &plain], &[], CLI_A);
+        let seen = ["PATH", &billing, &secret_billing, &login, &token, &plain];
+        assert_sees(ran, &seen, &[], CLI_A);
         assert_sees(ran, &own, &[USER_FLOW], CLI_A);
     }
     for ran in &b {
-        assert_sees(ran, &["PATH", &plain, &billing], &[&login, &token], CLI_B);
+        let unseen = [login.as_str(), &token, &secret_billing];
+        assert_sees(ran, &["PATH", &plain, &billing], &unseen, CLI_B);
         assert_sees(ran, &own, &[USER_FLOW], CLI_B);
     }
     let checks = runs(&check_file);
     assert!(!checks.is_empty(), "the check command did not run");
     for ran in &checks {
-        assert_sees(ran, &["PATH", &billing], &[&plain, &token], "the check");
+        let unseen = [plain.as_str(), &token, &secret_billing];
+        assert_sees(ran, &["PATH", &billing], &unseen, "the check");
     }
 
     let audit_of = async |id: &str| -> TestResult<EnvAuditSummary> {
@@ -858,9 +869,11 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
     };
     let a = audit_of(&format!("inv_{CLI_A}")).await?;
     let b = audit_of(&format!("inv_{CLI_B}")).await?;
-    assert_eq!(a.billing_passed, std::slice::from_ref(&billing));
+    assert_eq!(a.billing_passed, [billing.clone(), secret_billing.clone()]);
     assert!(b.billing_passed.is_empty());
     assert!(b.passed.contains(&billing));
+    let secret = Some(EnvHeldBackReason::SecretName);
+    assert_eq!(held_for(&b, &secret_billing), secret);
     assert_eq!(held_for(&b, &token), Some(EnvHeldBackReason::SecretName));
     assert!(a.passed.contains(&login));
     assert_eq!(held_for(&b, &login), Some(EnvHeldBackReason::SecretName));
