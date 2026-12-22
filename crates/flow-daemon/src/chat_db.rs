@@ -179,7 +179,8 @@ impl WorkspaceDb {
 
     /// The newest `limit` messages of thread `chat_id` up to message `up_to` (included) and
     /// what the app and the agents wrote after it (a reply that ended while `up_to` waited),
-    /// in the order they were stored; the person's later messages are left out.
+    /// in the order they were stored; the person's later messages are left out. `up_to` is
+    /// kept whatever the limit.
     pub async fn list_chat_messages_up_to(
         &self,
         chat_id: &ChatId,
@@ -190,7 +191,7 @@ impl WorkspaceDb {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM ({MESSAGE_COLUMNS} WHERE chat_id = ?1
                AND (seq <= (SELECT seq FROM chat_messages WHERE id = ?2) OR role <> '{user}')
-             ORDER BY seq DESC LIMIT ?3) ORDER BY seq ASC"
+             ORDER BY (id = ?2) DESC, seq DESC LIMIT ?3) ORDER BY seq ASC"
         )))
         .bind(chat_id.as_str())
         .bind(up_to.as_str())

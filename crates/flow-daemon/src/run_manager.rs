@@ -1220,7 +1220,7 @@ impl RunManager {
     }
 
     /// The session chat replies in flight.
-    pub(crate) const fn coordinator_runs(&self) -> &crate::coordinator_runner::CoordinatorRuns {
+    pub const fn coordinator_runs(&self) -> &crate::coordinator_runner::CoordinatorRuns {
         &self.coordinator_runs
     }
 

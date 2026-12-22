@@ -27,7 +27,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext,
-    coordinator_tools::{CHANGES_MAX, COORDINATOR_MCP_PATH, CoordinatorScope},
+    coordinator_tools::{CHANGES_MAX, COORDINATOR_MCP_PATH, CoordinatorChatRef, CoordinatorScope},
 };
 use flow_engine::{coordinator_rules::forbidden_action_direction, default_chat_id};
 use serde_json::{Value, json};
@@ -193,7 +193,11 @@ fn context(f: &Fixture) -> ToolContext {
 /// A scope on the fixture's thread in `chat`, its reply having made `made` changes already.
 fn scope_in(f: &Fixture, chat: ChatId, commands: &[Kind], made: u32) -> CoordinatorScope {
     let (sid, asked) = (f.sid.clone(), f.asked.clone());
-    CoordinatorScope::new(sid, chat, asked, commands.to_vec(), made)
+    let chat = Some(CoordinatorChatRef {
+        chat_id: chat,
+        in_reply_to: asked,
+    });
+    CoordinatorScope::new(sid, chat, commands.to_vec(), made)
 }
 
 fn scope(f: &Fixture, commands: &[Kind]) -> CoordinatorScope {
@@ -256,6 +260,25 @@ async fn notes(f: &Fixture) -> TestResult<Vec<String>> {
             Ok(m["content"].as_str().unwrap_or_default().to_owned())
         })
         .collect()
+}
+
+/// Acceptance: a scope with no chat (a run that answers no chat message) changes the session
+/// as any other and posts no note; the command's answer still says what was done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scope_with_no_chat_posts_no_note() -> TestResult {
+    let f = fixture().await?;
+    let t = issue(
+        &f,
+        CoordinatorScope::new(f.sid.clone(), None, vec![Kind::CreateCard], 0),
+    )?;
+    let (answer, refused) = tool(&f, &t, "create_card", json!({ "title": "Quiet" })).await?;
+    assert!(!refused && answer.to_string().contains("Quiet"), "{answer}");
+    assert_eq!(
+        session(&f).await?["cards"].as_array().map_or(0, Vec::len),
+        1
+    );
+    assert!(notes(&f).await?.is_empty());
+    Ok(())
 }
 
 /// Acceptance 1 and 2: isolation both ways; `tools/list` is the declared commands served.

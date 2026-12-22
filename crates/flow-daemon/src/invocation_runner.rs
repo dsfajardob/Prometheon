@@ -52,7 +52,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
-    coordinator_tools::CoordinatorScope,
+    coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
@@ -87,13 +87,13 @@ pub struct InvocationRequest {
     pub coordinator: Option<CoordinatorReply>,
 }
 
-/// The chat message a reply answers and the served commands its agent declares.
+/// A coordinator run's session, the served commands its agent declares and, for a chat reply,
+/// the message it answers (`None`: its commands' notes go to no chat).
 #[derive(Clone, Debug)]
 pub struct CoordinatorReply {
     pub session_id: SessionId,
-    pub chat_id: ChatId,
-    pub in_reply_to: ChatMessageId,
     pub commands: Vec<CoordinatorCommandKind>,
+    pub chat: Option<CoordinatorChatRef>,
 }
 
 /// Runs invocations. Harness classes come from a swappable [`HarnessRegistry`] and processes
@@ -1037,8 +1037,7 @@ impl InvocationRunner {
         let run = plan_coordinator_run(backend, invocation, &url, &self.helper)?;
         let scope = CoordinatorScope::new(
             reply.session_id.clone(),
-            reply.chat_id.clone(),
-            reply.in_reply_to.clone(),
+            reply.chat.clone(),
             reply.commands.clone(),
             changes,
         );

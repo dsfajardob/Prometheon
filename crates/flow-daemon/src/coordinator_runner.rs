@@ -46,7 +46,7 @@ use crate::{
     agent_configs::export_agent_config_file,
     chat_db::{NewChatMessage, post_chat_message},
     consultations::CONSULT_TIMEOUT_SECS,
-    coordinator_tools::{served, session_state_json},
+    coordinator_tools::{CoordinatorChatRef, served, session_state_json},
     emergency_stop::LooseCli,
     error::Spec002ApiError,
     invocation_runner::{CoordinatorReply, InvocationRequest},
@@ -68,14 +68,16 @@ const NO_SETTINGS: &str = "Nobody answers in this chat: the app's settings could
 const NO_AGENTS: &str = "Nobody answers in this chat: the agents could not be read.";
 const NO_THREAD: &str = "Nobody answers in this chat: the chat could not be read.";
 const STOPPING: &str = "The app is stopping, so nobody answers in this chat now.";
-/// How long a stopping daemon waits for each reply it cut to end and store its note.
+/// How long a stopping daemon waits for the replies it cut to end and store their notes.
 const REPLY_STOP_WAIT: Duration = Duration::from_secs(5);
+/// Added to a follow-up's prompt: its message is shown last though it came earlier.
+const FOLLOW_UP_NOTE: &str = "The last message was sent before the replies above it were finished.";
 
 /// The chat replies in flight: at most one per chat thread, each with the newest message that
 /// came meanwhile. It lives in the app state and holds ids, tokens and task handles only: the
 /// responder is made at each message, so a bound kept there would never bite.
 #[derive(Debug, Default)]
-pub struct CoordinatorRuns(Mutex<Replies>);
+pub struct CoordinatorRuns(Arc<Mutex<Replies>>);
 
 #[derive(Debug, Default)]
 struct Replies {
@@ -84,9 +86,11 @@ struct Replies {
     /// Every reply task, so a stopping daemon can wait for it.
     tasks: Vec<tokio::task::JoinHandle<()>>,
     closed: bool,
+    /// A reply's longest time; `None`: [`CONSULT_TIMEOUT_SECS`].
+    time_cap: Option<NonZeroU32>,
 }
 
-/// A chat thread with a reply in flight; `id` tells this claim from a later one after a cut.
+/// A chat thread with a reply in flight; `id` tells this claim from a later one.
 #[derive(Debug)]
 struct Thread {
     session_id: SessionId,
@@ -95,6 +99,8 @@ struct Thread {
     token: CancellationToken,
     /// The newest message that came while the reply ran: one follow-up answers it.
     waiting: Option<ChatMessageId>,
+    /// Cut (Stop now, Cancel, a stopping daemon): nothing is handed over any more.
+    stopped: bool,
 }
 
 /// What [`CoordinatorRuns::claim`] did with a message.
@@ -104,91 +110,147 @@ enum Claim {
     Closed,
 }
 
-impl CoordinatorRuns {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Replies> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// What follows a reply that ended in its thread.
+enum Next {
+    /// The claim ended; nothing waits.
+    Done,
+    /// The follow-up answers this message.
+    Follow(ChatMessageId),
+    /// The claim ended on a stop: this message gets a note saying why it is not answered.
+    Unanswered(ChatMessageId),
+}
 
-    /// Starts the reply task (`spawn`, given the claim's id) when no reply runs in the thread;
-    /// otherwise `message` waits for the follow-up, in place of any message waiting before.
+fn lock(replies: &Mutex<Replies>) -> std::sync::MutexGuard<'_, Replies> {
+    replies.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends its claim when the reply task ends, however it ends (a panic too), so a later
+/// message in the thread is answered.
+struct ClaimGuard {
+    replies: Arc<Mutex<Replies>>,
+    chat_id: ChatId,
+    id: u64,
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        let (chat_id, id) = (&self.chat_id, self.id);
+        lock(&self.replies)
+            .threads
+            .retain(|t| !(&t.chat_id == chat_id && t.id == id));
+    }
+}
+
+impl CoordinatorRuns {
+    /// Starts the reply task (`spawn`, given its claim) when no reply runs in `to`'s thread;
+    /// otherwise `to` waits for the follow-up, in place of any message waiting before.
     fn claim(
         &self,
-        reply: &CoordinatorReply,
+        session_id: &SessionId,
+        to: &CoordinatorChatRef,
         token: CancellationToken,
-        spawn: impl FnOnce(u64) -> tokio::task::JoinHandle<()>,
+        spawn: impl FnOnce(ClaimGuard) -> tokio::task::JoinHandle<()>,
     ) -> Claim {
-        let mut replies = self.lock();
+        let mut replies = lock(&self.0);
         if replies.closed {
             return Claim::Closed;
         }
-        let chat = &reply.chat_id;
+        let chat = &to.chat_id;
         if let Some(thread) = replies.threads.iter_mut().find(|t| &t.chat_id == chat) {
-            thread.waiting = Some(reply.in_reply_to.clone());
+            thread.waiting = Some(to.in_reply_to.clone());
             return Claim::Waits;
         }
         let id = replies.next_id;
         replies.next_id = id.wrapping_add(1);
-        let (session_id, chat_id) = (reply.session_id.clone(), chat.clone());
-        let waiting = None;
+        let (session_id, chat_id) = (session_id.clone(), chat.clone());
+        let (waiting, stopped) = (None, false);
         (replies.threads).push(Thread {
             session_id,
             chat_id,
             id,
             token,
             waiting,
+            stopped,
         });
         replies.tasks.retain(|task| !task.is_finished());
+        let claim = ClaimGuard {
+            replies: Arc::clone(&self.0),
+            chat_id: chat.clone(),
+            id,
+        };
         // Spawned under the lock, so a stopping daemon cannot miss the task.
-        replies.tasks.push(spawn(id));
+        replies.tasks.push(spawn(claim));
         Claim::Started
     }
 
-    /// The message the follow-up answers, after claim `id`'s reply ended; `None` ends the claim
-    /// (nothing waits, or the thread was cut or the daemon is stopping).
-    fn next(&self, chat_id: &ChatId, id: u64) -> Option<ChatMessageId> {
-        let mut replies = self.lock();
-        let at = (replies.threads.iter()).position(|t| &t.chat_id == chat_id && t.id == id)?;
-        let waiting = replies.threads.get_mut(at).and_then(|t| t.waiting.take());
-        if waiting.is_none() {
-            replies.threads.remove(at);
+    /// What follows claim `id`'s reply; `cut`: its own token was cancelled (an emergency stop),
+    /// so, as after Stop now, Cancel or a stopping daemon, nothing is handed over.
+    fn next(&self, chat_id: &ChatId, id: u64, cut: bool) -> Next {
+        let mut replies = lock(&self.0);
+        let closed = replies.closed;
+        let at = (replies.threads.iter()).position(|t| &t.chat_id == chat_id && t.id == id);
+        let Some(thread) = at.and_then(|at| replies.threads.get_mut(at)) else {
+            return Next::Done;
+        };
+        let stopped = cut || closed || thread.stopped;
+        match thread.waiting.take() {
+            Some(waiting) if !stopped => Next::Follow(waiting),
+            waiting => {
+                replies
+                    .threads
+                    .retain(|t| !(&t.chat_id == chat_id && t.id == id));
+                waiting.map_or(Next::Done, Next::Unanswered)
+            }
         }
-        waiting
     }
 
-    /// Gives claim `id` the token of its follow-up; `false` when the thread was cut meanwhile.
+    /// Gives claim `id` the token of its follow-up; `false` when it was cut meanwhile.
     fn arm(&self, chat_id: &ChatId, id: u64, token: CancellationToken) -> bool {
-        let mut replies = self.lock();
+        let mut replies = lock(&self.0);
+        let closed = replies.closed;
         let thread = (replies.threads.iter_mut()).find(|t| &t.chat_id == chat_id && t.id == id);
+        let thread = thread.filter(|t| !t.stopped && !closed);
         thread.map(|t| t.token = token).is_some()
     }
 
-    /// Cuts every reply in flight in session `session_id` and drops the message it waits with.
+    /// Cuts every reply in flight in session `session_id`; what waits gets one note.
     pub fn cut(&self, session_id: &SessionId) {
-        let mut replies = self.lock();
-        replies.threads.retain(|thread| {
-            let cut = &thread.session_id == session_id;
-            if cut {
-                thread.token.cancel();
-            }
-            !cut
-        });
+        let mut replies = lock(&self.0);
+        for thread in (replies.threads.iter_mut()).filter(|t| &t.session_id == session_id) {
+            thread.stopped = true;
+            thread.token.cancel();
+        }
     }
 
-    /// A stopping daemon: no reply starts any more, every reply in flight is cut, and each
-    /// task is awaited (its note stored) for at most [`REPLY_STOP_WAIT`].
+    /// For tests: a reply's longest time, [`CONSULT_TIMEOUT_SECS`] until set.
+    pub fn set_time_cap(&self, secs: NonZeroU32) {
+        lock(&self.0).time_cap = Some(secs);
+    }
+
+    fn time_cap(&self) -> NonZeroU32 {
+        let consult = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
+        lock(&self.0).time_cap.unwrap_or(consult)
+    }
+
+    fn is_closed(&self) -> bool {
+        lock(&self.0).closed
+    }
+
+    /// A stopping daemon: no reply starts any more, every reply in flight is cut, and the
+    /// tasks are awaited together (their notes stored) for at most [`REPLY_STOP_WAIT`].
     pub async fn shutdown(&self) {
         let tasks = {
-            let mut replies = self.lock();
+            let mut replies = lock(&self.0);
             replies.closed = true;
-            for thread in replies.threads.drain(..) {
+            for thread in &mut replies.threads {
+                thread.stopped = true;
                 thread.token.cancel();
             }
             std::mem::take(&mut replies.tasks)
         };
-        for task in tasks {
-            if tokio::time::timeout(REPLY_STOP_WAIT, task).await.is_err() {
-                tracing::warn!("a chat reply did not end in time at shutdown");
-            }
+        let all = futures_util::future::join_all(tasks);
+        if tokio::time::timeout(REPLY_STOP_WAIT, all).await.is_err() {
+            tracing::warn!("a chat reply did not end in time at shutdown");
         }
     }
 }
@@ -357,17 +419,15 @@ impl ChatDispatchHook for CoordinatorResponder {
         let found = find_session_store_for_write(state, &request.session_id).await;
         let (store, session) = found.map_err(|err| contract(err.0.detail))?;
         let message = &request.message;
-        let reply = CoordinatorReply {
-            session_id: session.id.clone(),
+        let to = CoordinatorChatRef {
             chat_id: message.chat_id.clone(),
             in_reply_to: message.id.clone(),
-            commands: Vec::new(),
         };
-        let started = start_reply(state, &store, &session, &reply, responder).await;
+        let started = start_reply(state, &store, &session, &to, responder).await;
         let Err(why) = started else {
             return Ok(true);
         };
-        post_reply(&store, &session, &reply, Err((why, None))).await;
+        post_reply(&store, &session, &to, Err((why, None))).await;
         Ok(false)
     }
 }
@@ -377,6 +437,7 @@ struct Prepared {
     session: Session,
     resolved: ResolvedCoordinator,
     prompt: ComposedPromptBundle,
+    to: CoordinatorChatRef,
     reply: CoordinatorReply,
     loose: LooseCli,
     cancel: CancellationToken,
@@ -388,7 +449,7 @@ async fn start_reply(
     state: &AppState,
     store: &Arc<WorkspaceStore>,
     session: &Session,
-    to: &CoordinatorReply,
+    to: &CoordinatorChatRef,
     responder: Option<AgentId>,
 ) -> Result<(), String> {
     let reason = session.pause_reason.as_ref();
@@ -406,8 +467,8 @@ async fn start_reply(
     );
     let (ready, runs) = (ready.await?, state.run_manager.coordinator_runs());
     let (state, store) = (state.clone(), Arc::clone(store));
-    let claim = runs.claim(to, cancel, |id| {
-        tokio::spawn(answer_thread(state, store, responder, id, ready))
+    let claim = runs.claim(&session.id, to, cancel, |claim| {
+        tokio::spawn(answer_thread(state, store, responder, claim, ready))
     });
     match claim {
         Claim::Started | Claim::Waits => Ok(()),
@@ -421,7 +482,7 @@ async fn prepare(
     state: &AppState,
     store: &WorkspaceStore,
     session: &Session,
-    to: &CoordinatorReply,
+    to: &CoordinatorChatRef,
     responder: Option<&AgentId>,
     run: (LooseCli, CancellationToken),
 ) -> Result<Prepared, String> {
@@ -435,80 +496,145 @@ async fn prepare(
     let limit = u32::try_from(COORDINATOR_CHAT_HISTORY_MAX + 1).unwrap_or(u32::MAX);
     let thread = (store.db()).list_chat_messages_up_to(&to.chat_id, &to.in_reply_to, limit);
     let mut thread = thread.await.map_err(|_| NO_THREAD.to_owned())?;
-    // The message answered comes last, after a reply that ended while it waited.
+    // The message answered comes last, after a reply that ended while it waited, and the
+    // prompt says so.
+    let moved = thread.last().is_some_and(|m| m.id != to.in_reply_to);
     thread.sort_by_key(|m| m.id == to.in_reply_to);
     let reply = CoordinatorReply {
+        session_id: session.id.clone(),
         commands: served_commands(&resolved),
-        ..to.clone()
+        chat: Some(to.clone()),
     };
-    let prompt = reply_prompt(store, session, &thread, &reply.commands).await;
-    let ((loose, cancel), session) = (run, session.clone());
+    let mut prompt = reply_prompt(store, session, &thread, &reply.commands).await;
+    if moved {
+        prompt.main_parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::RuntimeFooter,
+            source: Some("session chat follow-up".to_owned()),
+            content: FOLLOW_UP_NOTE.to_owned(),
+        });
+    }
+    let ((loose, cancel), session, to) = (run, session.clone(), to.clone());
     Ok(Prepared {
         session,
         resolved,
         prompt,
+        to,
         reply,
         loose,
         cancel,
     })
 }
 
-/// Runs claim `id`'s reply, then one follow-up at a time for the newest message that came
-/// while the one before ran, until none waits.
+/// Runs its claim's reply, then one follow-up at a time for the newest message that came while
+/// the one before ran, until none waits. A reply that was stopped hands nothing over: what
+/// waits gets one note saying why.
 async fn answer_thread(
     state: AppState,
     store: Arc<WorkspaceStore>,
     responder: Option<AgentId>,
-    id: u64,
+    claim: ClaimGuard,
     first: Prepared,
 ) {
-    let (session_id, chat_id) = (first.session.id.clone(), first.reply.chat_id.clone());
+    let (session_id, chat_id) = (first.session.id.clone(), claim.chat_id.clone());
+    let runs = state.run_manager.coordinator_runs();
     let mut ready = Some(first);
     while let Some(now) = ready.take() {
-        let (to, cancel) = (now.reply.clone(), now.cancel);
-        let answer = run_coordinator(&state, &store, &now.resolved, now.prompt, to, cancel).await;
+        let (reply, cancel) = (now.reply.clone(), now.cancel.clone());
+        let answer = run_coordinator(&state, &store, &now.resolved, now.prompt, reply, now.cancel);
+        let answer = answer.await;
         drop(now.loose);
-        post_reply(&store, &now.session, &now.reply, answer).await;
+        post_reply(&store, &now.session, &now.to, answer).await;
         while ready.is_none() {
-            let runs = state.run_manager.coordinator_runs();
-            let waiting = runs.next(&chat_id, id);
-            let Some(waiting) = waiting else { return };
-            let to = CoordinatorReply {
-                session_id: session_id.clone(),
+            let waiting = match runs.next(&chat_id, claim.id, cancel.is_cancelled()) {
+                Next::Done => return,
+                Next::Follow(waiting) => waiting,
+                Next::Unanswered(waiting) => {
+                    let to = CoordinatorChatRef {
+                        chat_id,
+                        in_reply_to: waiting,
+                    };
+                    unanswered(&state, &store, &session_id, &to, None).await;
+                    return;
+                }
+            };
+            let to = CoordinatorChatRef {
                 chat_id: chat_id.clone(),
                 in_reply_to: waiting,
-                commands: Vec::new(),
             };
-            ready = follow_up(&state, &store, &to, responder.as_ref(), id).await;
+            ready = follow_up(
+                &state,
+                &store,
+                &session_id,
+                &to,
+                responder.as_ref(),
+                claim.id,
+            )
+            .await;
         }
     }
 }
 
-/// The follow-up reply to `to`, checked again now. `None`: nobody answers it, silently when
-/// the session no longer takes a reply, a stop is under way or the thread was cut, with one
-/// note for any other reason.
+/// The follow-up reply to `to`, checked again now. `None`: nobody answers it, and one note
+/// says why in the words a new message would get.
 async fn follow_up(
     state: &AppState,
     store: &WorkspaceStore,
-    to: &CoordinatorReply,
+    session_id: &SessionId,
+    to: &CoordinatorChatRef,
     responder: Option<&AgentId>,
     id: u64,
 ) -> Option<Prepared> {
-    let session = store.db().get_session(&to.session_id, None).await.ok()??;
-    let reason = session.pause_reason.as_ref();
-    check_coordinator_session_eligibility(session.status, reason).ok()?;
-    let loose = state.emergency_stop.loose_clis().start()?;
-    let cancel = loose.token().child_token();
-    if !(state.run_manager.coordinator_runs()).arm(&to.chat_id, id, cancel.clone()) {
+    let Some(loose) = state.emergency_stop.loose_clis().start() else {
+        unanswered(state, store, session_id, to, Some(EMERGENCY_STOP)).await;
         return None;
-    }
-    match prepare(state, store, &session, to, responder, (loose, cancel)).await {
+    };
+    let cancel = loose.token().child_token();
+    let runs = state.run_manager.coordinator_runs();
+    let session = store
+        .db()
+        .get_session(session_id, None)
+        .await
+        .ok()
+        .flatten();
+    let eligible = session.as_ref().filter(|s| {
+        check_coordinator_session_eligibility(s.status, s.pause_reason.as_ref()).is_ok()
+    });
+    let Some(session) = eligible.filter(|_| runs.arm(&to.chat_id, id, cancel.clone())) else {
+        unanswered(state, store, session_id, to, None).await;
+        return None;
+    };
+    match prepare(state, store, session, to, responder, (loose, cancel)).await {
         Ok(ready) => Some(ready),
         Err(why) => {
-            post_reply(store, &session, to, Err((why, None))).await;
+            unanswered(state, store, session_id, to, Some(&why)).await;
             None
         }
     }
+}
+
+/// The one note of a waiting message that no reply answers: `why`, or the words a new message
+/// would get now (the session paused or ended, the app stopping), else that the reply stopped.
+async fn unanswered(
+    state: &AppState,
+    store: &WorkspaceStore,
+    session_id: &SessionId,
+    to: &CoordinatorChatRef,
+    why: Option<&str>,
+) {
+    let Ok(Some(session)) = store.db().get_session(session_id, None).await else {
+        tracing::warn!(chat_id = %to.chat_id, "a waiting chat message's session is gone");
+        return;
+    };
+    let reason = session.pause_reason.as_ref();
+    let now = check_coordinator_session_eligibility(session.status, reason).err();
+    let stopping = state
+        .run_manager
+        .coordinator_runs()
+        .is_closed()
+        .then_some(STOPPING);
+    let held = (state.emergency_stop.loose_clis().is_stopping()).then_some(EMERGENCY_STOP);
+    let why = why.or(now).or(stopping).or(held).unwrap_or(CUT);
+    post_reply(store, &session, to, Err((why.to_owned(), None))).await;
 }
 
 /// The reply's prompt: the thread up to the message answered (the newest of it), the session
@@ -528,15 +654,17 @@ async fn reply_prompt(
     build_coordinator_prompt(history, &summary, commands)
 }
 
-/// The `System` note of a reply whose attempt `invocation_id` runs without its commands.
+/// The `System` note of a reply whose attempt `invocation_id` runs without its commands; a
+/// run that answers no chat gets none.
 pub(crate) async fn note_no_commands(
     store: &WorkspaceStore,
     reply: &CoordinatorReply,
     invocation_id: &str,
 ) {
+    let Some(to) = &reply.chat else { return };
     if let Ok(Some(session)) = store.db().get_session(&reply.session_id, None).await {
         let why = (NO_COMMANDS_NOTE.to_owned(), Some(invocation_id.to_owned()));
-        post_reply(store, &session, reply, Err(why)).await;
+        post_reply(store, &session, to, Err(why)).await;
     }
 }
 
@@ -545,7 +673,7 @@ pub(crate) async fn note_no_commands(
 async fn post_reply(
     store: &WorkspaceStore,
     session: &Session,
-    reply: &CoordinatorReply,
+    to: &CoordinatorChatRef,
     answer: Result<Answered, (String, Option<String>)>,
 ) {
     let new = match answer {
@@ -565,11 +693,11 @@ async fn post_reply(
         ..new
     };
     let new = NewChatMessage {
-        in_reply_to: Some(reply.in_reply_to.clone()),
+        in_reply_to: Some(to.in_reply_to.clone()),
         ..new
     };
-    if let Err(err) = post_chat_message(store, session, &reply.chat_id, new).await {
-        tracing::warn!(chat_id = %reply.chat_id, error = %err, "a chat reply was not stored");
+    if let Err(err) = post_chat_message(store, session, &to.chat_id, new).await {
+        tracing::warn!(chat_id = %to.chat_id, error = %err, "a chat reply was not stored");
     }
 }
 
@@ -597,7 +725,8 @@ pub(crate) async fn run_coordinator(
         snapshot.harness_class = backend.class_name().to_owned();
     }
     (snapshot.provider, snapshot.model) = (s.provider.clone(), s.model.clone().unwrap_or_default());
-    let budgets = reply_budgets(&s.budgets);
+    let cap = state.run_manager.coordinator_runs().time_cap();
+    let budgets = reply_budgets(&s.budgets, cap);
     (snapshot.effort, snapshot.budgets) = (s.effort.clone(), budgets.clone());
     snapshot.system_prompt.clone_from(&s.system_prompt);
     snapshot.fallbacks = Some(resolved.fallbacks.clone());
@@ -695,9 +824,8 @@ pub(crate) async fn run_coordinator(
     Ok((text, attribution, invocation_id))
 }
 
-/// A reply's budgets: the agent's, with its time at most a consult's ([`CONSULT_TIMEOUT_SECS`]).
-fn reply_budgets(budgets: &InvocationBudgets) -> InvocationBudgets {
-    let cap = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
+/// A reply's budgets: the agent's, with its time at most `cap` (a consult's, unless a test set it).
+fn reply_budgets(budgets: &InvocationBudgets, cap: NonZeroU32) -> InvocationBudgets {
     InvocationBudgets {
         timeout_secs: budgets.timeout_secs.min(cap),
         ..budgets.clone()
@@ -723,17 +851,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_replys_time_is_the_smaller_of_its_budget_and_a_consults() {
+    fn a_replys_time_is_the_smaller_of_its_budget_and_its_cap() {
         let secs = |n| NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN);
         let budgets = |n| InvocationBudgets {
             timeout_secs: secs(n),
             max_turns: None,
             max_consults: None,
         };
-        assert_eq!(
-            reply_budgets(&budgets(3600)).timeout_secs,
-            secs(CONSULT_TIMEOUT_SECS)
-        );
-        assert_eq!(reply_budgets(&budgets(60)).timeout_secs, secs(60));
+        let consult = CoordinatorRuns::default().time_cap();
+        assert_eq!(consult, secs(CONSULT_TIMEOUT_SECS));
+        assert_eq!(reply_budgets(&budgets(3600), consult).timeout_secs, consult);
+        assert_eq!(reply_budgets(&budgets(60), consult).timeout_secs, secs(60));
+    }
+
+    /// A reply task that panics still ends its claim: the thread's next message starts a reply.
+    #[tokio::test]
+    async fn a_reply_task_that_panics_ends_its_claim() {
+        let runs = CoordinatorRuns::default();
+        let (sid, token) = (SessionId::new("ses_a"), CancellationToken::new());
+        let to = |m: &str| CoordinatorChatRef {
+            chat_id: ChatId::from("cht_a"),
+            in_reply_to: ChatMessageId::from(m),
+        };
+        let panics = |claim: ClaimGuard| {
+            tokio::spawn(async move {
+                let _claim = claim;
+                panic!("a reply task panics");
+            })
+        };
+        assert!(matches!(
+            runs.claim(&sid, &to("m1"), token.clone(), panics),
+            Claim::Started
+        ));
+        let since = std::time::Instant::now();
+        while !lock(&runs.0).threads.is_empty() {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "the claim outlived its task"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let quiet = |claim: ClaimGuard| tokio::spawn(async move { drop(claim) });
+        assert!(matches!(
+            runs.claim(&sid, &to("m2"), token, quiet),
+            Claim::Started
+        ));
     }
 }

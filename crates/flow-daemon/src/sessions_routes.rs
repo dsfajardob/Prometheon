@@ -2927,10 +2927,13 @@ async fn control_session_moved(
     control: SessionControl,
     reason: PauseReason,
 ) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
-    if matches!(control, SessionControl::StopNow | SessionControl::Cancel) {
-        // A chat reply in flight is cut: it leaves one note, never half an answer.
-        state.run_manager.coordinator_runs().cut(&sid);
-    }
+    // A chat reply in flight is cut once the control is accepted, and again once the status is
+    // written (for a message that came in between): it leaves one note, never half an answer.
+    let cut_replies = || {
+        if matches!(control, SessionControl::StopNow | SessionControl::Cancel) {
+            state.run_manager.coordinator_runs().cut(&sid);
+        }
+    };
     if control == SessionControl::Resume {
         crate::disclaimer::require_accepted(state).await?;
     }
@@ -3035,6 +3038,7 @@ async fn control_session_moved(
             };
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
+        cut_replies();
         if next == current {
             release_holds(false).await;
             let session = with_stopped_by(&store, &state.session_drivers, session).await?;
@@ -3085,6 +3089,7 @@ async fn control_session_moved(
             Vec::new(),
         ));
     };
+    cut_replies();
     let event = match control {
         SessionControl::Pause if next.status == SessionStatus::Pausing => {
             SessionEvent::SessionPausing {

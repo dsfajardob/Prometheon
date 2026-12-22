@@ -116,14 +116,21 @@ const STATE_ARTIFACTS_MAX: usize = 100;
 /// The most changes one ticket's commands make; a read counts none.
 pub const CHANGES_MAX: u32 = 20;
 
-/// What a coordinator ticket may act on: one session, the chat thread and message being
-/// answered, and the commands its agent declares. Daemon-internal, never on the wire.
+/// The chat thread and the person's message a coordinator run answers. Daemon-internal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoordinatorChatRef {
+    pub chat_id: ChatId,
+    /// Every note of a command replies to it.
+    pub in_reply_to: ChatMessageId,
+}
+
+/// What a coordinator ticket may act on: one session, the commands its agent declares and the
+/// chat message being answered, if any. Daemon-internal, never on the wire.
 #[derive(Debug)]
 pub struct CoordinatorScope {
     pub session_id: SessionId,
-    pub chat_id: ChatId,
-    /// The user's message the run answers: every note of a command replies to it.
-    pub in_reply_to: ChatMessageId,
+    /// `None`: a command's note is posted to no chat; its text goes back to the caller.
+    pub chat: Option<CoordinatorChatRef>,
     pub commands: Vec<Kind>,
     /// The changes made in the reply so far, at most [`CHANGES_MAX`]: a fallback attempt's
     /// ticket starts where the attempt before it stopped.
@@ -135,16 +142,14 @@ impl CoordinatorScope {
     #[must_use]
     pub fn new(
         session_id: SessionId,
-        chat_id: ChatId,
-        in_reply_to: ChatMessageId,
+        chat: Option<CoordinatorChatRef>,
         commands: Vec<Kind>,
         starting_at: u32,
     ) -> Self {
         let changes_made = AtomicU32::new(starting_at);
         Self {
             session_id,
-            chat_id,
-            in_reply_to,
+            chat,
             commands,
             changes_made,
         }
@@ -330,8 +335,9 @@ async fn call(
     }
     Some(match done {
         Ok(Done::Read(read)) => read,
+        // With no chat the note's text is returned unposted: QUESTIONS-05 records it.
         Ok(Done::Changed(note)) => match post_note(state, ctx, scope, note.clone()).await {
-            Ok(()) => answer(note),
+            Ok(_unposted) => answer(note),
             Err(err) => {
                 let (session_id, detail) = (&scope.session_id, err.0.detail);
                 tracing::warn!(%session_id, %detail, "the chat note of a command was not stored");
@@ -344,21 +350,26 @@ async fn call(
 
 /// The one place this module stores a chat message: a `System` note in the scope's thread, in
 /// reply to the message being answered and linked to the run whose command made it, scrubbed
-/// like an agent's text and on one line.
+/// like an agent's text and on one line. A scope with no chat posts nothing and returns the
+/// note's text instead.
 async fn post_note(
     state: &AppState,
     ctx: &ToolContext,
     scope: &CoordinatorScope,
     text: String,
-) -> Result<(), Spec002ApiError> {
+) -> Result<Option<String>, Spec002ApiError> {
+    let text = one_line(&scrub_agent_chat_text(&text));
+    let Some(chat) = &scope.chat else {
+        return Ok(Some(text));
+    };
     let (store, session) = find_session_store_for_write(state, &scope.session_id).await?;
     let new = NewChatMessage {
-        in_reply_to: Some(scope.in_reply_to.clone()),
+        in_reply_to: Some(chat.in_reply_to.clone()),
         invocation_id: Some(ctx.invocation_id.clone()),
-        ..NewChatMessage::new(ChatRole::System, one_line(&scrub_agent_chat_text(&text)))
+        ..NewChatMessage::new(ChatRole::System, text)
     };
-    post_chat_message(&store, &session, &scope.chat_id, new).await?;
-    Ok(())
+    post_chat_message(&store, &session, &chat.chat_id, new).await?;
+    Ok(None)
 }
 
 fn said(err: Spec002ApiError) -> String {
