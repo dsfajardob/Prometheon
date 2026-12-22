@@ -519,3 +519,511 @@ mod claude {
         );
     }
 }
+
+/// INSIDE-04: Antigravity (agy 1.6.1) reads its sub-agents from `--output-format stream-json`.
+mod antigravity {
+    use flow_contracts::{
+        CliHarnessBackend, HarnessDefinitionFile, HarnessId, HarnessRegistry, HarnessStreamEvent,
+        StreamSource, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting, SubRunId,
+        SubRunState, TokenUsage, UsageScope,
+    };
+    use flow_engine::{SubRunChange, SubRunFold, invocation_sub_agents, reconcile_sub_agent_usage};
+    use flow_harnesses::{
+        AntigravityHarness, DefaultHarnessRegistry, preview_invocation, runner::StreamSummary,
+    };
+    use serde_json::Value;
+
+    const STREAM: &str = include_str!("../../../tests/fixtures/subagents/agy-first.stdout.jsonl");
+    const OBJECT: &str =
+        include_str!("../../../tests/fixtures/subagents/agy-first-json.stdout.json");
+    const README: &str = include_str!("../../../tests/fixtures/subagents/README.md");
+    const RUN: &str = "89907309-ead8-4c26-8627-cf8620ac0917";
+    const ANSWER: &str = "done, first line of the notes, 3\n";
+
+    /// Line `n` (1-based) of the stream.
+    fn line(n: usize) -> &'static str {
+        STREAM.lines().nth(n - 1).unwrap_or_default()
+    }
+
+    fn json(text: &str) -> Value {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+
+    fn sub_events(line: &str) -> Vec<SubAgentStreamEvent> {
+        AntigravityHarness.parse_sub_agent_line(line, StreamSource::Stdout)
+    }
+
+    fn run_events(line: &str) -> Vec<HarnessStreamEvent> {
+        AntigravityHarness.parse_stream_line(line, StreamSource::Stdout)
+    }
+
+    fn start(step: u32, role: &str, prompt: &str) -> SubAgentStreamEvent {
+        SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref: format!("{RUN}#{step}"),
+            kind: Some("self".to_owned()),
+            name: Some(role.to_owned()),
+            prompt: Some(prompt.to_owned()),
+            ..SubAgentStart::default()
+        })
+    }
+
+    /// The fold of `sub_runs.rs` over what the reader gives for `lines`, finished as the run
+    /// ended, and how many sub-agents it started.
+    fn fold(lines: &[&str], run_was_cut: bool) -> (SubRunFold, usize) {
+        let mut fold = SubRunFold::new("inv_agy");
+        let mut n = 0;
+        let mut new_id = || {
+            n += 1;
+            SubRunId::new(format!("sub_{n}"))
+        };
+        let mut starts = 0;
+        for event in lines.iter().flat_map(|l| sub_events(l)) {
+            let changes = fold.observe(event, 0, &mut new_id);
+            starts += (changes.iter())
+                .filter(|c| matches!(c, SubRunChange::Started(_)))
+                .count();
+        }
+        fold.finish(run_was_cut, 1);
+        (fold, starts)
+    }
+
+    fn registry() -> DefaultHarnessRegistry {
+        let file: HarnessDefinitionFile = serde_json::from_str(include_str!(
+            "../../../definitions/harnesses/Antigravity.json"
+        ))
+        .unwrap_or_else(|e| panic!("Antigravity.json: {e}"));
+        DefaultHarnessRegistry::new(vec![file])
+    }
+
+    #[test]
+    fn the_stream_gives_two_sub_agents_each_started_once_and_no_end() {
+        let got: Vec<(usize, SubAgentStreamEvent)> = (STREAM.lines().enumerate())
+            .flat_map(|(i, l)| sub_events(l).into_iter().map(move |ev| (i + 1, ev)))
+            .collect();
+        let notes = "Read the file notes.txt and reply with its first line.";
+        let count =
+            "Count the files in this folder, hidden ones left out, and reply with the number.";
+        assert_eq!(
+            got,
+            [
+                (4, start(2, "Notes Reader", notes)),
+                (6, start(3, "File Counter", count)),
+            ]
+        );
+        // The ten-second command is a tool step (lines 8, 9), not a sub-agent; the one object
+        // shows no step at all.
+        assert!(line(8).contains("\"step_type\":\"tool\"") && line(9).contains("sleep 10"));
+        assert!(sub_events(OBJECT).is_empty());
+        // Each step is seen twice and starts one sub-agent. `DONE` (lines 5, 7) is the return of
+        // the call that started it: no end is reported, so the fold closes both when the run
+        // ends, with no tokens, no result and no activity.
+        let (fold, starts) = fold(&STREAM.lines().collect::<Vec<_>>(), false);
+        assert_eq!(starts, 2);
+        let records: Vec<_> = (fold.records().iter())
+            .map(|r| {
+                (
+                    r.name.as_deref(),
+                    r.state,
+                    r.tokens,
+                    r.result.as_deref(),
+                    r.tool_calls,
+                )
+            })
+            .collect();
+        assert_eq!(
+            records,
+            [
+                (
+                    Some("Notes Reader"),
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    Some("File Counter"),
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_result_is_read_the_same_from_the_stream_and_from_the_one_object() {
+        let streamed = json(line(18));
+        let object = json(OBJECT);
+        let keys = |v: &Value| {
+            let mut keys: Vec<String> = v
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
+        // The same keys, at the top and in `usage`; the values are those of two runs.
+        assert_eq!(keys(&streamed["result"]), keys(&object));
+        assert_eq!(keys(&streamed["result"]["usage"]), keys(&object["usage"]));
+        assert_eq!(
+            keys(&object),
+            [
+                "conversation_id",
+                "duration_seconds",
+                "num_turns",
+                "response",
+                "status",
+                "usage"
+            ]
+        );
+        let usage = |input, output, cached, reasoning| HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: input,
+                output_tokens: output,
+            },
+            scope: UsageScope::Total,
+            model: None,
+            cache_write_tokens: None,
+            cached_input_tokens: Some(cached),
+            reasoning_tokens: Some(reasoning),
+            cost_usd: None,
+        };
+        for (events, conversation, tokens, result) in [
+            (
+                run_events(line(18)),
+                RUN,
+                usage(20513, 4089, 38365, 3898),
+                &streamed["result"],
+            ),
+            (
+                run_events(OBJECT),
+                "0b68dde2-95e7-41ea-867a-5fa529568ea3",
+                usage(18024, 4092, 24013, 3909),
+                &object,
+            ),
+        ] {
+            let json = Some(result.clone());
+            assert_eq!(
+                events,
+                [
+                    HarnessStreamEvent::Conversation {
+                        conversation_id: conversation.to_owned(),
+                    },
+                    tokens,
+                    HarnessStreamEvent::Result {
+                        text: ANSWER.to_owned(),
+                        json: json.clone(),
+                    },
+                    HarnessStreamEvent::Final {
+                        text: ANSWER.to_owned(),
+                        json,
+                    },
+                ]
+            );
+        }
+        // Whatever the one object says, the stream's line holding it says the same: a failure
+        // and a limit too (not recorded: the class's reading of an object's `error`).
+        let failed = OBJECT.trim().replacen(
+            "\"SUCCESS\"",
+            "\"FAILED\",\"error\":\"usage limit reached\"",
+            1,
+        );
+        for object in [OBJECT.trim(), failed.as_str()] {
+            let wrapped = format!("{{\"event\":\"result\",\"result\":{object}}}");
+            assert_eq!(run_events(&wrapped), run_events(object), "{object}");
+        }
+        let failed = run_events(&failed);
+        assert!(
+            failed
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+        assert!(
+            failed
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Quota { .. }))
+        );
+        assert!(!failed.iter().any(|e| matches!(
+            e,
+            HarnessStreamEvent::Result { .. } | HarnessStreamEvent::Final { .. }
+        )));
+    }
+
+    #[test]
+    fn the_runs_total_is_counted_once_and_no_step_counts_a_token() {
+        let mut summary = StreamSummary::default();
+        for (i, l) in STREAM.lines().enumerate() {
+            let events = run_events(l);
+            let usage = events
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Usage { .. }));
+            assert_eq!(usage, i + 1 == 18, "line {}: {events:?}", i + 1);
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        assert_eq!(
+            summary.token_usage,
+            TokenUsage {
+                input_tokens: 20513,
+                output_tokens: 4089,
+            }
+        );
+        // The `text_delta` pieces (lines 15 to 17) are the answer, which the result states.
+        assert_eq!(summary.text, ANSWER);
+        // The total is the sum of the run's own `agent_response` steps (lines 3, 10, 13, 17),
+        // every count of it: whether a step holds any of a sub-agent's work is not shown.
+        let total = &json(line(18))["result"]["usage"];
+        let step_sum = |key: &str| -> u64 {
+            (STREAM.lines().map(json))
+                .filter(|v| v["step_update"]["step_type"] == "agent_response")
+                .filter_map(|v| v["step_update"]["usage"][key].as_u64())
+                .sum()
+        };
+        for key in [
+            "input_tokens",
+            "output_tokens",
+            "thinking_tokens",
+            "cache_read_tokens",
+            "total_tokens",
+        ] {
+            assert_eq!(Some(step_sum(key)), total[key].as_u64(), "{key}");
+        }
+        // No sub-agent event carries a token, so the fold adds none under any accounting mode;
+        // the definition declares none.
+        let declared = registry().sub_agent_token_accounting(&HarnessId::new("Antigravity"));
+        assert_eq!(declared, SubAgentTokenAccounting::NotReported);
+        let (fold, _) = fold(&STREAM.lines().collect::<Vec<_>>(), false);
+        for mode in [
+            declared,
+            SubAgentTokenAccounting::AddedSeparately,
+            SubAgentTokenAccounting::IncludedInParent,
+        ] {
+            let reconciled = reconcile_sub_agent_usage(mode, fold.records(), fold.omitted(), "");
+            assert!(reconciled.add.is_empty(), "{mode:?}");
+            let u = reconciled.usage;
+            assert_eq!(
+                (u.sub_agents, u.reported, u.tokens),
+                (2, 0, None),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_cut_after_line_6_has_no_answer_and_its_sub_agents_stop_with_it() {
+        let cut: Vec<&str> = STREAM.lines().take(6).collect();
+        let mut summary = StreamSummary::default();
+        for l in &cut {
+            summary.fold_events(StreamSource::Stdout, run_events(l));
+        }
+        assert_eq!(summary.token_usage, TokenUsage::default());
+        assert!(summary.result_json.is_none() && summary.text.is_empty());
+        assert!(summary.stream_error.is_none());
+        let (fold, starts) = fold(&cut, true);
+        assert_eq!(starts, 2);
+        let states: Vec<_> = (fold.records().iter())
+            .map(|r| (r.name.as_deref(), r.state, r.tokens_incomplete))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (Some("Notes Reader"), SubRunState::StoppedWithRun, true),
+                (Some("File Counter"), SubRunState::StoppedWithRun, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn lines_the_recording_does_not_hold_give_no_event_and_no_panic() {
+        let (started, ended) = (line(4), line(5));
+        let workflow = started.replacen(
+            "\"step_type\":\"subagent\"",
+            "\"step_type\":\"workflow\"",
+            1,
+        );
+        let progress = started.replacen(
+            "\"event\":\"step_update\"",
+            "\"event\":\"step_progress\"",
+            1,
+        );
+        for odd in [
+            "not json".to_owned(),
+            String::new(),
+            started
+                .get(..started.len() / 2)
+                .unwrap_or_default()
+                .to_owned(),
+            workflow.clone(),
+            progress.clone(),
+            // Only `ACTIVE` starts a sub-agent; no state ends one.
+            started.replacen("\"state\":\"ACTIVE\"", "\"state\":\"PAUSED\"", 1),
+            ended.replacen("\"state\":\"DONE\"", "\"state\":\"CANCELLED\"", 1),
+            started.replacen("\"step_index\":2", "\"step_index\":\"2\"", 1),
+            started.replacen(
+                &format!("\"conversation_id\":\"{RUN}\""),
+                "\"conversation_id\":\"\"",
+                1,
+            ),
+        ] {
+            assert!(sub_events(&odd).is_empty(), "{odd}");
+            let _ = run_events(&odd);
+        }
+        assert!(run_events(&workflow).is_empty());
+        assert!(matches!(
+            &run_events(&progress)[..],
+            [HarnessStreamEvent::UnknownEvent { kind, .. }] if kind == "step_progress"
+        ));
+        // Two sub-agents in one step were never recorded: the step starts one, unnamed.
+        let entry = r#"{"type_name":"self","role":"Notes Reader""#;
+        let two = started.replacen(entry, &format!("{entry}}},{entry}"), 1);
+        assert_eq!(
+            sub_events(&two),
+            [SubAgentStreamEvent::Started(SubAgentStart {
+                cli_ref: format!("{RUN}#2"),
+                ..SubAgentStart::default()
+            })]
+        );
+    }
+
+    /// The reader is trusted at the recorded version only, and the class offers no switch.
+    #[test]
+    fn the_reader_is_pinned_to_1_6_1_and_the_class_offers_no_sub_agent_switch() {
+        let file: HarnessDefinitionFile = serde_json::from_str(include_str!(
+            "../../../definitions/harnesses/Antigravity.json"
+        ))
+        .unwrap_or_else(|e| panic!("Antigravity.json: {e}"));
+        assert_eq!(file.checked_versions.as_deref(), Some("1.6.1"));
+        assert!(file.sub_agent_token_accounting.is_none());
+        assert!(README.contains("| `agy-first.stdout.jsonl` | agy 1.6.1 |"));
+        assert!(AntigravityHarness.reports_sub_agents());
+        // agy lists `invoke_subagent` (line 1) and the class passes no tool list, so it cannot
+        // keep agy from starting sub-agents: it offers no switch, a run's request asks nothing
+        // whatever the layers say, and its command line is the same either way.
+        assert!(line(1).contains("\"invoke_subagent\""));
+        let offers = AntigravityHarness.harness_capabilities().sub_agents;
+        for setting in [Some(false), Some(true), None] {
+            assert_eq!(invocation_sub_agents(setting, offers), None, "{setting:?}");
+        }
+        let mut off = preview_invocation(None, None, String::new(), "Go".to_owned());
+        let unset = AntigravityHarness.build_invocation(&off).args;
+        off.sub_agents = Some(false);
+        assert_eq!(AntigravityHarness.build_invocation(&off).args, unset);
+    }
+}
+
+/// INSIDE-04: Pi (pi 1.8.0) has no sub-agents to read.
+mod pi {
+    use flow_contracts::{CliHarnessBackend, StreamSource};
+    use flow_harnesses::PiHarness;
+    use serde_json::Value;
+
+    const FIRST: &str = include_str!("../../../tests/fixtures/subagents/pi-first.stdout.jsonl");
+
+    #[test]
+    fn pis_recording_holds_only_its_own_tool_calls_and_no_sub_agent() {
+        assert!(!PiHarness.reports_sub_agents());
+        assert!(FIRST.lines().all(|l| {
+            PiHarness
+                .parse_sub_agent_line(l, StreamSource::Stdout)
+                .is_empty()
+        }));
+        // Every tool line is `tool_execution_*` of its own `bash` (three commands), and it says
+        // it has no sub-agent tool.
+        let lines: Vec<Value> = (FIRST.lines())
+            .map(|l| serde_json::from_str(l).unwrap_or_default())
+            .collect();
+        let tools: Vec<&Value> = (lines.iter())
+            .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("tool")))
+            .collect();
+        assert!(tools.iter().all(|v| {
+            v["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("tool_execution_"))
+                && v["toolName"] == "bash"
+        }));
+        let starts = tools
+            .iter()
+            .filter(|v| v["type"] == "tool_execution_start")
+            .count();
+        assert_eq!(starts, 3);
+        assert!(FIRST.contains("I have no sub-agent tool"));
+    }
+}
+
+/// INSIDE-04: a class reads sub-agents only from a recording of its CLI that a test here reads,
+/// and every class without a reader says its CLI reports none.
+mod every_class {
+    use std::path::Path;
+
+    use flow_contracts::{
+        HarnessDefinitionFile, HarnessRegistry, StreamSource, SubAgentTokenAccounting,
+    };
+    use flow_harnesses::DefaultHarnessRegistry;
+
+    const THIS_FILE: &str = include_str!("subagent_parsers.rs");
+
+    /// Every file of a folder of the repository: (name, text).
+    fn files(dir: &str) -> Vec<(String, String)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(dir);
+        let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        let mut files: Vec<(String, String)> = (entries.flatten())
+            .filter_map(|entry| {
+                let path = entry.path();
+                let text = std::fs::read_to_string(&path).ok()?;
+                Some((path.file_name()?.to_str()?.to_owned(), text))
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_class_reports_sub_agents_only_with_a_recording_and_otherwise_none() {
+        let definitions: Vec<HarnessDefinitionFile> = (files("definitions/harnesses").iter())
+            .map(|(name, text)| {
+                serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"))
+            })
+            .collect();
+        let registry = DefaultHarnessRegistry::new(definitions);
+        let recordings = files("tests/fixtures/subagents");
+        assert!(registry.all().len() >= 6 && recordings.len() >= 10);
+        for harness in registry.all() {
+            let id = harness.harness_id();
+            let own = format!("{}-", harness.binary_name());
+            let reads = |name: &String, text: &String, mine: bool| {
+                name.starts_with(&own) == mine
+                    && (text.lines()).any(|l| {
+                        !harness
+                            .parse_sub_agent_line(l, StreamSource::Stdout)
+                            .is_empty()
+                    })
+            };
+            let reads_own = recordings
+                .iter()
+                .any(|(name, text)| reads(name, text, true));
+            assert_eq!(harness.reports_sub_agents(), reads_own, "{id}");
+            if harness.reports_sub_agents() {
+                assert!(
+                    THIS_FILE.contains(&format!("fixtures/subagents/{own}")),
+                    "{id}"
+                );
+            } else {
+                assert!(
+                    !recordings
+                        .iter()
+                        .any(|(name, text)| reads(name, text, false)),
+                    "{id}"
+                );
+                assert_eq!(
+                    registry.sub_agent_token_accounting(&id),
+                    SubAgentTokenAccounting::NotReported,
+                    "{id}"
+                );
+            }
+        }
+    }
+}

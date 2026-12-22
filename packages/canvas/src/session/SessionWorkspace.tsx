@@ -41,7 +41,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { buildSubRunTree, computeAttentionItems, parseInvocationRecord, selectInvocationInside, selectLiveInside, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
@@ -418,6 +418,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     refreshKey: session.updated_at_utc_ms,
   });
   const liveActivity = useLiveActivity(session.id, inspectedInvocationId, resolvedInvocations);
+  const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
+  const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
+  const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -1022,6 +1025,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               key={inspectedInvocationId} invocationId={inspectedInvocationId}
               loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
               apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={liveActivity}
+              inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree }}
               onClose={(): void => { setInspectedInvocation(null); }}
             />
           </Suspense>
