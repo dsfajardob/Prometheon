@@ -56,6 +56,7 @@ pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
 pub mod review_comments;
+pub mod secret_mask;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
@@ -210,6 +211,7 @@ pub use prompt_lab::{
     resolve_variant_agent, unblind_judge_verdict,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
+pub use secret_mask::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
 };
