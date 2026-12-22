@@ -1555,7 +1555,7 @@ pub(super) mod tests {
             turn_id: c1.turn_id.clone(),
             card_id: c1.card_id.clone(),
         };
-        let s = run(c2_done, &[answered.clone()])?;
+        let s = run(c2_done, std::slice::from_ref(&answered))?;
         assert_eq!(started(&decide(&s)), start("crd_C1", 2));
         assert_eq!(
             apply(s, &answered),
