@@ -331,7 +331,7 @@ impl NodeExecutor for AgentExecutor {
             }
         });
 
-        let command_line = build_node_command_line(
+        let mut command_line = build_node_command_line(
             &req.run_id,
             &node_id,
             iteration,
@@ -347,6 +347,10 @@ impl NodeExecutor for AgentExecutor {
             stdin.as_deref(),
             static_vars.as_ref(),
         );
+        // A session unit's node hands its process its run key, by the daemon, never by a name.
+        if let Some(key) = &req.run_key {
+            command_line.set_run_key(key);
+        }
 
         let harness_req = HarnessRequest {
             run_id: req.run_id.clone(),
