@@ -639,3 +639,1778 @@ async fn a_store_older_than_the_inside_tables_answers_not_recorded_and_is_left_a
     daemon.shutdown().await;
     Ok(())
 }
+
+/// INSIDE-06C: live sub-agent folding during `InvocationRunner` execution, `HarnessInsideNote`
+/// interception, ordered `sub_runs` persistence before `SubagentStarted` / `SubagentEnded`
+/// events, 500 ms `InsideChanged` throttling, partial tree closure on cancellation, fallback
+/// multi-attempt joining, single-count token reconciliation across accounting modes, and merged
+/// explicit `sub_agents` settings.
+mod inside_06c {
+    use std::{
+        collections::{BTreeMap, VecDeque},
+        num::NonZeroU32,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    use async_trait::async_trait;
+    use axum::{Router, http::Method, http::StatusCode};
+    use flow_contracts::{
+        AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentProfile, AssetStore,
+        Blake3Hash, CliHarnessBackend, ComposedPromptBundle, ContractError, ContractResult,
+        ConversationMode, EffortId, EphemeralEvent, EphemeralPayload, EventFilter, EventPayload,
+        EventStore, FallbackList, FlowGraph, FlowId, FlowNode, HARNESS_INSIDE_LINE_PREFIX,
+        HarnessAdapter, HarnessCapabilities, HarnessCommandLine, HarnessDescriptor, HarnessId,
+        HarnessInsideNote, HarnessRegistry, HarnessStreamEvent, InsideChangedEvent, LogStream,
+        NodeId, NodeKind, NodePosition, QuotaStatus, RawLogChunk, RunId, SessionEvent, SessionId,
+        StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting,
+        SubRunDetailResponse, SubRunId, SubRunMode, SubRunState, TokenUsage, ToolEndpoint,
+        ToolGrantSet, TurnId, UsageScope,
+        harness::AdapterErrorClass,
+        session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
+        traits::{HarnessOutcome, HarnessRequest},
+    };
+    use flow_daemon::{
+        AgentToolService, DaemonConfig, InvocationRequest, InvocationRunner, OriginPolicy,
+        RunningDaemon, WorkspaceStore,
+        agent_executor::{InvocationBridge, plan_nodes},
+        build_router,
+    };
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{TestResult, get, inside, send, support, tokens};
+
+    /// Test harness class with configurable capabilities, `reports_sub_agents`, and accounting.
+    /// Parses `{"stream": <HarnessStreamEvent>}` in `parse_stream_line` and
+    /// `{"sub": <SubAgentStreamEvent>}` in `parse_sub_agent_line`, recording every
+    /// `invocation.sub_agents` passed to `build_invocation`.
+    struct TestHarness {
+        id: &'static str,
+        offers_switch: bool,
+        seen_sub_agents: Arc<Mutex<Vec<Option<bool>>>>,
+    }
+
+    impl CliHarnessBackend for TestHarness {
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new(self.id)
+        }
+        fn class_name(&self) -> &'static str {
+            "TestHarness"
+        }
+        fn display_name(&self) -> &'static str {
+            self.id
+        }
+        fn binary_name(&self) -> &'static str {
+            self.id
+        }
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                structured_stream: true,
+                live_tool_events: true,
+                sub_agents: self.offers_switch,
+                ..HarnessCapabilities::default()
+            }
+        }
+        fn build_agent_invocation_args(
+            &self,
+            _: &str,
+            _: Option<EffortId>,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Vec<String> {
+            Vec::new()
+        }
+        fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+            if let Ok(mut seen) = self.seen_sub_agents.lock() {
+                seen.push(invocation.sub_agents);
+            }
+            HarnessCommandLine {
+                program: self.id.to_owned(),
+                ..HarnessCommandLine::default()
+            }
+        }
+        fn reports_sub_agents(&self) -> bool {
+            true
+        }
+        fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .and_then(|mut v| serde_json::from_value(v.get_mut("stream")?.take()).ok())
+                .into_iter()
+                .collect()
+        }
+        fn parse_sub_agent_line(&self, line: &str, _: StreamSource) -> Vec<SubAgentStreamEvent> {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .and_then(|mut v| serde_json::from_value(v.get_mut("sub")?.take()).ok())
+                .into_iter()
+                .collect()
+        }
+    }
+
+    type SeenSubAgents = Arc<Mutex<Vec<Option<bool>>>>;
+    type RegistryEntry = (&'static str, bool, SubAgentTokenAccounting, SeenSubAgents);
+
+    #[derive(Clone, Default)]
+    struct TestRegistry {
+        entries: Vec<RegistryEntry>,
+    }
+
+    impl TestRegistry {
+        fn with(
+            mut self,
+            id: &'static str,
+            offers_switch: bool,
+            accounting: SubAgentTokenAccounting,
+        ) -> (Self, SeenSubAgents) {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            self.entries
+                .push((id, offers_switch, accounting, Arc::clone(&seen)));
+            (self, seen)
+        }
+    }
+
+    impl HarnessRegistry for TestRegistry {
+        fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
+            let &(hid, offers, _, ref seen) = self.entries.iter().find(|e| e.0 == id.as_str())?;
+            Some(Arc::new(TestHarness {
+                id: hid,
+                offers_switch: offers,
+                seen_sub_agents: Arc::clone(seen),
+            }))
+        }
+        fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+            self.entries
+                .iter()
+                .map(|&(hid, offers, _, ref seen)| {
+                    Arc::new(TestHarness {
+                        id: hid,
+                        offers_switch: offers,
+                        seen_sub_agents: Arc::clone(seen),
+                    }) as Arc<dyn CliHarnessBackend>
+                })
+                .collect()
+        }
+        fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
+            let &(hid, offers, _, _) = self.entries.iter().find(|e| e.0 == id.as_str())?;
+            serde_json::from_value(json!({
+                "harness_id": hid,
+                "harness_class": "TestHarness",
+                "display_name": hid,
+                "binary_name": hid,
+                "capabilities": [],
+                "harness_capabilities": { "sub_agents": offers, "structured_stream": true, "live_tool_events": true },
+                "commands": [],
+                "models": [
+                    { "id": "m-main", "label": "Main", "efforts": [] },
+                    { "id": "m-fast", "label": "Fast", "efforts": [] }
+                ],
+                "sort_index": 1
+            }))
+            .ok()
+        }
+        fn sub_agent_token_accounting(&self, id: &HarnessId) -> SubAgentTokenAccounting {
+            self.entries
+                .iter()
+                .find(|e| e.0 == id.as_str())
+                .map_or(SubAgentTokenAccounting::NotReported, |e| e.2)
+        }
+    }
+
+    enum Step {
+        Line(LogStream, String),
+        Sleep(Duration),
+        SignalAndWait(Arc<Notify>, Arc<Notify>),
+        WaitCancel,
+    }
+
+    enum Ending {
+        Exit(i32),
+        Quota(i32),
+    }
+
+    struct ScriptedAttempts {
+        attempts: Mutex<VecDeque<(Vec<Step>, Ending)>>,
+    }
+
+    impl ScriptedAttempts {
+        fn one(steps: Vec<Step>, ending: Ending) -> Arc<Self> {
+            Self::many(vec![(steps, ending)])
+        }
+
+        fn many(attempts: Vec<(Vec<Step>, Ending)>) -> Arc<Self> {
+            Arc::new(Self {
+                attempts: Mutex::new(attempts.into()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl HarnessAdapter for ScriptedAttempts {
+        async fn execute(
+            &self,
+            req: HarnessRequest,
+            log_tx: tokio::sync::mpsc::Sender<RawLogChunk>,
+            cancel: CancellationToken,
+        ) -> ContractResult<HarnessOutcome> {
+            let next = self
+                .attempts
+                .lock()
+                .ok()
+                .and_then(|mut q| q.pop_front())
+                .ok_or_else(|| ContractError::Other("no scripted attempt left".into()))?;
+            for step in next.0 {
+                match step {
+                    Step::Line(stream, text) => {
+                        let chunk = RawLogChunk {
+                            node_id: req.node_id.clone(),
+                            stream,
+                            bytes: format!("{text}\n").into_bytes(),
+                            timestamp_unix_ms: 0,
+                        };
+                        let _ = log_tx.send(chunk).await;
+                    }
+                    Step::Sleep(dur) => tokio::time::sleep(dur).await,
+                    Step::SignalAndWait(ready, resume) => {
+                        ready.notify_waiters();
+                        tokio::select! {
+                            () = resume.notified() => {}
+                            () = cancel.cancelled() => return Err(ContractError::Cancelled),
+                        }
+                    }
+                    Step::WaitCancel => {
+                        cancel.cancelled().await;
+                        return Err(ContractError::Cancelled);
+                    }
+                }
+            }
+            let (exit_code, quota_status) = match next.1 {
+                Ending::Exit(code) => (code, QuotaStatus::Healthy),
+                Ending::Quota(code) => (
+                    code,
+                    QuotaStatus::Exhausted {
+                        provider: "test".to_owned(),
+                        reset_unix_ms: None,
+                    },
+                ),
+            };
+            Ok(HarnessOutcome {
+                exit_code,
+                token_usage: TokenUsage::default(),
+                quota_status,
+                stdout_json: None,
+                stdout_text: String::new(),
+                captured_files: Vec::new(),
+            })
+        }
+    }
+
+    fn stream_line(ev: &HarnessStreamEvent) -> TestResult<String> {
+        Ok(json!({ "stream": ev }).to_string())
+    }
+
+    fn sub_line(ev: &SubAgentStreamEvent) -> TestResult<String> {
+        Ok(json!({ "sub": ev }).to_string())
+    }
+
+    fn make_plan(
+        ws: &Path,
+        id: &str,
+        provider: &str,
+        session_id: Option<&str>,
+    ) -> TestResult<InvocationPlan> {
+        let agent: AgentConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "agent_id": "agt_inside", "name": "Inside", "role": "Tester",
+            "category": "Cli", "harness_class": "TestHarness", "provider": provider, "model": "m-main",
+            "system_prompt": "", "main_prompt": "",
+            "output_contract": { "kind": "any" },
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+            "fallback_models": [], "fallback_when_judging": false, "capabilities": [],
+            "budgets": { "timeout_secs": 120, "max_turns": null, "max_consults": null },
+        }))?;
+        Ok(InvocationPlan {
+            invocation_id: id.to_owned(),
+            kind: InvocationKind::Work,
+            run_id: RunId::new("run_inside"),
+            node_id: NodeId::new("node_inside"),
+            agent_id: agent.agent_id.clone(),
+            iteration: 1,
+            session_id: session_id.map(SessionId::new),
+            turn_id: session_id.map(|_| TurnId::new("turn_inside")),
+            card_id: None,
+            parent_invocation_id: None,
+            conversation_id: None,
+            budgets: agent.budgets.clone(),
+            invocation: AgentInvocation {
+                read_only_dirs: None,
+                model: Some("m-main".to_owned()),
+                effort: None,
+                system_prompt: String::new(),
+                prompt: "Work".to_owned(),
+                conversation: ConversationMode::Fresh,
+                permissions: agent.tools.clone(),
+                working_dir: ws.to_path_buf(),
+                extra_dirs: Vec::new(),
+                mcp_servers: Vec::new(),
+                scratch_dir: ws.join(".scratch"),
+                resume_session_id: None,
+                fork_session: None,
+                stdin_prompt: None,
+                workspace_root: Some(ws.to_path_buf()),
+                sub_agents: None,
+            },
+            agent_snapshot: agent,
+            prompt: ComposedPromptBundle::default(),
+            grants: ToolGrantSet::default(),
+            expected_output: None,
+            start_ref: None,
+        })
+    }
+
+    async fn setup_daemon_with_registry(
+        registry: TestRegistry,
+    ) -> TestResult<(TempDir, PathBuf, RunningDaemon, Router, Arc<WorkspaceStore>)> {
+        let tmp = TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let cfg = support::accepted(DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        });
+        let daemon = support::start_daemon_without_clis(cfg).await?;
+        let mut state = daemon.state().clone();
+        state.harness_registry = Arc::new(registry);
+        let router = build_router(state.clone(), None, OriginPolicy::new(daemon.addr(), &[]));
+        let body = json!({ "name": "Inside06C", "description": "", "root_path": ws });
+        let (status, raw) = send(
+            &router,
+            daemon.addr(),
+            Method::POST,
+            "/api/projects",
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&raw)
+        );
+        let store = state.workspaces.open(&ws).await?;
+        Ok((tmp, ws, daemon, router, store))
+    }
+
+    fn make_runner(
+        registry: Arc<dyn HarnessRegistry>,
+        adapter: Arc<dyn HarnessAdapter>,
+        ids: &[&str],
+    ) -> InvocationRunner {
+        InvocationRunner {
+            harnesses: registry,
+            adapter,
+            tools: AgentToolService::default(),
+            endpoint: ToolEndpoint {
+                base_url: "http://127.0.0.1:9".to_owned(),
+            },
+            helper: PathBuf::from("/nonexistent/prometheon-tool"),
+            data_dir: None,
+            holds: None,
+            detection: Some(support::nowhere_detection(ids)),
+        }
+    }
+
+    async fn sealed_log(store: &WorkspaceStore, id: &str) -> TestResult<String> {
+        let hash: Option<String> =
+            sqlx::query_scalar("SELECT log_blob_hash FROM invocations WHERE id = ?1")
+                .bind(id)
+                .fetch_one(store.db().pool())
+                .await?;
+        let Some(hash) = hash else {
+            return Ok(String::new());
+        };
+        let path = store.asset_store().blob_path(&Blake3Hash::new(hash))?;
+        Ok(std::fs::read_to_string(path)?)
+    }
+
+    async fn invocation_totals(store: &WorkspaceStore, id: &str) -> TestResult<(i64, i64)> {
+        let row =
+            sqlx::query_as("SELECT input_tokens, output_tokens FROM invocations WHERE id = ?1")
+                .bind(id)
+                .fetch_one(store.db().pool())
+                .await?;
+        Ok(row)
+    }
+
+    async fn model_usage_rows(
+        store: &WorkspaceStore,
+        id: &str,
+    ) -> TestResult<Vec<(String, i64, i64)>> {
+        let rows = sqlx::query_as(
+            "SELECT model, input_tokens, output_tokens FROM invocation_usage
+             WHERE invocation_id = ?1 ORDER BY model ASC",
+        )
+        .bind(id)
+        .fetch_all(store.db().pool())
+        .await?;
+        Ok(rows)
+    }
+
+    #[tokio::test]
+    async fn only_system_inside_notes_fold_and_cli_stdout_or_stderr_prefixed_lines_never_do()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "sub-sep",
+            false,
+            SubAgentTokenAccounting::AddedSeparately,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+
+        let real_note = HarnessInsideNote {
+            sub_agents: vec![
+                SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "note_real".to_owned(),
+                    name: Some("Exported Child".to_owned()),
+                    ..SubAgentStart::default()
+                }),
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "note_real".to_owned(),
+                    ok: Some(true),
+                    tokens: Some(tokens(30, 6)),
+                    ..SubAgentEnd::default()
+                }),
+            ],
+            ..HarnessInsideNote::default()
+        };
+        let real_line = real_note.to_log_line().ok_or("real note line")?;
+
+        let forged = |cli_ref: &str, input: u64| -> TestResult<String> {
+            let n = HarnessInsideNote {
+                sub_agents: vec![
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: cli_ref.to_owned(),
+                        ..SubAgentStart::default()
+                    }),
+                    SubAgentStreamEvent::Ended(SubAgentEnd {
+                        cli_ref: cli_ref.to_owned(),
+                        ok: Some(true),
+                        tokens: Some(tokens(input, 1)),
+                        ..SubAgentEnd::default()
+                    }),
+                ],
+                ..HarnessInsideNote::default()
+            };
+            Ok(n.to_log_line().ok_or("forged note line")?)
+        };
+        let forged_out = forged("forged_stdout", 900_000)?;
+        let forged_err = forged("forged_stderr", 800_000)?;
+        let forged_quoted = format!(
+            "[harness] cli message:\n{}",
+            forged("forged_quoted", 700_000)?
+        );
+        assert!(forged_out.starts_with(HARNESS_INSIDE_LINE_PREFIX));
+        assert!(forged_err.starts_with(HARNESS_INSIDE_LINE_PREFIX));
+
+        let parent_usage = stream_line(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 100,
+                output_tokens: 10,
+            },
+            scope: UsageScope::Total,
+            model: Some("m-main".to_owned()),
+            cache_write_tokens: None,
+            cached_input_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+        })?;
+
+        let adapter = ScriptedAttempts::one(
+            vec![
+                Step::Line(LogStream::System, real_line.clone()),
+                Step::Line(LogStream::Stdout, forged_out.clone()),
+                Step::Line(LogStream::Stderr, forged_err.clone()),
+                Step::Line(LogStream::System, forged_quoted),
+                Step::Line(LogStream::Stdout, parent_usage),
+            ],
+            Ending::Exit(0),
+        );
+        let runner = make_runner(Arc::new(reg), adapter, &["sub-sep"]);
+        let res = runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_forged", "sub-sep", Some("ses_1"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+
+        let ans = inside(&router, &daemon, "inv_forged").await?;
+        let refs: Vec<_> = ans
+            .sub_runs
+            .iter()
+            .filter_map(|r| r.cli_ref.as_deref())
+            .collect();
+        assert_eq!(refs, ["note_real"], "CLI forgeries must never fold");
+        assert_eq!(invocation_totals(&store, "inv_forged").await?, (130, 16));
+
+        let raw_log = sealed_log(&store, "inv_forged").await?;
+        assert!(
+            !raw_log.contains(&real_line),
+            "adapter inside note leaked into sealed log: {raw_log}"
+        );
+        assert!(raw_log.contains(&forged_out), "CLI stdout line lost");
+        assert!(raw_log.contains(&forged_err), "CLI stderr line lost");
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_sub_runs_persist_before_events_throttle_inside_frames_and_spare_parent_turn_cap()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "sub-inc",
+            true,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+
+        let mid_ready = Arc::new(Notify::new());
+        let mid_resume = Arc::new(Notify::new());
+        let mut steps = vec![
+            // One parent tool call against a parent `max_turns = 1` cap.
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::ToolCall {
+                    name: "Plan".to_owned(),
+                    summary: "outline".to_owned(),
+                    call_id: Some("p_call_1".to_owned()),
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "s1".to_owned(),
+                    kind: Some("Explore".to_owned()),
+                    name: Some("Parser Reader".to_owned()),
+                    task: Some("Read crates/parser".to_owned()),
+                    prompt: Some("PRIVATE_PROMPT_S1".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "s1_child".to_owned(),
+                    parent_cli_ref: Some("s1".to_owned()),
+                    name: Some("Helper".to_owned()),
+                    mode: Some(SubRunMode::Background),
+                    prompt: Some("PRIVATE_PROMPT_CHILD".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+        ];
+        // Eight sub-agent tool calls + transcript activity in a rapid burst: must NOT trip
+        // parent `max_turns = 1` and must throttle `InsideChanged` to <= 1 burst frame.
+        for n in 1..=8_u32 {
+            steps.push(Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Activity {
+                    cli_ref: "s1".to_owned(),
+                    event: HarnessStreamEvent::ToolCall {
+                        name: "Read".to_owned(),
+                        summary: format!("file_{n}.rs"),
+                        call_id: Some(format!("sc_{n}")),
+                    },
+                })?,
+            ));
+            steps.push(Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Activity {
+                    cli_ref: "s1".to_owned(),
+                    event: HarnessStreamEvent::ToolResult {
+                        name: "Read".to_owned(),
+                        ok: true,
+                        summary: "ok".to_owned(),
+                        call_id: Some(format!("sc_{n}")),
+                    },
+                })?,
+            ));
+        }
+        steps.push(Step::Line(
+            LogStream::Stdout,
+            sub_line(&SubAgentStreamEvent::Activity {
+                cli_ref: "s1".to_owned(),
+                event: HarnessStreamEvent::Reasoning {
+                    text: "Checked AST nodes.".to_owned(),
+                },
+            })?,
+        ));
+        steps.push(Step::SignalAndWait(
+            Arc::clone(&mid_ready),
+            Arc::clone(&mid_resume),
+        ));
+        steps.push(Step::Sleep(Duration::from_millis(550)));
+        steps.push(Step::Line(
+            LogStream::Stdout,
+            sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref: "s1_child".to_owned(),
+                ok: Some(true),
+                result: Some("PRIVATE_RESULT_CHILD".to_owned()),
+                tokens: Some(tokens(25, 5)),
+                ..SubAgentEnd::default()
+            }))?,
+        ));
+        steps.push(Step::Line(
+            LogStream::Stdout,
+            sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref: "s1".to_owned(),
+                ok: Some(true),
+                result: Some("PRIVATE_RESULT_S1".to_owned()),
+                tokens: Some(tokens(75, 15)),
+                ..SubAgentEnd::default()
+            }))?,
+        ));
+        steps.push(Step::Line(
+            LogStream::Stdout,
+            stream_line(&HarnessStreamEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 400,
+                    output_tokens: 50,
+                },
+                scope: UsageScope::Total,
+                model: Some("m-main".to_owned()),
+                cache_write_tokens: None,
+                cached_input_tokens: None,
+                reasoning_tokens: None,
+                cost_usd: None,
+            })?,
+        ));
+        steps.push(Step::Sleep(Duration::from_millis(550)));
+
+        let runner = make_runner(
+            Arc::new(reg.clone()),
+            ScriptedAttempts::one(steps, Ending::Exit(0)),
+            &["sub-inc"],
+        );
+        let mut plan = make_plan(&ws, "inv_live_06c", "sub-inc", Some("ses_live"))?;
+        plan.budgets.max_turns = NonZeroU32::new(1);
+
+        let events = Arc::clone(store.db().event_store());
+        let mut durable_rx = events.subscribe();
+        let mut eph_rx = events.subscribe_ephemeral();
+
+        let store_for_run = Arc::clone(&store);
+        let handle = tokio::spawn(async move {
+            runner
+                .run(
+                    &store_for_run,
+                    InvocationRequest {
+                        plan,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: CancellationToken::new(),
+                    },
+                )
+                .await
+        });
+
+        // Wait until the burst has run and Verify DB rows were ALREADY persisted when
+        // `SubagentStarted` arrived on the broadcast stream.
+        tokio::time::timeout(Duration::from_secs(15), mid_ready.notified()).await?;
+        let mut started_ids = Vec::new();
+        while started_ids.len() < 2 {
+            let ev = tokio::time::timeout(Duration::from_secs(5), durable_rx.recv()).await??;
+            if let EventPayload::Session(SessionEvent::SubagentStarted {
+                parent_invocation_id,
+                subagent_id,
+                sub_run,
+                ..
+            }) = ev.payload
+            {
+                assert_eq!(parent_invocation_id, "inv_live_06c");
+                let bare = sub_run.ok_or("missing sub_run on SubagentStarted")?;
+                assert_eq!((&bare.prompt, &bare.result), (&None, &None));
+                let stored_row = store
+                    .db()
+                    .get_sub_run(&SubRunId::new(&subagent_id))
+                    .await?
+                    .ok_or("DB row must exist BEFORE SubagentStarted is broadcast")?;
+                assert!(stored_row.sub_run.prompt.is_some());
+                started_ids.push(subagent_id);
+            }
+        }
+        let mid_inside = inside(&router, &daemon, "inv_live_06c").await?;
+        assert_eq!(mid_inside.sub_runs.len(), 2);
+        assert_eq!(mid_inside.sub_runs[0].state, SubRunState::Working);
+
+        mid_resume.notify_waiters();
+        let result: InvocationResult =
+            tokio::time::timeout(Duration::from_secs(15), handle).await??;
+        assert_eq!(result.error_class, None, "{:?}", result.error_message);
+
+        // Verify `SubagentEnded` events also see their ended DB rows and omit prompt/result,
+        // and verify durable event ordering.
+        let replayed = events
+            .replay(
+                &EventFilter {
+                    session_id: Some(SessionId::new("ses_live")),
+                    run_id: None,
+                },
+                0,
+                200,
+            )
+            .await?;
+        let mut tags = Vec::new();
+        for ev in &replayed {
+            if let EventPayload::Session(sev) = &ev.payload {
+                if matches!(sev, SessionEvent::InvocationStarted { .. }) {
+                    tags.push("inv_started");
+                } else if let SessionEvent::SubagentStarted { sub_run, .. } = sev {
+                    let r = sub_run.as_ref().ok_or("started sub_run")?;
+                    assert!(r.prompt.is_none() && r.result.is_none());
+                    tags.push("sub_started");
+                } else if let SessionEvent::SubagentEnded {
+                    succeeded, sub_run, ..
+                } = sev
+                {
+                    assert!(*succeeded);
+                    let r = sub_run.as_ref().ok_or("ended sub_run")?;
+                    assert!(r.prompt.is_none() && r.result.is_none());
+                    assert_eq!(r.state, SubRunState::Done);
+                    tags.push("sub_ended");
+                } else if matches!(sev, SessionEvent::UsageRecorded { .. }) {
+                    tags.push("usage");
+                } else if matches!(sev, SessionEvent::InvocationFinished { .. }) {
+                    tags.push("inv_finished");
+                }
+            }
+        }
+        assert_eq!(
+            tags,
+            [
+                "inv_started",
+                "sub_started",
+                "sub_started",
+                "sub_ended",
+                "sub_ended",
+                "usage",
+                "inv_finished"
+            ]
+        );
+
+        // Ephemeral `InsideChanged` frames: throttled across the 18-event burst and never stored.
+        let mut inside_frames: Vec<(i64, InsideChangedEvent)> = Vec::new();
+        while let Ok(frame) = eph_rx.try_recv() {
+            let EphemeralEvent {
+                invocation_id,
+                ts_utc_ms,
+                payload: EphemeralPayload::InsideChanged(body),
+                ..
+            } = frame
+            else {
+                continue;
+            };
+            if invocation_id == "inv_live_06c" {
+                inside_frames.push((ts_utc_ms, body));
+            }
+        }
+        assert!(
+            inside_frames.len() >= 2 && inside_frames.len() <= 4,
+            "expected 2..=4 throttled InsideChanged frames for 21 sub-agent events, got {inside_frames:?}"
+        );
+        assert!(inside_frames[0].1.active_subagents >= 1);
+        assert_eq!(
+            inside_frames.last().map(|(_, b)| b.active_subagents),
+            Some(0)
+        );
+        let stored_inside_frames: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM events WHERE payload_json LIKE '%inside_changed%'
+             OR payload_json LIKE '%active_subagents%'",
+        )
+        .fetch_one(store.db().pool())
+        .await?;
+        assert_eq!(
+            stored_inside_frames, 0,
+            "InsideChanged must never be stored"
+        );
+
+        // Full detail route returns prompt, result, tool_calls and transcript.
+        let s1_id = &started_ids[0];
+        let (status, raw) = get(&router, &daemon, &format!("/api/sub-runs/{s1_id}")).await?;
+        assert_eq!(status, StatusCode::OK);
+        let detail: SubRunDetailResponse = serde_json::from_slice(&raw)?;
+        assert_eq!(detail.sub_run.prompt.as_deref(), Some("PRIVATE_PROMPT_S1"));
+        assert_eq!(detail.sub_run.result.as_deref(), Some("PRIVATE_RESULT_S1"));
+        assert_eq!(detail.tool_calls.len(), 8);
+        assert_eq!(detail.transcript.as_deref(), Some("Checked AST nodes."));
+
+        // Standalone flow run (`session_id: None`) writes `sub_runs` and emits ephemeral
+        // `InsideChanged` without emitting any durable `SessionEvent`.
+        let before_seq = events.last_seq().await?;
+        let standalone_runner = make_runner(
+            Arc::new(reg),
+            ScriptedAttempts::one(
+                vec![
+                    Step::Line(
+                        LogStream::Stdout,
+                        sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                            cli_ref: "solo".to_owned(),
+                            ..SubAgentStart::default()
+                        }))?,
+                    ),
+                    Step::Line(
+                        LogStream::Stdout,
+                        sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                            cli_ref: "solo".to_owned(),
+                            ok: Some(true),
+                            ..SubAgentEnd::default()
+                        }))?,
+                    ),
+                ],
+                Ending::Exit(0),
+            ),
+            &["sub-inc"],
+        );
+        let solo_res = standalone_runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_solo", "sub-inc", None)?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: false,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(solo_res.error_class, None);
+        assert_eq!(
+            events.last_seq().await?,
+            before_seq,
+            "standalone run outside a session must emit no session events"
+        );
+        let solo_inside = inside(&router, &daemon, "inv_solo").await?;
+        assert_eq!(
+            (solo_inside.recorded, solo_inside.sub_runs.len()),
+            (true, 1)
+        );
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_run_closes_its_partial_tree_as_stopped_with_run_and_fallbacks_join_attempts()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "primary-sep",
+            false,
+            SubAgentTokenAccounting::AddedSeparately,
+        );
+        let (reg, _) = reg.with(
+            "fallback-inc",
+            true,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+
+        // 1. Cancelled run with a partial nested tree: p1 (open, partial delta tokens),
+        // c_done (already ended Done), c_live (open, no tokens).
+        let ready = Arc::new(Notify::new());
+        let never = Arc::new(Notify::new());
+        let cancel_steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "p1".to_owned(),
+                    name: Some("Parent".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Activity {
+                    cli_ref: "p1".to_owned(),
+                    event: HarnessStreamEvent::Usage {
+                        usage: TokenUsage {
+                            input_tokens: 40,
+                            output_tokens: 10,
+                        },
+                        scope: UsageScope::Delta,
+                        model: None,
+                        cache_write_tokens: None,
+                        cached_input_tokens: None,
+                        reasoning_tokens: None,
+                        cost_usd: None,
+                    },
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "c_done".to_owned(),
+                    parent_cli_ref: Some("p1".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "c_done".to_owned(),
+                    ok: Some(true),
+                    tokens: Some(tokens(20, 5)),
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "c_live".to_owned(),
+                    parent_cli_ref: Some("p1".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::SignalAndWait(Arc::clone(&ready), never),
+            Step::WaitCancel,
+        ];
+        let runner = make_runner(
+            Arc::new(reg.clone()),
+            ScriptedAttempts::one(cancel_steps, Ending::Exit(0)),
+            &["primary-sep", "fallback-inc"],
+        );
+        let cancel = CancellationToken::new();
+        let store_run = Arc::clone(&store);
+        let plan = make_plan(&ws, "inv_cancel_tree", "primary-sep", Some("ses_cancel"))?;
+        let cancel_child = cancel.clone();
+        let handle = tokio::spawn(async move {
+            runner
+                .run(
+                    &store_run,
+                    InvocationRequest {
+                        plan,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: cancel_child,
+                    },
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(15), ready.notified()).await?;
+        cancel.cancel();
+        let cancelled = tokio::time::timeout(Duration::from_secs(15), handle).await??;
+        assert_eq!(cancelled.error_class, Some(AdapterErrorClass::Cancelled));
+
+        let tree = inside(&router, &daemon, "inv_cancel_tree").await?;
+        assert!(tree.recorded);
+        let summary: Vec<_> = tree
+            .sub_runs
+            .iter()
+            .map(|r| {
+                (
+                    r.cli_ref.as_deref(),
+                    r.depth,
+                    r.state,
+                    r.tokens_incomplete,
+                    r.tokens,
+                    r.ended_at_utc_ms.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    Some("p1"),
+                    1,
+                    SubRunState::StoppedWithRun,
+                    true,
+                    Some(tokens(40, 10)),
+                    true
+                ),
+                (
+                    Some("c_done"),
+                    2,
+                    SubRunState::Done,
+                    false,
+                    Some(tokens(20, 5)),
+                    true
+                ),
+                (
+                    Some("c_live"),
+                    2,
+                    SubRunState::StoppedWithRun,
+                    true,
+                    None,
+                    true
+                ),
+            ]
+        );
+
+        // 2. Fallback across two attempts: attempt 1 (`primary-sep`, AddedSeparately) starts `t1`
+        // (30/10) + parent 100/20 then hits quota; attempt 2 (`fallback-inc`, IncludedInParent)
+        // starts `t1` (50/15) + parent 200/40 and exits 0.
+        let attempt_1 = (
+            vec![
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: "t1".to_owned(),
+                        ..SubAgentStart::default()
+                    }))?,
+                ),
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                        cli_ref: "t1".to_owned(),
+                        ok: Some(true),
+                        tokens: Some(tokens(30, 10)),
+                        ..SubAgentEnd::default()
+                    }))?,
+                ),
+                Step::Line(
+                    LogStream::Stdout,
+                    stream_line(&HarnessStreamEvent::Usage {
+                        usage: TokenUsage {
+                            input_tokens: 100,
+                            output_tokens: 20,
+                        },
+                        scope: UsageScope::Total,
+                        model: Some("m-main".to_owned()),
+                        cache_write_tokens: None,
+                        cached_input_tokens: None,
+                        reasoning_tokens: None,
+                        cost_usd: None,
+                    })?,
+                ),
+            ],
+            Ending::Quota(1),
+        );
+        let attempt_2 = (
+            vec![
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: "t1".to_owned(),
+                        ..SubAgentStart::default()
+                    }))?,
+                ),
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                        cli_ref: "t1".to_owned(),
+                        ok: Some(true),
+                        tokens: Some(tokens(50, 15)),
+                        ..SubAgentEnd::default()
+                    }))?,
+                ),
+                Step::Line(
+                    LogStream::Stdout,
+                    stream_line(&HarnessStreamEvent::Usage {
+                        usage: TokenUsage {
+                            input_tokens: 200,
+                            output_tokens: 40,
+                        },
+                        scope: UsageScope::Total,
+                        model: Some("m-main".to_owned()),
+                        cache_write_tokens: None,
+                        cached_input_tokens: None,
+                        reasoning_tokens: None,
+                        cost_usd: None,
+                    })?,
+                ),
+            ],
+            Ending::Exit(0),
+        );
+        let fb_runner = make_runner(
+            Arc::new(reg),
+            ScriptedAttempts::many(vec![attempt_1, attempt_2]),
+            &["primary-sep", "fallback-inc"],
+        );
+        let mut fb_plan = make_plan(&ws, "inv_fb_join", "primary-sep", Some("ses_fb"))?;
+        fb_plan.agent_snapshot.fallbacks = Some(serde_json::from_value::<FallbackList>(json!([
+            { "harness_id": "fallback-inc", "model": "m-main" }
+        ]))?);
+        let fb_res = fb_runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: fb_plan,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(fb_res.error_class, None, "{:?}", fb_res.error_message);
+        // Attempt 1: 100/20 + 30/10 (added separately) = 130/30; Attempt 2: 200/40 (included) = 330/70.
+        assert_eq!(invocation_totals(&store, "inv_fb_join").await?, (330, 70));
+        let fb_inside = inside(&router, &daemon, "inv_fb_join").await?;
+        assert_eq!(fb_inside.sub_runs.len(), 2);
+        let fb_usage = fb_inside.usage.ok_or("joined usage")?;
+        assert_eq!(
+            (
+                fb_usage.sub_agents,
+                fb_usage.reported,
+                fb_usage.accounting,
+                fb_usage.tokens
+            ),
+            (
+                2,
+                2,
+                SubAgentTokenAccounting::AddedSeparately,
+                Some(tokens(80, 25))
+            )
+        );
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn token_reconciliation_counts_every_token_once_across_all_accounting_modes() -> TestResult
+    {
+        let (reg, _) = TestRegistry::default().with(
+            "mode-inc",
+            true,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (reg, _) = reg.with("mode-sep", false, SubAgentTokenAccounting::AddedSeparately);
+        let (reg, _) = reg.with("mode-unrep", false, SubAgentTokenAccounting::NotReported);
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+        let all_ids = ["mode-inc", "mode-sep", "mode-unrep"];
+
+        // 1. IncludedInParent: earlier model-named delta + unnamed whole-run Total + sub-agent
+        // tokens -> neither the earlier delta nor the sub-agent is double-counted.
+        let inc_steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 200,
+                        output_tokens: 20,
+                    },
+                    scope: UsageScope::Delta,
+                    model: Some("m-dated".to_owned()),
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "s1".to_owned(),
+                    model: Some("m-fast".to_owned()),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "s1".to_owned(),
+                    ok: Some(true),
+                    tokens: Some(tokens(100, 20)),
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 600,
+                        output_tokens: 70,
+                    },
+                    scope: UsageScope::Total,
+                    model: None,
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                })?,
+            ),
+        ];
+        let r_inc = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(inc_steps, Ending::Exit(0)),
+            &all_ids,
+        );
+        let res = r_inc
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_mode_inc", "mode-inc", Some("ses_m"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res.error_class, None);
+        assert_eq!(invocation_totals(&store, "inv_mode_inc").await?, (600, 70));
+        assert_eq!(
+            model_usage_rows(&store, "inv_mode_inc").await?,
+            vec![("m-main".to_owned(), 600, 70)]
+        );
+        let inc_inside = inside(&router, &daemon, "inv_mode_inc").await?;
+        let inc_u = inc_inside.usage.ok_or("inc usage")?;
+        assert_eq!(
+            (inc_u.accounting, inc_u.tokens),
+            (
+                SubAgentTokenAccounting::IncludedInParent,
+                Some(tokens(100, 20))
+            )
+        );
+
+        // 2. AddedSeparately (all sub-agents reported): each sub-agent added once at end.
+        let sep_steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 500,
+                        output_tokens: 50,
+                    },
+                    scope: UsageScope::Total,
+                    model: Some("m-main".to_owned()),
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "a".to_owned(),
+                    ok: Some(true),
+                    model: Some("m-fast".to_owned()),
+                    tokens: Some(tokens(100, 20)),
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "b".to_owned(),
+                    ok: Some(true),
+                    tokens: Some(tokens(40, 10)),
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+        ];
+        let r_sep = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(sep_steps, Ending::Exit(0)),
+            &all_ids,
+        );
+        r_sep
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_mode_sep", "mode-sep", Some("ses_m"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(invocation_totals(&store, "inv_mode_sep").await?, (640, 80));
+        assert_eq!(
+            model_usage_rows(&store, "inv_mode_sep").await?,
+            vec![
+                ("m-fast".to_owned(), 100, 20),
+                ("m-main".to_owned(), 540, 60),
+            ]
+        );
+        let sep_inside = inside(&router, &daemon, "inv_mode_sep").await?;
+        let sep_u = sep_inside.usage.ok_or("sep usage")?;
+        assert_eq!(
+            (sep_u.accounting, sep_u.tokens),
+            (
+                SubAgentTokenAccounting::AddedSeparately,
+                Some(tokens(140, 30))
+            )
+        );
+
+        // 3. NotReported: nothing added even if a sub-agent gave tokens or stayed open.
+        let unrep_steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 400,
+                        output_tokens: 40,
+                    },
+                    scope: UsageScope::Total,
+                    model: None,
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: "u1".to_owned(),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+        ];
+        let r_unrep = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(unrep_steps, Ending::Exit(0)),
+            &all_ids,
+        );
+        r_unrep
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_mode_unrep", "mode-unrep", Some("ses_m"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(
+            invocation_totals(&store, "inv_mode_unrep").await?,
+            (400, 40)
+        );
+        let unrep_inside = inside(&router, &daemon, "inv_mode_unrep").await?;
+        assert_eq!(
+            unrep_inside.sub_runs.first().map(|r| r.state),
+            Some(SubRunState::EndNotReported)
+        );
+        assert_eq!(
+            unrep_inside.usage.map(|u| u.accounting),
+            Some(SubAgentTokenAccounting::NotReported)
+        );
+
+        // 4. AddedSeparately with a silent sub-agent: adds the reported sub-agent once and
+        // lowers the invocation's `sub_agent_accounting` to `NotReported`.
+        let sep_silent_steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                stream_line(&HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 500,
+                        output_tokens: 50,
+                    },
+                    scope: UsageScope::Total,
+                    model: Some("m-main".to_owned()),
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                })?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "loud".to_owned(),
+                    ok: Some(true),
+                    tokens: Some(tokens(100, 20)),
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: "silent".to_owned(),
+                    ok: Some(true),
+                    tokens: None,
+                    ..SubAgentEnd::default()
+                }))?,
+            ),
+        ];
+        let r_silent = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(sep_silent_steps, Ending::Exit(0)),
+            &all_ids,
+        );
+        r_silent
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_mode_sep_silent", "mode-sep", Some("ses_m"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(
+            invocation_totals(&store, "inv_mode_sep_silent").await?,
+            (600, 70)
+        );
+        let silent_inside = inside(&router, &daemon, "inv_mode_sep_silent").await?;
+        let silent_u = silent_inside.usage.ok_or("silent usage")?;
+        assert_eq!(
+            (silent_u.sub_agents, silent_u.reported, silent_u.accounting),
+            (2, 1, SubAgentTokenAccounting::NotReported)
+        );
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn explicit_sub_agents_off_passes_cli_switch_only_when_supported_and_records_started_while_off()
+    -> TestResult {
+        let (reg, seen_noswitch) = TestRegistry::default().with(
+            "cli-noswitch",
+            false,
+            SubAgentTokenAccounting::NotReported,
+        );
+        let (reg, seen_switch) = reg.with(
+            "cli-switch",
+            true,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+
+        let profile = |id: &str, provider: &str| -> TestResult<AgentProfile> {
+            Ok(serde_json::from_value(json!({
+                "id": id, "project_id": null, "name": id, "role": "Dev", "avatar_cas_hash": null,
+                "runtime": {
+                    "runtime_kind": "cli_harness", "provider": provider, "model": "m-main",
+                    "system_prompt": "", "main_prompt": "Work",
+                    "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] }
+                },
+                "output_contract": { "kind": "any" },
+                "budgets": { "timeout_secs": 120, "max_turns": null, "max_consults": null },
+                "created_at_utc_ms": 1, "updated_at_utc_ms": 1
+            }))?)
+        };
+
+        // Plan a bound flow node on `cli-noswitch` (`harness_capabilities().sub_agents == false`)
+        // with explicit `AgentOverride.sub_agents = Some(false)` through `plan_nodes` +
+        // `InvocationBridge`: `build_invocation` must receive `None`, yet the stored invocation
+        // must record `sub_agents_setting = Some(false)` and `started_while_off = true` without
+        // failing the run.
+        let flow = FlowGraph {
+            id: FlowId::from("flow_off"),
+            name: "Off".to_owned(),
+            description: String::new(),
+            nodes: vec![FlowNode {
+                id: NodeId::new("n_off"),
+                label: "Off".to_owned(),
+                position: NodePosition::default(),
+                kind: NodeKind::Harness {
+                    cli_bin: "/nonexistent/prometheon-test/cli-noswitch".to_owned(),
+                    args_template: Vec::new(),
+                    prompt_template: "Work".to_owned(),
+                    output_globs: Vec::new(),
+                    agent_id: Some(AgentId::new("agt_noswitch")),
+                    harness_id: Some(HarnessId::new("cli-noswitch")),
+                    env: None,
+                    stdin: None,
+                    scratch_files: None,
+                    static_vars: None,
+                },
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                ui_meta: None,
+            }],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let agents = BTreeMap::from([(
+            AgentId::new("agt_noswitch"),
+            profile("agt_noswitch", "cli-noswitch")?,
+        )]);
+        let overrides = BTreeMap::from([(
+            NodeId::new("n_off"),
+            AgentOverride {
+                sub_agents: Some(false),
+                ..AgentOverride::default()
+            },
+        )]);
+        let planned = plan_nodes(&flow, &agents, &overrides, reg_arc.as_ref());
+        assert_eq!(
+            planned
+                .get(&NodeId::new("n_off"))
+                .and_then(|p| p.sub_agents),
+            Some(false)
+        );
+
+        let sub_steps = || -> TestResult<Vec<Step>> {
+            Ok(vec![
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: "rogue".to_owned(),
+                        ..SubAgentStart::default()
+                    }))?,
+                ),
+                Step::Line(
+                    LogStream::Stdout,
+                    sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+                        cli_ref: "rogue".to_owned(),
+                        ok: Some(true),
+                        ..SubAgentEnd::default()
+                    }))?,
+                ),
+            ])
+        };
+
+        let bridge_runner = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(sub_steps()?, Ending::Exit(0)),
+            &["cli-noswitch", "cli-switch"],
+        );
+        let bridge = InvocationBridge::new(bridge_runner, Arc::clone(&store), planned);
+        let (log_tx, _log_rx) = tokio::sync::mpsc::channel(16);
+        let outcome = bridge
+            .execute(
+                HarnessRequest {
+                    run_id: RunId::new("run_bridge_off"),
+                    node_id: NodeId::new("n_off"),
+                    iteration: 1,
+                    harness_id: Some(HarnessId::new("cli-noswitch")),
+                    command_line: HarnessCommandLine {
+                        program: "/nonexistent/prometheon-test/cli-noswitch".to_owned(),
+                        ..HarnessCommandLine::default()
+                    },
+                    output_globs: Vec::new(),
+                    workdir: ws.clone(),
+                    scratch_dir: ws.join(".scratch"),
+                    log_file: ws.join("bridge.log"),
+                    inputs: BTreeMap::new(),
+                    tool_access: None,
+                },
+                log_tx,
+                CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(outcome.exit_code, 0);
+
+        let bridge_inv_id: String = sqlx::query_scalar(
+            "SELECT id FROM invocations WHERE run_id = 'run_bridge_off' LIMIT 1",
+        )
+        .fetch_one(store.db().pool())
+        .await?;
+        let bridge_inside = inside(&router, &daemon, &bridge_inv_id).await?;
+        assert_eq!(
+            (
+                bridge_inside.recorded,
+                bridge_inside.started_while_off,
+                bridge_inside.sub_runs.len()
+            ),
+            (true, true, 1)
+        );
+        // `cli-noswitch` has `harness_capabilities().sub_agents == false`, so `build_invocation`
+        // receives `None` both for an explicit `Work + Some(false)` layer and for `Consult`.
+        let mut consult_noswitch =
+            make_plan(&ws, "inv_nosw_consult", "cli-noswitch", Some("ses_sw"))?;
+        consult_noswitch.kind = InvocationKind::Consult;
+        let runner_nosw = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(Vec::new(), Ending::Exit(0)),
+            &["cli-noswitch", "cli-switch"],
+        );
+        let res_nosw = runner_nosw
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: consult_noswitch,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res_nosw.error_class, None);
+        assert_eq!(
+            seen_noswitch.lock().map(|v| v.clone()).unwrap_or_default(),
+            vec![None, None]
+        );
+
+        // Now verify `cli-switch` (`harness_capabilities().sub_agents == true`) across
+        // `(Work + Some(false))`, `(Work + None)`, `(Work + Some(true))`, and `(Consult + None)`.
+        let cases = [
+            ("inv_sw_off", InvocationKind::Work, Some(false), true),
+            ("inv_sw_unset", InvocationKind::Work, None, false),
+            ("inv_sw_on", InvocationKind::Work, Some(true), false),
+            ("inv_sw_consult", InvocationKind::Consult, None, false),
+        ];
+        for (id, kind, setting, warns) in cases {
+            let mut p = make_plan(&ws, id, "cli-switch", Some("ses_sw"))?;
+            p.kind = kind;
+            p.invocation.sub_agents = setting;
+            let steps = if kind == InvocationKind::Consult {
+                Vec::new()
+            } else {
+                sub_steps()?
+            };
+            let runner = make_runner(
+                Arc::clone(&reg_arc),
+                ScriptedAttempts::one(steps, Ending::Exit(0)),
+                &["cli-noswitch", "cli-switch"],
+            );
+            let res = runner
+                .run(
+                    &store,
+                    InvocationRequest {
+                        plan: p,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(res.error_class, None, "{id}");
+            let ans = inside(&router, &daemon, id).await?;
+            assert_eq!(ans.started_while_off, warns, "{id}");
+        }
+        assert_eq!(
+            seen_switch.lock().map(|v| v.clone()).unwrap_or_default(),
+            vec![Some(false), None, Some(true), Some(false)]
+        );
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_spawned_fake_cli_process_folds_its_sub_agent_stream_end_to_end() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        use flow_contracts::{CliProviderDetector, HarnessDetection, LoginState};
+        use flow_daemon::HarnessDetectionCache;
+        use flow_harnesses::HeadlessHarnessAdapter;
+
+        struct At(PathBuf);
+
+        #[async_trait]
+        impl CliProviderDetector for At {
+            async fn detect(&self) -> Vec<HarnessDetection> {
+                vec![HarnessDetection {
+                    harness_id: HarnessId::new("sub-proc"),
+                    installed: true,
+                    version: None,
+                    resolved_path: Some(self.0.clone()),
+                    login: LoginState::Unknown,
+                    checked_versions: None,
+                    checked_version_notice: None,
+                }]
+            }
+        }
+
+        let (reg, _) = TestRegistry::default().with(
+            "sub-proc",
+            false,
+            SubAgentTokenAccounting::AddedSeparately,
+        );
+        let (tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let line_start = sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref: "proc_1".to_owned(),
+            name: Some("Shell Subagent".to_owned()),
+            ..SubAgentStart::default()
+        }))?;
+        let line_end = sub_line(&SubAgentStreamEvent::Ended(SubAgentEnd {
+            cli_ref: "proc_1".to_owned(),
+            ok: Some(true),
+            tokens: Some(tokens(15, 5)),
+            ..SubAgentEnd::default()
+        }))?;
+        let line_parent = stream_line(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 85,
+                output_tokens: 15,
+            },
+            scope: UsageScope::Total,
+            model: Some("m-main".to_owned()),
+            cache_write_tokens: None,
+            cached_input_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+        })?;
+        let stream_file = tmp.path().join("proc.jsonl");
+        std::fs::write(
+            &stream_file,
+            [line_start, line_end, line_parent].join("\n") + "\n",
+        )?;
+        let shim = tmp.path().join("sub-proc");
+        std::fs::write(
+            &shim,
+            format!("#!/bin/sh\ncat '{}'\n", stream_file.display()),
+        )?;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+        let detection =
+            HarnessDetectionCache::spawn_warmup(Arc::new(At(shim)), CancellationToken::new());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while detection
+            .binary(&HarnessId::new("sub-proc"))
+            .await
+            .is_none()
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let runner = InvocationRunner {
+            harnesses: Arc::clone(&reg_arc),
+            adapter: Arc::new(HeadlessHarnessAdapter::with_registry(reg_arc)),
+            tools: AgentToolService::default(),
+            endpoint: ToolEndpoint {
+                base_url: "http://127.0.0.1:9".to_owned(),
+            },
+            helper: PathBuf::from("/nonexistent/prometheon-tool"),
+            data_dir: None,
+            holds: None,
+            detection: Some(detection),
+        };
+        let res = runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_proc_e2e", "sub-proc", Some("ses_proc"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+        assert_eq!(invocation_totals(&store, "inv_proc_e2e").await?, (100, 20));
+        let ans = inside(&router, &daemon, "inv_proc_e2e").await?;
+        assert_eq!(ans.sub_runs.len(), 1);
+        assert_eq!(ans.sub_runs[0].name.as_deref(), Some("Shell Subagent"));
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+}
