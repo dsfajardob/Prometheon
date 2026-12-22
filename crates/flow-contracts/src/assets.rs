@@ -146,16 +146,63 @@ pub struct AssetFolder(String);
 
 impl AssetFolder {
     /// # Errors
-    /// When `raw` is not such a folder.
+    /// When `raw` is not such a folder (including empty/dot segments, leading or trailing
+    /// segment whitespace, control characters, wildcards, colons, or Windows device stems).
     pub fn new(raw: &str) -> Result<Self, String> {
+        let windows_device = |part: &str| {
+            let stem = part.split('.').next().unwrap_or(part);
+            let folded: String = stem
+                .chars()
+                .map(|c| match c {
+                    '\u{00b9}' => '1',
+                    '\u{00b2}' => '2',
+                    '\u{00b3}' => '3',
+                    other => other.to_ascii_uppercase(),
+                })
+                .collect();
+            matches!(
+                folded.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM0"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT0"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+        };
+        let bad_char =
+            |c: char| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
         let outside = |part: &str| {
-            part.ends_with(['.', ' '])
+            part.is_empty()
+                || part == "."
+                || part == ".."
+                || part.trim() != part
+                || part.ends_with('.')
                 || part.eq_ignore_ascii_case(".git")
                 || part.eq_ignore_ascii_case(WORKSPACE_DIR_NAME)
+                || windows_device(part)
         };
         if raw.chars().count() > ASSET_FOLDER_MAX_CHARS
+            || raw.chars().any(bad_char)
             || !is_safe_relative_path(raw)
-            || raw.contains('\\')
             || raw.split('/').any(outside)
         {
             return Err("Choose a folder inside the project.".to_owned());
@@ -630,8 +677,26 @@ mod tests {
             "art/.prometheon/assets",
             "art./ui",
             "art /ui",
+            "art/ ui",
             "art/ui.",
             "art\\.git",
+            " .git",
+            ".git\n",
+            ".git\t",
+            " .prometheon",
+            ".prometheon\r",
+            "art/\t.git",
+            "art\n/ui",
+            "assets/",
+            "art//ui",
+            "art/./ui",
+            "NUL",
+            "art/CON",
+            "nul.assets",
+            "com\u{00b9}",
+            "**/*",
+            "assets:stream",
+            "art/C:foo",
             long.as_str(),
         ];
         for raw in refused {
