@@ -909,6 +909,23 @@ pub trait CliHarnessBackend: Send + Sync {
     ) -> Vec<crate::inside::SubAgentStreamEvent> {
         Vec::new()
     }
+
+    /// Pure. Post-run command exporting one observed sub-agent child session (`None` by default,
+    /// or when `sub_agent_ref` fails D-058 CLI-argument validation).
+    fn sub_agent_export_command(&self, _sub_agent_ref: &str) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Parses [`Self::sub_agent_export_command`] output into sub-agent events (`Ended`
+    /// carries the child's own `tokens`; empty on error, timeout or non-child output).
+    fn parse_sub_agent_export(
+        &self,
+        _sub_agent_ref: &str,
+        _parent_session_id: Option<&str>,
+        _output: &HarnessCommandOutput,
+    ) -> Vec<crate::inside::SubAgentStreamEvent> {
+        Vec::new()
+    }
 }
 
 /// The single source of harnesses. Built once from the harness classes and their definition

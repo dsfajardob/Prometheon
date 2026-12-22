@@ -1609,6 +1609,691 @@ mod codex {
     }
 }
 
+/// INSIDE-03B: OpenCode (opencode 2.6.5) reads child `subagent` launches from the parent stream
+/// and each child session's activity, answer and separate tokens from `opencode session export`.
+mod opencode {
+    use flow_contracts::{
+        AgentInvocation, CliHarnessBackend, HarnessCommandOutput, HarnessDefinitionFile, HarnessId,
+        HarnessRegistry, HarnessStreamEvent, StreamSource, SubAgentEnd, SubAgentStart,
+        SubAgentStreamEvent, SubAgentTokenAccounting, SubRunId, SubRunMode, SubRunState,
+        SubRunTokens, TokenUsage, ToolPermissions,
+    };
+    use flow_engine::{SubRunChange, SubRunFold, invocation_sub_agents, reconcile_sub_agent_usage};
+    use flow_harnesses::{
+        DefaultHarnessRegistry, OpenCodeHarness,
+        classes::opencode::{
+            opencode_sub_run_tokens, parse_opencode_child_session_export,
+            parse_opencode_child_session_tokens, validate_opencode_session_id,
+        },
+        preview_invocation,
+        runner::StreamSummary,
+    };
+    use serde_json::Value;
+
+    const FIRST: &str =
+        include_str!("../../../tests/fixtures/subagents/opencode-first.stdout.jsonl");
+    const PARENT_EXPORT: &str =
+        include_str!("../../../tests/fixtures/subagents/opencode-session-export-parent.json");
+    const CHILD_1: &str =
+        include_str!("../../../tests/fixtures/subagents/opencode-session-export-child-1.json");
+    const CHILD_2: &str =
+        include_str!("../../../tests/fixtures/subagents/opencode-session-export-child-2.json");
+
+    const RUN_SESSION: &str = "ses_d64e723dbffeZFAcaHq3AGlizF";
+    const NOTES_SESSION: &str = "ses_d64e6f4bbffe11XAXOtcimcFM2";
+    const COUNT_SESSION: &str = "ses_d64e6f4bbffdqcaA2x4TzAkJdB";
+
+    fn line(stream: &str, n: usize) -> &str {
+        stream.lines().nth(n - 1).unwrap_or_default()
+    }
+
+    fn sub_events(line: &str) -> Vec<SubAgentStreamEvent> {
+        OpenCodeHarness.parse_sub_agent_line(line, StreamSource::Stdout)
+    }
+
+    fn run_events(line: &str) -> Vec<HarnessStreamEvent> {
+        OpenCodeHarness.parse_stream_line(line, StreamSource::Stdout)
+    }
+
+    fn fold_events(
+        events: impl IntoIterator<Item = SubAgentStreamEvent>,
+        run_was_cut: bool,
+    ) -> (SubRunFold, usize) {
+        let mut fold = SubRunFold::new("inv_opencode");
+        let mut n = 0;
+        let mut new_id = || {
+            n += 1;
+            SubRunId::new(format!("sub_{n}"))
+        };
+        let mut starts = 0;
+        for event in events {
+            let changes = fold.observe(event, 0, &mut new_id);
+            starts += (changes.iter())
+                .filter(|c| matches!(c, SubRunChange::Started(_)))
+                .count();
+        }
+        fold.finish(run_was_cut, 1);
+        (fold, starts)
+    }
+
+    fn registry() -> DefaultHarnessRegistry {
+        let file: HarnessDefinitionFile =
+            serde_json::from_str(include_str!("../../../definitions/harnesses/OpenCode.json"))
+                .unwrap_or_else(|e| panic!("OpenCode.json: {e}"));
+        DefaultHarnessRegistry::new(vec![file])
+    }
+
+    fn ok_output(stdout: &str) -> HarnessCommandOutput {
+        HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            timed_out: false,
+        }
+    }
+
+    fn describe_event(event: &SubAgentStreamEvent) -> String {
+        fn who(r: &str) -> &str {
+            match r {
+                NOTES_SESSION => "notes",
+                COUNT_SESSION => "count",
+                other => other,
+            }
+        }
+        match event {
+            SubAgentStreamEvent::Started(s) => format!(
+                "{} started parent={:?} kind={:?} task={:?} mode={:?} model={:?}",
+                who(&s.cli_ref),
+                s.parent_cli_ref,
+                s.kind,
+                s.task,
+                s.mode,
+                s.model
+            ),
+            SubAgentStreamEvent::Activity { cli_ref, event } => {
+                let what = match event {
+                    HarnessStreamEvent::Reasoning { text } => {
+                        format!("reasoning {}", text.lines().next().unwrap_or_default())
+                    }
+                    HarnessStreamEvent::ToolCall { name, call_id, .. } => {
+                        format!("call {name} {call_id:?}")
+                    }
+                    HarnessStreamEvent::ToolResult {
+                        name, ok, call_id, ..
+                    } => {
+                        format!("result {name} {ok} {call_id:?}")
+                    }
+                    HarnessStreamEvent::Text { text } => format!("text {:?}", text.trim()),
+                    other => format!("other {other:?}"),
+                };
+                format!("{} {what}", who(cli_ref))
+            }
+            SubAgentStreamEvent::Ended(e) => format!(
+                "{} ended ok={:?} in={:?} out={:?} cached={:?} reasoning={:?} result={:?}",
+                who(&e.cli_ref),
+                e.ok,
+                e.tokens.and_then(|t| t.input_tokens),
+                e.tokens.and_then(|t| t.output_tokens),
+                e.tokens.and_then(|t| t.cached_input_tokens),
+                e.tokens.and_then(|t| t.reasoning_tokens),
+                e.result
+            ),
+        }
+    }
+
+    #[test]
+    fn the_recorded_stream_starts_both_background_sub_agents_and_without_exports_leaves_tokens_unreported()
+     {
+        let got: Vec<(usize, SubAgentStreamEvent)> = (FIRST.lines().enumerate())
+            .flat_map(|(i, l)| sub_events(l).into_iter().map(move |ev| (i + 1, ev)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    2,
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: NOTES_SESSION.to_owned(),
+                        kind: Some("explore".to_owned()),
+                        task: Some("Read notes.txt".to_owned()),
+                        prompt: Some(
+                            "Read the file notes.txt in the current working directory and reply with only its first line. Nothing else.".to_owned()
+                        ),
+                        mode: Some(SubRunMode::Background),
+                        ..SubAgentStart::default()
+                    })
+                ),
+                (
+                    3,
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: COUNT_SESSION.to_owned(),
+                        kind: Some("explore".to_owned()),
+                        task: Some("Count files".to_owned()),
+                        prompt: Some(
+                            "Count the files in the current working directory (/scratch/opencode), hidden ones left out. Reply with only the number. Nothing else.".to_owned()
+                        ),
+                        mode: Some(SubRunMode::Background),
+                        ..SubAgentStart::default()
+                    })
+                ),
+            ]
+        );
+        // Line 4 is the run's own `sleep 10 && echo slept` shell tool call.
+        assert!(line(FIRST, 4).contains("sleep 10 && echo slept"));
+        for n in [1, 4, 5, 6, 7, 8, 9, 10, 11] {
+            assert!(sub_events(line(FIRST, n)).is_empty(), "line {n}");
+        }
+
+        // The parent stream folds with zero unknown events, its three tool calls, and its three
+        // `step_finish` token deltas (3653 + 535 + 117 = 4305 in; 136 + 41 + 21 = 198 out).
+        let mut summary = StreamSummary::default();
+        let mut calls = Vec::new();
+        for l in FIRST.lines() {
+            let events = run_events(l);
+            calls.extend(events.iter().filter_map(|e| match e {
+                HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
+                _ => None,
+            }));
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        assert_eq!(summary.unknown_event_count, 0);
+        assert_eq!(summary.stream_error, None);
+        assert_eq!(calls, ["subagent", "subagent", "shell"]);
+        assert_eq!(
+            summary.token_usage,
+            TokenUsage {
+                input_tokens: 4305,
+                output_tokens: 198,
+            }
+        );
+
+        // Without session exports, both sub-agents close as `EndNotReported` with `tokens: None`
+        // (never `0`), lowering `AddedSeparately` to `NotReported`.
+        let (fold, starts) = fold_events(got.into_iter().map(|(_, ev)| ev), false);
+        assert_eq!(starts, 2);
+        let states: Vec<_> = (fold.records().iter())
+            .map(|r| {
+                (
+                    r.cli_ref.as_deref(),
+                    r.mode,
+                    r.state,
+                    r.tokens,
+                    r.tool_calls,
+                )
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (
+                    Some(NOTES_SESSION),
+                    SubRunMode::Background,
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                ),
+                (
+                    Some(COUNT_SESSION),
+                    SubRunMode::Background,
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                ),
+            ]
+        );
+        let declared = registry().sub_agent_token_accounting(&HarnessId::new("OpenCode"));
+        assert_eq!(declared, SubAgentTokenAccounting::AddedSeparately);
+        let reconciled = reconcile_sub_agent_usage(declared, fold.records(), fold.omitted(), "");
+        assert!(reconciled.add.is_empty());
+        assert_eq!(
+            (
+                reconciled.usage.accounting,
+                reconciled.usage.sub_agents,
+                reconciled.usage.reported,
+                reconciled.usage.tokens,
+            ),
+            (SubAgentTokenAccounting::NotReported, 2, 0, None)
+        );
+    }
+
+    #[test]
+    fn the_recorded_exports_link_child_sessions_fill_activity_and_tokens_and_reconcile_every_token_once()
+     {
+        let cmd_notes = OpenCodeHarness.sub_agent_export_command(NOTES_SESSION);
+        assert_eq!(
+            cmd_notes
+                .as_ref()
+                .map(|c| (c.program.as_str(), c.args.as_slice())),
+            Some((
+                "opencode",
+                &[
+                    "session".to_owned(),
+                    "export".to_owned(),
+                    NOTES_SESSION.to_owned(),
+                ][..]
+            ))
+        );
+
+        // Parent export has no `parentID`, so child export parsers reject it; mismatched session
+        // ids, timeouts and non-zero exits also yield nothing.
+        assert!(parse_opencode_child_session_export(PARENT_EXPORT, Some(RUN_SESSION)).is_empty());
+        assert_eq!(parse_opencode_child_session_tokens(PARENT_EXPORT), None);
+        assert!(
+            OpenCodeHarness
+                .parse_sub_agent_export(COUNT_SESSION, Some(RUN_SESSION), &ok_output(CHILD_2))
+                .is_empty()
+        );
+        assert!(
+            OpenCodeHarness
+                .parse_sub_agent_export(
+                    NOTES_SESSION,
+                    Some(RUN_SESSION),
+                    &HarnessCommandOutput {
+                        exit_code: Some(1),
+                        ..ok_output(CHILD_2)
+                    }
+                )
+                .is_empty()
+        );
+        assert!(
+            OpenCodeHarness
+                .parse_sub_agent_export(
+                    NOTES_SESSION,
+                    Some(RUN_SESSION),
+                    &HarnessCommandOutput {
+                        timed_out: true,
+                        ..ok_output(CHILD_2)
+                    }
+                )
+                .is_empty()
+        );
+
+        let notes_events = OpenCodeHarness.parse_sub_agent_export(
+            NOTES_SESSION,
+            Some(RUN_SESSION),
+            &ok_output(CHILD_2),
+        );
+        let count_events = OpenCodeHarness.parse_sub_agent_export(
+            COUNT_SESSION,
+            Some(RUN_SESSION),
+            &ok_output(CHILD_1),
+        );
+
+        // `Activity` carries no partial `Usage`: `Ended.tokens` is the single truth.
+        for events in [&notes_events, &count_events] {
+            assert!(!events.iter().any(|ev| matches!(
+                ev,
+                SubAgentStreamEvent::Activity {
+                    event: HarnessStreamEvent::Usage { .. },
+                    ..
+                }
+            )));
+        }
+
+        let notes_described: Vec<String> = notes_events.iter().map(describe_event).collect();
+        assert_eq!(
+            notes_described,
+            [
+                "notes started parent=None kind=Some(\"explore\") task=Some(\"Read notes.txt\") mode=None model=Some(\"big-pickle\")",
+                "notes reasoning **Following instructions**",
+                "notes call read Some(\"78ac00b1-1b89-49be-ac48-cb6ee176f8fa\")",
+                "notes result read true Some(\"78ac00b1-1b89-49be-ac48-cb6ee176f8fa\")",
+                "notes call shell Some(\"881a7c9f-9c73-4307-9553-00cfa47bef60\")",
+                "notes result shell true Some(\"881a7c9f-9c73-4307-9553-00cfa47bef60\")",
+                "notes reasoning **Reading the file**",
+                "notes text \"first line of the notes\"",
+                "notes ended ok=Some(true) in=Some(891) out=Some(45) cached=Some(2048) reasoning=Some(109) result=Some(\"first line of the notes\")",
+            ]
+        );
+
+        let count_described: Vec<String> = count_events.iter().map(describe_event).collect();
+        assert_eq!(
+            count_described,
+            [
+                "count started parent=None kind=Some(\"explore\") task=Some(\"Count files\") mode=None model=Some(\"big-pickle\")",
+                "count reasoning **Counting files in directory**",
+                "count call shell Some(\"3d1ae536-5ed6-4cad-8a0c-dc8f1a9d93d9\")",
+                "count result shell true Some(\"3d1ae536-5ed6-4cad-8a0c-dc8f1a9d93d9\")",
+                "count reasoning **Clarifying the command output**",
+                "count text \"3\"",
+                "count ended ok=Some(true) in=Some(888) out=Some(41) cached=Some(2048) reasoning=Some(399) result=Some(\"3\")",
+            ]
+        );
+
+        let notes_tokens = SubRunTokens {
+            input_tokens: Some(891),
+            output_tokens: Some(45),
+            cached_input_tokens: Some(2048),
+            cache_write_tokens: Some(0),
+            reasoning_tokens: Some(109),
+            total_tokens: None,
+            cost_usd: Some(0.0),
+        };
+        let count_tokens = SubRunTokens {
+            input_tokens: Some(888),
+            output_tokens: Some(41),
+            cached_input_tokens: Some(2048),
+            cache_write_tokens: Some(0),
+            reasoning_tokens: Some(399),
+            total_tokens: None,
+            cost_usd: Some(0.0),
+        };
+        assert_eq!(
+            parse_opencode_child_session_tokens(CHILD_2),
+            Some(notes_tokens)
+        );
+        assert_eq!(
+            parse_opencode_child_session_tokens(CHILD_1),
+            Some(count_tokens)
+        );
+
+        let all_events = FIRST
+            .lines()
+            .flat_map(sub_events)
+            .chain(notes_events)
+            .chain(count_events);
+        let (fold, starts) = fold_events(all_events, false);
+        assert_eq!(starts, 2);
+
+        let [notes, count] = fold.records() else {
+            panic!("expected 2 records, got {:?}", fold.records());
+        };
+        assert_eq!(
+            (
+                notes.cli_ref.as_deref(),
+                notes.depth,
+                &notes.parent_sub_run_id,
+                notes.kind.as_deref(),
+                notes.task.as_deref(),
+                notes.model.as_deref(),
+                notes.mode,
+                notes.state,
+                notes.tool_calls,
+                notes.result.as_deref(),
+                notes.tokens,
+            ),
+            (
+                Some(NOTES_SESSION),
+                1,
+                &None,
+                Some("explore"),
+                Some("Read notes.txt"),
+                Some("big-pickle"),
+                SubRunMode::Background,
+                SubRunState::Done,
+                Some(2),
+                Some("first line of the notes"),
+                Some(notes_tokens),
+            )
+        );
+        assert_eq!(
+            (
+                count.cli_ref.as_deref(),
+                count.depth,
+                &count.parent_sub_run_id,
+                count.kind.as_deref(),
+                count.task.as_deref(),
+                count.model.as_deref(),
+                count.mode,
+                count.state,
+                count.tool_calls,
+                count.result.as_deref(),
+                count.tokens,
+            ),
+            (
+                Some(COUNT_SESSION),
+                1,
+                &None,
+                Some("explore"),
+                Some("Count files"),
+                Some("big-pickle"),
+                SubRunMode::Background,
+                SubRunState::Done,
+                Some(1),
+                Some("3"),
+                Some(count_tokens),
+            )
+        );
+
+        // Compare `opencode-first.stdout.jsonl` and `opencode-session-export-parent.json` against
+        // both child exports: parent assistant messages sum to (4305, 198, 21504), `parent.info`
+        // has `cache.read == 21504` (and `4937` in / `213` out including its title call), while
+        // the two children used `891 + 888 = 1779` in, `45 + 41 = 86` out, and `2048 + 2048 =
+        // 4096` cache read — proving the parent leaves out child tokens.
+        let parent_json: Value = serde_json::from_str(PARENT_EXPORT).unwrap_or_default();
+        let parent_msgs: Vec<&Value> = parent_json["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["type"] == "assistant")
+            .collect();
+        assert_eq!(parent_msgs.len(), 3);
+        let sum_msgs = |field: &str| -> u64 {
+            parent_msgs
+                .iter()
+                .filter_map(|m| m["tokens"][field].as_u64())
+                .sum()
+        };
+        let sum_cache_read: u64 = parent_msgs
+            .iter()
+            .filter_map(|m| m["tokens"]["cache"]["read"].as_u64())
+            .sum();
+        assert_eq!(
+            (sum_msgs("input"), sum_msgs("output"), sum_cache_read),
+            (4305, 198, 21504)
+        );
+        assert_eq!(
+            parent_json["info"]["tokens"]["cache"]["read"].as_u64(),
+            Some(21504)
+        );
+
+        // Reconciling under `AddedSeparately` adds each child once so every token across the
+        // parent stream and both child sessions is counted once.
+        let declared = registry().sub_agent_token_accounting(&HarnessId::new("OpenCode"));
+        assert_eq!(declared, SubAgentTokenAccounting::AddedSeparately);
+        let reconciled = reconcile_sub_agent_usage(declared, fold.records(), fold.omitted(), "");
+        assert_eq!(
+            reconciled.usage.accounting,
+            SubAgentTokenAccounting::AddedSeparately
+        );
+        assert_eq!(
+            (reconciled.usage.sub_agents, reconciled.usage.reported),
+            (2, 2)
+        );
+        assert_eq!(
+            reconciled.usage.tokens,
+            Some(SubRunTokens {
+                input_tokens: Some(1779),
+                output_tokens: Some(86),
+                cached_input_tokens: Some(4096),
+                cache_write_tokens: Some(0),
+                reasoning_tokens: Some(508),
+                total_tokens: None,
+                cost_usd: Some(0.0),
+            })
+        );
+        assert_eq!(reconciled.add.len(), 2);
+        assert!(reconciled.add.iter().all(|m| m.model == "big-pickle"));
+        let added_in: u64 = reconciled.add.iter().map(|m| m.usage.input_tokens).sum();
+        let added_out: u64 = reconciled.add.iter().map(|m| m.usage.output_tokens).sum();
+        let added_cached: u64 = reconciled.add.iter().map(|m| m.cached_input_tokens).sum();
+        assert_eq!(
+            (4305 + added_in, 198 + added_out, 21504 + added_cached),
+            (4305 + 891 + 888, 198 + 45 + 41, 21504 + 2048 + 2048)
+        );
+    }
+
+    #[test]
+    fn d058_refuses_unsafe_session_ids_and_missing_tokens_stay_none_never_zero_and_nested_children_link_depths()
+     {
+        assert_eq!(
+            validate_opencode_session_id(NOTES_SESSION),
+            Some(NOTES_SESSION)
+        );
+        for unsafe_id in [
+            "",
+            "-s",
+            "--help",
+            "--format=json",
+            " ses_1",
+            "ses_1 ",
+            "ses 1",
+            "ses\t1",
+            "ses\n1",
+            "ses\0",
+            "ses_\u{03c0}",
+        ] {
+            assert_eq!(
+                validate_opencode_session_id(unsafe_id),
+                None,
+                "{unsafe_id:?}"
+            );
+            assert_eq!(
+                OpenCodeHarness.sub_agent_export_command(unsafe_id),
+                None,
+                "{unsafe_id:?}"
+            );
+        }
+
+        // Malformed or flag-like sessionIDs on the stream emit nothing.
+        let started = line(FIRST, 2);
+        for odd in [
+            "not json".to_owned(),
+            String::new(),
+            started.get(..60).unwrap_or_default().to_owned(),
+            started.replace(NOTES_SESSION, "--help"),
+            started.replace(&format!("\"{NOTES_SESSION}\""), "7"),
+        ] {
+            assert!(sub_events(&odd).is_empty(), "{odd}");
+        }
+
+        // A follow-up `subagent` call carrying `input.sessionID` emits `Activity`, and a
+        // synchronously completed or failed `subagent` call emits `Ended`.
+        let followup = started.replacen(
+            "\"input\":{",
+            &format!("\"input\":{{\"sessionID\":\"{NOTES_SESSION}\","),
+            1,
+        );
+        assert!(matches!(
+            &sub_events(&followup)[..],
+            [SubAgentStreamEvent::Activity { cli_ref, .. }] if cli_ref == NOTES_SESSION
+        ));
+        let sync_done = started.replacen("\"status\":\"running\"", "\"status\":\"completed\"", 1);
+        assert!(matches!(
+            &sub_events(&sync_done)[..],
+            [
+                SubAgentStreamEvent::Started(SubAgentStart {
+                    mode: Some(SubRunMode::Sync),
+                    ..
+                }),
+                SubAgentStreamEvent::Ended(SubAgentEnd { ok: Some(true), .. }),
+            ]
+        ));
+        let failed = started.replacen("\"status\":\"running\"", "\"status\":\"failed\"", 1);
+        assert!(matches!(
+            &sub_events(&failed)[..],
+            [
+                SubAgentStreamEvent::Started(_),
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    ok: Some(false),
+                    ..
+                }),
+            ]
+        ));
+
+        // Unreported counts stay `None`, never `0`.
+        let mut without_tokens: Value = serde_json::from_str(CHILD_2).unwrap_or_default();
+        if let Some(info) = without_tokens["info"].as_object_mut() {
+            info.remove("tokens");
+        }
+        let stripped = without_tokens.to_string();
+        assert_eq!(parse_opencode_child_session_tokens(&stripped), None);
+        let stripped_events = parse_opencode_child_session_export(&stripped, Some(RUN_SESSION));
+        let ended = stripped_events.iter().find_map(|ev| match ev {
+            SubAgentStreamEvent::Ended(e) => Some(e),
+            SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+        });
+        assert_eq!(
+            ended.map(|e| (e.ok, e.result.as_deref(), e.tokens)),
+            Some((Some(true), Some("first line of the notes"), None))
+        );
+        assert_eq!(
+            opencode_sub_run_tokens(&serde_json::Map::new(), Some(0.0)),
+            None
+        );
+        let partial: serde_json::Map<String, Value> =
+            serde_json::from_str(r#"{"output":16}"#).unwrap_or_default();
+        assert_eq!(
+            opencode_sub_run_tokens(&partial, None),
+            Some(SubRunTokens {
+                output_tokens: Some(16),
+                ..SubRunTokens::default()
+            })
+        );
+
+        // A depth-2 child export (`info.parentID == NOTES_SESSION`) links under its depth-1
+        // parent sub-agent and reconciles without double counting.
+        let nested_child = CHILD_1.replacen(
+            &format!("\"parentID\": \"{RUN_SESSION}\""),
+            &format!("\"parentID\": \"{NOTES_SESSION}\""),
+            1,
+        );
+        let (nested_fold, _) = fold_events(
+            parse_opencode_child_session_export(CHILD_2, Some(RUN_SESSION))
+                .into_iter()
+                .chain(parse_opencode_child_session_export(
+                    &nested_child,
+                    Some(RUN_SESSION),
+                )),
+            false,
+        );
+        let [depth1, depth2] = nested_fold.records() else {
+            panic!("expected 2 records");
+        };
+        assert_eq!((depth1.depth, &depth1.parent_sub_run_id), (1, &None));
+        assert_eq!(
+            (depth2.depth, depth2.parent_sub_run_id.as_ref()),
+            (2, Some(&depth1.id))
+        );
+        let reconciled = reconcile_sub_agent_usage(
+            SubAgentTokenAccounting::AddedSeparately,
+            nested_fold.records(),
+            nested_fold.omitted(),
+            "",
+        );
+        assert_eq!(
+            reconciled.usage.tokens.and_then(|t| t.input_tokens),
+            Some(891 + 888)
+        );
+
+        // Descriptor pins `2.6.5` and offers no `sub_agents` switch (`invocation.sub_agents`
+        // changes nothing on `build_invocation`).
+        let file: HarnessDefinitionFile =
+            serde_json::from_str(include_str!("../../../definitions/harnesses/OpenCode.json"))
+                .unwrap_or_else(|e| panic!("OpenCode.json: {e}"));
+        assert_eq!(file.checked_versions.as_deref(), Some("2.6.5"));
+        assert!(OpenCodeHarness.reports_sub_agents());
+        let offers = OpenCodeHarness.harness_capabilities().sub_agents;
+        assert!(!offers);
+        for setting in [Some(false), Some(true), None] {
+            assert_eq!(invocation_sub_agents(setting, offers), None, "{setting:?}");
+        }
+        let mut inv = AgentInvocation {
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: true,
+                library_item_ids: Vec::new(),
+            },
+            ..preview_invocation(None, None, String::new(), "Go".to_owned())
+        };
+        let unset = OpenCodeHarness.build_invocation(&inv).args;
+        inv.sub_agents = Some(false);
+        assert_eq!(OpenCodeHarness.build_invocation(&inv).args, unset);
+    }
+}
+
 /// INSIDE-04: a class reads sub-agents only from a recording of its CLI that a test here reads,
 /// and every class without a reader says its CLI reports none.
 mod every_class {
