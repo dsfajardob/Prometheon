@@ -7468,7 +7468,12 @@ impl Driver {
             }
             let names: Vec<&String> = files.keys().collect();
             let message = format!("Put back locked {names:?}");
-            let delivery = self.runs.delivery_driver();
+            let hook_env = crate::env_policy::workspace_hook_env(
+                self.runs.data_dir(),
+                &self.store.paths().workspace_root,
+            )
+            .await?;
+            let delivery = self.runs.delivery_driver().with_hook_env(hook_env);
             let made = match worktree {
                 Some(wt) => {
                     delivery
@@ -7805,6 +7810,7 @@ impl Driver {
             settings,
             folders,
             contracts,
+            data_dir: self.runs.data_dir().map(Path::to_path_buf),
         };
         Ok(Some((sync, storage, session)))
     }

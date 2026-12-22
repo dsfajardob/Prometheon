@@ -13,6 +13,10 @@ is in its CLI's help, and a CLI ignores one it does not know.
 
 1. Your environment. When the project's environment rules have decided, only the names they
    passed on are kept; Prometheon reads each value when it starts the CLI and never stores it.
+   In a flow-file run, a step's own `env_names` (in the flow file) also count as kept names for
+   that step, at the same level as the agent's own `env_names` and those of any wired MCP
+   server, so an imported flow file can name variables for its steps to inherit (a variable that
+   changes who pays for that step's CLI is still held back unless ticked).
 2. The run's own temporary folder (`TMPDIR`, `TEMP`, `TMP`) and the run's ids (`FLOW_*`).
 3. The CLI's clean-run variables, listed below.
 4. What the run itself sets or removes.
@@ -88,6 +92,36 @@ What this rule cannot do:
   for another CLI included; only a CLI held to that key still needs the tick.
 - A key that a CLI reads although its help does not name it is not known to the app: it is
   treated as an ordinary name.
+
+## Git commits that run repository hooks, and processes kept unfiltered on purpose
+
+When Prometheon commits documents onto a session branch or puts a locked file back in a card
+worktree, Git runs the repository's hooks. Because a hook is code in the repository, that `git
+commit` starts from a cleared environment and inherits only the variable names the project's
+rules pass for a check (`check`, else the project's top-level rules): `PATH`, `HOME`, your SSH
+agent (`SSH_AUTH_SOCK`, `SSH_AGENT_PID`) and your signing variables pass by default, while a
+held-back secret never reaches a hook. If the project's `.prometheon/settings.json` cannot be
+read, the commit is refused before Git starts, naming that file; if the file is missing, the
+default rules apply. Nothing is stored and no value is logged. Because a hook commit runs no
+coding CLI of Prometheon's, no per-CLI billing rule applies to it: if a hook starts a CLI
+itself, that CLI inherits what the hook was given and can bill a key the project passed to
+checks, with no tick.
+
+Prometheon does not run the project's environment filter on these processes on purpose:
+- CLI detection and sign-in probes: they pass fixed arguments only and keep your environment so
+  they can find each CLI and its sign-in.
+- Listed personalized commands (such as `/status` and `/usage`): they run only commands listed
+  in the CLI's definition file, never user arguments, and keep your environment (plus the CLI's
+  clean-run variables).
+- Git calls that run no repository hook (status, diff, fetch, plumbing merges and commits, and
+  worktree checkpoints with `--no-verify`): they keep your environment so Git can reach your SSH
+  agent, credential helper and signing tools.
+- A custom program's dependency install step: it starts from an empty environment plus the
+  operating-system and `uv` basics, without the project's filter, so the installer can use a
+  private package index sign-in before the program itself runs under the filter.
+- Plugin MCP servers started by Prometheon itself: they start from an empty environment plus the
+  operating-system basics and only the variable names declared in that plugin manifest's
+  `env_names` (never your whole environment, and not the project's rules).
 
 ## Claude Code (`claude`, read at 2.1.352)
 

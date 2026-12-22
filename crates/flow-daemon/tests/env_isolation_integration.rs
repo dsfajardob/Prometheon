@@ -1498,3 +1498,346 @@ async fn a_custom_program_gets_the_declared_names_its_rules_pass_and_keeps_its_a
     assert!(!logs().contains(&value), "a log line held a value");
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_commits_that_run_repository_hooks_get_the_check_environment_and_refuse_unreadable_rules()
+-> TestResult {
+    use flow_contracts::{
+        AgentProfile, CommitAuthorMode, DeliverRequest, DeliveryDriver, DeliveryId,
+        DeliveryOutcome, FlowConfigFile, FlowEngineBackend, Session, SessionStatus,
+        session_branch_name,
+    };
+    use flow_daemon::agent_configs::persist_global_agent_profile_file_first;
+    use flow_engine::TurnRoundFlowEngine;
+
+    const CHECK_PASS: &str = "ENV07_CHECK_PASS_TOKEN";
+    let test = "git_commits_that_run_repository_hooks_get_the_check_environment_and_refuse_unreadable_rules";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(
+            test,
+            &[
+                ("SSH_AUTH_SOCK", OsStr::new("/tmp/env07-ssh.sock")),
+                ("GPG_TTY", OsStr::new("/dev/ttys000")),
+                (CHECK_PASS, OsStr::new(MADE_UP)),
+                (CLAUDE_KEY, OsStr::new(MADE_UP)),
+            ],
+        );
+    }
+    let value = the_value()?;
+    logs();
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data, ws, bin, hook_file) = (
+        root.join("data"),
+        root.join("ws"),
+        root.join("bin"),
+        root.join("hook.names"),
+    );
+    std::fs::create_dir_all(ws.join(".githooks"))?;
+    std::fs::create_dir_all(&bin)?;
+    write_exec(
+        &ws.join(".githooks/pre-commit"),
+        &format!("#!/bin/sh\n{}\n", record_to(&hook_file)),
+    )?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+        &["branch", "release", "main"],
+        &["config", "core.hooksPath", ".githooks"],
+    ] {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    let hermes = bin.join("hermes");
+    let once = root.join("edited_once");
+    let commit = "git add -A && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -c user.name=T -c user.email=t@example.invalid -c commit.gpgsign=false \
+        commit -q --no-verify -m work";
+    write_exec(
+        &hermes,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *CHECK_SPEC*) echo approved ;;\n\
+             *WRITE_PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
+             *BUILD_CARD*)\n  if [ ! -f '{}' ]; then : > '{}'; mkdir -p docs; echo tampered >> docs/spec.md; fi\n  \
+               echo x >> app.txt; {commit}; echo built ;;\n\
+             *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
+            once.display(),
+            once.display()
+        ),
+    )?;
+
+    let daemon = start(&data, At(vec![("Hermes", hermes)])).await?;
+    for (id, prompt, contract) in [
+        (
+            "agt_spec",
+            "WRITE_SPEC",
+            json!({"kind": "text", "expected_files": ["spec.md"]}),
+        ),
+        ("agt_check", "CHECK_SPEC", json!({"kind": "verdict"})),
+        ("agt_plan", "WRITE_PLAN", json!({"kind": "any"})),
+        ("agt_build", "BUILD_CARD", json!({"kind": "code"})),
+    ] {
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default",
+                "effort": null, "system_prompt": "", "main_prompt": prompt,
+                "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": contract, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+        }))?;
+        persist_global_agent_profile_file_first(
+            &daemon.state().db,
+            &data,
+            &agent,
+            daemon.state().harness_registry.as_ref(),
+            false,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    }
+
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let link = |id: &str, from: &str, to: &str| {
+        json!({"id": id, "from_node": from, "from_port": if from == "start" { "out" } else { "text" },
+            "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+    };
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_env07", "name": "env07", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [
+            {"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text",
+                "check_by": "n_check", "protected_documents": ["spec.md"], "forbid_protected_doc_edits": true},
+            {"id": "plan", "order_index": 2, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 3, "title": "build", "description": "", "output_kind": "Code",
+                "step_mode": "per_card_loop"}
+        ],
+        "agents": [
+            {"node_id": "n_spec", "label": "n_spec", "agent_id": "agt_spec", "turn_id": "spec", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_check", "label": "n_check", "agent_id": "agt_check", "turn_id": "spec", "output_kind": "Verdict", "position": {"x": 1, "y": 1}},
+            {"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_plan", "turn_id": "plan", "position": {"x": 2, "y": 0}},
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 3, "y": 0}}
+        ],
+        "connections": [
+            link("e1", "start", "n_spec"), link("e2", "n_spec", "n_check"),
+            link("e3", "n_spec", "n_plan"), link("e4", "n_plan", "n_build")
+        ],
+        "inputs": [], "loops": [],
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+    client
+        .call(
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(graph)?),
+        )
+        .await?;
+    let pid = client.create_project(&ws).await?;
+    client
+        .call(
+            Method::PATCH,
+            &format!("/api/projects/{pid}"),
+            Some(json!({"settings": {"documents_of_record": true}})),
+        )
+        .await?;
+    let (token, plain, url) = (probe("TOKEN"), probe("PLAIN"), probe("URL"));
+    let rules = json!({
+        "billing_opt_in": [CLAUDE_KEY],
+        "check": { "pass": [CHECK_PASS], "hold_back": [plain, USER_FLOW] }
+    });
+    client
+        .call(
+            Method::PUT,
+            &format!("/api/projects/{pid}/environment"),
+            Some(rules),
+        )
+        .await?;
+    let spec = client
+        .call(
+            Method::POST,
+            &format!("/api/projects/{pid}/specs"),
+            Some(json!({"title": "Spec", "markdown_body": "# Draft", "author_label": null,
+                "documents": [{"path": "product-spec.md", "content": "# Draft"}, {"path": "spec.md", "content": "draft\n"}]})),
+        )
+        .await?;
+    let started = client
+        .call(
+            Method::POST,
+            "/api/sessions",
+            Some(
+                json!({"project_id": pid, "flow_id": "flw_env07", "title": "s", "brief": "Goal",
+                "yolo_enabled": false, "turns": [], "max_rounds": 1, "delivery_policy": "Manual",
+                "spec_id": spec["spec"]["id"], "skip_spec_turn": false}),
+            ),
+        )
+        .await?;
+    let sid = started["id"].as_str().ok_or("no session id")?.to_owned();
+    let mut completed = false;
+    for _ in 0..400 {
+        let s: Session = serde_json::from_value(
+            client
+                .call(Method::GET, &format!("/api/sessions/{sid}"), None)
+                .await?,
+        )?;
+        if s.status == SessionStatus::Completed {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(completed, "the session did not complete");
+
+    // Hook run 1: documents commit (`documents.rs` / `session_storage.rs`).
+    // Hook run 2: delivery worktree commit (`delivery.rs` / `session_driver.rs` putting locked
+    // `docs/spec.md` back on card K-1's worktree). Card merge ran no hook.
+    let hook_runs = runs(&hook_file);
+    assert_eq!(
+        hook_runs.len(),
+        2,
+        "expected documents commit and worktree commit"
+    );
+    let default_kept = ["PATH", "HOME", "SSH_AUTH_SOCK", "GPG_TTY", CHECK_PASS];
+    let held = [token.as_str(), &url, &plain, USER_FLOW, CLAUDE_KEY];
+    for (idx, ran) in hook_runs.iter().enumerate() {
+        assert_sees(
+            ran,
+            &default_kept,
+            &held,
+            &format!("hook commit {}", idx + 1),
+        );
+    }
+
+    // Missing `settings.json` means defaults: `plain` now passes, secrets stay held back.
+    let settings_file = WorkspacePaths::of(&ws).settings_file;
+    std::fs::remove_file(&settings_file)?;
+    let revise_uri = format!("/api/sessions/{sid}/spec/revise");
+    client
+        .call(
+            Method::POST,
+            &revise_uri,
+            Some(json!({"markdown_body": "# Spec v2"})),
+        )
+        .await?;
+    let after_missing = runs(&hook_file);
+    assert_eq!(
+        after_missing.len(),
+        3,
+        "missing settings should commit with defaults"
+    );
+    assert_sees(
+        &after_missing[2],
+        &[
+            "PATH",
+            "HOME",
+            "SSH_AUTH_SOCK",
+            "GPG_TTY",
+            &plain,
+            USER_FLOW,
+        ],
+        &[token.as_str(), &url, CLAUDE_KEY, CHECK_PASS],
+        "hook commit with missing settings.json",
+    );
+
+    // Unreadable `settings.json` refuses the commit before `git` starts, naming the file and
+    // never quoting its contents; non-hook Git calls remain unchanged.
+    let marker = "Q9broken_hook_settings";
+    std::fs::write(&settings_file, format!("{{ {marker}"))?;
+    let expected_sentence = format!(
+        "{} could not be read (it is not valid JSON",
+        settings_file.display()
+    );
+    let err = flow_daemon::env_policy::workspace_hook_env(Some(&data), &ws)
+        .await
+        .err()
+        .ok_or("unreadable settings must refuse hook env")?;
+    assert!(
+        err.contains(&expected_sentence)
+            && err.contains("Fix or remove it; it is left as it is.")
+            && !err.contains(marker),
+        "{err}"
+    );
+    client
+        .call(
+            Method::POST,
+            &revise_uri,
+            Some(json!({"markdown_body": "# Spec v3"})),
+        )
+        .await?;
+    assert_eq!(
+        runs(&hook_file).len(),
+        3,
+        "hook must not run when settings.json cannot be read"
+    );
+    let s: Session = serde_json::from_value(
+        client
+            .call(Method::GET, &format!("/api/sessions/{sid}"), None)
+            .await?,
+    )?;
+    let notes: String = s
+        .turns
+        .iter()
+        .flat_map(|t| t.activity.iter().map(|a| a.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        notes.contains(&expected_sentence) && !notes.contains(marker),
+        "{notes}"
+    );
+
+    let outcome = daemon
+        .state()
+        .run_manager
+        .delivery_driver()
+        .deliver(&DeliverRequest {
+            delivery_id: DeliveryId::new("dlv_env07"),
+            repo: ws.clone(),
+            session_branch: session_branch_name(&SessionId::new(&sid)),
+            target_branch: "release".to_owned(),
+            message: "Deliver session".to_owned(),
+            author_mode: CommitAuthorMode::KeepAgentName,
+        })
+        .await?;
+    assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+    assert_eq!(runs(&hook_file).len(), 3, "non-hook deliver ran no hook");
+
+    let audits = stored_audits(&ws).await?;
+    assert!(
+        audits
+            .iter()
+            .flatten()
+            .all(|raw| !raw.contains(&value) && !raw.contains(MADE_UP))
+    );
+    let bodies = std::mem::take(&mut client.bodies);
+    daemon.shutdown().await;
+    assert!(
+        bodies
+            .iter()
+            .all(|b| !b.contains(&value) && !b.contains(MADE_UP) && !b.contains(marker)),
+        "a body held a value"
+    );
+    let log = logs();
+    assert!(
+        !log.contains(&value) && !log.contains(MADE_UP) && !log.contains(marker),
+        "a log line held a value"
+    );
+    Ok(())
+}

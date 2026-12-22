@@ -67,7 +67,7 @@ impl StartupEnvironment {
     #[must_use]
     pub fn load(data_dir: &Path) -> Self {
         Self {
-            catalog: load_catalog(resolve_definitions_root().as_deref(), data_dir),
+            catalog: load_catalog(resolve_definitions_root().as_deref(), Some(data_dir), true),
             warnings: data_dir_in_git_repo(data_dir).into_iter().collect(),
         }
     }
@@ -124,33 +124,46 @@ fn skip_catalog_file(path: &Path, reason: &str) {
 
 /// The shipped catalog (else the built-in copy) with `{data_dir}/environment.json` laid over
 /// it, then the key variable names added to `secret_names`.
-fn load_catalog(definitions_root: Option<&Path>, data_dir: &Path) -> EnvCatalogFile {
+fn load_catalog(
+    definitions_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    warn: bool,
+) -> EnvCatalogFile {
+    let skip = |path: &Path, reason: &str| {
+        if warn {
+            skip_catalog_file(path, reason);
+        }
+    };
     let empty = Map::new();
     let shipped = definitions_root.and_then(|root| {
         let path = root.join(CATALOG_FILE);
         let raw = std::fs::read_to_string(&path).ok()?;
-        (overlay_catalog(&empty, &raw).map_err(|reason| skip_catalog_file(&path, &reason))).ok()
+        (overlay_catalog(&empty, &raw).map_err(|reason| skip(&path, &reason))).ok()
     });
     let Some((base, mut catalog)) =
         shipped.or_else(|| overlay_catalog(&empty, EMBEDDED_CATALOG_JSON).ok())
     else {
         // Unreachable while the built-in copy passes its unit test; holds every variable back
         // rather than none.
-        tracing::error!("the built-in run environment catalog does not load");
+        if warn {
+            tracing::error!("the built-in run environment catalog does not load");
+        }
         return EnvCatalogFile {
             schema_version: ENV_CATALOG_SCHEMA_VERSION,
             secret_name_patterns: vec!["*".to_owned()],
             ..EnvCatalogFile::default()
         };
     };
-    let user = data_dir.join(CATALOG_FILE);
-    match std::fs::read_to_string(&user) {
-        Ok(raw) => match overlay_catalog(&base, &raw) {
-            Ok((_, merged)) => catalog = merged,
-            Err(reason) => skip_catalog_file(&user, &reason),
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => skip_catalog_file(&user, &format!("it could not be read ({})", err.kind())),
+    if let Some(data_dir) = data_dir {
+        let user = data_dir.join(CATALOG_FILE);
+        match std::fs::read_to_string(&user) {
+            Ok(raw) => match overlay_catalog(&base, &raw) {
+                Ok((_, merged)) => catalog = merged,
+                Err(reason) => skip(&user, &reason),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => skip(&user, &format!("it could not be read ({})", err.kind())),
+        }
     }
     for name in key_variable_names() {
         if !catalog
@@ -207,7 +220,13 @@ async fn read_settings_keys(path: &Path) -> Result<Map<String, Value>, DaemonErr
     let raw = match tokio::fs::read_to_string(path).await {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(err.into()),
+        Err(err) => {
+            return Err(DaemonError::Unprocessable(format!(
+                "{} could not be read ({}). Fix or remove it; it is left as it is.",
+                path.display(),
+                err.kind()
+            )));
+        }
     };
     serde_json::from_str(&raw).map_err(|err| unreadable_settings(path, &err))
 }
@@ -474,6 +493,27 @@ pub(crate) async fn workspace_process_env(
         ..*target
     };
     Ok(process_env(catalog, registry, &policy, &target))
+}
+
+/// The variable names a Git commit that runs the repository's hooks in the project at `root`
+/// may inherit: what the project's `check` rules pass (`EnvScope::Check`), with no CLI and no
+/// agent. Nothing is stored and nothing is logged; an unreadable project settings file refuses
+/// the commit with the sentence naming the file before `git` starts.
+pub async fn workspace_hook_env(
+    data_dir: Option<&Path>,
+    root: &Path,
+) -> Result<Vec<String>, String> {
+    let catalog = load_catalog(resolve_definitions_root().as_deref(), data_dir, false);
+    let target = EnvFor {
+        scope: EnvScope::Check,
+        agent_id: None,
+        keep_names: &[],
+        own_names: &[],
+        harness: None,
+        only: None,
+    };
+    let audit = workspace_process_env(&catalog, None, root, &target).await?;
+    Ok(audit.passed)
 }
 
 /// The daemon's own environment as text, and how many variables were left out (held back): a
