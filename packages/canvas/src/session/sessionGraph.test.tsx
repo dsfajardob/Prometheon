@@ -55,6 +55,9 @@ import {
   GRAPH_TURN_CARD_WIDTH,
   SessionGraphView,
   buildSessionGraphTopology,
+  consultsAskedNow,
+  keepMeasuredSizes,
+  withKeptLayout,
 } from './SessionGraphView';
 
 function makeStarterCalcSession(): Session {
@@ -926,6 +929,39 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
     expect(r2Workers.textContent).toContain('Backend Dev');
     expect(r2Verifiers.textContent).toContain('Release Gatekeeper');
+  });
+});
+
+describe('the Graph keeps its nodes and its talk lines (LIVE browser check)', () => {
+  const topologyOf = (session: Session): ReturnType<typeof buildSessionGraphTopology> => buildSessionGraphTopology({
+    session, filterMode: 'ALL', selectedTurnId: session.turns[0]?.id ?? null, heatMode: 'none', showTalkLines: true,
+    onInspect: () => {}, onInspectAgent: () => {},
+  });
+
+  it('puts the measured size back on the nodes a session change rebuilds, so none is hidden', () => {
+    const session = makeStarterCalcSession();
+    const sizes = keepMeasuredSizes(new Map(), topologyOf(session).nodes.map((n) => ({ id: n.id, type: 'dimensions' as const, dimensions: { width: 320, height: 140 } })));
+    expect(keepMeasuredSizes(sizes, [{ id: 'graph-start', type: 'dimensions', dimensions: { width: 320, height: 140 } }])).toBe(sizes);
+    // A new frame changes the session: the topology's nodes are new objects without a size.
+    const rebuilt = topologyOf({ ...session, status: 'Paused' }).nodes;
+    expect(rebuilt.some((n) => n.measured !== undefined)).toBe(false);
+    const shown = withKeptLayout(rebuilt, new Map([['graph-start', { x: 5, y: 6 }]]), sizes);
+    expect(shown.every((n) => n.measured?.width === 320 && n.measured.height === 140)).toBe(true);
+    expect(shown.find((n) => n.id === 'graph-start')?.position).toEqual({ x: 5, y: 6 });
+  });
+
+  it('draws a talk line for a question asked before the view opened while its recipient still answers', () => {
+    const question = { id: 'm1', conversation_id: 'talk_1', thread_id: 'conv_1', sender: 'agt_starter_architect', recipient: 'agt_starter_backend', kind: 'question' as const, content: 'API shape?', invocation_id: 'inv_arch_1', created_at_utc_ms: 11 };
+    const answer = { ...question, id: 'm2', sender: question.recipient, recipient: question.sender, kind: 'answer' as const, invocation_id: 'inv_be_1', created_at_utc_ms: 12 };
+    const consult = { invocationId: 'inv_be_1', turnId: 't1', cardId: null, agentId: null, nodeId: 'agt_starter_backend', kind: 'consult' as const };
+    expect(consultsAskedNow([question], [consult])).toEqual([{
+      key: 'conv_1', conversationId: 'talk_1', threadId: 'conv_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend',
+      consultInvocationId: 'inv_be_1', turnId: 't1', fromInvocationId: 'inv_arch_1',
+    }]);
+    // Answered, or no consult runs for the recipient (its work run does not count): no line.
+    expect(consultsAskedNow([question, answer], [consult])).toEqual([]);
+    expect(consultsAskedNow([question], [{ ...consult, kind: 'work' }])).toEqual([]);
+    expect(consultsAskedNow([question], [])).toEqual([]);
   });
 });
 

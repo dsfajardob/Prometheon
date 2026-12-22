@@ -207,10 +207,11 @@ pub struct InvocationDeltaSnapshot {
 impl InvocationDeltaSnapshot {
     #[must_use]
     pub fn catchup_events(&self, ts_utc_ms: i64) -> Vec<EphemeralEvent> {
-        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningDelta {
+        // Marked as the whole text so far: a client replaces what it holds, never adds to it.
+        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningSoFar {
             text: self.joined_reasoning.clone(),
         });
-        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextDelta {
+        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextSoFar {
             text: self.joined_text.clone(),
         });
         let p = self.progress.clone().map(EphemeralPayload::Progress);
@@ -377,7 +378,9 @@ impl WorkspaceEventStore {
             | EphemeralPayload::ReasoningDelta { .. }
             | EphemeralPayload::Log { .. }
             | EphemeralPayload::InsideChanged { .. }
-            | EphemeralPayload::ReplayDone => {}
+            | EphemeralPayload::ReplayDone
+            | EphemeralPayload::TextSoFar { .. }
+            | EphemeralPayload::ReasoningSoFar { .. } => {}
         }
         let _ = self.ephemeral_tx.send(event);
         true

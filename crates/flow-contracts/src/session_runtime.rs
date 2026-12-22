@@ -1983,6 +1983,15 @@ pub enum EphemeralPayload {
     /// `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
     /// that read and from the starts and ends that come after this frame.
     ReplayDone,
+    /// The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+    /// text a client holds, where a `text_delta` adds to it.
+    TextSoFar {
+        text: String,
+    },
+    /// The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer.
+    ReasoningSoFar {
+        text: String,
+    },
 }
 
 /// An ephemeral streaming frame (`seq` is always `0` so clients tell it apart from durable
@@ -3053,6 +3062,18 @@ mod tests {
                 },
             ),
             ("replay_done", EphemeralPayload::ReplayDone),
+            (
+                "text_so_far",
+                EphemeralPayload::TextSoFar {
+                    text: "hi there".to_owned(),
+                },
+            ),
+            (
+                "reasoning_so_far",
+                EphemeralPayload::ReasoningSoFar {
+                    text: "hmm".to_owned(),
+                },
+            ),
         ];
         for (expected_tag, payload) in payloads {
             let mut frame = EphemeralEvent::new(1234, "inv_1", payload);

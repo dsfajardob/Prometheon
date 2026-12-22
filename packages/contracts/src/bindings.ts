@@ -1999,7 +1999,14 @@ export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active
  *  `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
  *  that read and from the starts and ends that come after this frame.
  */
-({ type: "replay_done" }) & { active_subagents?: never; line?: never; stream?: never; text?: never };
+({ type: "replay_done" }) & { active_subagents?: never; line?: never; stream?: never; text?: never } | 
+/**
+ *  The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+ *  text a client holds, where a `text_delta` adds to it.
+ */
+({ type: "text_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | 
+/**  The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer. */
+({ type: "reasoning_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never };
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 

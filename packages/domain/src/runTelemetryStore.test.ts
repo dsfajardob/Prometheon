@@ -61,7 +61,7 @@ const finished = (seq: number, id: string, body: Readonly<Record<string, unknown
 const started = (seq: number, id: string, scope: Readonly<Record<string, string>>): unknown =>
   ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_started', invocation_id: id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', ...scope } } });
 const REPLAY_DONE: unknown = { seq: 0, ts_utc_ms: 3, invocation_id: '', session_id: SESSION, payload: { type: 'replay_done' } };
-const delta = (id: string, type: 'text_delta' | 'reasoning_delta', text: string): unknown =>
+const delta = (id: string, type: 'text_delta' | 'reasoning_delta' | 'text_so_far' | 'reasoning_so_far', text: string): unknown =>
   ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION, payload: { type, text } });
 const runningNow = (id: string, scope: Readonly<Partial<Pick<LiveRunningInvocation, 'turn_id' | 'card_id' | 'node_id'>>>): LiveRunningInvocation =>
   ({ invocation_id: id, node_id: 'n1', agent_id: 'agt_1', started_at_utc_ms: 1, ...scope });
@@ -228,7 +228,7 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     // catch-up (the text so far, then the newest picture) starts the answer at its first word.
     const inspector = pin('inv_a');
     expect(socket().sent.slice(-2)).toEqual(['{"unfollow":"inv_a"}', '{"follow":"inv_a"}']);
-    socket().emit(delta('inv_a', 'text_delta', 'Written before the pin'));
+    socket().emit(delta('inv_a', 'text_so_far', 'Written before the pin'));
     socket().emit(progress('inv_a', { elapsed_ms: 1_000 }));
     socket().emit(delta('inv_a', 'text_delta', ', then more.'));
     expect(text()).toEqual({ text: 'Written before the pin, then more.', reasoning: '' });
@@ -238,7 +238,7 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
     sockets[1]?.open();
     expect(sockets[1]?.sent).toEqual(['{"follow":"inv_a"}']);
-    sockets[1]?.emit(delta('inv_a', 'text_delta', 'Written before the pin, then more.'));
+    sockets[1]?.emit(delta('inv_a', 'text_so_far', 'Written before the pin, then more.'));
     expect(text()).toEqual({ text: 'Written before the pin, then more.', reasoning: '' });
     sockets[1]?.drop(1006);
     await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
@@ -256,6 +256,24 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     expect(text()).toBeUndefined();
     expect(socket().follows().now).toEqual(new Set(['inv_a']));
     graph();
+  });
+
+  it('holds the text once when two follows are answered after one reset, and adds a live delta after them', () => {
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', reconnectBaseDelayMs: 0,
+      webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
+    }));
+    watch('inv_a');
+    socket().open();
+    // A drawer mounted twice (the dev server) pins, lets go and pins again: two follows, two answers.
+    pin('inv_a')();
+    pin('inv_a');
+    for (let answer = 0; answer < 2; answer += 1) {
+      socket().emit(delta('inv_a', 'reasoning_so_far', 'Plan the layout. '));
+      socket().emit(delta('inv_a', 'text_so_far', 'The first sentence. '));
+    }
+    socket().emit(delta('inv_a', 'text_delta', 'Then more.'));
+    expect(useRunTelemetryStore.getState().liveTextByInvocationId['inv_a']).toEqual({ text: 'The first sentence. Then more.', reasoning: 'Plan the layout. ' });
   });
 
   it('asks what runs now on every socket, after a restart too, takes no replayed start, and clears the list when the daemon cannot be reached', async () => {

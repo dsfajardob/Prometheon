@@ -158,6 +158,8 @@ export function parseEphemeralPayload(value: unknown, field: string = 'Ephemeral
     case 'progress': return parseProgressPayload(rec, field);
     case 'inside_changed': return { type: 'inside_changed', active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`) };
     case 'replay_done': return { type: 'replay_done' };
+    case 'text_so_far': return { type: 'text_so_far', text: expectString(rec['text'], `${field}.text`) };
+    case 'reasoning_so_far': return { type: 'reasoning_so_far', text: expectString(rec['text'], `${field}.text`) };
     default: return null;
   }
 }

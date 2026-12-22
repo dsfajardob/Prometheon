@@ -736,13 +736,11 @@ function connectSessionEventStream(
     current.addEventListener('close', (): void => {
       if (closed || socket !== current) return;
       socket = null;
-      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
-        handlers.onStateChange?.('error');
-        return;
-      }
-      handlers.onStateChange?.('disconnected');
-      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
-      attempts += 1;
+      // Past its attempts it says it cannot reach the daemon and keeps trying at its longest delay.
+      const spent = attempts >= MAX_RECONNECT_ATTEMPTS;
+      handlers.onStateChange?.(spent ? 'error' : 'disconnected');
+      const delay = spent ? RECONNECT_MAX_MS : Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      if (!spent) attempts += 1;
       timer = setTimeout((): void => {
         timer = null;
         open();

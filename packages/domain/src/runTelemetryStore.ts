@@ -598,11 +598,15 @@ function receiveLiveEphemeral(event: EphemeralEvent): void {
     setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, payload, receivedAtMs));
     return;
   }
-  if ((payload.type !== 'text_delta' && payload.type !== 'reasoning_delta') || watch.pinned === 0) return;
-  const piece = payload.text, isText = payload.type === 'text_delta';
+  const textual = payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'text_so_far' || payload.type === 'reasoning_so_far';
+  if (!textual || watch.pinned === 0) return;
+  const whole = payload.type === 'text_so_far' || payload.type === 'reasoning_so_far';
+  // The answer to a follow is the whole text so far: it replaces what is held, a delta adds to it.
+  const piece = payload.text, isText = payload.type === 'text_delta' || payload.type === 'text_so_far';
   useRunTelemetryStore.setState((state) => {
     const prev = state.liveTextByInvocationId[invocationId] ?? { text: '', reasoning: '' };
-    const next: LiveText = isText ? { ...prev, text: appendLiveText(prev.text, piece) } : { ...prev, reasoning: appendLiveText(prev.reasoning, piece) };
+    const add = (held: string): string => appendLiveText(whole ? '' : held, piece);
+    const next: LiveText = isText ? { ...prev, text: add(prev.text) } : { ...prev, reasoning: add(prev.reasoning) };
     return { liveTextByInvocationId: { ...state.liveTextByInvocationId, [invocationId]: next } };
   });
 }

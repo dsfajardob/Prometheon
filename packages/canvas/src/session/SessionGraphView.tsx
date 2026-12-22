@@ -1306,6 +1306,48 @@ const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean): Edge => ({
   data: active ? { isTalkLine: true, consultActive: true } : { isTalkLine: true },
 });
 
+export interface NodeSize { readonly width: number; readonly height: number }
+
+/** The measured sizes after `changes`, by node id; `prev` itself when none changed. */
+export function keepMeasuredSizes(prev: ReadonlyMap<string, NodeSize>, changes: readonly NodeChange<SessionGraphFlowNode>[]): ReadonlyMap<string, NodeSize> {
+  let next: Map<string, NodeSize> | null = null;
+  for (const change of changes) {
+    if (change.type !== 'dimensions' || change.dimensions === undefined) continue;
+    const { width, height } = change.dimensions, old = prev.get(change.id);
+    if (old !== undefined && old.width === width && old.height === height) continue;
+    next ??= new Map(prev);
+    next.set(change.id, { width, height });
+  }
+  return next ?? prev;
+}
+
+/** The topology's nodes with the positions dragged and the sizes measured: a rebuilt node without its size stays hidden until it is measured again. */
+export function withKeptLayout(nodes: readonly SessionGraphFlowNode[], positions: ReadonlyMap<string, NodePosition>, sizes: ReadonlyMap<string, NodeSize>): SessionGraphFlowNode[] {
+  return nodes.map((node) => {
+    const position = positions.get(node.id), measured = sizes.get(node.id);
+    if (position === undefined && measured === undefined) return node;
+    return { ...node, ...(position === undefined ? {} : { position }), ...(measured === undefined ? {} : { measured }) };
+  });
+}
+
+/**
+ * The consults asked now, from what is stored: a view opened late or reloaded saw no question go
+ * by, so a question with no answer yet whose recipient runs a consult now is one.
+ */
+export function consultsAskedNow(messages: readonly AgentMessageRecord[], running: readonly RunningInvocation[]): ActiveConsult[] {
+  const thread = (m: AgentMessageRecord): string => `${m.conversation_id}|${m.thread_id}`;
+  const answered = new Set(messages.filter((m) => m.kind === 'answer').map(thread));
+  return messages.flatMap((m): ActiveConsult[] => {
+    const consult = m.kind === 'question' && !answered.has(thread(m)) ? running.find((r) => r.kind === 'consult' && r.nodeId === m.recipient) : undefined;
+    if (consult === undefined) return [];
+    return [{
+      key: m.thread_id, conversationId: m.conversation_id, threadId: m.thread_id, fromNode: m.sender, toNode: m.recipient,
+      consultInvocationId: consult.invocationId, ...(consult.turnId === null ? {} : { turnId: consult.turnId }),
+      ...(m.invocation_id == null ? {} : { fromInvocationId: m.invocation_id }),
+    }];
+  });
+}
+
 function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEventFrame): LiveConsultStreamState {
   if (frame.stream !== 'session') return prev;
   const ev = frame.event, kind = frame.eventType;
@@ -1817,25 +1859,17 @@ function SessionGraphCanvasInner(props: {
   const [customPositions, setCustomPositions] = useState<
     ReadonlyMap<string, NodePosition>
   >(() => new Map());
+  const [measuredSizes, setMeasuredSizes] = useState<ReadonlyMap<string, NodeSize>>(() => new Map());
 
   const nodes = useMemo<SessionGraphFlowNode[]>(
-    () =>
-      topology.nodes.map((node) => {
-        const override = customPositions.get(node.id);
-        if (override === undefined) {
-          return node;
-        }
-        return {
-          ...node,
-          position: override,
-        };
-      }),
-    [topology.nodes, customPositions],
+    () => withKeptLayout(topology.nodes, customPositions, measuredSizes),
+    [topology.nodes, customPositions, measuredSizes],
   );
   const edges = useMemo<Edge[]>(() => [...topology.edges], [topology.edges]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SessionGraphFlowNode>[]) => {
+      setMeasuredSizes((prev) => keepMeasuredSizes(prev, changes));
       setCustomPositions((prev) => {
         let next: Map<string, NodePosition> | null = null;
         for (const change of changes) {
@@ -2151,12 +2185,6 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return (): void => { handle.close(); };
   }, [effectiveEventStreamClient, session.id]);
   const scopedLiveState = liveStreamState.sessionId === session.id ? liveStreamState : null;
-  const mergedActiveConsults = useMemo<readonly ActiveConsult[]>(() => {
-    const live = scopedLiveState?.active ?? [];
-    if (activeConsultsProp === undefined || activeConsultsProp.length === 0) return live;
-    const keys = new Set(live.map((c) => c.key));
-    return [...activeConsultsProp.filter((c) => !keys.has(c.key)), ...live];
-  }, [activeConsultsProp, scopedLiveState]);
 
   const [filterMode, setFilterMode] = useState<GraphFilterMode>('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('graph');
@@ -2287,6 +2315,12 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const gates = useSessionStore((state) => state.gates);
   const queued = useSessionStore((state) => state.queuedNodes[session.id]);
   const running = useRunningInvocations(session.id);
+  const mergedActiveConsults = useMemo<readonly ActiveConsult[]>(() => {
+    const live = scopedLiveState?.active ?? [];
+    const keys = new Set(live.map((c) => c.key)), rest: ActiveConsult[] = [];
+    for (const c of [...(activeConsultsProp ?? []), ...consultsAskedNow(consultMessages ?? [], running)]) if (!keys.has(c.key)) { keys.add(c.key); rest.push(c); }
+    return [...rest, ...live];
+  }, [activeConsultsProp, scopedLiveState, consultMessages, running]);
   const liveYolo = useLiveYolo(session);
   useEffect(() => {
     void useSessionStore.getState().loadGates();

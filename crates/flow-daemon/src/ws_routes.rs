@@ -852,9 +852,10 @@ mod tests {
         };
         let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
         assert_eq!(catchup.seq, 0);
+        // The answer to a follow says it is the whole text so far; the live delta below does not.
         assert_eq!(
             catchup.payload,
-            EphemeralPayload::TextDelta {
+            EphemeralPayload::TextSoFar {
                 text: "buffered still_hidden ".to_owned()
             }
         );

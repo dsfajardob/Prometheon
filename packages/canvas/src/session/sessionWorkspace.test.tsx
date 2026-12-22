@@ -2313,6 +2313,8 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().emit(progress('inv_k', frame));
     const facts = screen.getByTestId('board-card-facts-K-1');
     expect(within(facts).getByTestId('live-activity-inv_k').textContent).toBe(expected);
+    // The line takes a row of its own: beside the loop it had room for one word.
+    expect([facts.className.includes('flex-wrap'), within(facts).getByTestId('live-activity-inv_k').className.includes('basis-full')]).toEqual([true, true]);
     expect(facts.textContent).not.toContain('Builder');
     expect(facts.textContent?.includes('tok')).toBe(expected.includes('tok'));
     expect(within(screen.getByTestId('board-card-K-2')).queryByTestId(/^live-activity-/)).toBeNull();

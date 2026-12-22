@@ -163,6 +163,16 @@ async fn active_invocation_buffers_deltas_for_late_followers_and_seals_joined_re
     assert_eq!(snap.joined_text, "Hello ");
     let catchup = snap.catchup_events(1004);
     assert_eq!(catchup.len(), 2);
+    // The answer to a follow says it is the whole text so far; a live delta (below) does not.
+    let whole: Vec<&EphemeralPayload> = catchup.iter().map(|e| &e.payload).collect();
+    let (reasoning, text) = ("plan A; ".to_owned(), "Hello ".to_owned());
+    assert_eq!(
+        whole,
+        [
+            &EphemeralPayload::ReasoningSoFar { text: reasoning },
+            &EphemeralPayload::TextSoFar { text }
+        ]
+    );
     assert!(
         catchup
             .iter()
@@ -203,7 +213,9 @@ async fn active_invocation_buffers_deltas_for_late_followers_and_seals_joined_re
             EphemeralPayload::Log { .. }
             | EphemeralPayload::Progress { .. }
             | EphemeralPayload::InsideChanged { .. }
-            | EphemeralPayload::ReplayDone => {}
+            | EphemeralPayload::ReplayDone
+            | EphemeralPayload::TextSoFar { .. }
+            | EphemeralPayload::ReasoningSoFar { .. } => {}
         }
     }
     assert_eq!(follower_reasoning, "plan A; plan B.");

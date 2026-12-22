@@ -443,15 +443,16 @@ async fn follow_unfollow_filters_ephemeral_deltas_and_invocation_ws_streams_to_e
         return Err("expected catch-up text delta".into());
     };
     assert_eq!((c1.seq, c2.seq), (0, 0));
+    // The answer to a follow says it is the whole text so far.
     assert_eq!(
         c1.payload,
-        EphemeralPayload::ReasoningDelta {
+        EphemeralPayload::ReasoningSoFar {
             text: "think ".to_owned()
         }
     );
     assert_eq!(
         c2.payload,
-        EphemeralPayload::TextDelta {
+        EphemeralPayload::TextSoFar {
             text: "chunk1 ".to_owned()
         }
     );
@@ -568,7 +569,7 @@ async fn follow_unfollow_filters_ephemeral_deltas_and_invocation_ws_streams_to_e
     };
     assert_eq!(
         inv_catchup.payload,
-        EphemeralPayload::TextDelta {
+        EphemeralPayload::TextSoFar {
             text: "hello ".to_owned()
         }
     );

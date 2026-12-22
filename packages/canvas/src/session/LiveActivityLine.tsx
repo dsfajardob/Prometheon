@@ -24,6 +24,8 @@ export interface LiveActivityLineProps {
   readonly invocationId: string | null;
   /** What the slot shows while nothing live is known: the row's or card's usual facts. */
   readonly children?: ReactNode;
+  /** How wide the line may be in its slot; default at most 20 rem. */
+  readonly widthClassName?: string;
 }
 
 /**
@@ -32,7 +34,7 @@ export interface LiveActivityLineProps {
  * `children` while it shows, so the row or card keeps its height when it comes and goes.
  */
 export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
-  const { sessionId, invocationId, children } = props;
+  const { sessionId, invocationId, children, widthClassName = 'max-w-80' } = props;
   // A follow only while the invocation runs and this line is on screen; released on unmount and at the end.
   useEffect(
     () => (invocationId === null ? undefined : useRunTelemetryStore.getState().watchLiveInvocation(sessionId, invocationId)),
@@ -48,7 +50,7 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
   return (
     <span
       data-testid={`live-activity-${live.invocationId}`}
-      className="min-w-0 max-w-80 truncate text-[11px] tabular-nums text-muted-foreground"
+      className={`min-w-0 ${widthClassName} truncate text-[11px] tabular-nums text-muted-foreground`}
       {...(action === null ? {} : { title: action })}
     >
       {parts.filter((part) => part !== null).join(' · ')}
