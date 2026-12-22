@@ -23,12 +23,12 @@ use flow_contracts::{
     GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
     NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
     OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
-    StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
-    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
+    RunDetailsResponse, RunEvent, RunId, RunKeyScope, RunResultBranch, RunStatus, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked,
+    TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet,
+    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
@@ -4134,6 +4134,9 @@ impl Driver {
             }
         }
         let slot = (key.turn_id.clone(), key.card_id.clone());
+        // Every try of the unit's work shares its run key; work delivered and asked again does not.
+        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+        let attempt = self.attempt_record(&key, Cp::Running, None, None);
         let mut context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
@@ -4156,6 +4159,7 @@ impl Driver {
             appetite,
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
+            key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -4282,7 +4286,6 @@ impl Driver {
                     Some(s) => {
                         // An attempt that goes on from one a pause, stop now or restart cut
                         // holds as that one: a card decided there is not held again.
-                        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
                         let slot = (&key.turn_id, key.card_id.as_ref());
                         let unit = HoldUnit {
                             turn_id: &key.turn_id,
@@ -6953,27 +6956,36 @@ impl Driver {
         error: Option<String>,
         ended_by: Option<AttemptEnd>,
     ) -> Result<(), DaemonError> {
-        self.store
-            .db()
-            .save_checkpoint(&SessionCheckpoint {
-                session_id: self.sid.clone(),
-                turn_id: key.turn_id.clone(),
-                card_id: key.card_id.clone(),
-                attempt: key.attempt,
-                state,
-                run_id: self.run_ids.get(key).cloned(),
-                output_validation: self.records.get(key).cloned().unwrap_or_default(),
-                error,
-                verdict_approved: self.state.verdicts.get(key).copied(),
-                ended_by,
-                round: (self
-                    .state
-                    .units
-                    .get(&(key.turn_id.clone(), key.card_id.clone())))
-                .map(|u| u.round),
-                updated_at_utc_ms: now_utc_ms(),
-            })
-            .await
+        let record = self.attempt_record(key, state, error, ended_by);
+        self.store.db().save_checkpoint(&record).await
+    }
+
+    /// The checkpoint of the attempt `key` as it stands now, in `state`.
+    fn attempt_record(
+        &self,
+        key: &UnitKey,
+        state: Cp,
+        error: Option<String>,
+        ended_by: Option<AttemptEnd>,
+    ) -> SessionCheckpoint {
+        SessionCheckpoint {
+            session_id: self.sid.clone(),
+            turn_id: key.turn_id.clone(),
+            card_id: key.card_id.clone(),
+            attempt: key.attempt,
+            state,
+            run_id: self.run_ids.get(key).cloned(),
+            output_validation: self.records.get(key).cloned().unwrap_or_default(),
+            error,
+            verdict_approved: self.state.verdicts.get(key).copied(),
+            ended_by,
+            round: (self
+                .state
+                .units
+                .get(&(key.turn_id.clone(), key.card_id.clone())))
+            .map(|u| u.round),
+            updated_at_utc_ms: now_utc_ms(),
+        }
     }
 
     async fn edit(&self, mut change: impl FnMut(&mut Session)) -> Result<(), DaemonError> {
@@ -7224,6 +7236,8 @@ impl Driver {
                 .into_iter()
                 .chain([(checker.clone(), OutputKind::Verdict)])
                 .collect(),
+            // A check is no unit's work: it runs unkeyed.
+            key_scope: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

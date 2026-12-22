@@ -83,6 +83,7 @@ use crate::{
     projects_db::ProjectsDbError,
     projects_routes::{build_project_from_parts, default_workspace_record},
     recovery::CasCutProbe,
+    replay_db::RunKeying,
     routes::HarnessDetectionCache,
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
@@ -1426,8 +1427,8 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
-        self.start_run_from(launch, None, None, ExternalTalk::default())
-            .await
+        // Boxed: a caller's future holds a pointer, not the whole start of a run.
+        Box::pin(self.start_run_from(launch, None, None, ExternalTalk::default())).await
     }
 
     /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
@@ -1952,6 +1953,8 @@ impl RunManager {
                 resume: ctx.resume.clone(),
             })
         });
+        // A session unit's agent and code nodes run under their run keys; any other run does not.
+        let keying = (session.as_ref()).and_then(|ctx| RunKeying::of(&db, ctx));
         // A session step's work gets the context its agents' plugin providers return for its brief.
         let pinned = match session.as_ref().zip(project).filter(|_| !is_trial) {
             Some((ctx, _)) => {
@@ -2115,16 +2118,15 @@ impl RunManager {
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
             |registry, lease_tracker| {
-                registry.register(
-                    NodeKindKey::Agent,
-                    Arc::new(AgentExecutor::new(
-                        gated,
-                        Arc::clone(&lease_tracker),
-                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                        agent_workspace,
-                    )),
-                );
+                let agent = Arc::new(AgentExecutor::new(
+                    gated,
+                    Arc::clone(&lease_tracker),
+                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                    agent_workspace,
+                ));
+                // Inside a gate (the coordinator's), so a review node is keyed once it runs.
+                registry.register(NodeKindKey::Agent, RunKeying::wrap(keying.as_ref(), agent));
                 let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
                     CodeExecutor::new(
                         lease_tracker,
@@ -2136,6 +2138,8 @@ impl RunManager {
                     .with_identity_env(code_identity)
                     .with_plugin_tools(code_tools),
                 );
+                // Inside its place in line: a node taken out of the line before it ran is not keyed.
+                let code = RunKeying::wrap(keying.as_ref(), code);
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
                         inner: code,

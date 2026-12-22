@@ -12,8 +12,9 @@ use flow_contracts::traits::NodeExecutionFailure;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CodeLanguage, CodeNodeStdinPayload, ContractError,
     ContractResult, FlowValue, GitSnapshot, LogStream, NodeExecutionRequest, NodeExecutionResult,
-    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RunEvent, RunEventSink, RunId,
-    TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms, ports,
+    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RUN_KEY_ENV_VAR, RunEvent,
+    RunEventSink, RunId, RunKey, TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms,
+    ports,
 };
 use flow_contracts::{
     OutputContract, PluginRunKind, RunTicket, ToolEndpoint, ToolGrantSet,
@@ -298,7 +299,8 @@ impl NodeExecutor for CodeExecutor {
         stdin.push(b'\n');
 
         let timeout = Duration::from_secs(u64::from(timeout_secs));
-        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, env_names);
+        let (names, key) = (env_names.as_slice(), req.run_key.as_ref());
+        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, names, key);
         let ticket = self.wire_plugin_tools(&req, &mut cmd, timeout);
         let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
         drop(ticket);
@@ -561,6 +563,7 @@ fn build_cmd(
     script_path: &Path,
     workdir: &Path,
     env_names: &[String],
+    run_key: Option<&RunKey>,
 ) -> Command {
     let mut cmd = match lang {
         CodeLanguage::Python => {
@@ -595,6 +598,10 @@ fn build_cmd(
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
         }
+    }
+    // Set by the daemon after its runtime variables, so no listed name stands in for it.
+    if let Some(key) = run_key {
+        cmd.env(RUN_KEY_ENV_VAR, key.to_string());
     }
     configure_process_group(&mut cmd);
     cmd
@@ -840,4 +847,43 @@ fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, num::NonZeroU32};
+
+    use flow_contracts::{RunKeyScope, SessionId, TurnId};
+
+    use super::*;
+
+    #[test]
+    fn a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session() {
+        let scope = RunKeyScope {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            turn_id: TurnId::new("trn_1"),
+            card_id: None,
+            revision: NonZeroU32::MIN,
+        };
+        let key = scope.node_key(&NodeId::from("check"), 1);
+        // Listing the name hands nothing: only the daemon sets it.
+        let listed = [RUN_KEY_ENV_VAR.to_owned()];
+        let run_key_of = |key: Option<&RunKey>| -> Option<OsString> {
+            let (bin, script) = (Path::new("uv"), Path::new("s.sh"));
+            let cmd = build_cmd(
+                bin,
+                CodeLanguage::Shell,
+                script,
+                Path::new("."),
+                &listed,
+                key,
+            );
+            let mut envs = cmd.as_std().get_envs();
+            let found = envs.find(|(name, _)| *name == OsStr::new(RUN_KEY_ENV_VAR));
+            found.and_then(|(_, value)| value.map(OsStr::to_owned))
+        };
+        assert_eq!(run_key_of(Some(&key)), Some(key.to_string().into()));
+        assert_eq!(run_key_of(None), None);
+    }
 }

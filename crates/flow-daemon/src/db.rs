@@ -1486,7 +1486,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
     }
 }
 
-fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
+pub(crate) fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
     let node_id: String = row.try_get("node_id")?;
     let status_raw: String = row.try_get("status")?;
     let iteration: i64 = row.try_get("iteration")?;
