@@ -18,13 +18,15 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 ## Line A now
 - **On `dev`:** EPC-007, EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3;
   **workspace schema 37**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
-- **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; reviewed FIX twice, one fix
-  round running on `gate/EPC-012-LIVE`), `CHAT` (full gate PASS; browser check found 3 fixes, round running on
-  `gate/EPC-011-CHAT`), `ORCHESTRATOR` (03 and 06 merged; 04 building), `QUESTIONS` (03 reviewed and fixed),
-  `ATTENTION` (011; contract merged, 7 rows; 01B and 03 building), `COACH` (014; 03 and 05 merged, 03B next),
-  `ENVIRONMENT` (018; 04B in its last gate), `INSIDE` (012; 25 rows; 02B and 07 merged, 02 and 06 in review, 03
-  building on the recordings), `KEYS` (006; contract merged), `CUSTOM` (006; contract in its gate).
-  The 011 features are stacked: ORCHESTRATOR and QUESTIONS hold CHAT-05 (merged in by the orchestrator).
+- **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; both fix rounds in; full gate and
+  fix-only review on `gate/EPC-012-LIVE`), `CHAT` (two browser fix rounds in; gate and a short re-check on
+  `gate/EPC-011-CHAT`), `ORCHESTRATOR` (04 reviewed FIX, fix round running; 04C built on it), `QUESTIONS` (03 and
+  03B merged; 02B fixed, waits for a calm re-run), `ATTENTION` (01, 01B, 03 merged; 03B, 03C in work; 02 next),
+  `COACH` (014; 03B at gate and review), `ENVIRONMENT` (018; 04B merged; 06, 07 next), `MASKING` (018; 7 rows,
+  01 next), `INSIDE` (012; 25 rows, 5 merged; 03, 05, 06B at gate or review), `KEYS` (006; holds the CUSTOM
+  contract; 02 building), `CUSTOM` (006; 03 building). The 011 features are stacked on CHAT-05.
+- **Ruling (2026-12-21, reversible per CLI):** a chat reply runs only on a CLI whose class holds it to its tool
+  limits (Claude Code, Pi, Codex; OpenCode to confirm). Antigravity and Hermes do not answer in chat yet.
 - **Recordings (2026-12-21):** real output of `claude`, `codex`, `opencode`, `agy` and `pi`, made once by the
   orchestrator with the user's permission, is in `tests/fixtures/subagents/` on the INSIDE branch (README inside).
 - Per feature: rulings in `.worktrees/_orchestration/recheck/<FEATURE>.md`, reviews in `reviews/`, the agents'
@@ -69,6 +71,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   variable was held back; the Codex class still passes `-c` (deprecated in codex 0.179.0).
 - QUESTIONS: resuming inside the CLI's own session ("04C") is not planned; the unused `AgentToolCall::AskUser`,
   `GetAnswer` and `AgentToolResult::Pending` are retired or kept at the feature review.
+- More per feature in `recheck/`: ATTENTION §6 (a hold's kind as data), INSIDE (Linux and Windows process code is
+  compiled by nothing here), ORCHESTRATOR (reply logs kept), MASKING (prose after "Bearer" is masked too).
 - FTR-RECOVERY: CLI conversation resume is never planned; TURN later items; QUEUE QueueWait gap (archive).
 
 ## Known flaky tests (rerun once; a second failure is real)
@@ -87,5 +91,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-510 of 723 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+513 of 730 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
