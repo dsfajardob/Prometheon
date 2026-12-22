@@ -65,8 +65,12 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   which used 16,727): `turn_token_usage` / `last_token_usage` in the session record is the turn's
   own.
 - **OpenCode.** The tool is `subagent`; the stream shows the run's session only. Each sub-agent is a
-  child session (`info.parentID`) with its own `tokens`, read with `opencode session export`.
-  `opencode run` 2.6.5 lists no `--tools` flag in its help.
+  child session (`info.parentID`) with its own `tokens`, read with `opencode session export <session>`.
+  Neither the streamed `step_finish` sum (`4,305` input, `198` output, `21,504` cache read) nor the
+  parent export's `info.tokens` (`4,937` input, `213` output, `21,504` cache read) holds the child
+  sessions (`888` + `891` input, `41` + `45` output, `2,048` + `2,048` cache read), so
+  `OpenCode.json` declares `added_separately`. `opencode run` 2.6.5 lists no `--tools` flag in its
+  help.
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
   type `subagent` (an `invoke_subagent` call with its `role` and `initial_prompt`), `ACTIVE` then
   `DONE` within a second (0.97 s, 0.75 s) while the run went on: `DONE` is the return of the call
@@ -95,3 +99,5 @@ The recordings show the first twelve accepted; the last four stand on the help a
 `definitions/harnesses/Antigravity.json` lists `1.6.1` only. The orchestrator read `agy --help` at
 1.6.1 on 2026-12-21: `--output-format` takes `text`, `json` or `stream-json`. The sub-agent reader
 is trusted at that version only.
+`definitions/harnesses/OpenCode.json` lists `2.6.5`: `opencode session export --help` at 2.6.5
+confirms `opencode session export [flags] [<session>]`.
