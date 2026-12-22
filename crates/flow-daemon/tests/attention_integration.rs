@@ -27,9 +27,13 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AttentionKind, AttentionSnapshot, BoardColumn, CardId, CliProviderDetector, GateId, GateKind,
-    HarnessDetection, HarnessId, HarnessRegistry, LoginState, OpenGate, OutputKind, RunId, Session,
-    SessionStatus, TurnStatus, now_utc_ms,
+    ACTIVITY_FEED_WINDOW_MS, ActivityKind, Actor, AgentId, AgentProfile, AgentRuntimeConfig,
+    AttentionKind, AttentionSnapshot, BoardColumn, CardId, CliProviderDetector, CodeLanguage,
+    DeliveryId, DeliveryOutcome, EventStore, FlowGraph, FlowId, FlowNode, GateDecision, GateId,
+    GateKind, HarnessDetection, HarnessId, HarnessRegistry, InvocationBudgets, LoginState,
+    NewEvent, NodeId, NodeKind, NodePosition, OpenGate, OutputContract, OutputKind, ProjectId,
+    QuestionId, RunId, Session, SessionEvent, SessionStatus, TurnStatus, UserQuestion,
+    default_ports_for_kind, now_utc_ms,
     session_runtime::{BreakpointTarget, HeldBreakpointState},
 };
 use flow_daemon::{
@@ -546,6 +550,662 @@ async fn an_unreadable_list_of_workspaces_answers_503_not_an_empty_snapshot() ->
     assert!(
         !body.to_string().contains("workspaces"),
         "no raw error: {body}"
+    );
+    Ok(())
+}
+
+/// Reader 1 (`QuotaExhausted`): an active CLI hold lists since it was first recorded (never its
+/// latest try and never `now`), with a project-keyed id (no filesystem path) and read-only stores.
+#[tokio::test]
+async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
+    let (data, root) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let (project_id, store) = project(&d, "Alpha", root.path()).await?;
+    sqlx::query(
+        "INSERT INTO limit_events (id, harness_id, why, reset_at_utc_ms, next_try_at_utc_ms,
+         tries, active, created_at_utc_ms, updated_at_utc_ms)
+         VALUES ('lim_1', 'Codex', 'quota', 25_000, 20_000, 3, 1, 1_500, 9_000)",
+    )
+    .execute(store.db().pool())
+    .await?;
+    let cli = (d.state().harness_registry)
+        .descriptor(&HarnessId::new("Codex"))
+        .ok_or("no Codex descriptor")?
+        .display_name;
+    drop(store);
+    d.shutdown().await;
+
+    let d = boot(data.path()).await?;
+    let _ = attention(&d).await?;
+    let before = files(root.path())?;
+    let snapshot = attention(&d).await?;
+    let after = files(root.path())?;
+    d.shutdown().await;
+
+    assert_eq!(
+        before, after,
+        "GET /api/attention must leave store byte-identical"
+    );
+    assert!(
+        !root
+            .path()
+            .join(".prometheon")
+            .join(flow_daemon::LOCK_OWNER_FILE_NAME)
+            .exists()
+    );
+    assert_eq!(snapshot.items.len(), 1, "{snapshot:#?}");
+    let item = &snapshot.items[0];
+    assert_eq!(item.id, format!("att_quota_{project_id}_Codex"));
+    assert!(!item.id.contains('/'), "no path in id: {}", item.id);
+    assert_eq!(
+        (
+            item.kind,
+            item.waiting_since_utc_ms,
+            item.action_label.as_str(),
+            item.harness_id.as_ref(),
+            item.project_name.as_str(),
+        ),
+        (
+            AttentionKind::QuotaExhausted,
+            1_500,
+            "Try now",
+            Some(&HarnessId::new("Codex")),
+            "Alpha",
+        )
+    );
+    assert_eq!(item.sentence, format!("{cli} is out of quota in 'Alpha'"));
+    Ok(())
+}
+
+/// Reader 2 (`DeliveryWaiting`): a delivery conflict of an ended session lists while it is the
+/// folder's latest outcome (an unknown folder is skipped), and clears once a later delivery lands.
+#[tokio::test]
+async fn a_delivery_conflict_of_an_ended_session_waits_until_a_later_delivery_clears_it()
+-> TestResult {
+    let (data, root) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let a = project(&d, "Alpha", root.path()).await?;
+    let completed = turns_to(TurnStatus::Done, SessionStatus::Completed);
+    let shipped = session(&d, &a, "Shipped", completed).await?;
+    let log = a.1.db().event_store();
+
+    // A DeliveryFinished without a matching DeliveryStarted has an unknown folder and is skipped.
+    log.append(NewEvent::session(
+        shipped.id.clone(),
+        None,
+        SessionEvent::DeliveryFinished {
+            delivery_id: DeliveryId::new("dlv_orphan"),
+            outcome: DeliveryOutcome::Refused {
+                reason: "Dirty worktree".to_owned(),
+                files: None,
+            },
+        },
+    ))
+    .await?;
+
+    // Delivery 1 into `fld_main` conflicts on 2 files.
+    log.append(NewEvent::session(
+        shipped.id.clone(),
+        None,
+        SessionEvent::DeliveryStarted {
+            delivery_id: DeliveryId::new("dlv_1"),
+            folder_id: "fld_main".to_owned(),
+            target_branch: "main".to_owned(),
+        },
+    ))
+    .await?;
+    let conflict = log
+        .append(NewEvent::session(
+            shipped.id.clone(),
+            None,
+            SessionEvent::DeliveryFinished {
+                delivery_id: DeliveryId::new("dlv_1"),
+                outcome: DeliveryOutcome::Conflict {
+                    files: vec!["src/lib.rs".to_owned(), "Cargo.toml".to_owned()],
+                },
+            },
+        ))
+        .await?;
+
+    let first = attention(&d).await?;
+    assert_eq!(first.items.len(), 1, "{first:#?}");
+    let row = &first.items[0];
+    assert_eq!(row.id, format!("att_delivery_{}_fld_main", shipped.id));
+    assert_eq!(
+        (
+            row.kind,
+            &row.session_id,
+            row.project_name.as_str(),
+            row.waiting_since_utc_ms,
+            row.action_label.as_str(),
+        ),
+        (
+            AttentionKind::DeliveryWaiting,
+            &shipped.id,
+            "Alpha",
+            conflict.ts_utc_ms,
+            "Look",
+        )
+    );
+    assert_eq!(
+        row.sentence,
+        "The work of 'Shipped' could not be delivered: 2 files conflict"
+    );
+
+    // Delivery 2 into `fld_main` succeeds -> clears `DeliveryWaiting` and informs under `activity`.
+    log.append(NewEvent::session(
+        shipped.id.clone(),
+        None,
+        SessionEvent::DeliveryStarted {
+            delivery_id: DeliveryId::new("dlv_2"),
+            folder_id: "fld_main".to_owned(),
+            target_branch: "main".to_owned(),
+        },
+    ))
+    .await?;
+    log.append(NewEvent::session(
+        shipped.id.clone(),
+        None,
+        SessionEvent::DeliveryFinished {
+            delivery_id: DeliveryId::new("dlv_2"),
+            outcome: DeliveryOutcome::Delivered {
+                previous_head: "1111111".to_owned(),
+                delivered_head: "2222222".to_owned(),
+            },
+        },
+    ))
+    .await?;
+
+    let second = attention(&d).await?;
+    d.shutdown().await;
+    assert!(second.items.is_empty(), "{second:#?}");
+    assert!(
+        second.activity.iter().any(|a| {
+            a.kind == ActivityKind::Delivered && a.sentence == "The work of 'Shipped' was delivered"
+        }),
+        "{second:#?}"
+    );
+    Ok(())
+}
+
+/// Reader 3 (`UnreadProgram`): an unapproved custom program and one changed on disk after approval
+/// are listed (global and project-scoped); an approved unchanged program and an unreadable file are not.
+#[tokio::test]
+async fn unapproved_and_modified_custom_programs_are_listed_and_unreadable_ones_are_not()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let (data, root, scripts) = (
+        tmp.path().join("data"),
+        tmp.path().join("ws"),
+        tmp.path().join("scripts"),
+    );
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(&scripts)?;
+    let d = boot(&data).await?;
+    let (project_id, store) = project(&d, "Alpha", &root).await?;
+    let pid = ProjectId::new(project_id);
+
+    let unapproved_py = scripts.join("unapproved.py");
+    let modified_py = scripts.join("modified.py");
+    let missing_py = scripts.join("missing.py");
+    std::fs::write(&unapproved_py, "print('v1')\n")?;
+    let v1 = b"print('approved v1')\n";
+    std::fs::write(&modified_py, v1)?;
+    let v1_hash = blake3::hash(v1).to_hex().to_string();
+
+    let custom_agent = |id: &str,
+                        name: &str,
+                        proj: Option<ProjectId>,
+                        path: PathBuf,
+                        approved_hash: Option<String>,
+                        at: i64| AgentProfile {
+        id: AgentId::new(id),
+        project_id: proj,
+        name: name.to_owned(),
+        role: "Helper".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CustomProgram {
+            source_path: path,
+            approved_hash,
+            recognized_framework: None,
+            enabled: true,
+            library_item_id: None,
+            entry_rel_path: None,
+            declared_env_names: None,
+            declared_timeout_secs: None,
+            model_hint: None,
+            declaration_hash: None,
+            declared_inputs: None,
+            declared_outputs: None,
+        },
+        output_contract: OutputContract::Any,
+        budgets: InvocationBudgets {
+            timeout_secs: NonZeroU32::MIN,
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        created_at_utc_ms: at,
+        updated_at_utc_ms: at,
+        loop_guard: None,
+    };
+
+    d.state()
+        .db
+        .create_agent_with_hash(
+            &custom_agent(
+                "agt_unapproved",
+                "New Helper",
+                None,
+                unapproved_py,
+                None,
+                2_000,
+            ),
+            "h_unapproved",
+        )
+        .await?;
+    d.state()
+        .db
+        .create_agent_with_hash(
+            &custom_agent("agt_missing", "Ghost", None, missing_py, None, 3_000),
+            "h_missing",
+        )
+        .await?;
+    store
+        .db()
+        .create_agent(&custom_agent(
+            "agt_modified",
+            "Checker",
+            Some(pid),
+            modified_py.clone(),
+            Some(v1_hash),
+            4_000,
+        ))
+        .await?;
+
+    // Before modifying `modified.py`: only `agt_unapproved` waits (`agt_modified` matches, `agt_missing` unreadable).
+    let before_edit = attention(&d).await?;
+    assert_eq!(before_edit.items.len(), 1, "{before_edit:#?}");
+    assert_eq!(before_edit.items[0].id, "att_program_agt_unapproved");
+    assert_eq!(
+        (
+            before_edit.items[0].kind,
+            before_edit.items[0].sentence.as_str(),
+            before_edit.items[0].action_label.as_str(),
+            before_edit.items[0].waiting_since_utc_ms,
+        ),
+        (
+            AttentionKind::UnreadProgram,
+            "Nobody has read the program of agent 'New Helper'",
+            "Read",
+            2_000,
+        )
+    );
+
+    // Edit `modified.py` on disk -> now listed with `changed: true` sentence and project metadata.
+    std::fs::write(&modified_py, "print('edited v2')\n")?;
+    let after_edit = attention(&d).await?;
+    d.shutdown().await;
+    let ids: Vec<&str> = after_edit.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["att_program_agt_modified", "att_program_agt_unapproved"],
+        "{after_edit:#?}"
+    );
+    let changed = &after_edit.items[0];
+    assert_eq!(
+        (
+            changed.kind,
+            changed.sentence.as_str(),
+            changed.project_name.as_str(),
+            changed.waiting_since_utc_ms,
+        ),
+        (
+            AttentionKind::UnreadProgram,
+            "The program of agent 'Checker' changed since you approved it",
+            "Alpha",
+            4_000,
+        )
+    );
+    Ok(())
+}
+
+/// Reader 4 (`UnreadCodeNode`): a created flow with unreviewed `NodeKind::Code` scripts lists one
+/// row naming how many scripts are unreviewed; a flow whose scripts are all reviewed gives no row.
+#[tokio::test]
+async fn a_created_flow_with_unreviewed_scripts_lists_its_count() -> TestResult {
+    let data = TempDir::new()?;
+    let d = boot(data.path()).await?;
+    let code_node = |id: &str, reviewed: bool| {
+        let kind = NodeKind::Code {
+            language: CodeLanguage::Python,
+            script: "print('ok')".to_owned(),
+            output_kind: OutputKind::Text,
+            writes_code: false,
+            timeout_secs: 30,
+            env_names: Vec::new(),
+            reviewed,
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::new(id),
+            label: id.to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        }
+    };
+    let unread_flow = FlowGraph {
+        id: FlowId::new("flw_deploy"),
+        name: "Deploy".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            code_node("c1", false),
+            code_node("c2", false),
+            code_node("c3", true),
+        ],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    let clean_flow = FlowGraph {
+        id: FlowId::new("flw_clean"),
+        name: "Clean".to_owned(),
+        description: String::new(),
+        nodes: vec![code_node("c4", true)],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    let summary = d
+        .state()
+        .db
+        .upsert_flow_with_hash(&unread_flow, "h_deploy")
+        .await?;
+    d.state()
+        .db
+        .upsert_flow_with_hash(&clean_flow, "h_clean")
+        .await?;
+
+    let snapshot = attention(&d).await?;
+    d.shutdown().await;
+    assert_eq!(snapshot.items.len(), 1, "{snapshot:#?}");
+    let row = &snapshot.items[0];
+    assert_eq!(row.id, "att_code_flw_deploy");
+    assert_eq!(
+        (
+            row.kind,
+            row.flow_id.as_ref(),
+            row.action_label.as_str(),
+            row.sentence.as_str(),
+            u64::try_from(row.waiting_since_utc_ms).unwrap_or(0),
+        ),
+        (
+            AttentionKind::UnreadCodeNode,
+            Some(&FlowId::new("flw_deploy")),
+            "Read",
+            "Flow 'Deploy' has 2 scripts nobody has read",
+            summary.updated_at_ms,
+        )
+    );
+    Ok(())
+}
+
+/// Reader 5 (`AgentQuestion`): pending questions read via `list_pending_questions(None)` produce
+/// one row per card, else per turn, and ignore ended sessions.
+#[tokio::test]
+async fn pending_questions_group_by_card_else_by_turn_and_ignore_ended_sessions() -> TestResult {
+    let (data, root) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let a = project(&d, "Alpha", root.path()).await?;
+    let live = session(&d, &a, "Planning", |_| {}).await?;
+    let card_req = json!({"title": "Auth", "brief": "", "column": "Backlog", "tags": [],
+        "depends_on_codes": []});
+    let uri = format!("/api/sessions/{}/cards", live.id);
+    let live: Session = serde_json::from_value(send(&d, Method::POST, &uri, card_req).await?)?;
+    let turn_id = live.turns.first().ok_or("no turn")?.id.clone();
+    let card_id = live.cards.first().ok_or("no card")?.id.clone();
+
+    let ended = session(&d, &a, "Halted", |_| {}).await?;
+    let ended_turn = ended.turns.first().ok_or("no turn")?.id.clone();
+
+    let make_q = |id: &str,
+                  s: &Session,
+                  turn: &flow_contracts::TurnId,
+                  card: Option<CardId>,
+                  inv: &str,
+                  prompt: &str,
+                  at: i64| UserQuestion {
+        id: QuestionId::new(id),
+        session_id: s.id.clone(),
+        turn_id: turn.clone(),
+        card_id: card,
+        node_id: NodeId::new("node_1"),
+        invocation_id: inv.to_owned(),
+        round_number: 1,
+        dedup_key: id.to_owned(),
+        prompt_text: prompt.to_owned(),
+        rationale: String::new(),
+        choices: vec!["Yes".to_owned(), "No".to_owned()],
+        default_answer: "Yes".to_owned(),
+        asked_at_utc_ms: at,
+        answer: None,
+        answer_mode: None,
+        answered_by: None,
+        answer_reason: None,
+        attribution: None,
+        answered_at_utc_ms: None,
+        ask_more: None,
+    };
+
+    let asker = AgentId::new("agt_dev");
+    flow_daemon::questions_db::record_asking(
+        &a.1,
+        &live,
+        &asker,
+        vec![
+            make_q(
+                "qst_c1",
+                &live,
+                &turn_id,
+                Some(card_id.clone()),
+                "inv_card",
+                "Use OAuth or session cookies?",
+                3_000,
+            ),
+            make_q(
+                "qst_c2",
+                &live,
+                &turn_id,
+                Some(card_id.clone()),
+                "inv_card",
+                "Allow refresh tokens?",
+                4_000,
+            ),
+        ],
+    )
+    .await?;
+    flow_daemon::questions_db::record_asking(
+        &a.1,
+        &live,
+        &asker,
+        vec![make_q(
+            "qst_turn",
+            &live,
+            &turn_id,
+            None,
+            "inv_turn",
+            "Target Postgres 17?",
+            5_000,
+        )],
+    )
+    .await?;
+    flow_daemon::questions_db::record_asking(
+        &a.1,
+        &ended,
+        &asker,
+        vec![make_q(
+            "qst_ended",
+            &ended,
+            &ended_turn,
+            None,
+            "inv_ended",
+            "Ignored?",
+            6_000,
+        )],
+    )
+    .await?;
+    // Stop `ended` so its pending question must be excluded.
+    let mut stopped =
+        a.1.db()
+            .get_session(&ended.id, None)
+            .await?
+            .ok_or("no ended")?;
+    let ver = stopped.updated_at_utc_ms;
+    stopped.status = SessionStatus::Stopped;
+    a.1.db().update_session(&stopped, ver).await?;
+
+    let snapshot = attention(&d).await?;
+    d.shutdown().await;
+    let ids: Vec<&str> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            format!("att_question_{turn_id}").as_str(),
+            format!("att_question_{card_id}").as_str(),
+        ],
+        "{snapshot:#?}"
+    );
+    let turn_row = &snapshot.items[0];
+    assert_eq!(
+        (
+            turn_row.kind,
+            turn_row.sentence.as_str(),
+            turn_row.reason.as_deref(),
+            turn_row.action_label.as_str(),
+            turn_row.waiting_since_utc_ms,
+        ),
+        (
+            AttentionKind::AgentQuestion,
+            "Turn 'Planning turn' waits for your answer",
+            Some("Target Postgres 17?"),
+            "Answer",
+            5_000,
+        )
+    );
+    let card_row = &snapshot.items[1];
+    assert_eq!(
+        (
+            card_row.kind,
+            card_row.sentence.as_str(),
+            card_row.reason.as_deref(),
+            card_row.card_code.as_deref(),
+            card_row.waiting_since_utc_ms,
+        ),
+        (
+            AttentionKind::AgentQuestion,
+            "Card C-1 'Auth' waits for 2 answers",
+            Some("Use OAuth or session cookies?"),
+            Some("C-1"),
+            3_000,
+        )
+    );
+    Ok(())
+}
+
+/// Reader 6 (`activity` / "What happened"): recent informing events within the 3-day window appear
+/// with their session titles (and prompts from `gate_opened` of any age), while older ones drop off.
+#[tokio::test]
+async fn what_happened_lists_recent_events_of_the_last_three_days_only() -> TestResult {
+    let (data, root) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let a = project(&d, "Alpha", root.path()).await?;
+    let done = || turns_to(TurnStatus::Done, SessionStatus::Completed);
+    let release = session(&d, &a, "Release", done()).await?;
+    let ancient = session(&d, &a, "Ancient", done()).await?;
+    let log = a.1.db().event_store();
+    let old_ts = now_utc_ms() - ACTIVITY_FEED_WINDOW_MS - 120_000;
+
+    // A gate opened > 3 days ago, resolved automatically right now: its prompt still shows.
+    let opened = log
+        .append(NewEvent::session(
+            release.id.clone(),
+            None,
+            SessionEvent::GateOpened {
+                gate_id: GateId::new("gat_ship"),
+                kind: GateKind::ApproveOutput,
+                prompt: "Approve release bundle".to_owned(),
+                turn_id: None,
+                card_id: None,
+            },
+        ))
+        .await?;
+    sqlx::query("UPDATE events SET ts_utc_ms = ?1 WHERE seq = ?2")
+        .bind(old_ts)
+        .bind(i64::try_from(opened.seq)?)
+        .execute(a.1.db().pool())
+        .await?;
+    log.append(NewEvent::session(
+        release.id.clone(),
+        None,
+        SessionEvent::GateResolved {
+            gate_id: GateId::new("gat_ship"),
+            decision: GateDecision::Approve,
+            by: Actor::System,
+            turn_id: None,
+            version: Some(NonZeroU32::MIN),
+        },
+    ))
+    .await?;
+    log.append(NewEvent::session(
+        release.id.clone(),
+        None,
+        SessionEvent::SessionFinished {
+            status: SessionStatus::Completed,
+        },
+    ))
+    .await?;
+
+    // A finished session older than 3 days is excluded from "What happened".
+    let old_end = log
+        .append(NewEvent::session(
+            ancient.id.clone(),
+            None,
+            SessionEvent::SessionFinished {
+                status: SessionStatus::Completed,
+            },
+        ))
+        .await?;
+    sqlx::query("UPDATE events SET ts_utc_ms = ?1 WHERE seq = ?2")
+        .bind(old_ts)
+        .bind(i64::try_from(old_end.seq)?)
+        .execute(a.1.db().pool())
+        .await?;
+
+    let snapshot = attention(&d).await?;
+    d.shutdown().await;
+    let sentences: Vec<(&str, ActivityKind)> = snapshot
+        .activity
+        .iter()
+        .map(|item| (item.sentence.as_str(), item.kind))
+        .collect();
+    assert!(
+        sentences.contains(&("'Release' finished", ActivityKind::SessionEnded)),
+        "{snapshot:#?}"
+    );
+    assert!(
+        sentences.contains(&(
+            "Approved for you in 'Release': Approve release bundle",
+            ActivityKind::DecidedForYou,
+        )),
+        "{snapshot:#?}"
+    );
+    assert!(
+        snapshot
+            .activity
+            .iter()
+            .all(|item| item.session_title != "Ancient" && item.project_name == "Alpha"),
+        "{snapshot:#?}"
     );
     Ok(())
 }

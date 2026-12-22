@@ -410,6 +410,7 @@ async fn start_daemon_inner(
         .and_then(|exe| exe.parent().map(PathBuf::from));
     // Made before the probe, which registers its CLI with the emergency stop.
     let emergency_stop: Arc<emergency_stop::EmergencyStopCoordinator> = Arc::default();
+    let attention: Arc<attention_watch::AttentionWatch> = Arc::default();
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
@@ -418,7 +419,8 @@ async fn start_daemon_inner(
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe))
-            .held_by(Arc::clone(&emergency_stop));
+            .held_by(Arc::clone(&emergency_stop))
+            .with_attention(Arc::clone(&attention));
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),
         detection: Some(detection_cache.clone()),
@@ -506,7 +508,7 @@ async fn start_daemon_inner(
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
-        attention: Arc::default(),
+        attention,
         chat_dispatch: Arc::default(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.

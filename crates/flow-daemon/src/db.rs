@@ -99,10 +99,12 @@ ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
 const MIGRATION_EPC011_SESSION_CHATS: &str = include_str!("../migrations/epc011_session_chats.sql");
 const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_questions.sql");
+const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
+    include_str!("../migrations/epc011_events_kind_index.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 39;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 40;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -393,6 +395,55 @@ impl DaemonDb {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Created flows with unreviewed `NodeKind::Code` scripts (`reviewed: false`), with how many
+    /// such scripts each holds and when the flow was last updated.
+    pub async fn flows_with_unread_code(
+        &self,
+    ) -> Result<Vec<flow_engine::attention::UnreadCodeFact>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, name, updated_at_ms, graph_json FROM flows
+             WHERE graph_json LIKE '%\"reviewed\":false%'
+             ORDER BY updated_at_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut facts = Vec::new();
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let graph_json: String = row.try_get("graph_json")?;
+            let graph = match flow_engine::authored_graph_from_json(&graph_json) {
+                Ok(graph) => graph,
+                Err(err) => {
+                    tracing::warn!(flow = %id, error = %err, "unreadable flow skipped in Needs you");
+                    continue;
+                }
+            };
+            let count = graph
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(
+                        n.kind,
+                        NodeKind::Code {
+                            reviewed: false,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            let Some(unread) = std::num::NonZeroU32::new(usize_to_u32(count)) else {
+                continue;
+            };
+            facts.push(flow_engine::attention::UnreadCodeFact {
+                flow_id: FlowId::new(id),
+                flow_name: row.try_get("name")?,
+                unread,
+                since_utc_ms: row.try_get("updated_at_ms")?,
+            });
+        }
+        Ok(facts)
     }
 }
 
@@ -1310,6 +1361,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC011_SESSION_CHATS).await?;
     // The questions agents ask the person and their answers (EPC-011 FTR-QUESTIONS, step 39).
     apply_additive_migration(pool, MIGRATION_EPC011_QUESTIONS).await?;
+    // Indexes for Needs you and What happened reads (EPC-011 FTR-ATTENTION, step 40).
+    apply_additive_migration(pool, MIGRATION_EPC011_EVENTS_KIND_INDEX).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2735,7 +2788,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (40, 40));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2805,7 +2858,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (40, 40));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2826,6 +2879,50 @@ mod tests {
         .fetch_all(upgraded.pool())
         .await?;
         assert_eq!(unique, ["session_id", "dedup_key"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_39_upgrades_with_attention_indexes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP INDEX idx_events_kind_seq;
+             DROP INDEX idx_sessions_waiting_updated;
+             DROP INDEX idx_session_gates_open;
+             DROP INDEX idx_trigger_runs_outcome_fired;
+             PRAGMA user_version = 39",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (40, 40));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                'idx_events_kind_seq', 'idx_sessions_waiting_updated',
+                'idx_session_gates_open', 'idx_trigger_runs_outcome_fired'
+             ) ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_events_kind_seq",
+                "idx_session_gates_open",
+                "idx_sessions_waiting_updated",
+                "idx_trigger_runs_outcome_fired",
+            ]
+        );
         Ok(())
     }
 
