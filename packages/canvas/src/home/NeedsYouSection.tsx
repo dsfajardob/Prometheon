@@ -101,7 +101,7 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
     case 'FailedTurn': {
       const gate = findGateForAttention(item, gates, sessions);
       // A turn held by its spec check is answered in the turn, whichever row found it.
-      if (specCheckWaits(sessions.find((s) => s.id === item.session_id)?.turns.find((t) => t.id === turnId))) return open('turn');
+      if (item.action_label === 'Decide' || specCheckWaits(sessions.find((s) => s.id === item.session_id)?.turns.find((t) => t.id === turnId))) return open('turn');
       // Cards are chosen and reviewed on the Board, never decided from here.
       if (gate?.kind === 'select_items') return open('board');
       if (gate?.kind === 'approve_card') return open('board', gate.card_id ?? null);
