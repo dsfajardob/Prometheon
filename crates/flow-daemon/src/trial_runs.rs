@@ -373,6 +373,7 @@ async fn start_agent_trial(
             brief: req.brief,
             agent: None,
             lab: None,
+            review: None,
         })
         .await?;
     Ok((StatusCode::ACCEPTED, Json(resp)))

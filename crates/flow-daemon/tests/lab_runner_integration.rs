@@ -8,7 +8,8 @@
 //! The Prompt Lab runner over a fake `claude`, never a real CLI: cells run one at a time in
 //! scratch repositories, the user's repository and saved agent stay as they were, a limit hold
 //! pauses the run until its CLI is clear, the blind judge's verdict sits beside the user's marks,
-//! a cancel ends the running cell within 5 seconds, and nothing runs after the last cell.
+//! a cancel ends the running cell within 5 seconds, and nothing runs after the last cell. A review
+//! run takes a place from the run pool as a lab run does.
 
 mod support;
 
@@ -26,13 +27,14 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, CliProviderDetector, HarnessDetection, HarnessId, LabCellStatus, LabExperiment,
-    LabLimitKind, LabMark, LabMarkKind, LabRunEvent, LabStopReason, LoginState, PluginId,
-    RunStatus, now_utc_ms, session_runtime::LimitHoldReason,
+    LabLimitKind, LabMark, LabMarkKind, LabReviewId, LabRunEvent, LabRunRef, LabStopReason,
+    LoginState, PluginId, RunStatus, now_utc_ms, session_runtime::LimitHoldReason,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceStore,
     plugin_context::PluginHold,
     plugin_modules::prompt_lab::{runner, store::LabStore},
+    run_manager::{RunLaunch, StartRunError},
     start_daemon_with_detector,
 };
 use flow_engine::{LabPreflightInput, compute_lab_preflight, fallback::LimitWhy};
@@ -434,6 +436,82 @@ async fn lab_runs_take_a_place_from_the_run_pool() -> TestResult {
     }
     let log = std::fs::read_to_string(tmp.path().join("cli.log"))?;
     assert_eq!(log, "start\nend\nstart\nend\n");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A trial launch of the saved agent on `brief`, for a lab cell and a review as given.
+fn trial(ws: &Path, agent: &AgentProfile, brief: &str, marks: Marks) -> RunLaunch {
+    RunLaunch::Trial {
+        agent_id: agent.id.clone(),
+        workspace_root: ws.to_path_buf(),
+        brief: brief.to_owned(),
+        agent: None,
+        lab: marks.0,
+        review: marks.1.map(LabReviewId::new),
+    }
+}
+
+type Marks<'a> = (Option<LabRunRef>, Option<&'a str>);
+
+#[tokio::test]
+async fn review_runs_take_a_place_from_the_run_pool() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, agent) = boot(tmp.path()).await?;
+    let cap = json!({"global_max_workers": 1});
+    api(&d, Method::PATCH, "/api/settings/concurrency", Some(cap)).await?;
+    // Two reviews at once under a cap of one: their CLI runs never overlap, and each run reads
+    // back marked with its review.
+    let manager = &d.state().run_manager;
+    let mut want = Vec::new();
+    for id in ["rev_1", "rev_2"] {
+        let launch = trial(&ws, &agent, "Review NAP", (None, Some(id)));
+        let started = manager.start_run(launch).await;
+        let run_id = started.map_err(|e| format!("{e:?}"))?.run_id;
+        want.push((run_id, Some(LabReviewId::new(id))));
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while manager.has_active_runs().await {
+        if Instant::now() > deadline {
+            return Err("the review runs did not end".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let log = std::fs::read_to_string(tmp.path().join("cli.log"))?;
+    assert_eq!(log, "start\nend\nstart\nend\n");
+    let store = d.state().workspaces.open(&ws).await?;
+    let trials = store.db().list_agent_trial_runs(&agent.id).await?;
+    let mut marked: Vec<_> = (trials.into_iter()).map(|t| (t.run_id, t.review)).collect();
+    marked.sort();
+    want.sort();
+    assert_eq!(marked, want);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_trial_for_a_lab_cell_and_a_review_at_once_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, agent) = boot(tmp.path()).await?;
+    let lab: LabRunRef = serde_json::from_value(
+        json!({"experiment_id": "lab_1", "case_id": "c0", "arm": {"kind": "baseline"}}),
+    )?;
+    let launch = trial(&ws, &agent, "Review", (Some(lab), Some("rev_1")));
+    let refused = d.state().run_manager.start_run(launch).await;
+    let Err(StartRunError::Spec002(err)) = refused else {
+        return Err("a launch with both marks was not refused".into());
+    };
+    let codes: Vec<_> = err.0.fields.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!((err.0.status, codes), (422, vec!["lab_and_review"]));
+    let store = d.state().workspaces.open(&ws).await?;
+    assert!(
+        store
+            .db()
+            .list_agent_trial_runs(&agent.id)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(starts(tmp.path()), 0);
     d.shutdown().await;
     Ok(())
 }

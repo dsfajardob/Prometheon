@@ -176,7 +176,7 @@ fn key(scope: &HostModuleScope, id: &LabExperimentId) -> ApiResult<LabKey> {
 }
 
 /// Ids are 1 to 64 ASCII letters, digits, `-` or `_`: they key the lab file's records.
-fn safe_id(field: &str, id: &str) -> ApiResult<()> {
+pub(super) fn safe_id(field: &str, id: &str) -> ApiResult<()> {
     let ok = (1..=64).contains(&id.len())
         && (id.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
     if ok {
