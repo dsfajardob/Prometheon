@@ -517,36 +517,78 @@ mod tests {
     #[test]
     fn a_line_that_holds_a_key_is_withheld_before_it_is_cut() -> TestResult {
         use LiveWorkerState as S;
-        let key = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
-        let withheld = "Preview withheld because it looked like a secret.";
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../definitions/secret-patterns.json"))?;
+        let prefix = doc["key_shapes"][0]["prefix"]
+            .as_str()
+            .ok_or("missing prefix")?;
+        let key = format!("{prefix}{}", "A1b2C3d4E5".repeat(4));
+        let mark = flow_engine::SECRET_REMOVED_MARK;
         let mut live = LiveProgress::default();
         live.begin(0, TelemetryReportingState::Unreported);
         let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": format!("curl -H 'Authorization: token {key}' https://example.test")});
         live.observe(&serde_json::from_value(call)?);
         let frame = live.frame(500, 500, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
+        assert_eq!(
+            frame.last_action.as_deref(),
+            Some("Bash curl -H 'Authorization: token [secret removed]' https://example.test")
+        );
         let summaries: Vec<Option<&str>> = (frame.recent_tool_calls.iter())
             .map(|c| c.summary.as_deref())
             .collect();
-        assert_eq!(summaries, [Some(withheld)]);
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        assert_eq!(
+            summaries,
+            [Some(
+                "curl -H 'Authorization: token [secret removed]' https://example.test"
+            )]
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key) && encoded.contains(mark));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
         // A key of a tool call that crosses the cut to one line, at character 160.
         let summary = format!("curl {} -H 'Authorization: Bearer {key}'", "x".repeat(110));
         let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": summary});
         live.observe(&serde_json::from_value(call)?);
         let frame = live.frame(700, 700, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        let want_action = format!(
+            "Bash curl {} -H 'Authorization: Bearer [secret remov",
+            "x".repeat(110)
+        );
+        assert_eq!(frame.last_action.as_deref(), Some(want_action.as_str()));
+        assert_eq!(
+            frame
+                .recent_tool_calls
+                .last()
+                .and_then(|c| c.summary.as_deref()),
+            Some(
+                format!(
+                    "curl {} -H 'Authorization: Bearer [secret removed]'",
+                    "x".repeat(110)
+                )
+                .as_str()
+            )
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
 
-        // A key that the cut to one line would halve is still found: the check comes first.
+        // A key that the cut to one line would halve is still found: the mask comes first.
         live.input(LiveInput::Report(TaskProgressToolArgs {
             state: Some(S::Writing),
             last_action: Some(format!("{} {key}", "x".repeat(150))),
             ..TaskProgressToolArgs::default()
         }));
         let frame = live.frame(1_000, 1_000, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        let want_prefix = format!("{} [secret ", "x".repeat(150));
+        assert!(
+            frame
+                .last_action
+                .as_deref()
+                .is_some_and(|a| a.starts_with(&want_prefix) && !a.contains(&key))
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
         Ok(())
     }
 

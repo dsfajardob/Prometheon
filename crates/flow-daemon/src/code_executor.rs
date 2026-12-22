@@ -360,7 +360,8 @@ impl NodeExecutor for CodeExecutor {
             }
         }
 
-        let (code, timed_out, cancelled, wait_err, stdout, stderr) = child_res?;
+        let (code, timed_out, cancelled, wait_err, raw_stdout, stderr) = child_res?;
+        let stdout = flow_engine::mask_secrets(&raw_stdout);
         let log_asset = seal_stderr(
             self.asset_store.as_ref(),
             self.event_sink.as_ref(),
@@ -642,27 +643,49 @@ fn build_cmd(
     cmd
 }
 
+async fn emit_stderr_chunk(
+    out: &mut Vec<u8>,
+    chunk: &[u8],
+    live: Option<&(RunId, NodeId, Arc<dyn RunEventSink>)>,
+) {
+    if let Some(k) = chunk.get(..chunk.len().min(MAX_STREAM.saturating_sub(out.len()))) {
+        out.extend_from_slice(k);
+    }
+    if let Some((run_id, node_id, sink)) = live {
+        sink.emit(RunEvent::NodeLogChunk {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            stream: LogStream::Stderr,
+            text: String::from_utf8_lossy(chunk).into_owned(),
+            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
+        })
+        .await;
+    }
+}
+
 async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     live: Option<(RunId, NodeId, Arc<dyn RunEventSink>)>,
 ) -> Vec<u8> {
     let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
+    let mut mask = live.is_some().then(flow_engine::MaskedStream::default);
     while let Ok(n) = reader.read(&mut buf).await {
         let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
             break;
         };
-        if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
+        if let Some(m) = &mut mask {
+            let chunk = m.push(slice);
+            if !chunk.is_empty() {
+                emit_stderr_chunk(&mut out, &chunk, live.as_ref()).await;
+            }
+        } else if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
             out.extend_from_slice(k);
         }
-        if let Some((run_id, node_id, sink)) = &live {
-            sink.emit(RunEvent::NodeLogChunk {
-                run_id: run_id.clone(),
-                node_id: node_id.clone(),
-                stream: LogStream::Stderr,
-                text: String::from_utf8_lossy(slice).into_owned(),
-                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
-            })
-            .await;
+    }
+    if let Some(mut m) = mask {
+        let tail = m.finish();
+        if !tail.is_empty() {
+            emit_stderr_chunk(&mut out, &tail, live.as_ref()).await;
         }
     }
     out
@@ -882,4 +905,73 @@ fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct VecSink(Mutex<Vec<RunEvent>>);
+
+    #[async_trait]
+    impl RunEventSink for VecSink {
+        async fn emit(&self, event: RunEvent) {
+            self.0.lock().await.push(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_stream_masks_stderr_key_split_across_two_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../definitions/secret-patterns.json"))?;
+        let prefix = doc["key_shapes"][0]["prefix"]
+            .as_str()
+            .ok_or("missing prefix")?;
+        let min_len = usize::try_from(doc["key_shapes"][0]["min_length"].as_u64().ok_or("min")?)?;
+        let body = format!("7{}", "m9n8p7q6".repeat(min_len.div_ceil(8) + 1));
+        let key = format!("{prefix}{body}");
+        let (first_half, second_half) = key.split_at(prefix.len() + 7);
+
+        let (mut writer, reader) = tokio::io::duplex(256);
+        let sink = Arc::new(VecSink::default());
+        let live = Some((
+            RunId::from("run_1"),
+            NodeId::from("code_1"),
+            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        ));
+        let task = tokio::spawn(drain_stream(reader, live));
+
+        writer
+            .write_all(format!("err: {first_half}").as_bytes())
+            .await?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        writer
+            .write_all(format!("{second_half} tail {prefix}").as_bytes())
+            .await?;
+        drop(writer);
+
+        let sealed = String::from_utf8(task.await?)?;
+        assert_eq!(
+            sealed,
+            format!("err: {} tail {prefix}", flow_engine::SECRET_REMOVED_MARK)
+        );
+        assert!(flow_engine::collect_secret_pattern_hits(&sealed).is_empty());
+
+        let events = sink.0.lock().await.clone();
+        let mut joined = String::new();
+        for ev in &events {
+            if let RunEvent::NodeLogChunk { text, .. } = ev {
+                assert!(!text.is_empty());
+                assert!(!text.contains(&body[..8]));
+                assert!(flow_engine::collect_secret_pattern_hits(text).is_empty());
+                joined.push_str(text);
+            }
+        }
+        assert_eq!(joined, sealed);
+        Ok(())
+    }
 }
