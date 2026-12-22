@@ -2,11 +2,11 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactRecord, ChatMessage, ChatThread, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse, SessionViewTab } from '@prometheon/contracts';
+import type { ArtifactRecord, ChatMessage, ChatThread, InvocationRecord, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse, SessionViewTab } from '@prometheon/contracts';
 import { useChatStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
-import { makeSession } from '@prometheon/domain/testing';
-import { SessionChatDrawer } from './SessionChatDrawer';
+import { makeSession, makeTurn } from '@prometheon/domain/testing';
+import { SessionChatDrawer, SessionChatToggle } from './SessionChatDrawer';
 import type { ChatDrafts } from './SessionChatDrawer';
 import { SessionWorkspace } from './SessionWorkspace';
 
@@ -151,6 +151,8 @@ describe('Session chat drawer (1440x900)', () => {
     await waitFor(() => { expect(selectedThread()).toBe('cht_second'); });
     expect(client.createChat).toHaveBeenCalledWith(SESSION_ID, {});
     const switcher = screen.getByTestId('chat-thread-switcher');
+    // 4px taller than the buttons: its margins keep the header at one height.
+    expect(switcher.parentElement?.className).toContain('-my-0.5');
     expect(within(switcher).getAllByRole('option').map((o) => o.textContent)).toEqual(['Main', 'Chat 2']);
     // Moving through the list only switches threads: it never stores one.
     fireEvent.change(switcher, { target: { value: DEFAULT_ID } });
@@ -162,14 +164,34 @@ describe('Session chat drawer (1440x900)', () => {
 
   it('refuses a secret in place, and shows the daemon\'s own sentence when it refuses', async () => {
     const refusal = "Field 'content' contains forbidden secret/API-key pattern (sk-*)";
-    const client = fakeClient(() => { throw new Error(refusal); });
+    let failure: Error = Object.assign(new Error(refusal), { status: 422 });
+    const client = fakeClient(() => { throw failure; });
     await renderDrawer(client);
+    expect(screen.queryByTestId('chat-composer-notice')).toBeNull();
     fireEvent.keyDown(type('use sk-live-a1a1a1a1a1a1a1a1a1a1a1a1'), { key: 'Enter' });
-    expect(screen.getByTestId('chat-composer-notice').textContent).toBe('This looks like a key or a password: a message cannot hold one.');
+    // Whole: it wraps (three lines at most) and its title holds the sentence, never cut on one line.
+    const sentence = 'This looks like a key or a password: a message cannot hold one.';
+    const notice = screen.getByTestId('chat-composer-notice');
+    expect([notice.textContent, notice.title, notice.getAttribute('role')]).toEqual([sentence, sentence, 'alert']);
+    expect(notice.className).toContain('line-clamp-3');
+    expect(notice.className).not.toContain('truncate');
+    // Laid over the feed (nothing moves) in the warning tone, apart from the grey status line.
+    expect(notice.className.split(' ')).toEqual(expect.arrayContaining(['absolute', 'bottom-full', 'text-status-warning']));
     expect(client.postMessage).not.toHaveBeenCalled();
     fireEvent.keyDown(type('the daemon knows more shapes'), { key: 'Enter' });
+    // A field outside the chat keeps the focus the person gave it while the message was on its way.
+    const outside = document.body.appendChild(document.createElement('input'));
+    outside.focus();
     await waitFor(() => { expect(screen.getByTestId('chat-composer-notice').textContent).toBe(refusal); });
     expect(composer().value).toBe('the daemon knows more shapes');
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+    // Not a refusal: the browser's own words are not shown. The focus that fell to the page comes back.
+    failure = new TypeError('Failed to fetch');
+    fireEvent.keyDown(type('the daemon is gone'), { key: 'Enter' });
+    expect(document.activeElement).toBe(document.body);
+    await waitFor(() => { expect(screen.getByTestId('chat-composer-notice').textContent).toBe('The message could not be sent.'); });
+    expect(document.activeElement).toBe(composer());
   });
 
   it('counts characters as the daemon does and refuses what is over the listed limits', async () => {
@@ -204,6 +226,7 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.click(screen.getByTestId('chat-send'));
     expect(screen.getByTestId('chat-composer-notice').textContent).toMatch(/^big\.bin is larger than .+ MiB\.$/);
     fireEvent.click(screen.getByLabelText('Remove big.bin'));
+    expect(screen.queryByTestId('chat-composer-notice')).toBeNull();
     fireEvent.change(input, { target: { files: [file('a.txt')] } });
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
@@ -215,6 +238,8 @@ describe('Session chat drawer (1440x900)', () => {
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
       ['shot.png', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
     ]);
+    expect(links[0]?.title).toBe('shot.png');
+    expect(links[0]?.className).toContain('focus-visible:ring-2');
   });
 
   it('completes a leading @mention by keyboard; Escape closes the list first and the drawer second', async () => {
@@ -301,6 +326,12 @@ describe('Session chat drawer (1440x900)', () => {
     expect((await screen.findByTestId('chat-reply-state')).textContent).toBe('No one is set to reply in this session yet.');
     expect(screen.queryByText('Waiting for a reply…')).toBeNull();
 
+    // The status line steps aside while a notice lies over its place: the two never overlap.
+    expect(screen.getByTestId('chat-reply-state').className).not.toContain('invisible');
+    fireEvent.keyDown(type('a'.repeat(41)), { key: 'Enter' });
+    expect(screen.getByTestId('chat-composer-notice').textContent).toBe('A message can hold at most 40 characters.');
+    expect(screen.getByTestId('chat-reply-state').className).toContain('invisible');
+
     route = { kind: 'unknown_mention', available_names: ['Developer', 'Designer', 'Tester'] };
     fireEvent.keyDown(type('@Ana hi'), { key: 'Enter' });
     await screen.findByTestId('chat-message-cmg_note');
@@ -318,12 +349,140 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.keyDown(type('sent once'), { key: 'Enter' });
     await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
     first.unmount();
-    expect(drafts.get(SESSION_ID)?.text).toBe('sent once');
+    expect(drafts.get(SESSION_ID)?.text).toBe('');
+    // Reopened while the send is on its way: nothing to send twice; the feed shows it once stored.
+    const second = render(drawer);
+    await screen.findByTestId('chat-new-thread');
+    expect(composer().value).toBe('');
     answerPost();
-    await waitFor(() => { expect(drafts.get(SESSION_ID)?.text).toBe(''); });
+    await screen.findByTestId('chat-message-cmg_sent');
+    expect(composer().value).toBe('');
+    expect(screen.getByTestId('chat-send').hasAttribute('disabled')).toBe(true);
+    second.unmount();
     render(drawer);
     await screen.findByTestId('chat-new-thread');
     expect(composer().value).toBe('');
+  });
+
+  it('gives a failed send back as the draft, to a drawer reopened during it as well, so nothing written is lost', async () => {
+    const client = fakeClient(notDispatched);
+    let failPost = (): void => {};
+    client.postMessage.mockImplementation(() => new Promise((_resolve, reject) => { failPost = (): void => { reject(new Error('The daemon stopped.')); }; }));
+    const drafts: ChatDrafts = new Map();
+    const drawer = <SessionChatDrawer sessionId={SESSION_ID} client={client} streamClient={null} drafts={drafts} onClose={() => {}} />;
+    const first = render(drawer);
+    await screen.findByTestId('chat-new-thread');
+    fireEvent.change(screen.getByTestId('chat-file-input'), { target: { files: [new File(['x'], 'notes.txt')] } });
+    fireEvent.keyDown(type('lost?'), { key: 'Enter' });
+    await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
+    first.unmount();
+    const second = render(drawer);
+    await screen.findByTestId('chat-new-thread');
+    type('and more');
+    failPost();
+    await waitFor(() => { expect(composer().value).toBe('lost?\nand more'); });
+    expect(within(screen.getByTestId('chat-composer-files')).getByText('notes.txt')).toBeTruthy();
+    expect(screen.getByTestId('chat-composer-notice').textContent).toBe('The message could not be sent.');
+    second.unmount();
+    expect(drafts.get(SESSION_ID)?.text).toBe('lost?\nand more');
+    expect(drafts.get(SESSION_ID)?.pending ?? []).toHaveLength(0);
+  });
+
+  it('reopens a draft with the caret at its end and an open @ word without its list until the person types', async () => {
+    const drafts: ChatDrafts = new Map([[SESSION_ID, { text: '@de', files: [] }]]);
+    // jsdom already puts a caret at the end of a value React sets; a browser puts it at the start.
+    const place = vi.spyOn(HTMLTextAreaElement.prototype, 'setSelectionRange');
+    render(<SessionChatDrawer sessionId={SESSION_ID} client={fakeClient(notDispatched)} streamClient={null} drafts={drafts} onClose={() => {}} />);
+    await screen.findByTestId('chat-new-thread');
+    expect(place).toHaveBeenCalledWith(3, 3);
+    expect([composer().selectionStart, composer().selectionEnd]).toEqual([3, 3]);
+    expect(screen.queryByTestId('chat-mention-list')).toBeNull();
+    type('@dev');
+    expect(screen.getByTestId('chat-mention-list')).toBeTruthy();
+  });
+
+  it('gives the focus back to the composer after New chat, attaching and removing a file; c on a drawer button is no shortcut', async () => {
+    const onToggle = vi.fn();
+    render(
+      <>
+        <SessionChatToggle open onToggle={onToggle} />
+        <SessionChatDrawer sessionId={SESSION_ID} client={fakeClient(notDispatched)} streamClient={null} onClose={() => {}} />
+      </>,
+    );
+    const newChat = await screen.findByTestId('chat-new-thread');
+    newChat.focus();
+    fireEvent.keyDown(newChat, { key: 'c' });
+    expect(onToggle).not.toHaveBeenCalled();
+    fireEvent.click(newChat);
+    await waitFor(() => { expect(selectedThread()).toBe('cht_second'); });
+    expect(document.activeElement).toBe(composer());
+
+    screen.getByRole('button', { name: 'Attach files' }).focus();
+    const name = 'a-file-name-long-enough-to-be-cut-in-its-chip.txt';
+    fireEvent.change(screen.getByTestId('chat-file-input'), { target: { files: [new File(['x'], name)] } });
+    expect(document.activeElement).toBe(composer());
+    expect(within(screen.getByTestId('chat-composer-files')).getByText(name).title).toBe(name);
+
+    const remove = screen.getByLabelText(`Remove ${name}`);
+    expect(remove.className).toContain('focus-visible:ring-2');
+    remove.focus();
+    fireEvent.keyDown(remove, { key: 'c' });
+    expect(onToggle).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    expect(screen.queryByTestId('chat-composer-files')).toBeNull();
+    expect(document.activeElement).toBe(composer());
+
+    // Send pressed with the pointer: disabled while it is on its way, it holds the focus no longer
+    // (a browser drops it to the page; jsdom leaves it on the disabled button).
+    type('Can it stay?');
+    const sendButton = screen.getByTestId('chat-send');
+    sendButton.focus();
+    fireEvent.click(sendButton);
+    expect(sendButton.hasAttribute('disabled')).toBe(true);
+    await screen.findByTestId('chat-message-cmg_sent');
+    await waitFor(() => { expect(document.activeElement).toBe(composer()); });
+    fireEvent.keyDown(composer(), { key: 'C' });
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it('comes out from under the inspector: C closes it, shows the chat and puts the focus in the composer', async () => {
+    const turn = makeTurn({ session_id: SESSION_ID });
+    const invocation: InvocationRecord = {
+      id: 'inv_1', run_id: 'run_1', node_id: 'agent-dev', agent_id: 'agt_dev', turn_id: turn.id, iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1, input_tokens: 0, output_tokens: 0, incomplete_metrics: false,
+    };
+    render(
+      <SessionWorkspace
+        session={makeSession({ id: SESSION_ID, turns: [turn], active_turn_id: turn.id })} activeTab="turn" agents={[]} invocations={[invocation]}
+        onChangeTab={() => {}} onBackToHome={() => {}} chatClient={fakeClient(notDispatched)} eventStreamClient={null}
+      />,
+    );
+    const row = await screen.findByTestId('turn-invocation-row-inv_1');
+    fireEvent.click(row);
+    await screen.findByTestId('invocation-inspector-drawer');
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+    await screen.findByTestId('chat-new-thread');
+    expect(document.activeElement).toBe(composer());
+    expect(screen.getByTestId('session-chat-slot').className).toContain('[&>aside>header]:items-center');
+
+    // With the chat open beneath it, the same: the inspector goes, the chat keeps its draft and the focus.
+    type('half a thought');
+    fireEvent.click(row);
+    await screen.findByTestId('invocation-inspector-drawer');
+    row.focus();
+    fireEvent.keyDown(row, { key: 'c' });
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+    expect(document.activeElement).toBe(composer());
+    expect(composer().value).toBe('half a thought');
+
+    // A click on a message moves the focus to the chat's slot, not the page: `c` then is no shortcut.
+    const slot = screen.getByTestId('session-chat-slot');
+    expect(slot.getAttribute('tabindex')).toBe('-1');
+    slot.focus();
+    expect(document.activeElement).toBe(slot);
+    fireEvent.keyDown(slot, { key: 'c' });
+    expect(screen.getByTestId('session-chat-drawer')).toBeTruthy();
   });
 
   it('opens beside the session views from the header, stays across every view, C toggles only when nobody types and off a diff line, and closing keeps the draft', async () => {
