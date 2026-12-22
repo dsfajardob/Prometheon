@@ -5,9 +5,10 @@
 //! one read, reads start at least a second apart, an unchanged snapshot is sent to nobody, and
 //! with no subscriber nothing is read or kept. In memory only: never stored nor replayed.
 //!
-//! A tab subscribes in its upgrade, before it is answered, and then reads the route; a change
-//! commits, then pokes, and the read starts after the poke. The first tab while nothing is
-//! kept causes one read, sent only when something poked since that tab came.
+//! A tab subscribes in its upgrade, before it is answered, and is sent the snapshot kept then;
+//! the first tab while nothing is kept causes one read, sent to every tab. A change commits,
+//! then pokes, and the read starts after the poke. A read that left a project out for a passing
+//! reason, or failed, is followed by another one by itself after [`AttentionTiming::retry`].
 
 use std::{
     sync::{
@@ -47,7 +48,12 @@ pub struct AttentionTiming {
     pub floor: Duration,
     /// How long one workspace may take to read.
     pub bound: Duration,
+    /// After a read that left a project out for a passing reason, or failed, the next one.
+    pub retry: Duration,
 }
+
+/// [`AttentionTiming::retry`] once every project left out has failed for ten minutes.
+const SLOW_RETRY: Duration = Duration::from_secs(60);
 
 impl Default for AttentionTiming {
     fn default() -> Self {
@@ -55,6 +61,7 @@ impl Default for AttentionTiming {
             settle: Duration::from_millis(150),
             floor: Duration::from_secs(1),
             bound: WORKSPACE_READ_BOUND,
+            retry: Duration::from_secs(5),
         }
     }
 }
@@ -62,28 +69,24 @@ impl Default for AttentionTiming {
 /// `AppState::attention`.
 #[derive(Debug, Default)]
 pub struct AttentionWatch {
-    timing: AttentionTiming,
     poked: Notify,
     pokes: AtomicU64,
     reads: AtomicU64,
     snapshot: watch::Sender<Option<Arc<AttentionSnapshot>>>,
-    /// The pokes counted when the first tab came while nothing was kept. Held by a subscribe,
-    /// a publish and a forget, so a tab that comes as the last one leaves is not forgotten.
-    first_at: Mutex<Option<u64>>,
+    /// The pace of its reads. Held by a subscribe and a forget, so a tab that comes as the last
+    /// one leaves is read for.
+    pace: Mutex<AttentionTiming>,
 }
 
 impl AttentionWatch {
-    /// A watch paced by `timing` rather than the daemon's own: for tests only.
+    /// Paces the reads by `timing` rather than the daemon's own: for tests only.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_timing(timing: AttentionTiming) -> Self {
-        Self {
-            timing,
-            ..Self::default()
-        }
+    pub fn set_timing(&self, timing: AttentionTiming) {
+        *self.pace() = timing;
     }
 
-    fn first_at(&self) -> MutexGuard<'_, Option<u64>> {
-        (self.first_at.lock()).unwrap_or_else(PoisonError::into_inner)
+    fn pace(&self) -> MutexGuard<'_, AttentionTiming> {
+        (self.pace.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Something that may change the lists happened (it is committed already).
@@ -92,14 +95,15 @@ impl AttentionWatch {
         self.poked.notify_one();
     }
 
-    /// A tab that wants every snapshot published from now on that differs from the one kept
-    /// when it came. The first one while nothing is kept causes one read.
+    /// A tab: it is handed the snapshot kept now, and then every one published that differs
+    /// from the last. The first one while nothing is kept causes one read.
     pub fn subscribe(&self) -> AttentionReceiver {
-        let mut first_at = self.first_at();
-        let rx = self.snapshot.subscribe();
+        let _pace = self.pace();
+        let mut rx = self.snapshot.subscribe();
         if rx.borrow().is_none() {
-            first_at.get_or_insert(self.pokes());
             self.poked.notify_one();
+        } else {
+            rx.mark_changed();
         }
         rx
     }
@@ -119,15 +123,10 @@ impl AttentionWatch {
         self.snapshot.borrow().is_some()
     }
 
+    /// Sends `snapshot` to every tab unless it is the one kept.
     fn publish(&self, snapshot: AttentionSnapshot) {
-        let mut first_at = self.first_at();
-        let poked_since = first_at.take().is_some_and(|at| self.pokes() > at);
         self.snapshot.send_if_modified(|kept| {
-            if kept.as_deref() == Some(&snapshot) {
-                return false;
-            }
-            // The first read is what everything is compared with; sent only after a poke.
-            let send = kept.is_some() || poked_since;
+            let send = kept.as_deref() != Some(&snapshot);
             *kept = Some(Arc::new(snapshot));
             send
         });
@@ -135,11 +134,10 @@ impl AttentionWatch {
 
     /// Drops the snapshot when no tab is left; `false` when one came meanwhile.
     fn forget(&self) -> bool {
-        let mut first_at = self.first_at();
+        let _pace = self.pace();
         let nobody = self.snapshot.receiver_count() == 0;
         if nobody {
             self.snapshot.send_replace(None);
-            *first_at = None;
         }
         nobody
     }
@@ -158,28 +156,30 @@ pub async fn poke_after_write(State(state): State<AppState>, req: Request, next:
 
 /// Runs `state.attention` until `stop`. No store is held between reads; each read runs in its
 /// own task, so one that panics or fails (the app's list of workspaces unreadable) publishes
-/// nothing, keeps the last snapshot and is tried again at the next poke.
+/// nothing, keeps the last snapshot and is tried again after the retry.
 pub fn spawn(state: AppState, stop: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let watch = Arc::clone(&state.attention);
         let nobody = || watch.snapshot.receiver_count() == 0;
-        let (t, mut kept, mut served, mut last) =
-            (watch.timing, KeptFacts::default(), 0, None::<Instant>);
+        let (mut kept, mut served, mut last, mut again) =
+            (KeptFacts::default(), 0, None::<Instant>, None);
         loop {
             let keeps = watch.keeps_snapshot();
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break,
-                // The last tab left: nothing is kept.
-                () = watch.snapshot.closed(), if keeps => {
+                // The last tab left: nothing is kept, nothing is read again.
+                () = watch.snapshot.closed(), if keeps || again.is_some() => {
                     if watch.forget() {
-                        kept = KeptFacts::default();
+                        (kept, again) = (KeptFacts::default(), None);
                     }
                     continue;
                 }
                 () = watch.poked.notified() => {}
+                () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
             }
-            if nobody() || (watch.keeps_snapshot() && watch.pokes() == served) {
+            let t = *watch.pace();
+            if nobody() || (again.is_none() && watch.keeps_snapshot() && watch.pokes() == served) {
                 continue;
             }
             let now = Instant::now();
@@ -206,18 +206,22 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> JoinHandle<()> {
                 }
                 done = &mut job => done,
             };
-            kept = match done {
+            // Counted before it is published: a tab that got a frame finds its read counted.
+            watch.reads.fetch_add(1, Ordering::SeqCst);
+            (kept, again) = match done {
                 Ok((facts, Ok(read))) => {
+                    let passing = read.left_out.iter().any(|l| l.why.passes());
+                    let slow = facts.failing_long(std::time::Instant::now());
+                    let wait = if slow { SLOW_RETRY } else { t.retry };
                     watch.publish(read.snapshot);
-                    facts
+                    (facts, passing.then_some(wait))
                 }
-                Ok((facts, Err(_))) => facts,
+                Ok((facts, Err(_))) => (facts, Some(t.retry)),
                 Err(err) => {
                     tracing::warn!(error = %err, "a read of Needs you failed; the watch goes on");
-                    KeptFacts::default()
+                    (KeptFacts::default(), Some(t.retry))
                 }
             };
-            watch.reads.fetch_add(1, Ordering::SeqCst);
         }
         watch.forget();
     })

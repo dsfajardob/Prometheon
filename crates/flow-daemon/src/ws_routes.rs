@@ -618,6 +618,10 @@ impl GlobalHub {
                     }
                 }
             });
+            // A store attached late was replayed, not relayed: what it holds may be new.
+            if !initial {
+                self.attention.poke();
+            }
         }
         true
     }

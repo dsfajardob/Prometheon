@@ -81,6 +81,16 @@ pub enum LeftOutReason {
     TimedOut,
 }
 
+impl LeftOutReason {
+    /// Whether it can pass by itself: the watch reads again; the last whole facts stand in.
+    pub fn passes(self) -> bool {
+        match self {
+            Self::ReadFailed(_) | Self::TimedOut => true,
+            Self::FolderGone | Self::StoreNotMade | Self::OlderSchema => false,
+        }
+    }
+}
+
 impl LeftOut {
     fn of(entry: &WorkspaceListEntry, why: LeftOutReason) -> Self {
         let (project_id, project_name) = (entry.id.clone(), entry.name.clone());
@@ -144,44 +154,66 @@ impl WorkspaceRead {
     }
 }
 
+/// The kept facts of a part that was lost, else the fresh ones.
+fn pick<T: Clone>(lost: bool, kept: &[T], fresh: Vec<T>) -> Vec<T> {
+    if lost { kept.to_vec() } else { fresh }
+}
+
 /// What the watch keeps between its reads, in memory only: the facts (never the rows) of each
 /// project's last whole read, and since when its reads fail.
 #[derive(Default)]
-pub struct KeptFacts(HashMap<ProjectId, (WorkspaceRead, Option<Instant>)>);
+pub struct KeptFacts {
+    whole: HashMap<ProjectId, WorkspaceRead>,
+    failing: HashMap<ProjectId, Instant>,
+}
 
 impl KeptFacts {
     /// `read` of `entry`; while its reads fail for a passing reason, and for at most
-    /// [`KEEP_FOR`], the facts of its last whole read stand in for it. A lasting reason (the
-    /// folder gone, no store, an older schema) drops them.
+    /// [`KEEP_FOR`], the facts of its last whole read stand in for each part that failed (the
+    /// sessions with their gates; all for the store or a timeout). A lasting reason drops them.
     fn stand_in(
         &mut self,
         entry: &WorkspaceListEntry,
         read: WorkspaceRead,
         now: Instant,
     ) -> WorkspaceRead {
-        let lasting = read.left_out.iter().any(|l| match l.why {
-            LeftOutReason::FolderGone
-            | LeftOutReason::StoreNotMade
-            | LeftOutReason::OlderSchema => true,
-            LeftOutReason::ReadFailed(_) | LeftOutReason::TimedOut => false,
-        });
-        if read.left_out.is_empty() {
-            self.0.insert(entry.id.clone(), (read.clone(), None));
+        let id = &entry.id;
+        if read.left_out.is_empty() || read.left_out.iter().any(|l| !l.why.passes()) {
+            self.failing.remove(id);
+            if read.left_out.is_empty() {
+                self.whole.insert(id.clone(), read.clone());
+            } else {
+                self.whole.remove(id);
+            }
             return read;
         }
-        let Some((facts, since)) = self.0.get_mut(&entry.id).filter(|_| !lasting) else {
-            self.0.remove(&entry.id);
+        let since = *self.failing.entry(id.clone()).or_insert(now);
+        let Some(facts) = self.whole.get(id) else {
             return read;
         };
-        if now.duration_since(*since.get_or_insert(now)) >= KEEP_FOR {
-            tracing::warn!(project = %entry.id.0, "project unreadable for 10 minutes; its rows leave Needs you");
-            self.0.remove(&entry.id);
+        if now.duration_since(since) >= KEEP_FOR {
+            tracing::warn!(project = %id.0, "project unreadable for 10 minutes; its rows leave Needs you");
+            self.whole.remove(id);
             return read;
         }
+        let lost = |part| {
+            let all = [LeftOutReason::TimedOut, LeftOutReason::ReadFailed("store")];
+            (read.left_out.iter())
+                .any(|l| all.contains(&l.why) || l.why == LeftOutReason::ReadFailed(part))
+        };
+        let (sessions, triggers) = (lost("sessions"), lost("triggers"));
+        let gates = sessions || lost("gates");
         WorkspaceRead {
+            sessions: pick(sessions, &facts.sessions, read.sessions),
+            gates: pick(gates, &facts.gates, read.gates),
+            triggers: pick(triggers, &facts.triggers, read.triggers),
             left_out: read.left_out,
-            ..facts.clone()
         }
+    }
+
+    /// Whether every project whose reads fail has failed for [`KEEP_FOR`] or longer.
+    pub fn failing_long(&self, now: Instant) -> bool {
+        (self.failing.values()).all(|since| now.duration_since(*since) >= KEEP_FOR)
     }
 }
 
@@ -286,7 +318,9 @@ async fn read_with(
         all.left_out.extend(read.left_out);
     }
     if let Some(kept) = kept {
-        kept.0.retain(|id, _| entries.iter().any(|e| &e.id == id));
+        let known = |id: &ProjectId| entries.iter().any(|e| &e.id == id);
+        kept.whole.retain(|id, _| known(id));
+        kept.failing.retain(|id, _| known(id));
     }
     for left in &all.left_out {
         tracing::debug!(project = %left.project_id.0, why = ?left.why, "project left out of Needs you");
@@ -323,8 +357,9 @@ mod tests {
 
     use super::*;
 
-    /// A whole read is kept; a read that fails for a passing reason shows the kept facts for
-    /// ten minutes of failures in a row and then loses them; a lasting reason loses them at once.
+    /// A whole read is kept; a read that fails for a passing reason shows the kept facts of the
+    /// parts that failed, and only those, for ten minutes of failures in a row and then loses
+    /// them; a lasting reason loses them at once.
     #[test]
     fn kept_facts_stand_in_for_ten_minutes_of_passing_failures_only() {
         let entry = WorkspaceListEntry {
@@ -352,13 +387,18 @@ mod tests {
         let minute = Duration::from_secs(60);
         for (why, after, want) in [
             (LeftOutReason::TimedOut, minute, (1, 1)),
-            (LeftOutReason::ReadFailed("gates"), 9 * minute, (1, 1)),
+            (LeftOutReason::ReadFailed("triggers"), 9 * minute, (1, 1)),
+            // The triggers were read (none): only the gates stand in.
+            (LeftOutReason::ReadFailed("gates"), 9 * minute, (0, 1)),
             (LeftOutReason::TimedOut, 11 * minute, (0, 1)),
             (LeftOutReason::TimedOut, 12 * minute, (0, 1)),
         ] {
             let read = kept.stand_in(&entry, failed(why), t0 + after);
             assert_eq!(shown(&read), want, "{why:?} after {after:?}");
         }
+        // Failing since the first minute: long once ten minutes have passed since then.
+        let long = |after| kept.failing_long(t0 + after);
+        assert_eq!((long(10 * minute), long(11 * minute)), (false, true));
         // Whole again, then a gone folder: nothing stands in.
         kept.stand_in(&entry, whole, t0);
         let gone = kept.stand_in(&entry, failed(LeftOutReason::FolderGone), t0);

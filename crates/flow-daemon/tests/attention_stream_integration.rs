@@ -23,14 +23,12 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AttentionChangedFrame, EventStore, NewEvent, PauseReason, Session, SessionEvent, SessionStatus,
-    TriggerConfig, now_utc_ms,
+    AttentionChangedFrame, AttentionSnapshot, EventStore, NewEvent, PauseReason, Session,
+    SessionEvent, SessionStatus, TriggerConfig, now_utc_ms,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceStore,
-    attention_watch::{AttentionTiming, AttentionWatch},
-    start_daemon_with_attention,
-    triggers_service::fire,
+    DaemonConfig, RunningDaemon, WorkspaceStore, WorkspaceStores, attention_watch::AttentionTiming,
+    start_daemon_with_detector, triggers_service::fire,
 };
 use flow_engine::TriggerRenderContext;
 use flow_harnesses::HostCliProviderDetector;
@@ -48,12 +46,13 @@ const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-/// Quick pacing: a short settle and floor, a workspace bound far below the daemon's own.
+/// Quick pacing: a short settle, floor and retry, a workspace bound far below the daemon's own.
 fn quick() -> AttentionTiming {
     AttentionTiming {
         settle: ms(50),
         floor: ms(200),
         bound: ms(500),
+        retry: ms(200),
     }
 }
 
@@ -66,8 +65,9 @@ async fn boot(data: &Path, timing: AttentionTiming) -> TestResult<RunningDaemon>
         ..DaemonConfig::default()
     };
     let none = HostCliProviderDetector::with_options(Some(Vec::new()), Duration::from_secs(1));
-    let watch = AttentionWatch::with_timing(timing);
-    Ok(start_daemon_with_attention(support::accepted(config), Arc::new(none), watch).await?)
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(none)).await?;
+    d.state().attention.set_timing(timing);
+    Ok(d)
 }
 
 async fn call(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestResult<StatusCode> {
@@ -173,10 +173,11 @@ async fn global(d: &RunningDaemon, query: &str) -> TestResult<TcpStream> {
     Ok(stream)
 }
 
-/// The text frames that come within `window`, as JSON (a server's frames are not masked).
-async fn frames(stream: &mut TcpStream, window: Duration) -> TestResult<Vec<Value>> {
+/// The text frames that come within `window`, at most `most`, as JSON (a server's frames are
+/// not masked).
+async fn frames(stream: &mut TcpStream, window: Duration, most: usize) -> TestResult<Vec<Value>> {
     let (mut out, until) = (Vec::new(), tokio::time::Instant::now() + window);
-    loop {
+    while out.len() < most {
         let mut head = [0_u8; 2];
         match tokio::time::timeout_at(until, stream.read_exact(&mut head)).await {
             Err(_) => return Ok(out),
@@ -193,6 +194,7 @@ async fn frames(stream: &mut TcpStream, window: Duration) -> TestResult<Vec<Valu
             out.push(serde_json::from_slice(&payload)?);
         }
     }
+    Ok(out)
 }
 
 /// The `attention.changed` frames that come within `window`, read as the contract's frame.
@@ -200,9 +202,37 @@ async fn attention(
     stream: &mut TcpStream,
     window: Duration,
 ) -> TestResult<Vec<AttentionChangedFrame>> {
-    let all = frames(stream, window).await?;
+    let all = frames(stream, window, usize::MAX).await?;
     let ours = all.into_iter().filter(|f| f.get("attention").is_some());
     Ok(ours.map(serde_json::from_value).collect::<Result<_, _>>()?)
+}
+
+/// The next `attention.changed` frame, within 20 seconds.
+async fn next(stream: &mut TcpStream) -> TestResult<AttentionChangedFrame> {
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        let frame = frames(stream, left, 1)
+            .await?
+            .pop()
+            .ok_or("no frame within 20 s")?;
+        if frame.get("attention").is_some() {
+            return Ok(serde_json::from_value(frame)?);
+        }
+    }
+}
+
+/// A tab that asked, and the frame it is sent with no write: what the route answers then. It
+/// comes once the hub listens to the stores present.
+async fn asked(d: &RunningDaemon) -> TestResult<(TcpStream, AttentionChangedFrame)> {
+    let mut tab = global(d, "attention=1").await?;
+    let first = next(&mut tab).await?;
+    let route = send(d, Method::GET, "/api/attention", Value::Null).await?;
+    let route: AttentionSnapshot = serde_json::from_value(route)?;
+    if first.attention != route {
+        return Err(format!("first frame {first:#?}, route {route:#?}").into());
+    }
+    Ok((tab, first))
 }
 
 /// Waits until `ok` holds, at most 20 seconds.
@@ -225,10 +255,12 @@ fn rows(frame: &AttentionChangedFrame) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Two tabs and ten quick events: the daemon reads once and each tab gets one frame (`seq` 0,
-/// the whole snapshot); nothing is sent on connect, though the first tab causes one read.
+/// Each tab is sent one frame when it comes, with no write: the first read for the first tab,
+/// the snapshot kept for the next, each what the route answers then; nothing more comes while
+/// nothing changes. Ten quick events then give one read and one frame each (`seq` 0, the whole
+/// snapshot).
 #[tokio::test]
-async fn two_tabs_and_ten_quick_events_give_one_read_and_one_frame_each() -> TestResult {
+async fn each_tab_gets_one_frame_on_connect_and_ten_quick_events_give_one_more() -> TestResult {
     let tmp = TempDir::new()?;
     // Ten events inside one settle, however loaded the machine.
     let timing = AttentionTiming {
@@ -239,27 +271,27 @@ async fn two_tabs_and_ten_quick_events_give_one_read_and_one_frame_each() -> Tes
     let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
     let s = session(&d, &id, "Waits").await?;
     let watch = Arc::clone(&d.state().attention);
-    let mut tabs = [
-        global(&d, "attention=1").await?,
-        global(&d, "attention=1").await?,
-    ];
-    until("the first read", || watch.reads() == 1).await?;
+    let (a, first) = asked(&d).await?;
+    let (b, second) = asked(&d).await?;
+    let kept = (watch.reads(), &second.attention);
+    assert_eq!(
+        kept,
+        (1, &first.attention),
+        "the second tab gets the kept one"
+    );
+    let mut tabs = [a, b];
     for tab in &mut tabs {
-        assert!(
-            attention(tab, ms(300)).await?.is_empty(),
-            "nothing on connect"
-        );
+        assert!(attention(tab, ms(300)).await?.is_empty());
     }
     edit(&store, &s, paused).await?;
     for _ in 0..10 {
         event(&store, &s).await?;
     }
-    until("the read after the events", || watch.reads() == 2).await?;
     for tab in &mut tabs {
-        let got = attention(tab, ms(500)).await?;
-        assert_eq!(got.len(), 1, "{got:#?}");
-        assert_eq!(got[0].seq, 0);
-        assert_eq!(rows(&got[0]), [(s.id.0.clone(), "Waits".to_owned())]);
+        let got = next(tab).await?;
+        assert_eq!(got.seq, 0);
+        assert_eq!(rows(&got), [(s.id.0.clone(), "Waits".to_owned())]);
+        assert!(attention(tab, ms(300)).await?.is_empty());
     }
     assert_eq!(watch.reads(), 2);
     drop(tabs);
@@ -276,19 +308,17 @@ async fn a_tab_that_did_not_ask_gets_no_frame_and_its_events_keep_their_cursors(
     let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
     let s = session(&d, &id, "Waits").await?;
     let base = store.db().event_store().last_seq().await?;
-    let watch = Arc::clone(&d.state().attention);
-    let mut asked = global(&d, "attention=1").await?;
+    let (mut tab, _) = asked(&d).await?;
     let mut plain = global(&d, &format!("since_seq={base}")).await?;
-    until("the first read", || watch.reads() == 1).await?;
     edit(&store, &s, paused).await?;
     event(&store, &s).await?;
-    until("the read after the event", || watch.reads() == 2).await?;
-    assert_eq!(attention(&mut asked, ms(500)).await?.len(), 1);
-    let got = frames(&mut plain, ms(500)).await?;
+    assert_eq!(rows(&next(&mut tab).await?).len(), 1);
+    let mut got = frames(&mut plain, Duration::from_secs(20), 1).await?;
+    got.extend(frames(&mut plain, ms(300), usize::MAX).await?);
     let seqs: Vec<_> = got.iter().map(|f| f["seq"].as_u64()).collect();
     assert_eq!(seqs, [Some(base + 1)], "{got:#?}");
     assert!(got.iter().all(|f| f.get("attention").is_none()));
-    drop((asked, plain));
+    drop((tab, plain));
     d.shutdown().await;
     Ok(())
 }
@@ -302,16 +332,15 @@ async fn two_writes_to_a_session_that_waits_give_one_frame() -> TestResult {
     let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
     let s = session(&d, &id, "Waits").await?;
     let watch = Arc::clone(&d.state().attention);
-    let mut tab = global(&d, "attention=1").await?;
-    until("the first read", || watch.reads() == 1).await?;
+    let (mut tab, _) = asked(&d).await?;
     edit(&store, &s, paused).await?;
     event(&store, &s).await?;
-    until("the second read", || watch.reads() == 2).await?;
-    assert_eq!(attention(&mut tab, ms(300)).await?.len(), 1);
+    assert_eq!(rows(&next(&mut tab).await?).len(), 1);
     // The session's own time moves; nothing that waits changes.
+    let before = watch.reads();
     edit(&store, &s, |s| s.brief = "Another brief".to_owned()).await?;
     event(&store, &s).await?;
-    until("the third read", || watch.reads() == 3).await?;
+    until("the read after", || watch.reads() > before).await?;
     assert!(attention(&mut tab, ms(300)).await?.is_empty());
     drop(tab);
     d.shutdown().await;
@@ -319,7 +348,8 @@ async fn two_writes_to_a_session_that_waits_give_one_frame() -> TestResult {
 }
 
 /// With no tab that asked, pokes read nothing and nothing is kept; the first tab causes one
-/// read, and once the last one left nothing is kept again.
+/// read, and once the last one left nothing is kept again, so the next first tab waits for one
+/// read and then gets its frame.
 #[tokio::test]
 async fn no_tab_no_read_and_nothing_kept_once_the_last_tab_left() -> TestResult {
     let tmp = TempDir::new()?;
@@ -327,11 +357,17 @@ async fn no_tab_no_read_and_nothing_kept_once_the_last_tab_left() -> TestResult 
     let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
     let s = session(&d, &id, "Waits").await?;
     let watch = Arc::clone(&d.state().attention);
-    // A tab that did not ask still relays the events, and they poke.
-    let plain = global(&d, "").await?;
-    let before = watch.pokes();
-    tokio::time::sleep(ms(300)).await;
     edit(&store, &s, paused).await?;
+    // A tab that did not ask still relays the events, and they poke: once the event stored
+    // before it came is replayed to it, it listens.
+    let base = store.db().event_store().last_seq().await?;
+    event(&store, &s).await?;
+    let mut plain = global(&d, &format!("since_seq={base}")).await?;
+    assert_eq!(
+        frames(&mut plain, Duration::from_secs(20), 1).await?.len(),
+        1
+    );
+    let before = watch.pokes();
     for _ in 0..3 {
         event(&store, &s).await?;
     }
@@ -339,17 +375,17 @@ async fn no_tab_no_read_and_nothing_kept_once_the_last_tab_left() -> TestResult 
     // Longer than a settle and a floor: no read comes.
     tokio::time::sleep(ms(600)).await;
     assert_eq!((watch.reads(), watch.keeps_snapshot()), (0, false));
-    let tab = global(&d, "attention=1").await?;
-    until("the first read", || {
-        watch.reads() == 1 && watch.keeps_snapshot()
-    })
-    .await?;
+    let (tab, _) = asked(&d).await?;
+    assert_eq!((watch.reads(), watch.keeps_snapshot()), (1, true));
     drop(tab);
     until("nothing kept", || !watch.keeps_snapshot()).await?;
     watch.poke();
     tokio::time::sleep(ms(600)).await;
     assert_eq!((watch.reads(), watch.keeps_snapshot()), (1, false));
-    drop(plain);
+    let (tab, first) = asked(&d).await?;
+    assert_eq!(watch.reads(), 2);
+    assert_eq!(rows(&first), [(s.id.0.clone(), "Waits".to_owned())]);
+    drop((tab, plain));
     d.shutdown().await;
     Ok(())
 }
@@ -397,8 +433,8 @@ async fn writes_answered_2xx_and_trigger_firings_poke_and_nothing_else_does() ->
     Ok(())
 }
 
-/// A project whose read times out keeps its rows (no frame: nothing changed); once it can be
-/// read again its rows change; a project whose folder is gone loses its rows.
+/// A project whose read times out keeps its rows (no frame: nothing changed) and is read
+/// again by itself once it can be; a project whose folder is gone loses its rows.
 #[tokio::test]
 async fn a_project_unreadable_for_a_moment_keeps_its_rows_and_a_gone_folder_loses_them()
 -> TestResult {
@@ -414,23 +450,22 @@ async fn a_project_unreadable_for_a_moment_keeps_its_rows_and_a_gone_folder_lose
     edit(&a, &sa, paused).await?;
     edit(&b, &sb, paused).await?;
     let watch = Arc::clone(&d.state().attention);
-    let mut tab = global(&d, "attention=1").await?;
-    until("the first read", || watch.reads() == 1).await?;
-    // Every connection of Beta's store is held: its read times out.
+    let (mut tab, first) = asked(&d).await?;
+    assert_eq!(rows(&first).len(), 2);
+    // Renamed with no poke, then every connection of Beta's store is held: its read times out
+    // and its last whole facts stand in.
+    edit(&b, &sb, |s| s.title = "B renamed".to_owned()).await?;
     let pool = b.db().pool();
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await?);
     }
     watch.poke();
-    until("the read that left Beta out", || watch.reads() == 2).await?;
+    until("the read that left Beta out", || watch.reads() >= 2).await?;
     assert!(attention(&mut tab, ms(300)).await?.is_empty());
+    // Free again, and nothing pokes: the watch reads Beta again by itself.
     drop(held);
-    edit(&b, &sb, |s| s.title = "B renamed".to_owned()).await?;
-    watch.poke();
-    until("the read of Beta again", || watch.reads() == 3).await?;
-    let got = attention(&mut tab, ms(500)).await?;
-    let mut shown = rows(got.first().ok_or("no frame")?);
+    let mut shown = rows(&next(&mut tab).await?);
     shown.sort_unstable();
     let want = [
         (sa.id.0.clone(), "A".to_owned()),
@@ -439,16 +474,14 @@ async fn a_project_unreadable_for_a_moment_keeps_its_rows_and_a_gone_folder_lose
     assert_eq!(shown, want);
     std::fs::rename(&a_root, tmp.path().join("a_moved"))?;
     watch.poke();
-    until("the read without Alpha", || watch.reads() == 4).await?;
-    let got = attention(&mut tab, ms(500)).await?;
-    assert_eq!(rows(got.first().ok_or("no frame")?), [want[1].clone()]);
+    assert_eq!(rows(&next(&mut tab).await?), [want[1].clone()]);
     drop(tab);
     d.shutdown().await;
     Ok(())
 }
 
 /// The app's own list of workspaces unreadable: no frame and the last snapshot stays; the
-/// watch lives on and the next poke publishes.
+/// watch lives on and reads again by itself.
 #[tokio::test]
 async fn an_unreadable_list_of_workspaces_publishes_nothing_and_the_watch_goes_on() -> TestResult {
     let tmp = TempDir::new()?;
@@ -456,26 +489,48 @@ async fn an_unreadable_list_of_workspaces_publishes_nothing_and_the_watch_goes_o
     let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
     let s = session(&d, &id, "Waits").await?;
     let watch = Arc::clone(&d.state().attention);
-    let mut tab = global(&d, "attention=1").await?;
-    until("the first read", || watch.reads() == 1).await?;
+    let (mut tab, _) = asked(&d).await?;
     let db = d.state().db.pool();
     sqlx::query("ALTER TABLE workspaces RENAME TO workspaces_away")
         .execute(db)
         .await?;
     edit(&store, &s, paused).await?;
     watch.poke();
-    until("the failed read", || watch.reads() == 2).await?;
+    until("the failed read", || watch.reads() >= 2).await?;
     assert!(attention(&mut tab, ms(300)).await?.is_empty());
     assert!(watch.keeps_snapshot(), "the last snapshot stays");
     sqlx::query("ALTER TABLE workspaces_away RENAME TO workspaces")
         .execute(db)
         .await?;
-    watch.poke();
-    until("the read after", || watch.reads() == 3).await?;
-    let got = attention(&mut tab, ms(500)).await?;
+    assert_eq!(rows(&next(&mut tab).await?), [(s.id.0, "Waits".to_owned())]);
+    drop(tab);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A store the hub attaches after the tab came pokes once it is replayed: what was stored while
+/// the daemon had no store open over it reaches the tab with no write.
+#[tokio::test]
+async fn a_store_attached_late_pokes_once_it_is_replayed() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data"), quick()).await?;
+    let root = tmp.path().join("a");
+    let (id, store) = project(&d, "Alpha", &root).await?;
+    let s = session(&d, &id, "Waits").await?;
+    let (mut tab, first) = asked(&d).await?;
+    assert!(rows(&first).is_empty());
+    drop(store);
+    d.state().workspaces.evict(&root).await;
+    let others = WorkspaceStores::new();
+    let other = others.open(&root).await?;
+    edit(&other, &s, paused).await?;
+    event(&other, &s).await?;
+    drop(other);
+    others.evict(&root).await;
+    d.state().workspaces.open(&root).await?;
     assert_eq!(
-        rows(got.first().ok_or("no frame")?),
-        [(s.id.0, "Waits".to_owned())]
+        rows(&next(&mut tab).await?),
+        [(s.id.0.clone(), "Waits".to_owned())]
     );
     drop(tab);
     d.shutdown().await;
@@ -490,8 +545,7 @@ async fn two_reads_never_start_less_than_a_second_apart() -> TestResult {
     let d = boot(&tmp.path().join("data"), AttentionTiming::default()).await?;
     project(&d, "Alpha", &tmp.path().join("a")).await?;
     let watch = Arc::clone(&d.state().attention);
-    let tab = global(&d, "attention=1").await?;
-    until("the first read", || watch.reads() == 1).await?;
+    let (tab, _) = asked(&d).await?;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(2) {
         watch.poke();
