@@ -135,7 +135,12 @@ fn tool_def(tool: AgentToolName) -> Value {
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
-        | AgentToolName::PluginTool => ("Not served by this daemon yet.", json!({}), json!([])),
+        | AgentToolName::PluginTool
+        | AgentToolName::ListTemplates
+        | AgentToolName::FillTemplate
+        | AgentToolName::MakePicture
+        | AgentToolName::AskForPicture
+        | AgentToolName::SaveAsset => ("Not served by this daemon yet.", json!({}), json!([])),
     };
     json!({
         "name": tool_to_str(tool),

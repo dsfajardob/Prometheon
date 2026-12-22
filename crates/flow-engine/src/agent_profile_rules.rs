@@ -366,6 +366,7 @@ mod tests {
                     web: false,
                     library_item_ids: vec![],
                 },
+                asset_worker: None,
             },
             &OutputContract::Data {
                 json_schema: None,

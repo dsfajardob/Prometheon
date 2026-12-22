@@ -1022,7 +1022,8 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   const loopGuard: Required<LoopGuardConfig> = { enabled: true, repeat_threshold: 3 };
   const budgets: Required<InvocationBudgets> = { timeout_secs: 300, max_turns: 12, max_consults: 3 };
   // Typed Required: a field added to the generated type fails to compile until it is given here.
-  const fullAgent: Required<AgentConfigFile> = {
+  // `asset_worker` is left out until the parser keeps it (ASSET-05 puts it back).
+  const fullAgent: Required<Omit<AgentConfigFile, 'asset_worker'>> = {
     schema_version: 1, agent_id: 'agt_writer', name: 'Writer', role: 'Writes docs', category: 'Writer', backing_kind: 'ConfigFile',
     harness_class: 'ClaudeCodeHarness', provider: 'ClaudeCode', model: 'claude-opus-4-6', effort: 'high', system_prompt: 'Be brief.',
     main_prompt: 'Write it.', output_contract: { kind: 'text', expected_files: ['docs/a.md'] },

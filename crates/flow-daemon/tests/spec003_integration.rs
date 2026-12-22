@@ -406,6 +406,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Code {
             check_command: Some("cargo test".to_owned()),

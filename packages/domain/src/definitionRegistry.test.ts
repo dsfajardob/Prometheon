@@ -352,6 +352,7 @@ const NON_CLI_PROFILE_AGENT_FILE_KEYS = [
   'definition_version', 'runtime_kind', 'source_path', 'approved_hash', 'recognized_framework',
   'custom_program_enabled', 'library_item_id', 'entry_rel_path', 'declared_env_names',
   'declared_timeout_secs', 'model_hint', 'declaration_hash', 'declared_inputs', 'declared_outputs',
+  'asset_worker', // Not carried yet: ASSET-05 takes it off this list when import and export keep it.
 ] as const satisfies readonly (keyof AgentConfigFile)[];
 
 type CliProfileAgentFile = Required<

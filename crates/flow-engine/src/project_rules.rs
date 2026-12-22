@@ -609,6 +609,7 @@ pub fn validate_agent_profile_fields(
             system_prompt: _,
             main_prompt: _,
             tools: _,
+            asset_worker: _,
         } => {
             let matched = harnesses
                 .iter()
@@ -1796,6 +1797,7 @@ mod tests {
                     "Project {{project.name}} ({{project.root_path}}): complete {{brief}}."
                         .to_owned(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             output_contract,
             budgets: InvocationBudgets {
@@ -2133,6 +2135,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Text {
                 expected_files: vec!["docs/design.md".to_owned()],
@@ -2152,6 +2155,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Code {
                 check_command: None,
@@ -2174,6 +2178,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Verdict,
             &providers,
@@ -2192,6 +2197,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Verdict,
             &providers,
@@ -2209,6 +2215,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Data {
                 json_schema: None,
@@ -2229,6 +2236,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Text {
                 expected_files: vec!["../secret.md".to_owned(), "/abs/file.md".to_owned()],
@@ -2344,6 +2352,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Code {
                 check_command: None,
@@ -2372,6 +2381,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Any,
             &providers,

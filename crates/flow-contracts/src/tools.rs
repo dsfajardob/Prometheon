@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, ArtifactType, Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, QuestionId,
-    RunId, SessionId, TurnId, projects_agents::SubmitOutputPayload,
+    AgentId, ArtifactType, AssetHandle, AssetTemplateId, AssetTemplateSummary, AssetWay,
+    Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, PictureSize, QuestionId, RunId,
+    SessionId, TurnId, projects_agents::SubmitOutputPayload,
 };
 
 /// The tools the app offers to agents. Which of them a step's agents get is declared in the
-/// flow, never decided by an agent's name or role.
+/// flow or, for the five asset tools, by the agent's own `asset_worker` settings; never decided
+/// by an agent's name or role.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
 )]
@@ -41,6 +43,16 @@ pub enum AgentToolName {
     /// A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
     /// logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
     PluginTool,
+    /// The templates an asset worker may fill.
+    ListTemplates,
+    /// Make a file from a template and the values given for it.
+    FillTemplate,
+    /// Open a try at a picture the agent's own CLI makes. Starts no process.
+    MakePicture,
+    /// Ask the person to make a picture. The run ends and is run again when the picture is there.
+    AskForPicture,
+    /// Hand in the files the agent made for one asset.
+    SaveAsset,
 }
 
 /// One call an agent makes.
@@ -136,6 +148,28 @@ pub enum AgentToolResult {
     },
     Refused {
         reason: String,
+    },
+    Templates {
+        templates: Vec<AssetTemplateSummary>,
+    },
+    /// A try at a picture is open: the agent makes the files and hands them in with `save_asset`.
+    PictureTry {
+        name: String,
+        try_number: u32,
+        tries_left: u32,
+        /// How many candidates the agent may hand in.
+        candidates: u32,
+        /// Files the app made. Empty: the agent's own CLI makes them.
+        files: Vec<String>,
+    },
+    AssetSaved {
+        /// Where the taken file is, relative to the agent's working folder.
+        path: String,
+        asset: AssetHandle,
+        try_number: u32,
+        tries_left: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
 }
 
@@ -260,6 +294,57 @@ pub struct ReportKpiToolArgs {
     pub unit: Option<String>,
 }
 
+/// Arguments of the `fill_template` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FillTemplateToolArgs {
+    pub template_id: AssetTemplateId,
+    /// The asset's name, without a folder or an ending.
+    pub name: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+}
+
+/// Arguments of the `make_picture` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MakePictureToolArgs {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<PictureSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    /// Pictures to go by: paths in the agent's working folder.
+    #[serde(default)]
+    pub references: Vec<String>,
+}
+
+/// Arguments of the `ask_for_picture` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AskForPictureToolArgs {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<PictureSize>,
+    /// Pictures to go by: paths in the agent's working folder.
+    #[serde(default)]
+    pub references: Vec<String>,
+}
+
+/// Arguments of the `save_asset` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SaveAssetToolArgs {
+    pub name: String,
+    /// The candidates: one path in the agent's working folder each, at most the agent's
+    /// `candidate_count`.
+    pub files: Vec<String>,
+    /// Which of `files` to take, from 0. Left out: the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<u32>,
+    /// `code` or `tool`. Left out after `make_picture`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<AssetWay>,
+}
+
 /// One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
 /// too long for the preview is kept whole in the CAS under `result_blob_hash`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -338,6 +423,51 @@ mod tests {
             serde_json::to_value(AgentToolName::ReportKpi)?,
             serde_json::json!("report_kpi")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn asset_tools_have_their_names_arguments_and_answers() -> Result<(), serde_json::Error> {
+        let names = [
+            (AgentToolName::ListTemplates, "list_templates"),
+            (AgentToolName::FillTemplate, "fill_template"),
+            (AgentToolName::MakePicture, "make_picture"),
+            (AgentToolName::AskForPicture, "ask_for_picture"),
+            (AgentToolName::SaveAsset, "save_asset"),
+        ];
+        for (tool, wire) in names {
+            assert_eq!(serde_json::to_value(tool)?, serde_json::json!(wire));
+        }
+
+        let fill: FillTemplateToolArgs =
+            serde_json::from_str(r#"{"template_id":"icon","name":"logo"}"#)?;
+        assert!(fill.values.is_empty());
+        let make: MakePictureToolArgs =
+            serde_json::from_str(r#"{"name":"logo","prompt":"a fox"}"#)?;
+        assert_eq!(
+            (make.size, make.seed, make.references.len()),
+            (None, None, 0)
+        );
+        let ask: AskForPictureToolArgs = serde_json::from_str(
+            r#"{"name":"logo","prompt":"a fox","size":{"width":64,"height":32}}"#,
+        )?;
+        assert_eq!(
+            ask.size.map(|size| (size.width, size.height)),
+            Some((64, 32))
+        );
+        let save: SaveAssetToolArgs =
+            serde_json::from_str(r#"{"name":"logo","files":["assets/a.png"],"way":"code"}"#)?;
+        assert_eq!((save.take, save.way), (None, Some(AssetWay::Code)));
+
+        let answers = [
+            r#"{"result":"templates","templates":[{"id":"icon","name":"Icon","description":"A square icon.","params":[],"width_px":64,"height_px":64}]}"#,
+            r#"{"result":"picture_try","name":"logo","try_number":1,"tries_left":2,"candidates":1,"files":[]}"#,
+            r#"{"result":"asset_saved","path":"assets/logo.png","asset":{"hash":"def","kind":"Image","mime":"image/png","size_bytes":512,"filename":"logo.png","producer_node":"art"},"try_number":1,"tries_left":2}"#,
+        ];
+        for raw in answers {
+            let answer: AgentToolResult = serde_json::from_str(raw)?;
+            assert_eq!(serde_json::to_string(&answer)?, raw);
+        }
         Ok(())
     }
 }

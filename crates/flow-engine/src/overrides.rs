@@ -196,6 +196,7 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
             system_prompt,
             main_prompt,
             tools,
+            asset_worker: _,
         } => {
             s.provider = provider.clone();
             s.model = (!model.trim().is_empty()).then(|| model.clone());
@@ -357,6 +358,7 @@ mod tests {
                     web: false,
                     library_item_ids: vec!["skill-a".to_owned(), "skill-a".to_owned()],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {

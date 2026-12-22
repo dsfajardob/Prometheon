@@ -763,6 +763,19 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // ASSET-01: asset workers, templates, tries and picture requests. Each line also
+        // registers every type it is made of.
+        .register::<crate::AssetWorkerConfig>()
+        .register::<crate::AssetTemplate>()
+        .register::<crate::AssetTemplatesResponse>()
+        .register::<crate::FillTemplateToolArgs>()
+        .register::<crate::MakePictureToolArgs>()
+        .register::<crate::AskForPictureToolArgs>()
+        .register::<crate::SaveAssetToolArgs>()
+        .register::<crate::AssetTry>()
+        .register::<crate::PictureRequestDetail>()
+        .register::<crate::SessionPictureRequestsResponse>()
+        .register::<crate::PickWatchedFileRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

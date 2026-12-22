@@ -122,6 +122,7 @@ pub fn export_agent_config_file(
         system_prompt,
         main_prompt,
         tools,
+        asset_worker: _,
     } = &profile.runtime
     else {
         return None;
@@ -181,6 +182,7 @@ pub fn export_agent_config_file(
         loop_guard: profile.loop_guard,
         // The profile does not carry it: a write keeps the stored file's.
         definition_version: None,
+        asset_worker: None,
     })
 }
 
@@ -257,6 +259,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         loop_guard: profile.loop_guard,
         // The profile does not carry it: a write keeps the stored file's.
         definition_version: None,
+        asset_worker: None,
     })
 }
 
@@ -417,6 +420,7 @@ pub fn agent_profile_from_config_file(
             system_prompt: cfg.system_prompt.clone(),
             main_prompt: cfg.main_prompt.clone(),
             tools: cfg.tools.clone(),
+            asset_worker: None,
         },
         output_contract: cfg.output_contract.clone(),
         budgets: cfg.budgets.clone(),
