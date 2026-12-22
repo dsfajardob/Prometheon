@@ -30,6 +30,9 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   lines 1, 5, 9, 12, 15, 16, 20, 24, `claude-resumed` line 1); on line 16 of `claude-first`, where
   the CLI cut the command inside the path, the new command is cut at the same length.
   `claude-limits` reads the same way with `/scratch/claude-limits` and `-scratch-claude-limits`.
+- Antigravity, Codex, OpenCode and Pi, the scratch folder of this machine: its path up to the
+  CLI's own folder reads `/scratch/` in every file (so `/scratch/codex`, `/scratch/agy`,
+  `/scratch/opencode`, `/scratch/pi`); nothing else of those lines changed.
 - Codex session records: only the lines a reader of sub-agents and tokens needs are kept (session
   meta, token counts, task and item events, tool calls, the messages between agents). Model
   messages, tool definitions and world state are left out; the keys `base_instructions`,
