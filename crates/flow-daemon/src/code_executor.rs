@@ -594,6 +594,8 @@ fn build_cmd(
         .iter()
         .copied()
         .chain(env_names.iter().map(String::as_str))
+        // Never the daemon's own run key (a daemon started inside a keyed run has one).
+        .filter(|name| *name != RUN_KEY_ENV_VAR)
     {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);

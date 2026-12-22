@@ -40,12 +40,13 @@ pub const ASKED_WITH_LEN: usize = 4;
 /// 1. what the person asked to change when they sent the work back
 ///    ([`SessionRunContext::feedback`]);
 /// 2. the session's brief, as the session holds it;
-/// 3. the card's text: its code, title, brief and acceptance criteria as one JSON array.
+/// 3. the card's text: its code, title, brief, acceptance criteria and the codes of the cards
+///    it depends on (all that its prompt prints of it) as one JSON array.
 #[must_use]
 pub fn asked_with(ctx: &SessionRunContext) -> [String; ASKED_WITH_LEN] {
     let card = ctx.card.as_ref().map(|c| {
         let criteria = c.acceptance_criteria.as_deref().unwrap_or_default();
-        json!([c.code, c.title, c.brief, criteria]).to_string()
+        json!([c.code, c.title, c.brief, criteria, c.depends_on_codes]).to_string()
     });
     [
         ctx.repair.clone().unwrap_or_default(),
