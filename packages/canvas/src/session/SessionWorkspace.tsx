@@ -76,7 +76,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
-import { SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
+import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -1001,8 +1001,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         )}
       </main>
       {chatOpen && chatClient !== undefined ? (
-        // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top).
-        <div data-testid="session-chat-slot" className="flex shrink-0 max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
+        // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
+        // takes the focus of a click inside on no control, so a `c` typed next is no shortcut.
+        <div data-testid={CHAT_SLOT_TEST_ID} tabIndex={-1} className="flex shrink-0 outline-none max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
           <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} focusKey={chatFocusKey} onClose={closeChat} />
         </div>
       ) : null}

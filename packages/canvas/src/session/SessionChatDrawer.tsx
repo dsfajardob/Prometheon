@@ -46,6 +46,10 @@ const STRINGS = {
 
 const DRAWER_WIDTH_KEY = 'prometheon.session-chat.drawer-width.v1';
 const DRAWER_TEST_ID = 'session-chat-drawer';
+/** The drawer's place on the session screen; it takes the focus of a click inside that lands on no control. */
+export const CHAT_SLOT_TEST_ID = 'session-chat-slot';
+/** Where the focus is "inside the chat". */
+const CHAT_AREA = `[data-testid="${DRAWER_TEST_ID}"], [data-testid="${CHAT_SLOT_TEST_ID}"]`;
 /** The design system's ring for a raw focusable element, in place of the browser's outline. */
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
@@ -168,7 +172,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
       if (event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
       const source = event.target instanceof Element ? event.target : document.activeElement;
-      if (source?.closest(`[data-diff-new-line], [data-testid="${DRAWER_TEST_ID}"]`) != null) return;
+      if (source?.closest(`[data-diff-new-line], ${CHAT_AREA}`) != null) return;
       if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
       event.preventDefault();
       onToggle();
@@ -374,24 +378,41 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
 
   const content = draft.trim();
   const canSend = chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
+  // A send that ends gives the focus back to the composer when it fell to the page (a Send button
+  // the mouse pressed is disabled meanwhile) or stayed in the chat; never from a field elsewhere.
+  const takeFocusBack = (): void => {
+    const focused = document.activeElement;
+    if (focused === null || focused === document.body || focused.closest(CHAT_AREA) !== null) composerRef.current?.focus();
+  };
   const send = async (): Promise<void> => {
     if (!canSend) return;
     const problem = limitProblem(content, files, listing.limits);
     if (problem !== null) {
       setNotice(problem);
+      takeFocusBack();
       return;
     }
     // Until it answers, what it took is no draft; if it fails, it goes back to whichever drawer is open.
     let settle: (back: ChatDraft | null) => void = () => undefined;
     inFlight.current = new Promise((resolve) => { settle = resolve; });
     let back: ChatDraft | null = { text: draft, files };
+    // The daemon's own sentence when it refused the message (a 4xx: a secret it found, say); any
+    // other failure (the browser's "Failed to fetch") reads as one sentence.
+    let refusal: string | null = null;
+    const watched: ChatApiClient = { ...client, postMessage: async (id, request) => {
+      try {
+        return await client.postMessage(id, request);
+      } catch (err: unknown) {
+        if (err instanceof Error && 'status' in err && typeof err.status === 'number' && err.status >= 400 && err.status < 500) refusal = err.message;
+        throw err;
+      }
+    } };
     setSending(true);
     try {
       const attachments = await Promise.all(files.map(readAttachment));
-      const answer = await useChatStore.getState().sendMessage(client, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
+      const answer = await useChatStore.getState().sendMessage(watched, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
       if (answer === null) {
-        // The daemon's own sentence when it refused the message (a secret it found, say).
-        setNotice(useChatStore.getState().sessions[sessionId]?.error ?? STRINGS.sendFailed);
+        setNotice(refusal ?? STRINGS.sendFailed);
         return;
       }
       back = null;
@@ -408,6 +429,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       inFlight.current = null;
       settle(back);
       setSending(false);
+      takeFocusBack();
     }
   };
 
@@ -506,7 +528,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                   <button
                     type="button"
                     aria-label={STRINGS.remove(file.name)}
-                    onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); composerRef.current?.focus(); }}
+                    onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
                     className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
                   >
                     <X className="size-3" aria-hidden="true" />
@@ -515,9 +537,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               ))}
             </ul>
           )}
-          {/* Above the text it is about: the composer and its buttons stay where they are. */}
+          {/* Laid over the bottom of the feed, above the composer: neither moves when it comes and goes. */}
           {notice === null ? null : (
-            <p role="alert" data-testid="chat-composer-notice" title={notice} className="line-clamp-3 break-words text-[11px] text-muted-foreground">{notice}</p>
+            <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-[11px] text-status-warning">{notice}</p>
           )}
           <textarea
             ref={composerRef}

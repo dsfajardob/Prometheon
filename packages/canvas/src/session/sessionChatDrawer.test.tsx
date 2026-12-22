@@ -164,7 +164,8 @@ describe('Session chat drawer (1440x900)', () => {
 
   it('refuses a secret in place, and shows the daemon\'s own sentence when it refuses', async () => {
     const refusal = "Field 'content' contains forbidden secret/API-key pattern (sk-*)";
-    const client = fakeClient(() => { throw new Error(refusal); });
+    let failure: Error = Object.assign(new Error(refusal), { status: 422 });
+    const client = fakeClient(() => { throw failure; });
     await renderDrawer(client);
     expect(screen.queryByTestId('chat-composer-notice')).toBeNull();
     fireEvent.keyDown(type('use sk-live-a1a1a1a1a1a1a1a1a1a1a1a1'), { key: 'Enter' });
@@ -174,10 +175,23 @@ describe('Session chat drawer (1440x900)', () => {
     expect([notice.textContent, notice.title, notice.getAttribute('role')]).toEqual([sentence, sentence, 'alert']);
     expect(notice.className).toContain('line-clamp-3');
     expect(notice.className).not.toContain('truncate');
+    // Laid over the feed (nothing moves) in the warning tone, apart from the grey status line.
+    expect(notice.className.split(' ')).toEqual(expect.arrayContaining(['absolute', 'bottom-full', 'text-status-warning']));
     expect(client.postMessage).not.toHaveBeenCalled();
     fireEvent.keyDown(type('the daemon knows more shapes'), { key: 'Enter' });
+    // A field outside the chat keeps the focus the person gave it while the message was on its way.
+    const outside = document.body.appendChild(document.createElement('input'));
+    outside.focus();
     await waitFor(() => { expect(screen.getByTestId('chat-composer-notice').textContent).toBe(refusal); });
     expect(composer().value).toBe('the daemon knows more shapes');
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+    // Not a refusal: the browser's own words are not shown. The focus that fell to the page comes back.
+    failure = new TypeError('Failed to fetch');
+    fireEvent.keyDown(type('the daemon is gone'), { key: 'Enter' });
+    expect(document.activeElement).toBe(document.body);
+    await waitFor(() => { expect(screen.getByTestId('chat-composer-notice').textContent).toBe('The message could not be sent.'); });
+    expect(document.activeElement).toBe(composer());
   });
 
   it('counts characters as the daemon does and refuses what is over the listed limits', async () => {
@@ -212,6 +226,7 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.click(screen.getByTestId('chat-send'));
     expect(screen.getByTestId('chat-composer-notice').textContent).toMatch(/^big\.bin is larger than .+ MiB\.$/);
     fireEvent.click(screen.getByLabelText('Remove big.bin'));
+    expect(screen.queryByTestId('chat-composer-notice')).toBeNull();
     fireEvent.change(input, { target: { files: [file('a.txt')] } });
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
@@ -410,6 +425,18 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.click(remove);
     expect(screen.queryByTestId('chat-composer-files')).toBeNull();
     expect(document.activeElement).toBe(composer());
+
+    // Send pressed with the pointer: disabled while it is on its way, it holds the focus no longer
+    // (a browser drops it to the page; jsdom leaves it on the disabled button).
+    type('Can it stay?');
+    const sendButton = screen.getByTestId('chat-send');
+    sendButton.focus();
+    fireEvent.click(sendButton);
+    expect(sendButton.hasAttribute('disabled')).toBe(true);
+    await screen.findByTestId('chat-message-cmg_sent');
+    await waitFor(() => { expect(document.activeElement).toBe(composer()); });
+    fireEvent.keyDown(composer(), { key: 'C' });
+    expect(onToggle).not.toHaveBeenCalled();
   });
 
   it('comes out from under the inspector: C closes it, shows the chat and puts the focus in the composer', async () => {
@@ -442,6 +469,14 @@ describe('Session chat drawer (1440x900)', () => {
     expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
     expect(document.activeElement).toBe(composer());
     expect(composer().value).toBe('half a thought');
+
+    // A click on a message moves the focus to the chat's slot, not the page: `c` then is no shortcut.
+    const slot = screen.getByTestId('session-chat-slot');
+    expect(slot.getAttribute('tabindex')).toBe('-1');
+    slot.focus();
+    expect(document.activeElement).toBe(slot);
+    fireEvent.keyDown(slot, { key: 'c' });
+    expect(screen.getByTestId('session-chat-drawer')).toBeTruthy();
   });
 
   it('opens beside the session views from the header, stays across every view, C toggles only when nobody types and off a diff line, and closing keeps the draft', async () => {
