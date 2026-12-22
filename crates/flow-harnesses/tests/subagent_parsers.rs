@@ -6,8 +6,8 @@
 mod claude {
     use flow_contracts::{
         CliHarnessBackend, HarnessDefinitionFile, HarnessId, HarnessRegistry, HarnessStreamEvent,
-        StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting,
-        SubRunMode, TokenUsage, ToolPermissions, UsageScope,
+        QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
+        SubAgentTokenAccounting, SubRunMode, TokenUsage, ToolPermissions, UsageScope,
     };
     use flow_harnesses::{
         ClaudeCodeHarness, DefaultHarnessRegistry, preview_invocation, runner::StreamSummary,
@@ -278,6 +278,38 @@ mod claude {
         let one = tokens(&run_events(line(FIRST, 2)));
         assert_eq!(one, [4668, 16, 4666, 17961]);
         assert_eq!(tokens(&lines), one.map(|n| n * 3));
+    }
+
+    /// Claude prints `rate_limit_event` whenever its plan's limits change. Line 11 is a healthy
+    /// one (`status: allowed`, though its `overageStatus` reads `rejected`), printed after both
+    /// sub-agents started (lines 4, 8) and before their work (12 to 24): no limit hit, no quota
+    /// change, and the sub-agent events around it are the same as without it.
+    #[test]
+    fn a_healthy_rate_limit_event_gives_no_limit_hit() {
+        let healthy = line(FIRST, 11);
+        assert!(healthy.contains("\"type\":\"rate_limit_event\""));
+        assert!(healthy.contains("\"status\":\"allowed\"") && healthy.contains("\"rejected\""));
+        assert_eq!(run_events(healthy), Vec::new());
+        assert!(sub_events(healthy).is_empty());
+        let sub_agents_of = |lines: &[(usize, &str)]| -> Vec<String> {
+            (lines.iter())
+                .flat_map(|&(n, l)| sub_events(l).into_iter().map(move |ev| describe(n, &ev)))
+                .collect()
+        };
+        let all: Vec<(usize, &str)> = FIRST.lines().enumerate().map(|(i, l)| (i + 1, l)).collect();
+        let without: Vec<(usize, &str)> = all.iter().copied().filter(|&(n, _)| n != 11).collect();
+        let events = sub_agents_of(&all);
+        assert_eq!(events, sub_agents_of(&without));
+        let before = sub_agents_of(&all[..10]);
+        assert_eq!(before.len(), 2);
+        assert!(before.iter().all(|e| e.contains(" started ")));
+        assert_eq!(events.len(), 10);
+        // The run as a whole stays healthy: the line names no limit to its summary.
+        let mut summary = StreamSummary::default();
+        for (_, l) in &all {
+            summary.fold_events(StreamSource::Stdout, run_events(l));
+        }
+        assert_eq!(summary.quota_status, QuotaStatus::Healthy);
     }
 
     fn perms(read: bool, edit: bool, shell: bool, web: bool) -> ToolPermissions {

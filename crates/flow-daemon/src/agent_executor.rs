@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
+    live_progress::telemetry_note,
     plugin_context::{PinnedContext, plugin_still_allowed},
 };
 
@@ -951,7 +952,10 @@ impl HarnessAdapter for PreparedRun {
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
             while let Some(chunk) = rx.recv().await {
-                let _ = live.send(chunk.clone()).await;
+                // A telemetry note is for the live picture, never for the node's stored log.
+                if telemetry_note(&chunk).is_none() {
+                    let _ = live.send(chunk.clone()).await;
+                }
                 let _ = log_tx.send(chunk).await;
             }
         });
@@ -1097,5 +1101,81 @@ mod tests {
             );
             assert!(cmd.args.is_empty(), "{tokens:?}");
         }
+    }
+
+    /// Writes one line of its CLI and one telemetry note of its own, then ends.
+    struct LineAndNote;
+
+    #[async_trait]
+    impl HarnessAdapter for LineAndNote {
+        async fn execute(
+            &self,
+            req: HarnessRequest,
+            log_tx: mpsc::Sender<RawLogChunk>,
+            _: CancellationToken,
+        ) -> ContractResult<HarnessOutcome> {
+            let note = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":9,"output_tokens":1},"scope":"total"}]}"#;
+            for (stream, text) in [
+                (LogStream::Stdout, "Half done.\n".to_owned()),
+                (LogStream::System, format!("{note}\n")),
+            ] {
+                let chunk = RawLogChunk {
+                    node_id: req.node_id.clone(),
+                    stream,
+                    bytes: text.into_bytes(),
+                    timestamp_unix_ms: 0,
+                };
+                let _ = log_tx.send(chunk).await;
+            }
+            Ok(HarnessOutcome {
+                exit_code: 0,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Healthy,
+                stdout_json: None,
+                stdout_text: String::new(),
+                captured_files: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_telemetry_note_reaches_the_runner_but_never_the_flow_log() -> ContractResult<()> {
+        let dir = PathBuf::from("/nonexistent/prepared");
+        let request = HarnessRequest {
+            run_id: RunId::from("run_tee"),
+            node_id: NodeId::from("node_tee"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine::default(),
+            output_globs: Vec::new(),
+            workdir: dir.clone(),
+            scratch_dir: dir.join("scratch"),
+            log_file: dir.join("run.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (live_log, mut flow_log) = mpsc::channel(8);
+        let prepared = PreparedRun {
+            inner: Arc::new(LineAndNote),
+            wired: false,
+            request: request.clone(),
+            live_log,
+            outcome: Mutex::new(None),
+        };
+        let (runner_tx, mut runner_log) = mpsc::channel(8);
+        prepared
+            .execute(request, runner_tx, CancellationToken::new())
+            .await?;
+        let streams = |rx: &mut mpsc::Receiver<RawLogChunk>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|chunk| chunk.stream)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(streams(&mut flow_log), [LogStream::Stdout]);
+        assert_eq!(
+            streams(&mut runner_log),
+            [LogStream::Stdout, LogStream::System]
+        );
+        Ok(())
     }
 }

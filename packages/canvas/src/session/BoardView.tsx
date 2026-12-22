@@ -874,11 +874,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       {loop !== null || age !== null || card.assigned_agent_name != null ? (
-                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null}>
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                          {/* A live line takes a row of its own: beside the loop it had room for one word. */}
+                          <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null} widthClassName="basis-full" withAction={false}>
                             <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
                           </LiveActivityLine>
-                          <span data-testid={`board-card-line-${card.code}`} className="shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
+                          <span data-testid={`board-card-line-${card.code}`} className="ml-auto shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
                             {loop}
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}

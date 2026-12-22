@@ -55,6 +55,9 @@ import {
   GRAPH_TURN_CARD_WIDTH,
   SessionGraphView,
   buildSessionGraphTopology,
+  consultsAskedNow,
+  keepMeasuredSizes,
+  withKeptLayout,
 } from './SessionGraphView';
 
 function makeStarterCalcSession(): Session {
@@ -929,6 +932,39 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
   });
 });
 
+describe('the Graph keeps its nodes and its talk lines (LIVE browser check)', () => {
+  const topologyOf = (session: Session): ReturnType<typeof buildSessionGraphTopology> => buildSessionGraphTopology({
+    session, filterMode: 'ALL', selectedTurnId: session.turns[0]?.id ?? null, heatMode: 'none', showTalkLines: true,
+    onInspect: () => {}, onInspectAgent: () => {},
+  });
+
+  it('puts the measured size back on the nodes a session change rebuilds, so none is hidden', () => {
+    const session = makeStarterCalcSession();
+    const sizes = keepMeasuredSizes(new Map(), topologyOf(session).nodes.map((n) => ({ id: n.id, type: 'dimensions' as const, dimensions: { width: 320, height: 140 } })));
+    expect(keepMeasuredSizes(sizes, [{ id: 'graph-start', type: 'dimensions', dimensions: { width: 320, height: 140 } }])).toBe(sizes);
+    // A new frame changes the session: the topology's nodes are new objects without a size.
+    const rebuilt = topologyOf({ ...session, status: 'Paused' }).nodes;
+    expect(rebuilt.some((n) => n.measured !== undefined)).toBe(false);
+    const shown = withKeptLayout(rebuilt, new Map([['graph-start', { x: 5, y: 6 }]]), sizes);
+    expect(shown.every((n) => n.measured?.width === 320 && n.measured.height === 140)).toBe(true);
+    expect(shown.find((n) => n.id === 'graph-start')?.position).toEqual({ x: 5, y: 6 });
+  });
+
+  it('draws a talk line for a question asked before the view opened while its recipient still answers', () => {
+    const question = { id: 'm1', conversation_id: 'talk_1', thread_id: 'conv_1', sender: 'agt_starter_architect', recipient: 'agt_starter_backend', kind: 'question' as const, content: 'API shape?', invocation_id: 'inv_arch_1', created_at_utc_ms: 11 };
+    const answer = { ...question, id: 'm2', sender: question.recipient, recipient: question.sender, kind: 'answer' as const, invocation_id: 'inv_be_1', created_at_utc_ms: 12 };
+    const consult = { invocationId: 'inv_be_1', turnId: 't1', cardId: null, agentId: null, nodeId: 'agt_starter_backend', kind: 'consult' as const };
+    expect(consultsAskedNow([question], [consult])).toEqual([{
+      key: 'conv_1', conversationId: 'talk_1', threadId: 'conv_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend',
+      consultInvocationId: 'inv_be_1', turnId: 't1', fromInvocationId: 'inv_arch_1',
+    }]);
+    // Answered, or no consult runs for the recipient (its work run does not count): no line.
+    expect(consultsAskedNow([question, answer], [consult])).toEqual([]);
+    expect(consultsAskedNow([question], [{ ...consult, kind: 'work' }])).toEqual([]);
+    expect(consultsAskedNow([question], [])).toEqual([]);
+  });
+});
+
 describe('waiting to resume after a pause or restart (RECOVERY-06)', () => {
   afterEach(() => {
     cleanup();
@@ -1239,14 +1275,15 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       })),
     };
     const onInspectInvocation = vi.fn<(id: string) => void>();
-    const { container } = render(
+    const graph = (invocations: readonly InvocationRecord[]): ReactElement => (
       <ConversationsClientContext value={convClient}>
         <SessionGraphView
-          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client}
+          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client} invocations={invocations}
           onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
         />
-      </ConversationsClientContext>,
+      </ConversationsClientContext>
     );
+    const { container, rerender } = render(graph([]));
     await waitFor(() => { expect(screen.getByTestId('graph-agent-asked-count-trn_calc_2-agt_starter_architect').textContent).toBe('Asked 2'); });
     expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
 
@@ -1275,6 +1312,10 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
 
     fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect'));
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_arch_1');
+    // Backend Dev later ran on its own and ended: its stored record is newer than the consult the events named.
+    rerender(graph([makeInvocation('inv_be_own', 'agt_starter_backend', 'agt_starter_backend', 2)]));
+    fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend'));
+    expect(onInspectInvocation).toHaveBeenLastCalledWith('inv_be_own');
     expect(TOKEN_VIOLATION.test(container.innerHTML)).toBe(false);
   });
 
@@ -1379,7 +1420,12 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     send(data: string): void { this.sent.push(data); }
     close(): void { this.readyState = 3; }
     addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
-    open(): void { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }
+    /** A session socket's replay is empty: the daemon says at once that it is over. */
+    open(): void {
+      this.readyState = 1;
+      for (const l of this.listeners.get('open') ?? []) l({});
+      if (this.url.includes('/ws/sessions/')) this.emit({ seq: 0, ts_utc_ms: 1, invocation_id: '', session_id: SESSION_ID, payload: { type: 'replay_done' } });
+    }
     emit(frame: unknown): void { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }
     /** The invocations followed now, from the follow and unfollow commands sent. */
     followed(): ReadonlySet<string> {
@@ -1509,6 +1555,9 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     }));
     fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
     await screen.findByTestId('live-activity-section');
+    // While it runs the drawer is titled with the agent and its card, not "Invocation" over an id.
+    send(progress('inv_arch', { state: { kind: 'tool_call', tool_name: 'Read' }, telemetry: 'not_reported_until_end', elapsed_ms: 1_200, active_card_id: 'crd_C-7', last_action: 'Read src/app.ts' }));
+    expect([document.querySelector('[data-testid="invocation-inspector-drawer"] h2')?.textContent, screen.getByTestId('invocation-card-badge').textContent]).toEqual(['Architect', 'C-7']);
     send(ephemeral('inv_arch', { type: 'reasoning_delta', text: 'Check the layout' }));
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'Hello ' }));
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'world' }));
@@ -1518,6 +1567,8 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(screen.queryByTestId('live-activity-tokens')).toBeNull();
     expect(screen.getByTestId('live-activity-reasoning').textContent).toBe('Check the layout');
     expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    // Seven whole lines and one padding high: pinned to its newest line, no half line shows under the label.
+    expect(screen.getByTestId('live-activity-text').className.split(' ')).toEqual(expect.arrayContaining(['max-h-37', 'p-2', 'leading-5']));
     expect(toolSeqs()).toEqual(['live-tool-call-1', 'live-tool-call-2']);
     expect(screen.queryByTestId('live-activity-incomplete')).toBeNull();
     expect(getInvocationDetail).not.toHaveBeenCalled();
@@ -1538,5 +1589,46 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(screen.getByTestId('invocation-tokens').textContent).toContain('900');
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_arch']).toBeUndefined();
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('writes the card code once on a node: the live badge leaves it out when the node\'s card chip shows that card', () => {
+    const flow: FlowConfigFile = {
+      schema_version: 1, flow_id: 'flw_live', name: 'Live', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } }, end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+      turns: [], inputs: [], loops: [], connections: [], agents: [{ node_id: 'n_arch', label: 'Architect', agent_id: 'agt_arch', position: { x: 0, y: 0 } }],
+    };
+    const session: Session = {
+      ...makeLiveSession(), launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      active_nodes: [{ node_id: 'n_arch', card_ids: ['crd_C-7'], active_count: 1 }],
+    };
+    render(<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 48_000, active_card_id: 'crd_C-7' }));
+    expect(screen.getByTestId('graph-card-chip-C-7')).toBeTruthy();
+    expect(screen.getByTestId('graph-live-elapsed-inv_arch').textContent).toBe('0:48');
+    expect(screen.queryByTestId('graph-live-card-inv_arch')).toBeNull();
+  });
+
+  it('Inspect on a running node opens its running invocation when the graph opened after the start', async () => {
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail: vi.fn() };
+    const session = makeLiveSession();
+    const Workspace = (p: { readonly graph: boolean }): ReactElement => (
+      <SessionWorkspace
+        session={session} activeTab={p.graph ? 'graph' : 'summary'} agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />
+    );
+    const { rerender } = render(<Workspace graph={false} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    // The graph's own listener joins the open socket: no replay, so only the store's list names the run.
+    rerender(<Workspace graph />);
+    await screen.findByTestId('graph-node-trn_live');
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 1_000 }));
+    fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
+    await screen.findByTestId('live-activity-section');
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Writing');
+    expect(spec003Client.getInvocationDetail).not.toHaveBeenCalled();
   });
 });

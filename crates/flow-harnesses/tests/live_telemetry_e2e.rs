@@ -207,6 +207,12 @@ async fn every_harness_cut_mid_run_keeps_the_tokens_it_reported() -> TestResult 
     let record = codex_home.join("sessions/2026/12/20/rollout-2026-12-20T09-00-00-thr_old.jsonl");
     std::fs::create_dir_all(record.parent().ok_or("no folder")?)?;
     std::fs::write(&record, format!("{}\n", token_count(9000, 0, 900)))?;
+    // While it runs, a real CLI appends the session's count to it: the whole session's, not the run's.
+    let resumed = [
+        act(json!({ "sleep_ms": 600 })),
+        act(json!({ "append_file": record, "line": token_count(9400, 0, 940) })),
+        act(json!({ "sleep_ms": 600 })),
+    ];
     let env = [
         ("CODEX_HOME", codex_home.as_path()),
         ("HOME", home.as_path()),
@@ -256,7 +262,13 @@ async fn every_harness_cut_mid_run_keeps_the_tokens_it_reported() -> TestResult 
         let dir = tmp.path().join(harness);
         let pid_file = dir.join("cli.pid");
         let mut script = vec![act(json!({ "pid_file": pid_file }))];
-        script.extend(lines.iter().map(|line| (*line).to_owned()));
+        if let Some((first, rest)) = lines.split_first() {
+            script.push((*first).to_owned());
+            if harness == "Codex" {
+                script.extend(resumed.iter().cloned());
+            }
+            script.extend(rest.iter().map(|line| (*line).to_owned()));
+        }
         script.push(act(json!({ "sleep_ms": 30_000 })));
         let cancel = CancellationToken::new();
         let (run, mut rx) = start(request(&dir, harness, &script, &env)?, &cancel);
@@ -276,8 +288,8 @@ async fn every_harness_cut_mid_run_keeps_the_tokens_it_reported() -> TestResult 
         assert_gone(pid).await;
 
         // One last note with the folded totals, only when the stream reported any. The resumed
-        // Codex record is read from where it ended, so its earlier count does not show here; that
-        // holds only because this fake CLI never appends a count (a real one states the session's).
+        // Codex record was made before the run, so it is not followed: the session's count it
+        // states during the run shows nowhere and is not kept for the cut run.
         let expected: Vec<_> = partial.into_iter().collect();
         let got: Vec<_> = seen.notes.iter().filter_map(|note| note.partial).collect();
         assert_eq!(got, expected, "{harness}");

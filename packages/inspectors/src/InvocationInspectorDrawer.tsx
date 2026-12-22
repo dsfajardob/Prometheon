@@ -144,7 +144,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   // Mirror of `TelemetryReportingState::at_end`: a count is shown only when usage was reported, and it is incomplete when the run was cut.
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? 'Invocation' : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
+  const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
   const subtitle = detail === null ? (targetId ?? undefined) : (snap?.role ? `${snap.role} · ${detail.id}` : detail.id);
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];
@@ -186,7 +187,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
           {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title="Stopped before the end: the counts are what was collected until then" testId="invocation-incomplete-badge">Incomplete</Badge> : null}
           <Badge tone={detail.succeeded ? 'success' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : 'Failed'}</Badge>
         </>
-      ) : undefined}
+      ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
       <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
       {showInside ? (

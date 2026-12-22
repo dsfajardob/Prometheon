@@ -894,14 +894,15 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <LiveActivityLine sessionId={session.id} invocationId={runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id })}>
+                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
                       <span>
                         {exec.duration_ms > 0
                           ? formatDurationCompact(exec.duration_ms)
                           : '—'}
                       </span>
-                      <span>{formatTokensCompact(totalTok)} tok</span>
+                      {/* A model run never totals 0: none were reported, which is never shown as 0. */}
+                      <span>{totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
                     </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}

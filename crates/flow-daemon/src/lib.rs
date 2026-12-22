@@ -67,6 +67,7 @@ pub mod library_fetch;
 pub mod library_routes;
 pub mod limit_holds;
 pub mod limits_routes;
+pub mod live_progress;
 pub mod lock;
 pub mod mcp_routes;
 pub mod node_review_gates;

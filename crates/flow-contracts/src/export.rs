@@ -788,6 +788,8 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::InsideChangedEvent>()
         .register::<crate::inside::InvocationInsideResponse>()
         .register::<crate::inside::SubRunDetailResponse>()
+        // LIVE-07: the invocations that run now
+        .register::<crate::live::LiveRunningInvocation>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

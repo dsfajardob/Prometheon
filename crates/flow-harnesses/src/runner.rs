@@ -331,6 +331,12 @@ impl StreamSummary {
                         if is_result || !text.is_empty() || json.is_some() {
                             self.stream_error = None;
                         }
+                        // A successful result after a limit hit: the run went on, so the hit
+                        // that came before it is at most a warning.
+                        if is_result && matches!(self.quota_status, QuotaStatus::Exhausted { .. }) {
+                            let message = "A limit was hit before the run answered.".to_owned();
+                            self.quota_status = QuotaStatus::Warning { message };
+                        }
                         if let Some(val) = json {
                             self.result_json = Some(val);
                         }
@@ -923,6 +929,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             None
         };
 
+        // Before the spawn: a session record the CLI makes from its first moment is this run's.
+        let run_started = SystemTime::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(source) => {
@@ -1017,7 +1025,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                     backend,
                     env: ChildEnv::of(cmd.as_std(), ticket_var),
                     session,
-                    run_started: SystemTime::now(),
+                    run_started,
                     stop: follow_stop.clone(),
                     log_tx: log_tx.clone(),
                     node_id: req.node_id.clone(),
@@ -1492,6 +1500,26 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_successful_result_after_a_limit_hit_leaves_at_most_a_warning() {
+        let exhausted = || HarnessStreamEvent::Quota {
+            status: QuotaStatus::Exhausted {
+                provider: "cli".to_owned(),
+                reset_unix_ms: Some(1),
+            },
+        };
+        let result = || HarnessStreamEvent::Result {
+            text: "Done.".to_owned(),
+            json: None,
+        };
+        let mut went_on = StreamSummary::default();
+        went_on.fold_events(StreamSource::Stdout, vec![exhausted(), result()]);
+        assert!(matches!(went_on.quota_status, QuotaStatus::Warning { .. }));
+        let mut ended = StreamSummary::default();
+        ended.fold_events(StreamSource::Stdout, vec![result(), exhausted()]);
+        assert!(matches!(ended.quota_status, QuotaStatus::Exhausted { .. }));
     }
 
     #[test]

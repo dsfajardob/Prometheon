@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 /** How often a live elapsed time moves on. */
-export const LIVE_CLOCK_TICK_MS: number = 1_000;
+const LIVE_CLOCK_TICK_MS = 1_000;
 
 // One interval for every live time on screen; it runs only while someone reads a running time.
 const listeners = new Set<() => void>();

@@ -1,7 +1,7 @@
 import type {
-  AdapterErrorClass,
   AgentId,
   CardId,
+  InvocationKind,
   InvocationProgressEvent,
   LiveLimitKind,
   LiveToolCall,
@@ -39,6 +39,8 @@ export interface RunningInvocation {
   readonly cardId: CardId | null;
   readonly agentId: AgentId | null;
   readonly nodeId: NodeId | null;
+  /** `null`: not said (an older daemon); counted as work. */
+  readonly kind: InvocationKind | null;
 }
 
 function textOf(event: Readonly<Record<string, unknown>>, key: string): string | null {
@@ -63,21 +65,12 @@ export function applyRunningInvocationEvent(
     cardId: textOf(frame.event, 'card_id') ?? frame.card_id,
     agentId: textOf(frame.event, 'agent_id'),
     nodeId: textOf(frame.event, 'node_id') ?? frame.node_id,
+    kind: kindOf(frame.event['kind']),
   }];
 }
 
-/**
- * The running list checked against the session's invocation list. The daemon writes the record of
- * an invocation when it ends, so one that has a record ended (in a gap of the stream, say) and
- * goes; the others stay as the events left them.
- */
-export function dropEndedInvocations(
-  running: readonly RunningInvocation[],
-  records: readonly { readonly id: string }[],
-): readonly RunningInvocation[] {
-  const ended = new Set(records.map((record) => record.id));
-  const rest = running.filter((r) => !ended.has(r.invocationId));
-  return rest.length === running.length ? running : rest;
+function kindOf(value: unknown): InvocationKind | null {
+  return value === 'work' || value === 'consult' ? value : null;
 }
 
 /** What a view asks for: one agent in one turn (a turn row), one card, or one graph node by any of its names within its turn. */
@@ -86,28 +79,24 @@ export type RunningInvocationMatch =
   | { readonly cardId: CardId }
   | { readonly turnId: TurnId; readonly refs: ReadonlySet<string> };
 
-/** The newest running invocation that matches; `null`: none runs. */
+/** The running invocation that matches, a work run before a consult of the same agent and the newest among equals; `null`: none runs. */
 export function runningInvocationOf(running: readonly RunningInvocation[], match: RunningInvocationMatch): string | null {
-  const found = running.findLast((r) => {
+  const matches = (r: RunningInvocation): boolean => {
     if ('cardId' in match) return r.cardId === match.cardId;
     if ('refs' in match) {
       return (r.turnId === null || r.turnId === match.turnId)
         && ((r.nodeId !== null && match.refs.has(r.nodeId)) || (r.agentId !== null && match.refs.has(r.agentId)));
     }
     return match.agentId != null && r.turnId === match.turnId && r.agentId === match.agentId;
-  });
+  };
+  let found: RunningInvocation | undefined;
+  for (const r of running) {
+    if (matches(r) && (found === undefined || r.kind !== 'consult' || found.kind === 'consult')) found = r;
+  }
   return found?.invocationId ?? null;
 }
 
-/** How an invocation ended, read from its `invocation_finished` event. */
-export interface LiveInvocationEnd {
-  readonly succeeded: boolean;
-  /** `null`: the event gave no duration. */
-  readonly durationMs: number | null;
-  readonly errorClass: AdapterErrorClass | null;
-}
-
-/** What a screen shows of one running (or just finished) invocation, folded from its progress frames. */
+/** What a screen shows of one running invocation, folded from its progress frames. */
 export interface LiveInvocationView {
   readonly invocationId: string;
   readonly state: LiveWorkerState | null;
@@ -119,7 +108,6 @@ export interface LiveInvocationView {
   readonly elapsedMs: number;
   /** Local time (the caller's clock) at which that frame arrived; `liveElapsedMs` counts on from it. */
   readonly receivedAtMs: number;
-  readonly modelTurns: number | null;
   /** How far the tightest limit is used; `null`: no ring. */
   readonly limitRatio: number | null;
   readonly limitKind: LiveLimitKind | null;
@@ -128,8 +116,6 @@ export interface LiveInvocationView {
   readonly toolCalls: readonly LiveToolCall[];
   /** The count of calls: `tool_calls_total`, never the length of `toolCalls`. `null`: not reported. */
   readonly toolCallsTotal: number | null;
-  /** Set by `invocation_finished`: the picture is at rest and takes no more frames. */
-  readonly end: LiveInvocationEnd | null;
 }
 
 /** A watched invocation, as the choice of follows sees it. */
@@ -143,7 +129,7 @@ export interface LiveWatchOrder {
 }
 
 /** The token count a screen may print. Only `reported` and `incomplete` carry a number, and only when one was given. */
-export function liveTokensShown(
+function liveTokensShown(
   telemetry: TelemetryReportingState | null,
   tokens: TokenUsage | null | undefined,
 ): TokenUsage | null {
@@ -158,33 +144,6 @@ export function liveTokensShown(
     default:
       return telemetry satisfies never;
   }
-}
-
-/** Mirror of `TelemetryReportingState::at_end` in the Rust contract. Never `not_reported_until_end`. */
-export function liveTelemetryAtEnd(cut: boolean, anyUsage: boolean): TelemetryReportingState {
-  if (!anyUsage) return 'unreported';
-  return cut ? 'incomplete' : 'reported';
-}
-
-// The ends that cut the counts short, as the daemon marks `incomplete_metrics` (`invocation_runner.rs`, `cut`).
-const CUT_BY_ERROR_CLASS: Readonly<Record<AdapterErrorClass, boolean>> = {
-  timeout: true, cancelled: true, stuck: true, rate_limit: false, model_not_found: false, local_server_unreachable: false,
-  tool_server_unreachable: false, invalid_output: false, provider_not_supported: false, internal_error: false,
-};
-
-/** Whether an end cuts the counts short. */
-export function isCutEnd(errorClass: AdapterErrorClass | null): boolean {
-  return errorClass !== null && CUT_BY_ERROR_CLASS[errorClass];
-}
-
-/** Reads the body of an `invocation_finished` event, which reaches the socket untyped. */
-export function readLiveInvocationEnd(event: Readonly<Record<string, unknown>>): LiveInvocationEnd {
-  const duration = event['duration_ms'], errorClass = event['error_class'];
-  return {
-    succeeded: event['succeeded'] === true,
-    durationMs: typeof duration === 'number' && Number.isFinite(duration) ? duration : null,
-    errorClass: Object.keys(CUT_BY_ERROR_CLASS).find((c): c is AdapterErrorClass => c === errorClass) ?? null,
-  };
 }
 
 /** The worker's state in the user's words. */
@@ -217,7 +176,10 @@ export function mergeLiveToolCalls(
 /**
  * Folds one progress frame into the picture. Each frame is the whole picture except the tool
  * calls, whose window is merged. A frame older than the picture (lower `elapsed_ms`, as a late
- * catch-up can be) or one after the end changes nothing and returns `prev` itself.
+ * catch-up can be) changes nothing and returns `prev` itself. A frame whose time is not ahead of
+ * the time shown now (the same frame sent again to a late follow, say) keeps the time it counts on from,
+ * while that time leads the frame by less than 5 s: a larger lead (the machine slept, its clock
+ * stepped forward) is wrong, and the frame's time is taken.
  */
 export function applyProgressFrame(
   prev: LiveInvocationView | undefined,
@@ -225,7 +187,9 @@ export function applyProgressFrame(
   frame: InvocationProgressEvent,
   receivedAtMs: number,
 ): LiveInvocationView {
-  if (prev !== undefined && (prev.end !== null || frame.elapsed_ms < prev.elapsedMs)) return prev;
+  if (prev !== undefined && frame.elapsed_ms < prev.elapsedMs) return prev;
+  const lead = prev === undefined ? -1 : prev.elapsedMs + receivedAtMs - prev.receivedAtMs - frame.elapsed_ms;
+  const behind = prev !== undefined && lead >= 0 && lead < 5_000;
   const telemetry = frame.telemetry ?? null;
   return {
     invocationId,
@@ -233,32 +197,18 @@ export function applyProgressFrame(
     telemetry,
     tokens: liveTokensShown(telemetry, frame.reported_tokens),
     lastAction: frame.last_action ?? null,
-    elapsedMs: frame.elapsed_ms,
-    receivedAtMs,
-    modelTurns: frame.model_turns ?? null,
+    elapsedMs: behind ? prev.elapsedMs : frame.elapsed_ms,
+    receivedAtMs: behind ? prev.receivedAtMs : receivedAtMs,
     limitRatio: frame.tightest_limit_ratio ?? null,
     limitKind: frame.tightest_limit ?? null,
     activeCardId: frame.active_card_id ?? null,
     toolCalls: mergeLiveToolCalls(prev?.toolCalls ?? [], frame.recent_tool_calls ?? []),
     toolCallsTotal: frame.tool_calls_total ?? null,
-    end: null,
   };
 }
 
-/**
- * Puts the picture at rest. The telemetry follows `liveTelemetryAtEnd`, with the frames' counts
- * as the usage seen. Totals a CLI gives only when it ends never reach the frames: a screen that
- * needs them reads the invocation record, whose `incomplete_metrics` and usage go through the same rule.
- */
-export function endLiveInvocation(prev: LiveInvocationView, end: LiveInvocationEnd): LiveInvocationView {
-  if (prev.end !== null) return prev;
-  const telemetry = liveTelemetryAtEnd(isCutEnd(end.errorClass), prev.tokens !== null);
-  return { ...prev, telemetry, tokens: liveTokensShown(telemetry, prev.tokens), end };
-}
-
-/** Time to show: counted on from the newest frame while running (one shared ticker passes `nowMs`), fixed at rest. */
+/** Time to show: counted on from the newest frame (one shared ticker passes `nowMs`). */
 export function liveElapsedMs(view: LiveInvocationView, nowMs: number): number {
-  if (view.end !== null) return view.end.durationMs ?? view.elapsedMs;
   return view.elapsedMs + Math.max(0, nowMs - view.receivedAtMs);
 }
 

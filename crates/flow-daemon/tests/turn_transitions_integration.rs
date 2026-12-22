@@ -280,7 +280,20 @@ async fn steps_progress_in_order_and_prerequisites_hold() -> TestResult {
         done.turns.iter().map(|t| t.status).collect::<Vec<_>>(),
         [TurnStatus::Done, TurnStatus::Done]
     );
-    let (events, cps) = log_and_checkpoints(&d, ws.path(), &two).await?;
+    // `Completed` is stored before the finish event is written: wait for that event.
+    let mut read = log_and_checkpoints(&d, ws.path(), &two).await?;
+    for _ in 0..100 {
+        if read
+            .0
+            .iter()
+            .any(|e| matches!(e, SessionEvent::SessionFinished { .. }))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        read = log_and_checkpoints(&d, ws.path(), &two).await?;
+    }
+    let (events, cps) = read;
     let order: Vec<String> = events
         .iter()
         .filter_map(|e| {

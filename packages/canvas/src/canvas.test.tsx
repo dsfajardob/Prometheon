@@ -1462,9 +1462,11 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     if (socket === undefined) throw new Error('the session socket did not open');
     socket.fire('open', {});
     const frame = (seq: number, payload: unknown): void => { socket.fire('message', { data: JSON.stringify({ seq, ts_utc_ms: 1, session_id: 'ses_wb', invocation_id: 'inv_wb', payload }) }); };
+    // The replay is empty: the daemon says at once that it is over.
+    frame(0, { type: 'replay_done' });
     frame(1, { stream: 'session', event: { type: 'invocation_started', invocation_id: 'inv_wb', turn_id: 'trn_wb', agent_id: 'agt_wb', run_id: 'run_wb', node_id: 'n_wb' } });
     frame(0, { type: 'progress', state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 2_000 });
-    expect(screen.getByTestId('live-activity-inv_wb').textContent).toBe('Thinking · 2 s');
+    expect(screen.getByTestId('live-activity-inv_wb').textContent).toBe('Thinking · 0:02');
 
     view.unmount();
     expect(useSessionStore.getState().eventStreamClient).toBeNull();

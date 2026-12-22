@@ -2005,7 +2005,21 @@ export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { line?:
  */
 {
 	type: "inside_changed",
-} & InsideChangedEvent;
+} & InsideChangedEvent | 
+/**
+ *  Sent once on a session stream, after its last replayed event (at once to a subscriber
+ *  that tails). Its `invocation_id` is empty. Every start before it is covered by
+ *  `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+ *  that read and from the starts and ends that come after this frame.
+ */
+({ type: "replay_done" }) & { line?: never; stream?: never; text?: never } | 
+/**
+ *  The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+ *  text a client holds, where a `text_delta` adds to it.
+ */
+({ type: "text_so_far"; text: string }) & { line?: never; stream?: never } | 
+/**  The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer. */
+({ type: "reasoning_so_far"; text: string }) & { line?: never; stream?: never };
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
@@ -4018,6 +4032,29 @@ export type LiveLimitKind =
 "questions" | 
 /**  A plan window of the CLI. Not written before the meter of EPC-013 exists. */
 "plan_window";
+
+/**
+ *  An invocation of a session that runs now: one entry of
+ *  `GET /api/sessions/{id}/invocations/running`, so a screen opened in the middle of a run knows
+ *  at once what to follow. The daemon answers from what it holds in memory for the invocations
+ *  it runs, from their stored `invocation_started` until their stream is closed. Nothing is
+ *  stored for it, so after a restart the list is empty and never names a run that a stopped
+ *  daemon left behind.
+ */
+export type LiveRunningInvocation = {
+	invocation_id: string,
+	node_id: NodeId,
+	agent_id: AgentId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  When its `invocation_started` was stored, in Unix milliseconds. */
+	started_at_utc_ms: number,
+	/**
+	 *  The `kind` of its `invocation_started`: a screen shows the work run where a consult of
+	 *  the same agent runs too. Absent from an older daemon.
+	 */
+	kind?: InvocationKind | null,
+};
 
 /**
  *  One tool call of a running invocation, as its CLI or the app reported it. Tool calls of a
@@ -7279,7 +7316,10 @@ export type TalkLineStepOverride = {
  *  invocation, under the same rate limit, and stores nothing.
  */
 export type TaskProgressToolArgs = {
-	/**  What the program is doing. [`LiveWorkerState::Stuck`] is not taken from a program. */
+	/**
+	 *  What the program is doing. Only thinking, writing and a tool call are taken from a
+	 *  program; every other state is the daemon's.
+	 */
 	state?: LiveWorkerState | null,
 	/**  Its last action, in one line. The daemon shortens it with [`live_line`]. */
 	last_action?: string | null,

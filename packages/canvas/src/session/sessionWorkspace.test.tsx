@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   act,
@@ -23,6 +23,7 @@ import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { SessionInvocationContext } from './SessionWorkspace';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
 import { BoardView } from './BoardView';
@@ -30,7 +31,7 @@ import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatDateTimeStamp } from './sessionFormatters';
+import { formatDateTimeStamp, formatLastAction, formatLiveElapsed } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -2203,8 +2204,13 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     addEventListener(type: string, listener: (event: unknown) => void): void {
       this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
     }
-    open(): void { act(() => { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }); }
+    /** The replay is empty: the daemon says at once that it is over. */
+    open(): void {
+      act(() => { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); });
+      this.emit({ seq: 0, ts_utc_ms: 1, invocation_id: '', session_id: S, payload: { type: 'replay_done' } });
+    }
     emit(frame: unknown): void { act(() => { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }); }
+    drop(): void { this.readyState = 3; for (const l of this.listeners.get('close') ?? []) l({ code: 1006 }); }
   }
   let sockets: LiveSocket[] = [];
   let seq = 0;
@@ -2249,13 +2255,18 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
     socket().emit(started('inv_q', 'agt_quiet', { turn_id: 'trn_live' }));
     expect(socket().sent).toEqual(expect.arrayContaining(['{"follow":"inv_b"}', '{"follow":"inv_q"}']));
-    expect(within(builderRow).getByText('0 tok')).toBeTruthy();
+    // No frame yet: no time and no count, each a dash, never "0 tok".
+    const dashes = (): HTMLElement[] => within(builderRow).getAllByText('—');
+    expect(dashes()).toHaveLength(2);
+    expect(builderRow.textContent).not.toMatch(/tok/);
 
     socket().emit(progress('inv_b', { state: { kind: 'tool_call', tool_name: 'Bash' }, telemetry: 'reported', reported_tokens: { input_tokens: 1_200, output_tokens: 300 }, last_action: LONG_ACTION, elapsed_ms: 2_000 }));
     socket().emit(progress('inv_q', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 5_000 }));
-    expect(lineOf('inv_b').textContent).toBe(`Using Bash · 2 s · 1.5k tok · ${LONG_ACTION}`);
+    expect(lineOf('inv_b').textContent).toBe(`Using Bash · 0:02 · 1.5k tok · ${LONG_ACTION}`);
     expect(lineOf('inv_b').title).toBe(LONG_ACTION);
-    expect(lineOf('inv_q').textContent).toBe('Thinking · 5 s');
+    // The row's line takes the free width of the row, not at most 20 rem.
+    expect([lineOf('inv_b').className.includes('max-w-80'), lineOf('inv_b').parentElement?.className.includes('shrink-0')]).toEqual([false, false]);
+    expect(lineOf('inv_q').textContent).toBe('Thinking · 0:05');
     expect(quietRow.textContent).not.toMatch(/tok/);
     for (const line of [lineOf('inv_b'), lineOf('inv_q')]) {
       expect(line.className.split(' ')).toEqual(expect.arrayContaining(['truncate', 'tabular-nums', 'text-muted-foreground']));
@@ -2264,10 +2275,10 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
 
     expect(vi.getTimerCount()).toBe(1);
     tick(3_000);
-    expect(lineOf('inv_b').textContent).toContain('Using Bash · 5 s');
-    expect(lineOf('inv_q').textContent).toBe('Thinking · 8 s');
+    expect(lineOf('inv_b').textContent).toContain('Using Bash · 0:05');
+    expect(lineOf('inv_q').textContent).toBe('Thinking · 0:08');
     socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'reported', reported_tokens: { input_tokens: 2_000, output_tokens: 500 }, last_action: 'Edit src/app.ts', elapsed_ms: 5_400 }));
-    expect(lineOf('inv_b').textContent).toBe('Writing · 5 s · 2.5k tok · Edit src/app.ts');
+    expect(lineOf('inv_b').textContent).toBe('Writing · 0:05 · 2.5k tok · Edit src/app.ts');
 
     const slot = lineOf('inv_b').parentElement;
     socket().emit(finished('inv_b'));
@@ -2275,16 +2286,28 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(screen.queryByTestId('live-activity-inv_b')).toBeNull();
     expect(screen.queryByTestId('live-activity-inv_q')).toBeNull();
     expect(screen.getByText('Builder').closest('li')).toBe(builderRow);
-    expect(within(builderRow).getByText('0 tok').parentElement).toBe(slot);
+    expect(dashes()[1]?.parentElement).toBe(slot);
+    expect(builderRow.textContent).not.toMatch(/tok/);
     expect(socket().sent).toEqual(expect.arrayContaining(['{"unfollow":"inv_b"}', '{"unfollow":"inv_q"}']));
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('a turn row that is not running shows no live line, also while a new run of its agent runs in the turn', () => {
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Done' })] });
+    render(<TurnView session={makeSession({ id: S, status: 'Running', turns: [turn] })} agents={[]} flows={[]} selectedTurnId="trn_live" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
+    socket().open();
+    socket().emit(started('inv_again', 'agt_builder', { turn_id: 'trn_live' }));
+    socket().emit(progress('inv_again', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 1_000 }));
+    expect(useRunTelemetryStore.getState().liveRunningBySession[S]?.map((r) => r.invocationId)).toEqual(['inv_again']);
+    expect(screen.queryByTestId('live-activity-inv_again')).toBeNull();
+  });
+
   it.each([
-    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 1 s · Read src/calc.ts'],
-    ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 4 s · 1.2k tok'],
-    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '7 s · Bash ls'],
-  ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected) => {
+    // The narrow card never has room for a readable piece of the last action: it is in the tooltip, never a lone "…".
+    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 0:01', 'Read src/calc.ts'],
+    ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 0:04 · 1.2k tok', ''],
+    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '0:07', 'Bash ls'],
+  ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected, tooltip) => {
     const working = makeCard({ id: 'crd_K-1', session_id: S, code: 'K-1', column: 'InProgress', assigned_agent_name: 'Builder', column_entered_at_utc_ms: 1_765_000_000_000 - 120_000 });
     const waiting = makeCard({ id: 'crd_K-2', session_id: S, code: 'K-2', column: 'Backlog', assigned_agent_name: 'Builder' });
     const session = makeSession({ id: S, status: 'Running', cards: [working, waiting], active_nodes: [{ node_id: 'n_l', card_ids: ['crd_K-1'], active_count: 1 }] });
@@ -2294,6 +2317,9 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().emit(progress('inv_k', frame));
     const facts = screen.getByTestId('board-card-facts-K-1');
     expect(within(facts).getByTestId('live-activity-inv_k').textContent).toBe(expected);
+    expect(within(facts).getByTestId('live-activity-inv_k').title).toBe(tooltip);
+    // The line takes a row of its own: beside the loop it had room for one word.
+    expect([facts.className.includes('flex-wrap'), within(facts).getByTestId('live-activity-inv_k').className.includes('basis-full')]).toEqual([true, true]);
     expect(facts.textContent).not.toContain('Builder');
     expect(facts.textContent?.includes('tok')).toBe(expected.includes('tok'));
     expect(within(screen.getByTestId('board-card-K-2')).queryByTestId(/^live-activity-/)).toBeNull();
@@ -2302,6 +2328,89 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(socket().sent.filter((s) => s.includes('inv_k'))).toEqual(['{"follow":"inv_k"}', '{"unfollow":"inv_k"}']);
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_k']).toBeUndefined();
     expect(socket().closeCalls).toEqual([1000]);
+  });
+
+  it('a streamed word, a frame and a clock tick render the inspector drawer only, never the workspace or the open view', async () => {
+    const viewRendered = vi.fn();
+    function CountingView(): ReactElement {
+      viewRendered();
+      const ctx = useContext(SessionInvocationContext);
+      return <button type="button" data-testid="counting-inspect" onClick={() => { ctx?.onInspectInvocation('inv_b'); }}>Inspect</button>;
+    }
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [{ id: 'turn', label: 'Turn', isAvailable: () => true, loadComponent: () => Promise.resolve({ default: CountingView }) }],
+    });
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' })] });
+    render(<SessionWorkspace session={makeSession({ id: S, status: 'Running', turns: [turn] })} activeTab="turn" agents={[]} flows={[]} invocations={[]} registry={registry} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    socket().open();
+    socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
+    fireEvent.click(await screen.findByTestId('counting-inspect'));
+    socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'unreported', elapsed_ms: 1_000 }));
+    // The drawer's code loads on first use.
+    await screen.findByTestId('live-activity-section', undefined, { timeout: 5_000 });
+    const before = viewRendered.mock.calls.length;
+    socket().emit({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: 'inv_b', payload: { type: 'text_delta', text: 'Hello ' } });
+    socket().emit({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: 'inv_b', payload: { type: 'text_delta', text: 'world' } });
+    socket().emit(progress('inv_b', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 1_600 }));
+    tick(2_000);
+    expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Thinking');
+    expect(viewRendered).toHaveBeenCalledTimes(before);
+  });
+
+  it('writes a running time as a clock and a last action in words, never raw JSON', () => {
+    expect([0, 40_900, 63_000, 600_000, 3_723_000].map(formatLiveElapsed)).toEqual(['0:00', '0:40', '1:03', '10:00', '1:02:03']);
+    const long = 'docs/'.repeat(20);
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Read {"file_path":"docs/brief.md"}', 'Read docs/brief.md'],
+      ['Task {"options":{"path":"src/a.ts"},"n":1}', 'Task src/a.ts'],
+      ['Wait {"seconds":5,"quiet":true}', 'Wait'],
+      ['Batch ["a","b"]', 'Batch'],
+      [`Read {"file_path":"${long}"}`, `Read ${long.slice(0, 59)}…`],
+      ['Read {"file_path":"docs/a-very-long-pa', 'Read docs/a-very-long-pa'],
+      ['Bash npm test -- --run', 'Bash npm test -- --run'],
+      ['Grep {"path":"src","pattern":"todo"}', 'Grep "todo" in src'],
+      ['Grep {"pattern":"sortNotes"}', 'Grep "sortNotes"'],
+      ['Thinking', 'Thinking'],
+    ];
+    expect(rows.map(([raw]) => formatLastAction(raw))).toEqual(rows.map(([, words]) => words));
+  });
+
+  it('says once in the header, in the free room at the end, when a reconnect fails, claims no run beside it, and is gone at the next frame', async () => {
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' })] });
+    render(<SessionWorkspace session={makeSession({ id: S, status: 'Running', turns: [turn] })} activeTab="turn" agents={[]} flows={[]} invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    socket().open();
+    expect(screen.getByTestId('session-status-dot').title).toBe('Running');
+    // A drop alone says nothing yet: a quick reconnect must not flash the line.
+    act(() => { socket().drop(); });
+    expect(screen.queryByTestId('session-not-connected')).toBeNull();
+    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
+    act(() => { sockets[1]?.drop(); });
+    const note = screen.getByTestId('session-not-connected');
+    expect([note.getAttribute('role'), note.textContent, note.className.includes('text-muted-foreground')]).toEqual(['status', 'Not connected to the app. Trying again…', true]);
+    // Last in the header's left part, with no width of its own: nothing before it moves when it comes or goes.
+    expect([note.parentElement?.lastElementChild === note, ...['min-w-0', 'flex-1', 'truncate'].map((c) => note.className.split(' ').includes(c))]).toEqual([true, true, true, true]);
+    expect(screen.getByTestId('session-status-dot').title).toBe('Last known: Running');
+    expect(screen.getByTestId('session-status-dot').className).toContain('bg-status-idle');
+    await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
+    sockets[2]?.open();
+    expect(screen.queryByTestId('session-not-connected')).toBeNull();
+    expect(screen.getByTestId('session-status-dot').title).toBe('Running');
+  });
+
+  it('dates the start and the end of a turn in local time, as the pause banner does', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    try {
+      const startedAt = Date.UTC(2026, 11, 22, 2, 25), endedAt = Date.UTC(2026, 11, 22, 2, 40);
+      const turn = makeTurn({ id: 'trn_done', session_id: S, status: 'Done', started_at_utc_ms: startedAt, ended_at_utc_ms: endedAt, agents: [] });
+      render(<TurnView session={makeSession({ id: S, status: 'Completed', turns: [turn] })} agents={[]} flows={[]} selectedTurnId="trn_done" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
+      expect(screen.getByText(formatDateTimeStamp(startedAt))).toBeTruthy();
+      expect(screen.getByText(formatDateTimeStamp(endedAt))).toBeTruthy();
+      // 02:25 UTC on Dec 22 is 21:25 on Dec 21 in New York.
+      expect(formatDateTimeStamp(startedAt)).toMatch(/^(21 Dec 2026|Dec 21, 2026|2026-12-21) at (21:25|09:25 PM)$/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('LIVE-06: a view opened in the middle of a run shows its live state at once on the one clock, and every follow and listener ends with the session', () => {
@@ -2317,7 +2426,7 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().open();
     socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
     socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'unreported', last_action: 'Edit src/app.ts', elapsed_ms: 3_000 }));
-    expect(lineOf('inv_b').textContent).toBe('Writing · 3 s · Edit src/app.ts');
+    expect(lineOf('inv_b').textContent).toBe('Writing · 0:03 · Edit src/app.ts');
 
     // The graph opens mid-run on the same socket: no new start and no new frame, yet its badge is there at once.
     rerender(<Screens session={session} graph />);
@@ -2326,7 +2435,7 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(sockets).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(1);
     tick(2_000);
-    expect([lineOf('inv_b').textContent, screen.getByTestId('graph-live-elapsed-inv_b').textContent]).toEqual(['Writing · 5 s · Edit src/app.ts', '0:05']);
+    expect([lineOf('inv_b').textContent, screen.getByTestId('graph-live-elapsed-inv_b').textContent]).toEqual(['Writing · 0:05 · Edit src/app.ts', '0:05']);
 
     // Another session: the first one's follow and listeners end and its socket closes; the new one starts with nothing running.
     rerender(<Screens session={makeSession({ id: 'ses_live06_b', status: 'Running', turns: [] })} graph />);
