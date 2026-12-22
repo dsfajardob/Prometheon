@@ -522,8 +522,12 @@ async fn start_daemon_inner(
         })
     });
     // The coordinator answers plain chat messages; an emergency stop cuts a reply's loose CLI.
-    state.set_chat_dispatch(Some(Arc::new(coordinator_runner::CoordinatorResponder {
-        state: state.clone(),
+    state.set_chat_dispatch_maker(Some(Arc::new(|state: &routes::AppState| {
+        let responder: Arc<dyn flow_contracts::ChatDispatchHook> =
+            Arc::new(coordinator_runner::CoordinatorResponder {
+                state: state.clone(),
+            });
+        responder
     })));
 
     // Only the restart policy starts the stopped sessions again before the person does; their
