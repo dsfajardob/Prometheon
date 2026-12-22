@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 844 | 574 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011`; `QUESTIONS` 11/13 (`f2344143`); `INSIDE` 17/25 (`1edbbada`) | — |
-| **Line A** | 394 | 223 | 57% | `QUESTIONS-04` merged (`f2344143`), `QUESTIONS-04B` building -> `05` -> H4 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 844 | 575 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011`; `QUESTIONS` 12/13 (`d3daf752`); `INSIDE` 17/25 (`1edbbada`) | — |
+| **Line A** | 394 | 224 | 57% | `QUESTIONS-04B` merged (`d3daf752`), `QUESTIONS-05` (`13/13`) building -> H4 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 72 | 39 | 54% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`1edbbada`, 17/25 merged, `06C` & `06D` done) |
-| 011 Human coordination | 44 | 37 | 84% | `CHAT` 6/6, `ATTENTION` 8/8 & `ORCHESTRATOR` 12/12 (+ Decisions 1 & 2) full-gated on `epic/EPC-011` (`5d63050f`); `QUESTIONS` 11/13 (`04B` building, `05` next -> H4) |
+| 011 Human coordination | 44 | 38 | 86% | `CHAT` 6/6, `ATTENTION` 8/8 & `ORCHESTRATOR` 12/12 (+ Decisions 1 & 2) full-gated on `epic/EPC-011` (`5d63050f`); `QUESTIONS` 12/13 (`04B` merged `d3daf752`, `05` building -> H4) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7, and `CONTEXT` 8/8 (`21/21`) browser-checked, full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next |
@@ -75,7 +75,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 8 | 100% | browser check of the whole feature: FIX (nothing live through the dev server, the Graph lost its nodes while open, text twice, six look findings); fix round running; then a fast gate, a second look, and the merges into the epic branch, INSIDE and QUESTIONS | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-05, 04B) | 6 | 6 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`82511e31`) after three full gates, two feature reviews and three browser checks with their fix rounds | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 04C, 05B) | 12 | 12 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`5d63050f`) after whole-feature reviews `SHIP`, 4-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ORCHESTRATOR` | 2026-12-22 |
-| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 11 | 85% | `QUESTIONS-04` merged (`f2344143`); `04B` building, `05` last to finish `EPC-011` -> H4 | `feature/EPC-011-QUESTIONS` | 2026-12-22 |
+| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 12 | 92% | `QUESTIONS-04B` merged (`d3daf752`); `05` building (`13/13`) to finish `EPC-011` -> H4 | `feature/EPC-011-QUESTIONS` | 2026-12-22 |
 | A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 8 | 100% | DONE: merged into `epic/EPC-011-human-coordination` after whole-feature reviews `SHIP`, 6-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ATTENTION` | 2026-12-22 |
 | A5 | 012 | INSIDE (H6; 25 rows) | 25 | 17 | 68% | `LIVE` merged; 17 rows merged (`1edbbada`, `06C` & `06D` done); `04B, 06F, 06G, 07D` remain for H6 cut | `feature/EPC-012-INSIDE` | 2026-12-22 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 10 | 100% | on `dev` (`e7397636`, schema 38; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS) | — | 2026-12-22 |
