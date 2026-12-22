@@ -165,7 +165,7 @@ fn ended_sentence(title: &str, status: SessionStatus) -> Option<String> {
 }
 
 fn decided_sentence(title: &str, decision: &GateDecision, prompt: Option<&str>) -> String {
-    let what = prompt.map(|p| format!(": {p}")).unwrap_or_default();
+    let what = (prompt.and_then(reason)).map_or_else(String::new, |p| format!(": {p}"));
     match decision {
         GateDecision::Approve => format!("Approved for you in '{title}'{what}"),
         GateDecision::SendBack { .. } => format!("Sent back for you in '{title}'{what}"),
@@ -181,14 +181,14 @@ fn feed_row(
     source: &FeedEvent,
     prompts: &BTreeMap<(&SessionId, &GateId), &str>,
 ) -> Option<ActivityFeedItem> {
-    let (stored, title) = (&source.event, source.session_title.as_str());
+    let (stored, title) = (&source.event, name(&source.session_title));
     let session_id = stored.session_id.as_ref()?;
     let EventPayload::Session(event) = &stored.payload else {
         return None;
     };
     let mut turn_id = stored.turn_id.clone();
     let (kind, sentence) = if let SessionEvent::SessionFinished { status } = event {
-        (ActivityKind::SessionEnded, ended_sentence(title, *status)?)
+        (ActivityKind::SessionEnded, ended_sentence(&title, *status)?)
     } else if let SessionEvent::AppetiteExceeded {
         appetite,
         appetite_minutes,
@@ -219,7 +219,7 @@ fn feed_row(
     {
         turn_id = turn_id.or_else(|| gate_turn.clone());
         let prompt = prompts.get(&(session_id, gate_id)).copied();
-        let sentence = decided_sentence(title, decision, prompt);
+        let sentence = decided_sentence(&title, decision, prompt);
         (ActivityKind::DecidedForYou, sentence)
     } else if let SessionEvent::QuestionAnswered { by, .. } = event {
         let sentence = match by {
@@ -236,9 +236,9 @@ fn feed_row(
         kind,
         sentence,
         session_id: Some(session_id.clone()),
-        session_title: source.session_title.clone(),
+        session_title: title,
         project_id: source.project_id.clone(),
-        project_name: source.project_name.clone(),
+        project_name: name(&source.project_name),
         turn_id,
         at_utc_ms: stored.ts_utc_ms,
     })
@@ -296,9 +296,12 @@ pub fn check_failed(turn: &SessionTurn) -> Option<&SpecCheckAttempt> {
     (!last.passed && turn.status == TurnStatus::WaitingForYou && !went_on).then_some(last)
 }
 
-/// `text` as one line of at most `max` characters: every run of white space is one space, and
-/// a longer text is cut on a character boundary and ends with `…`.
+/// `text` as one line of at most `max` characters: the marks that turn the direction of text
+/// are dropped, every run of white space or control characters is one space, and a longer
+/// text is cut on a character boundary and ends with `…`.
 fn clip(text: &str, max: usize) -> String {
+    let turns = |c: char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let text = text.replace(turns, "").replace(char::is_control, " ");
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
         return line;
@@ -638,12 +641,13 @@ fn code_row(fact: &UnreadCodeFact) -> AttentionItem {
 }
 
 /// Rule 14: a node held at a breakpoint, named by its agent's label in the flow as launched,
-/// else by its node.
+/// else by its turn's title, else by its session's: never by an id.
 fn breakpoint_row(held: &HeldBreakpoint, s: &Session) -> AttentionItem {
     let state = &held.held;
     let mut agents = s.launch_snapshot.iter().flat_map(|l| &l.flow.agents);
     let agent = agents.find(|a| a.node_id == state.node_id);
-    let label = agent.map_or(state.node_id.as_str(), |a| a.label.as_str());
+    let turn = (state.turn_id.as_ref()).and_then(|id| s.turns.iter().find(|t| &t.id == id));
+    let label = agent.map_or(turn.map_or(&s.title, |t| &t.title), |a| &a.label);
     let sentence = format!("'{}' waits at a breakpoint before it runs", name(label));
     let id = format!("att_bkp_{}", held.breakpoint_id);
     let at = state.held_at_utc_ms;
@@ -683,7 +687,7 @@ fn quota_notices(agent: &AgentProfile) -> impl Iterator<Item = AttentionItem> + 
     nearly_used.map(move |w| {
         let (who, label) = (name(&agent.name), name(&w.label));
         let resets = reason(&w.reset_note).map(|n| format!(" ({n})"));
-        let used = format!("{who} has used {}% of '{label}'", w.used_percent);
+        let used = format!("'{who}' has used {}% of '{label}'", w.used_percent);
         let sentence = format!("{used}{}", resets.unwrap_or_default());
         let id = format!("att_quota_warning_{}_{label}", agent.id);
         let at = agent.updated_at_utc_ms;
@@ -740,8 +744,18 @@ pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapsho
         items.extend(s.cards.iter().filter_map(|c| card_row(s, c, &cards)));
         items.extend(paused_row(s));
     }
+    // Only the newest fact of a folder counts, so a delivery that went through settles the
+    // conflict before it. A fact of no known folder is never merged with another.
+    let mut newest: BTreeMap<(&SessionId, &String), i64> = BTreeMap::new();
+    for d in src.deliveries.iter().filter(|d| !d.folder_id.is_empty()) {
+        let at = (newest.entry((&d.session_id, &d.folder_id))).or_insert(d.since_utc_ms);
+        *at = (*at).max(d.since_utc_ms);
+    }
+    let last = |d: &&DeliveryWaitFact| {
+        (newest.get(&(&d.session_id, &d.folder_id))).is_none_or(|at| *at == d.since_utc_ms)
+    };
     let delivery = |d: &DeliveryWaitFact| delivery_row(d, sessions.get(&d.session_id)?);
-    items.extend(src.deliveries.iter().filter_map(delivery));
+    items.extend(src.deliveries.iter().filter(last).filter_map(delivery));
     let ongoing = |id: &SessionId| sessions.get(id).copied().filter(|s| !is_ended(s.status));
     let held = |b: &HeldBreakpoint| Some(breakpoint_row(b, ongoing(&b.held.session_id)?));
     items.extend(src.breakpoints.iter().filter_map(held));
@@ -841,7 +855,7 @@ mod tests {
             kind: GateKind::ApproveOutput,
             turn_id: None,
             card_id: None,
-            prompt: "Approve the spec".to_owned(),
+            prompt: "Approve\n   the spec".to_owned(),
         };
         let exceeded = SessionEvent::AppetiteExceeded {
             appetite: AppetiteChoice::Medium,
@@ -949,6 +963,28 @@ mod tests {
         );
         assert_eq!(rows[0].project_name, "Shop");
         assert_eq!(rows[0].session_id, Some(SessionId::new("ses_1")));
+
+        // A title and a project's name are one bounded line; a gate with no sentence of its own
+        // leaves no ": ".
+        let approved = resolved("gat_4", GateDecision::Approve, Actor::System);
+        let mut long = stored(1, 1, "ses_3", approved);
+        long.session_title = format!("Long\n{}", "x".repeat(NAME_CHARS));
+        long.project_name = "My\t shop".to_owned();
+        let mut blank = long.clone();
+        blank.event.payload = EventPayload::Session(SessionEvent::GateOpened {
+            gate_id: GateId::new("gat_4"),
+            kind: GateKind::ApproveOutput,
+            turn_id: None,
+            card_id: None,
+            prompt: " \n ".to_owned(),
+        });
+        let cut = derive_activity_feed(&[blank, long]);
+        let title = format!("Long {}…", "x".repeat(NAME_CHARS - 6));
+        let sentence = format!("Approved for you in '{title}'");
+        let got: Vec<_> = (cut.iter())
+            .map(|r| (&r.sentence, &r.session_title, r.project_name.as_str()))
+            .collect();
+        assert_eq!(got, [(&sentence, &title, "My shop")]);
     }
 
     /// Rows of one moment are ordered by id, and the feed never holds more than its cap.
@@ -1236,7 +1272,7 @@ mod tests {
             project_name: "Shop".to_owned(),
             trigger_id: TriggerId::new(id),
             trigger_name: "Nightly".to_owned(),
-            detail: Some("The folder has   changes\nnobody committed".to_owned()),
+            detail: Some("The folder\u{1b}has \t changes\u{202e}\nnobody committed".to_owned()),
             fired_at_utc_ms: at,
         }
     }
@@ -1551,7 +1587,7 @@ mod tests {
                     true,
                     "att_quota_warning_agt_1_Weekly",
                     K::QuotaWarning,
-                    "Writer has used 96% of 'Weekly' (resets Monday)",
+                    "'Writer' has used 96% of 'Weekly' (resets Monday)",
                     "Look",
                     None,
                 ),
@@ -1621,6 +1657,8 @@ mod tests {
         w.gates.push(on_card);
         w.add_turn("trn_2", TurnStatus::WaitingForYou);
         w.ask("qst_1", "trn_2", None, 25, "Which port?");
+        w.add_card("crd_2", BoardColumn::Blocked);
+        w.ask("qst_2", "trn_1", Some("crd_2"), 26, "Which key?");
         let failed = w.add_turn("trn_3", TurnStatus::WaitingForYou);
         failed.spec_checks = Some(vec![check(1, "No tests")]);
         w.gates.push(gate(
@@ -1660,6 +1698,11 @@ mod tests {
         assert_eq!(
             rest,
             [
+                (
+                    "att_question_crd_2",
+                    AttentionKind::AgentQuestion,
+                    "Card C-1 'Login' waits for your answer"
+                ),
                 (
                     "att_question_trn_2",
                     AttentionKind::AgentQuestion,
@@ -1861,6 +1904,60 @@ mod tests {
         Ok(())
     }
 
+    /// Only the newest fact of a folder counts: a delivery that went through after a conflict
+    /// settles it, in any order; two folders of one session stay two rows, and a fact of no
+    /// known folder is not merged with another.
+    #[test]
+    fn a_conflict_then_a_delivery_that_clears_it_gives_no_row() -> TestResult {
+        let mut w = World::new()?;
+        let went_through = DeliveryWaitFact {
+            outcome: DeliveryOutcome::Delivered {
+                previous_head: "a".to_owned(),
+                delivered_head: "b".to_owned(),
+            },
+            since_utc_ms: 70,
+            ..conflict(&[])
+        };
+        w.deliveries = vec![went_through.clone(), conflict(&["a"])];
+        assert_eq!(w.derive(), AttentionSnapshot::default());
+        let unknown = |d: DeliveryWaitFact| DeliveryWaitFact {
+            folder_id: String::new(),
+            ..d
+        };
+        w.deliveries
+            .extend([unknown(went_through), unknown(conflict(&[]))]);
+        w.deliveries.push(DeliveryWaitFact {
+            folder_id: "fld_2".to_owned(),
+            ..conflict(&[])
+        });
+        let snap = w.derive();
+        let want = ["att_delivery_ses_1_", "att_delivery_ses_1_fld_2"];
+        assert_eq!(ids(&snap.items), want);
+        Ok(())
+    }
+
+    /// A node the flow as launched has no agent for is named by its turn, else by its session,
+    /// never by its id.
+    #[test]
+    fn a_breakpoint_without_its_agent_is_named_by_its_turn() -> TestResult {
+        let mut w = World::new()?;
+        w.add_turn("trn_1", TurnStatus::Running);
+        let mut held = breakpoint("bkp_1");
+        held.held.node_id = NodeId::new("nod_gone");
+        held.held.turn_id = Some(TurnId::new("trn_1"));
+        w.breakpoints.push(held.clone());
+        (held.breakpoint_id, held.held.turn_id) = (BreakpointId::new("bkp_2"), None);
+        w.breakpoints.push(held);
+        let snap = w.derive();
+        let got: Vec<&str> = snap.items.iter().map(|i| i.sentence.as_str()).collect();
+        let want = [
+            "'Spec' waits at a breakpoint before it runs",
+            "'Checkout' waits at a breakpoint before it runs",
+        ];
+        assert_eq!(got, want);
+        Ok(())
+    }
+
     /// Rows go newest first, then by id; an id is listed once; a row whose session was not
     /// read is dropped; and the same records in another order give the same snapshot.
     #[test]
@@ -1915,7 +2012,7 @@ mod tests {
             notices,
             ["att_quota_warning_agt_1_a", "att_quota_warning_agt_1_b"]
         );
-        assert_eq!(snap.notices[1].sentence, "Writer has used 99% of 'b'");
+        assert_eq!(snap.notices[1].sentence, "'Writer' has used 99% of 'b'");
 
         let mut turned = w.clone();
         turned.sessions.reverse();
