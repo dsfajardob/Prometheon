@@ -374,6 +374,23 @@ describe('Session chat drawer (1440x900)', () => {
       fireEvent.click(screen.getByTestId(link));
       expect(useNavigationStore.getState()).toMatchObject({ activePage: 'settings', settingsSectionId: 'orchestrator' });
     }
+    expect(screen.queryByTestId('chat-responder-codex-note')).toBeNull();
+    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+  });
+
+  it('shows the muted Codex sandbox and local MCP/plugin note under Replies from when Codex answers', async () => {
+    const codexResponder: AgentAttribution = {
+      agent_id: 'agt_chat',
+      agent_name: 'Orchestrator',
+      harness_id: 'Codex',
+      harness_display_name: 'Codex',
+      model_id: 'gpt-5.4',
+    };
+    const { container } = await renderDrawer(fakeClient(notDispatched, [], { ...LISTING, responder: codexResponder }));
+    expect((await screen.findByTestId('chat-responder')).textContent).toBe('Replies from Orchestrator · Codex · gpt-5.4');
+    const note = screen.getByTestId('chat-responder-codex-note');
+    expect(note.textContent).toBe('Read-only shell sandbox; your local Codex MCP servers and plugins remain reachable.');
+    expect(note.className).toContain('text-muted-foreground');
     expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
   });
 

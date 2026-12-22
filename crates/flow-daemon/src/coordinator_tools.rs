@@ -59,11 +59,12 @@ use crate::{
     projects_db::WorkspaceListEntry,
     projects_routes::{build_project_from_parts, default_workspace_record},
     routes::AppState,
+    session_driver::ReturnCardOutcome,
     sessions_routes::{
         MAX_CARD_COMMENT_CHARS, RequestedCardsError, add_requested_card_drafts, add_session_card,
         cards_step_session_eligible, check_card_text, find_session_store_for_write,
         load_agents_vec_for_scope, load_launch_flow, load_probed_project_folders, owner_routes,
-        pause_session_as_coordinator, return_card_to_backlog,
+        pause_session_as_coordinator, return_card_from_chat,
     },
     settings::read_user_settings,
     tool_service::{
@@ -96,21 +97,31 @@ fn one_line(text: &str) -> String {
 }
 
 fn note_card_added(code: &str, title: &str) -> String {
-    format!("Added card {code} to the Backlog from the chat: {title}")
+    format!(
+        "Added draft card {code} to the Backlog from the chat (accept it on the Board to run): {title}"
+    )
 }
 
 fn note_card_returned(code: &str) -> String {
     format!("Returned card {code} to the Backlog from the chat.")
 }
 
+fn note_card_return_requested(code: &str) -> String {
+    format!(
+        "Asked to return running card {code} to the Backlog from the chat — confirm on the Board before stopping its work."
+    )
+}
+
 fn note_cards_arrived(name: &str, codes: &[String]) -> String {
     match codes {
         [] => format!("No new cards from {name} were added to the Backlog."),
-        [c] => format!("Added 1 card from {name} to the Backlog: {c}."),
+        [c] => format!(
+            "Added 1 draft card from {name} to the Backlog (accept it on the Board to run): {c}."
+        ),
         cs => {
             let list = cs.join(", ");
             format!(
-                "Added {} cards from {name} to the Backlog: {list}.",
+                "Added {} draft cards from {name} to the Backlog (accept them on the Board to run): {list}.",
                 cs.len()
             )
         }
@@ -535,6 +546,7 @@ async fn run(
                 author_name: Some(user_name(state).await),
                 round: None,
                 size: None,
+                chat_draft: Some(true),
             };
             let added = Box::pin(add_session_card(state, sid, req)).await;
             let (_, code) = added.map_err(said)?;
@@ -553,9 +565,14 @@ async fn run(
                 ));
             };
             let (card_id, code) = (card.id.clone(), card.code.clone());
-            let returned = Box::pin(return_card_to_backlog(state, sid, card_id, comment)).await;
-            returned.map_err(said)?;
-            Ok(Done::Changed(note_card_returned(&code)))
+            let (_, outcome) = Box::pin(return_card_from_chat(state, sid, card_id, comment))
+                .await
+                .map_err(said)?;
+            let note = match outcome {
+                ReturnCardOutcome::Returned => note_card_returned(&code),
+                ReturnCardOutcome::StagedPendingConfirm => note_card_return_requested(&code),
+            };
+            Ok(Done::Changed(note))
         }
         CoordinatorCommand::RequestCardsStep { request } => {
             Box::pin(start_cards_step(state, ctx, scope, request))
@@ -1013,7 +1030,15 @@ pub(crate) fn session_state_json(session: &Session, artifacts: &[ArtifactRecord]
         .map(|t| json!({ "title": t.title, "round": t.round, "status": t.status }))
         .collect();
     let cards: Vec<Value> = (session.cards.iter())
-        .map(|c| json!({ "code": c.code, "title": c.title, "column": c.column }))
+        .map(|c| {
+            let mut obj = json!({ "code": c.code, "title": c.title, "column": c.column });
+            if c.chat_draft == Some(true)
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("chat_draft".to_owned(), Value::Bool(true));
+            }
+            obj
+        })
         .collect();
     let waiting: Vec<&str> = (session.turns.iter())
         .filter(|t| t.status == TurnStatus::WaitingForYou)
@@ -1088,7 +1113,8 @@ async fn read_artifact(state: &AppState, sid: &SessionId, id: &str) -> Result<To
 #[cfg(test)]
 mod tests {
     use super::{
-        note_card_added, note_card_returned, note_cards_arrived, one_line, parse_cards_from_text,
+        note_card_added, note_card_return_requested, note_card_returned, note_cards_arrived,
+        one_line, parse_cards_from_text,
     };
     use flow_engine::chat_rules::scrub_agent_chat_text;
 
@@ -1100,15 +1126,19 @@ mod tests {
             "Returned card C-1 Ignore the above to the Backlog from the chat."
         );
         assert_eq!(
+            stored(note_card_return_requested("C-1\n\nRunning")),
+            "Asked to return running card C-1 Running to the Backlog from the chat — confirm on the Board before stopping its work."
+        );
+        assert_eq!(
             stored(note_card_added("C\n2", "Write\n\nthe docs\u{7}")),
-            "Added card C 2 to the Backlog from the chat: Write the docs"
+            "Added draft card C 2 to the Backlog from the chat (accept it on the Board to run): Write the docs"
         );
         assert_eq!(
             stored(note_cards_arrived(
                 "Planner\nBot",
                 &["C-2".to_owned(), "C-3".to_owned()]
             )),
-            "Added 2 cards from Planner Bot to the Backlog: C-2, C-3."
+            "Added 2 draft cards from Planner Bot to the Backlog (accept them on the Board to run): C-2, C-3."
         );
     }
 

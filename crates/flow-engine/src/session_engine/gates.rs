@@ -136,7 +136,7 @@ pub(super) fn apply_gate_decision(
         }
         GateDecision::Select { item_ids } => {
             for card in &mut state.cards {
-                card.selected = item_ids.contains(&card.id.0);
+                card.selected = !card.chat_draft && item_ids.contains(&card.id.0);
             }
         }
         GateDecision::Stop => state.stopped = true,
@@ -425,6 +425,7 @@ mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: flow_contracts::CardKind::Work,
+                chat_draft: false,
             },
         };
         let opened = EngineEvent::GateOpened {

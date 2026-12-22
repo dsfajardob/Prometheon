@@ -1352,6 +1352,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         group_name: req.group_name ?? null,
         ...(req.folder_id !== undefined ? { folder_id: req.folder_id } : {}),
         ...(req.group_id !== undefined ? { group_id: req.group_id } : {}),
+        ...(req.chat_draft === true ? { chat_draft: true } : {}),
         tags: [...req.tags],
         depends_on_codes: [...req.depends_on_codes],
         assigned_agent_name: req.assigned_agent_name ?? null,
@@ -1446,8 +1447,25 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         }
         const isSentBackFromReview =
           card.column === 'HumanReview' && req.column === 'InProgress';
+        const {
+          chat_draft: prevChatDraft,
+          pending_chat_return: prevPendingChatReturn,
+          ...restCard
+        } = card;
+        const nextChatDraft =
+          req.chat_draft === undefined
+            ? prevChatDraft
+            : req.chat_draft === true
+              ? true
+              : undefined;
+        const nextPendingChatReturn =
+          req.dismiss_chat_return === true ? undefined : prevPendingChatReturn;
         return {
-          ...card,
+          ...restCard,
+          ...(nextChatDraft !== undefined ? { chat_draft: nextChatDraft } : {}),
+          ...(nextPendingChatReturn !== undefined
+            ? { pending_chat_return: nextPendingChatReturn }
+            : {}),
           title: req.title ?? card.title,
           brief: req.brief ?? card.brief,
           acceptance_criteria:
@@ -1542,7 +1560,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         // No daemon: only the board changes, as the daemon's rule for a session without a flow.
         const target = get().sessions.find((s) => s.id === sessionId);
         if (target === undefined) return null;
-        const cards = target.cards.map((c) => (c.id === cardId ? { ...c, column: 'Backlog' as const, column_entered_at_utc_ms: Date.now() } : c));
+        const cards = target.cards.map((c) => {
+          if (c.id !== cardId) return c;
+          const { pending_chat_return: _cleared, ...rest } = c;
+          return { ...rest, column: 'Backlog' as const, column_entered_at_utc_ms: Date.now() };
+        });
         set((state) => ({ sessions: upsertSessionInList(state.sessions, { ...target, cards }) }));
         return null;
       }

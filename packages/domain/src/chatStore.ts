@@ -65,7 +65,11 @@ const EMPTY_MESSAGES: readonly ChatMessage[] = Object.freeze([]);
 
 const MID_REPLY_SYSTEM_NOTE_PREFIXES: readonly string[] = [
   'Added card ',
+  'Added draft card ',
+  'Added 1 draft card',
   'Returned card ',
+  'Asked to return running card ',
+  'Asked ',
   'Moved card ',
   'Paused the session from the chat.',
   'This reply cannot use its commands',

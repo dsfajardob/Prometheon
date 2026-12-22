@@ -48,6 +48,7 @@ const STRINGS = {
   answers: 'Replies from',
   defaultModel: 'default model',
   changeAnswers: 'Change who answers in Settings',
+  codexNote: 'Read-only shell sandbox; your local Codex MCP servers and plugins remain reachable.',
 } as const;
 
 const DRAWER_WIDTH_KEY = 'prometheon.session-chat.drawer-width.v1';
@@ -453,10 +454,17 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={threadActions} testId="session-chat-drawer" defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
         {answers === null ? null : (
-          <p data-testid="chat-responder" className="mb-2 flex min-w-0 shrink-0 items-baseline gap-1 text-[11px] text-muted-foreground">
-            <span className="shrink-0">{STRINGS.answers}</span>{' '}
-            <AttributionLink text={answers} testId="chat-responder-link" />
-          </p>
+          <div className="mb-2 shrink-0">
+            <p data-testid="chat-responder" className="flex min-w-0 items-baseline gap-1 text-[11px] text-muted-foreground">
+              <span className="shrink-0">{STRINGS.answers}</span>{' '}
+              <AttributionLink text={answers} testId="chat-responder-link" />
+            </p>
+            {listing?.responder?.harness_id === 'Codex' ? (
+              <p data-testid="chat-responder-codex-note" className="mt-0.5 text-[11px] text-muted-foreground">
+                {STRINGS.codexNote}
+              </p>
+            ) : null}
+          </div>
         )}
         <div
           ref={feedRef}
