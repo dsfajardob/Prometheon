@@ -426,6 +426,9 @@ pub struct SessionRunContext {
     /// The output kind each agent node asks for itself (`required_output`): its prompt names
     /// that kind as the expected output ([`node_output_contract`]).
     pub node_kinds: BTreeMap<NodeId, OutputKind>,
+    /// The work of the unit this run does: its agent and code nodes run under their run keys
+    /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
+    pub key_scope: Option<RunKeyScope>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for

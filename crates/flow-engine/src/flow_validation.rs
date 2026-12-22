@@ -317,7 +317,13 @@ impl<'a> V<'a> {
                 err!(self, "turn_requires_cycle", "Circular req", turn_id: Some(tid.clone()));
             }
         }
-        for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n)) {
+        let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
+            self.disabled(n)
+        });
+        for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
+            .into_iter()
+            .chain(named)
+        {
             match found.severity {
                 ValidationSeverity::Error => self.errors.push(found),
                 ValidationSeverity::Warning => self.warnings.push(found),
@@ -1697,6 +1703,7 @@ mod tests {
                     timeout_secs,
                     env_names: env_names.into_iter().map(str::to_owned).collect(),
                     reviewed: true,
+                    data_fields: None,
                 },
                 turn,
             )

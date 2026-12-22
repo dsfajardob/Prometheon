@@ -1,27 +1,59 @@
 import type { ReactElement } from 'react';
 import { ALL_DATA_FIELD_TYPES } from '@prometheon/contracts';
 import type { DataFieldDef, DataFieldType } from '@prometheon/contracts';
-import { Button, FieldErrorText, Select, SelectItem } from '@prometheon/ui';
-import { Plus, Trash2 } from 'lucide-react';
-import { joinClassNames } from '../classNames';
-import { INPUT_BASE_CLASS } from './shared';
+import { Button } from './Button';
+import { FieldErrorText } from './FieldErrorText';
+import { Input, Select, SelectItem } from './ShadcnInputs';
 
-const FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
-  text: 'Text', number: 'Number', yes_no: 'Yes / No', list: 'List', object: 'Object', date_time: 'Date & time',
+export const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
+  text: 'Text',
+  number: 'Number',
+  yes_no: 'Yes / No',
+  list: 'List',
+  object: 'Object',
+  date_time: 'Date & time',
 };
+
+export interface DataFieldsMarkInfo {
+  readonly label: string;
+  readonly title: string | undefined;
+}
+
+export function formatDataFieldsMark(
+  fields: readonly DataFieldDef[] | null | undefined,
+): DataFieldsMarkInfo {
+  if (fields === undefined || fields === null || fields.length === 0) {
+    return { label: 'any fields', title: undefined };
+  }
+  const count = fields.length;
+  const label = count === 1 ? '1 field' : `${String(count)} fields`;
+  const title = fields
+    .map((field) => {
+      const name = field.name.trim().length > 0 ? field.name.trim() : '(unnamed)';
+      return `${name} (${DATA_FIELD_TYPE_LABELS[field.field_type].toLowerCase()})`;
+    })
+    .join(', ');
+  return { label, title };
+}
 
 export interface DataFieldsEditorProps {
   readonly fields: readonly DataFieldDef[];
   readonly submitting: boolean;
+  readonly emptyHint?: string | undefined;
   readonly getFieldError: (field: string) => string | undefined;
   readonly onChange: (nextFields: readonly DataFieldDef[]) => void;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
 }
 
 export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
-  const { fields, submitting, getFieldError, onChange, clearLocalErrors } = props;
-  const errClass = 'border-status-error/70 focus:border-status-error focus:ring-status-error/25';
-  const okClass = 'border-input hover:border-border-strong';
+  const {
+    fields,
+    submitting,
+    emptyHint = 'Declare at least one field for structured JSON output.',
+    getFieldError,
+    onChange,
+    clearLocalErrors,
+  } = props;
 
   function updateField(index: number, patch: Partial<DataFieldDef>): void {
     onChange(fields.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
@@ -33,9 +65,9 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
   }
 
   return (
-    <div data-testid="data-fields-editor" className="space-y-2.5">
+    <div data-testid="data-fields-editor" className="@container space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">Data fields</span>
+        <span className="text-xs font-medium text-foreground">Fields</span>
         <Button
           type="button" variant="ghost" size="sm" disabled={submitting} testId="data-field-add-btn"
           onClick={(): void => {
@@ -43,14 +75,23 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
             clearLocalErrors(['output_contract.fields']);
           }}
         >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className="h-3.5 w-3.5">
+            <path d="M8 3.25v9.5M3.25 8h9.5" />
+          </svg>
           <span>Add field</span>
         </Button>
       </div>
       {fields.length === 0 ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">Declare at least one field for structured JSON output.</p>
+        <p className="text-[11px] leading-4 text-muted-foreground">{emptyHint}</p>
       ) : (
         <div className="space-y-2">
+          <div
+            aria-hidden="true"
+            className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] gap-2 text-[11px] font-medium text-muted-foreground @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]"
+          >
+            <span>Name</span>
+            <span>Type</span>
+          </div>
           {fields.map((fieldDef, index) => {
             const nameKey = `output_contract.fields[${String(index)}].name`;
             const descKey = `output_contract.fields[${String(index)}].description`;
@@ -58,13 +99,13 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
             const descErr = getFieldError(descKey);
             return (
               <div key={index} data-testid={`data-field-row-${String(index)}`} className="space-y-1">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto] sm:items-center">
-                  <input
-                    type="text" name={nameKey} aria-label={`Field ${String(index + 1)} name`}
-                    data-testid={`data-field-name-${String(index)}`} disabled={submitting}
-                    value={fieldDef.name} placeholder="field_name" aria-invalid={nameErr !== undefined}
+                <div className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] items-center gap-2 @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]">
+                  <Input
+                    type="text" name={nameKey} ariaLabel={`Field ${String(index + 1)} name`}
+                    testId={`data-field-name-${String(index)}`} disabled={submitting}
+                    value={fieldDef.name} placeholder="field_name" ariaInvalid={nameErr !== undefined}
                     onChange={(e): void => { updateField(index, { name: e.currentTarget.value }); }}
-                    className={joinClassNames(INPUT_BASE_CLASS, 'font-mono', nameErr !== undefined ? errClass : okClass)}
+                    className="font-mono"
                   />
                   <Select
                     ariaLabel={`Field ${String(index + 1)} type`} testId={`data-field-type-${String(index)}`}
@@ -75,7 +116,7 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                     }}
                   >
                     {ALL_DATA_FIELD_TYPES.map((value) => (
-                      <SelectItem key={value} value={value}>{FIELD_TYPE_LABELS[value]}</SelectItem>
+                      <SelectItem key={value} value={value}>{DATA_FIELD_TYPE_LABELS[value]}</SelectItem>
                     ))}
                   </Select>
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
@@ -87,12 +128,12 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                     />
                     <span>Required</span>
                   </label>
-                  <input
-                    type="text" name={descKey} aria-label={`Field ${String(index + 1)} description`}
-                    data-testid={`data-field-description-${String(index)}`} disabled={submitting}
-                    value={fieldDef.description ?? ''} placeholder="Description (optional)" aria-invalid={descErr !== undefined}
+                  <Input
+                    type="text" name={descKey} ariaLabel={`Field ${String(index + 1)} description`}
+                    testId={`data-field-description-${String(index)}`} disabled={submitting}
+                    value={fieldDef.description ?? ''} placeholder="Description (optional)" ariaInvalid={descErr !== undefined}
                     onChange={(e): void => { const v = e.currentTarget.value; updateField(index, { description: v.length > 0 ? v : null }); }}
-                    className={joinClassNames(INPUT_BASE_CLASS, descErr !== undefined ? errClass : okClass)}
+                    className="col-span-full row-start-2 @xl:col-span-1 @xl:row-start-1"
                   />
                   <Button
                     type="button" variant="ghost" size="icon-sm" disabled={submitting}
@@ -101,8 +142,11 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                       onChange(fields.filter((_, idx) => idx !== index));
                       clearLocalErrors(['output_contract.fields', nameKey, descKey]);
                     }}
+                    className="col-start-4 row-start-1 @xl:col-start-5"
                   >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                      <path d="M2.75 4.25h10.5M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25M4.25 4.25l.6 8.25a1 1 0 0 0 1 .93h4.3a1 1 0 0 0 1-.93l.6-8.25" />
+                    </svg>
                   </Button>
                 </div>
                 <FieldErrorText id={`data-field-name-error-${String(index)}`} message={nameErr} />

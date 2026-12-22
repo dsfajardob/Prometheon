@@ -1263,6 +1263,34 @@ export type ConfirmationPreferences = {
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
 
+/**  What one node returned, read by the kind it returns. */
+export type ContextNodeValue = 
+/**  Every top-level field the node returned, the ones beyond its declared fields too. */
+{ kind: "data"; fields: { [key in string]: Value } } | 
+/**  `verdict` reads as `pass` or `fail`; `findings` as the reasons, one per line. */
+{ kind: "verdict"; passed: boolean; findings: string[] } | 
+/**  Any other kind: what the node said. */
+{ kind: "text"; text: string };
+
+/**
+ *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
+ *  `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
+ *  Which parts a node has follows from the kind it returns: data has its fields, a verdict
+ *  has `verdict` and `findings`, every other kind has `text`.
+ */
+export type ContextRef = 
+/**  What the session was asked. */
+{ root: "input" } | 
+/**  The number of the round, from 1. */
+{ root: "round" } | 
+/**
+ *  A part of what a node returned in this round. A node that ran more than once is read
+ *  with what it returned last; a node that has not returned yet has no value.
+ */
+{ root: "node"; node_id: NodeId; part: string } | 
+/**  The same part as the node returned it in the round before. No value in round 1. */
+{ root: "previous"; node_id: NodeId; part: string };
+
 /**  How an invocation relates to earlier conversations of the same harness. */
 export type ConversationMode = 
 /**  A new conversation with no memory of earlier ones. */
@@ -2113,6 +2141,12 @@ export type FlowCodeBindingDef = {
 	timeout_secs?: number,
 	env_names?: string[],
 	reviewed?: boolean,
+	/**
+	 *  The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+	 *  `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+	 *  type fails the node. Fields beyond the list are kept.
+	 */
+	data_fields?: DataFieldDef[] | null,
 	turn_id?: StepId | null,
 	round_id?: string | null,
 	parent_loop_id?: NodeId | null,
@@ -2187,6 +2221,20 @@ export type FlowConnectionDef = {
 	fan_out?: boolean | null,
 	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
+};
+
+/**
+ *  The values of one round of a session that a name can read. Built from the session's own
+ *  records (what it was asked, its round number, the outputs its runs recorded) and from
+ *  nothing else: no memory, no file an agent wrote, no clock.
+ */
+export type FlowContextSnapshot = {
+	input: string,
+	round: number,
+	/**  By node id: what each node returned in this round, after its step's check passed. */
+	nodes: { [key in NodeId]: ContextNodeValue },
+	/**  The same for the round before. Empty in round 1. */
+	previous: { [key in NodeId]: ContextNodeValue },
 };
 
 /**  One default pin declared on a flow so sessions chart or list it across rounds. */
@@ -4071,6 +4119,12 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	timeout_secs?: number,
 	env_names?: string[],
 	reviewed?: boolean,
+	/**
+	 *  The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+	 *  `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+	 *  type fails the node. Fields beyond the list are kept.
+	 */
+	data_fields?: DataFieldDef[] | null,
 } }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
@@ -5502,6 +5556,47 @@ export type RunHarnessCommandRequest = {
 };
 
 export type RunId = string;
+
+/**
+ *  The key of one node's work inside a [`RunKeyScope`].
+ * 
+ *  As text (`Display`): `<scope>/n=<node>/i=<iteration>`. The text is what
+ *  `node_runs.run_key` and [`RUN_KEY_ENV_VAR`] hold; it is the same for every try of the work
+ *  and holds nothing of a run id or an attempt number.
+ */
+export type RunKey = {
+	scope: RunKeyScope,
+	node_id: NodeId,
+	/**
+	 *  The node's iteration inside its run (`NodeExecutionRequest::iteration`): each round of a
+	 *  loop inside the step is its own work.
+	 */
+	iteration: number,
+};
+
+/**
+ *  One asking of one unit's work: what every node of the unit's flow slice shares in its key.
+ * 
+ *  As text (`Display`): `s=<session>/r=<round>/t=<turn>[/c=<card>]/v=<revision>`, where `/` and
+ *  `%` inside an id are written `%2F` and `%25`, so two different scopes never give one text.
+ */
+export type RunKeyScope = {
+	session_id: SessionId,
+	/**
+	 *  The session round the work belongs to ([`SessionCheckpoint::round`]; 0 for a checkpoint
+	 *  that recorded none).
+	 */
+	round: number,
+	turn_id: TurnId,
+	/**  The card, when the step runs once per card. */
+	card_id?: CardId | null,
+	/**
+	 *  Which asking of this work in this round: 1 at first, one more each time the work was
+	 *  delivered and then asked for again. Never the number of the try: see
+	 *  [`RunKeyScope::of_attempt`], the one place that derives it.
+	 */
+	revision: number,
+};
 
 /**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
 export type RunOverrideAudit = {

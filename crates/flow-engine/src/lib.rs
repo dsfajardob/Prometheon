@@ -32,6 +32,7 @@ pub mod documents_sync;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
+pub mod flow_context;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
@@ -55,6 +56,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
+pub mod replay_keys;
 pub mod review_comments;
 pub mod session_engine;
 pub mod spec_rules;
@@ -208,6 +210,10 @@ pub use prompt_lab::{
     BlindJudgePrompt, LabPlanStep, LabPreflightInput, LabRefusal, baseline_agent,
     build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
     resolve_variant_agent, unblind_judge_verdict,
+};
+pub use replay_keys::{
+    HANDOFF_INLINE_MAX_CHARS, HandoffPayload, RecordedOutput, handoff_hash, lookup_reusable_output,
+    plan_reuse, prepare_handoff_payload,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use session_engine::gates::{

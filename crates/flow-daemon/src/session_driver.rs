@@ -23,13 +23,14 @@ use flow_contracts::{
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
     OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
-    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
-    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunKeyScope,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft,
+    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
+    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig,
+    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
+    session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -99,7 +100,7 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
-    run_manager::{RunLaunch, RunManager},
+    run_manager::{PickUp, RunLaunch, RunManager},
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
@@ -1091,6 +1092,14 @@ impl Driver {
         let Some(run_id) = self.run_ids.get(key) else {
             return Ok(None);
         };
+        self.sent_back_at(run_id).await
+    }
+
+    /// The review node gate that sent the run `run_id` back, if any, with the person's note.
+    async fn sent_back_at(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<(OpenGate, String)>, DaemonError> {
         let db = self.store.db();
         let decisions = db.list_gate_decisions(&self.sid).await?;
         let gates = db.list_gates(Some(&self.sid)).await?;
@@ -1108,6 +1117,46 @@ impl Driver {
             Some((g, note))
         });
         Ok(found)
+    }
+
+    /// Whether the attempt `of` (as [`Self::attempt_record`] gives it) is asked again after a
+    /// plain failure, so its run goes on from the recorded nodes whose answer still holds: the
+    /// attempt before it failed in this round without being cut (a cut one picks up from its
+    /// whole checkpoint), and no try of its revision was sent back at a review node. A send-back
+    /// there keeps the revision, and an empty note hashes like none: work recorded before it
+    /// would be taken again, so every later try of that revision runs whole.
+    async fn after_plain_failure(
+        &self,
+        of: &SessionCheckpoint,
+        checkpoints: &[SessionCheckpoint],
+    ) -> Result<bool, DaemonError> {
+        let mut tries: Vec<_> = (checkpoints.iter())
+            .filter(|c| c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round)
+            .filter(|c| c.attempt < of.attempt)
+            .collect();
+        tries.sort_by_key(|c| c.attempt);
+        let Some(before) = tries.last() else {
+            return Ok(false);
+        };
+        let legacy =
+            (before.error.as_deref()).is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        if before.attempt.saturating_add(1) != of.attempt
+            || before.round != Some(self.state.round)
+            || before.state != Cp::Failed
+            || before.ended_by.is_some()
+            || legacy
+        {
+            return Ok(false);
+        }
+        let revision = (tries.iter().rev())
+            .take_while(|c| !matches!(c.state, Cp::Succeeded | Cp::Skipped))
+            .filter_map(|c| c.run_id.as_ref());
+        for run_id in revision {
+            if self.sent_back_at(run_id).await?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// An attempt whose run was sent back at a review node: the steps that feed the review run
@@ -4169,6 +4218,9 @@ impl Driver {
             }
         }
         let slot = (key.turn_id.clone(), key.card_id.clone());
+        // Every try of the unit's work shares its run key; work delivered and asked again does not.
+        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+        let attempt = self.attempt_record(&key, Cp::Running, None, None);
         let mut context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
@@ -4191,6 +4243,7 @@ impl Driver {
             appetite,
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
+            key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -4283,14 +4336,18 @@ impl Driver {
                         }
                     }
                 }
-                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
+                let cut = self.picks_up.remove(&slot);
+                let plain =
+                    cut.is_none() && self.after_plain_failure(&attempt, &checkpoints).await?;
+                let (pick_up, fresh) = match cut {
                     Some(from) => {
                         let db = self.store.db();
                         let (checkpoint, fresh) =
                             recovery::run_checkpoint(db, &self.sid, &from).await?;
-                        (Some(checkpoint), fresh)
+                        (PickUp::Cut(checkpoint), fresh)
                     }
-                    None => (None, Vec::new()),
+                    None if plain => (PickUp::AfterFailure, Vec::new()),
+                    None => (PickUp::Start, Vec::new()),
                 };
                 for node in fresh {
                     let text = format!(
@@ -4302,7 +4359,7 @@ impl Driver {
                     })
                     .await?;
                 }
-                if let Some(checkpoint) = &checkpoint {
+                if let PickUp::Cut(checkpoint) = &pick_up {
                     // A step cut inside a loop the earlier run had not finished starts that
                     // loop again from round 1: say so, since it spends the rounds again.
                     for node in continuations_restarting_with_loop(&slice.graph, checkpoint) {
@@ -4320,7 +4377,6 @@ impl Driver {
                     Some(s) => {
                         // An attempt that goes on from one a pause, stop now or restart cut
                         // holds as that one: a card decided there is not held again.
-                        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
                         let slot = (&key.turn_id, key.card_id.as_ref());
                         let unit = HoldUnit {
                             turn_id: &key.turn_id,
@@ -4363,7 +4419,7 @@ impl Driver {
                 let base = branch.as_ref().map(|b| b.base.clone());
                 let started = (self
                     .runs
-                    .start_run_from(launch, checkpoint, base, external_talk)
+                    .start_run_picking_up(launch, pick_up, base, external_talk)
                     .await)
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
@@ -4373,8 +4429,8 @@ impl Driver {
             }
             Err(reason) => Err(reason),
         };
-        let run_id = match started {
-            Ok(started) => started.run_id,
+        let (run_id, kept) = match started {
+            Ok((started, kept)) => (started.run_id, kept),
             Err(reason) => {
                 self.running.spawn(async move { (key, Err(reason)) });
                 return Ok(());
@@ -4386,6 +4442,22 @@ impl Driver {
         };
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
+        if !kept.is_empty() {
+            // Names only, never what they answered.
+            let label = |id: &NodeId| {
+                let node = self.graph.nodes.iter().find(|n| &n.id == id);
+                node.map_or_else(|| id.to_string(), |n| n.label.clone())
+            };
+            let names: Vec<String> = kept.iter().map(label).collect();
+            let text = format!(
+                "Kept the finished work of {}. Only what was left runs again.",
+                names.join(", ")
+            );
+            self.edit_turn(&key.turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now))
+            })
+            .await?;
+        }
         self.scoped((Some(run_id), None, unit_card_id.as_ref()), event)
             .await
     }
@@ -4965,6 +5037,53 @@ impl Driver {
         } else {
             output_check_for(kind).check(&context)
         };
+        if let Some(details) = ok {
+            let samples = Box::pin(crate::dashboard_recorder::run_samples(
+                self.store.db(),
+                &self.graph,
+                &self.state.turns,
+                Some(&self.sid),
+                Some(&key.turn_id),
+                details,
+            ))
+            .await?;
+            for sample in samples {
+                let Some(sample_node_id) = &sample.node_id else {
+                    continue;
+                };
+                let Some(graph_node) = self.graph.nodes.iter().find(|n| &n.id == sample_node_id)
+                else {
+                    continue;
+                };
+                if !in_step(sample_node_id)
+                    || step.check_by.as_ref() == Some(sample_node_id)
+                    || !matches!(graph_node.kind, NodeKind::Agent { .. })
+                {
+                    continue;
+                }
+                let Some(OutputContract::Data {
+                    fields: Some(fields),
+                    ..
+                }) = &sample.contract
+                else {
+                    continue;
+                };
+                if fields.is_empty() {
+                    continue;
+                }
+                let label = if graph_node.label.trim().is_empty() {
+                    graph_node.id.as_str()
+                } else {
+                    graph_node.label.trim()
+                };
+                for mut finding in
+                    flow_engine::output_checks::data_field_findings(fields, &sample.value)
+                {
+                    finding.message = format!("{label}: {}", finding.message);
+                    found.findings.push(finding);
+                }
+            }
+        }
         if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
             let on = (branch, card_worktree.as_deref());
             let locked = self.locked_on_branch(&key, &step.id, on);
@@ -5098,6 +5217,33 @@ impl Driver {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
+            if let Some(details) = ok {
+                let unit_round = self
+                    .state
+                    .current_unit(&turn_id, key.card_id.as_ref())
+                    .map_or(self.state.round, |u| u.round);
+                if let Err(note) = Box::pin(crate::round_outputs::record_checked_step_outputs(
+                    crate::round_outputs::StepRoundWrite {
+                        store: &self.store,
+                        runs: &self.runs,
+                        session_id: &self.sid,
+                        turn_id: &turn_id,
+                        round: unit_round,
+                        graph: &self.graph,
+                        step: &step,
+                        known_agents: &contracts,
+                        details,
+                    },
+                ))
+                .await
+                {
+                    let _ = self
+                        .edit_turn(&turn_id, |t, now| {
+                            t.activity.push(make_turn_activity_item(note.clone(), now))
+                        })
+                        .await;
+                }
+            }
             if is_integration {
                 Box::pin(self.end_integration_unit(&key, ok)).await?;
             } else {
@@ -7002,27 +7148,36 @@ impl Driver {
         error: Option<String>,
         ended_by: Option<AttemptEnd>,
     ) -> Result<(), DaemonError> {
-        self.store
-            .db()
-            .save_checkpoint(&SessionCheckpoint {
-                session_id: self.sid.clone(),
-                turn_id: key.turn_id.clone(),
-                card_id: key.card_id.clone(),
-                attempt: key.attempt,
-                state,
-                run_id: self.run_ids.get(key).cloned(),
-                output_validation: self.records.get(key).cloned().unwrap_or_default(),
-                error,
-                verdict_approved: self.state.verdicts.get(key).copied(),
-                ended_by,
-                round: (self
-                    .state
-                    .units
-                    .get(&(key.turn_id.clone(), key.card_id.clone())))
-                .map(|u| u.round),
-                updated_at_utc_ms: now_utc_ms(),
-            })
-            .await
+        let record = self.attempt_record(key, state, error, ended_by);
+        self.store.db().save_checkpoint(&record).await
+    }
+
+    /// The checkpoint of the attempt `key` as it stands now, in `state`.
+    fn attempt_record(
+        &self,
+        key: &UnitKey,
+        state: Cp,
+        error: Option<String>,
+        ended_by: Option<AttemptEnd>,
+    ) -> SessionCheckpoint {
+        SessionCheckpoint {
+            session_id: self.sid.clone(),
+            turn_id: key.turn_id.clone(),
+            card_id: key.card_id.clone(),
+            attempt: key.attempt,
+            state,
+            run_id: self.run_ids.get(key).cloned(),
+            output_validation: self.records.get(key).cloned().unwrap_or_default(),
+            error,
+            verdict_approved: self.state.verdicts.get(key).copied(),
+            ended_by,
+            round: (self
+                .state
+                .units
+                .get(&(key.turn_id.clone(), key.card_id.clone())))
+            .map(|u| u.round),
+            updated_at_utc_ms: now_utc_ms(),
+        }
     }
 
     async fn edit(&self, mut change: impl FnMut(&mut Session)) -> Result<(), DaemonError> {
@@ -7281,6 +7436,8 @@ impl Driver {
                 .into_iter()
                 .chain([(checker.clone(), OutputKind::Verdict)])
                 .collect(),
+            // A check is no unit's work: it runs unkeyed.
+            key_scope: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

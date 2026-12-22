@@ -1,5 +1,6 @@
 import {
-  FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeInStep, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText,
+  CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, stepIdProblem, stepLastNodes, stepNameError,
+  stepNameTakenError, trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
@@ -436,6 +437,73 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
   return found;
 }
 
+/** How a sentence says what a node returns that is neither data nor any output. */
+const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'any'>, string>> = {
+  text: 'text', code: 'code', verdict: 'a verdict', asset: 'an asset', cards: 'cards',
+};
+
+/**
+ * Twin of the engine's `flow_context::context_problems`: the names a flow file holds that point at
+ * a part of a node's output, checked against what each node returns (`nodeContracts`), and the
+ * field lists of its code nodes and agents, with the same codes and sentences.
+ */
+function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentProfile>, disabled: (n: FlowNode) => boolean): ValidationDiagnostic[] {
+  const found: ValidationDiagnostic[] = [];
+  const contracts = nodeContracts(graph, agents, disabled);
+  for (const step of graph.ui_meta?.turns ?? []) {
+    const name = quotedName(trimStepText(step.title));
+    for (const input of step.inputs ?? []) {
+      const contract = contracts.get(input.source);
+      // What the session was asked and a source of any output may hand fields; nothing to check.
+      if (input.mode !== 'selected_fields' || input.source === FLOW_INPUT_SOURCE || contract === undefined || contract.kind === 'any') continue;
+      const node = quotedName(input.source);
+      if (contract.kind !== 'data') {
+        found.push({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns ${RETURNS_WORDS[contract.kind]}: nothing will be handed`, turn_id: step.id });
+      } else if (contract.fields == null) {
+        found.push({ severity: 'warning', code: 'step_input_field_unchecked', message: `Step '${name}' takes some fields of '${node}', which declares no fields: their names are not checked`, turn_id: step.id });
+      } else {
+        const declared = new Set(contract.fields.map((f) => f.name));
+        for (const field of input.fields) {
+          if (trimStepText(field).length > 0 && !declared.has(field)) found.push({ severity: 'error', code: 'step_input_field_unknown', message: `Step '${name}' takes the field '${quotedName(field)}' of '${node}', which '${node}' does not declare`, turn_id: step.id });
+        }
+      }
+    }
+  }
+  // A pin is older than names: one whose every source declares fields, none of them its first segment, only warns.
+  const declares = (id: NodeId, field: string): boolean => {
+    const contract = contracts.get(id);
+    return contract?.kind !== 'data' || contract.fields == null || contract.fields.some((f) => f.name === field);
+  };
+  for (const pin of graph.ui_meta?.default_pins ?? []) {
+    const { source } = pin;
+    if (source.kind === 'kpi') continue;
+    const path = source.field_path.trim();
+    const segment = (path.startsWith('/') ? path.slice(1).split('/')[0] : path.split('.')[0]?.trim()) ?? '';
+    const from = source.kind === 'node_output' ? [source.node_id] : stepLastNodes(graph, source.step_id, disabled).map((n) => n.id);
+    if (segment.length === 0 || from.length === 0 || from.some((id) => declares(id, segment))) continue;
+    found.push({
+      severity: 'warning', code: 'pin_field_unknown', message: `The pin '${quotedName(pin.name)}' reads the field '${quotedName(segment)}', which no node it reads from declares`,
+      ...(source.kind === 'node_output' ? { node_id: source.node_id } : { turn_id: source.step_id }),
+    });
+  }
+  for (const n of graph.nodes) {
+    if (disabled(n)) continue;
+    if ('Code' in n.kind && n.kind.Code.data_fields != null) {
+      const label = quotedName(n.label.trim() || n.id);
+      if (n.kind.Code.output_kind !== 'Data') found.push({ severity: 'error', code: 'code_fields_without_data', message: `The code node '${label}' lists fields but does not return data`, node_id: n.id });
+      else for (const why of Object.values(validateDataFields(n.kind.Code.data_fields))) found.push({ severity: 'error', code: 'code_fields_invalid', message: `Code node '${label}': ${why}`, node_id: n.id });
+    }
+    const agent = 'Agent' in n.kind && n.kind.Agent.agent_id != null ? agents.get(n.kind.Agent.agent_id) : undefined;
+    const own = agent?.output_contract;
+    if (agent !== undefined && own?.kind === 'data' && own.fields != null) {
+      const agentName = quotedName(agent.name);
+      for (const why of Object.values(validateDataFields(own.fields))) found.push({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agentName}': ${why}`, node_id: n.id });
+    }
+    if (contracts.has(n.id) && CONTEXT_ROOTS.includes(n.id)) found.push({ severity: 'warning', code: 'context_name_shadowed', message: `The node id '${n.id}' is also a reserved name, so nothing can read its output by name`, node_id: n.id });
+  }
+  return found;
+}
+
 /** Pure semantic validation returning structured errors and warnings for a flow graph. */
 export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValidationContext = {}): ValidateFlowResponse {
   const errors: ValidationDiagnostic[] = [];
@@ -496,7 +564,8 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     const p = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id) : undefined;
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
-  for (const d of stepProblems(graph, (n) => isDisabled(n, context.disabledNodes))) (d.severity === 'error' ? errors : warnings).push(d);
+  const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
+  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;

@@ -1,7 +1,10 @@
 //! Breakpoints: whether a run holds before a node starts, what the held node shows, and how
 //! a person's decision applies. Pure; the coordinator does the waiting.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use flow_contracts::{
     CardId, FlowNode, FlowValue, GitSnapshot, NodeId, NodeKind, OutputCheckContext, OutputContract,
@@ -16,6 +19,7 @@ use flow_contracts::{
 use crate::{
     output_checks::output_check_for,
     project_rules::{node_prompt_variables, render_node_prompt},
+    replay_keys::hand_long_texts_as_files,
 };
 
 const BRIEF: &str = "brief";
@@ -88,18 +92,28 @@ impl BreakpointPlan {
     /// What the held node would run with: its brief, its text inputs by port (the prompt
     /// port only when a static brief stands in for it) and the prompt the executor renders
     /// for round `iteration`. A node that merges several workspaces cannot be skipped by hand.
+    /// With the node's run scratch folder, an agent's long text shows in the brief and the
+    /// prompt as its executor's note with the same path; the inputs by port stay whole. Writes
+    /// nothing.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn held_state(
         &self,
         target: BreakpointTarget,
         node: &FlowNode,
         inputs: &BTreeMap<PortId, FlowValue>,
+        scratch_dir: Option<&Path>,
         iteration: u32,
         merges_workspaces: bool,
         now_ms: i64,
     ) -> HeldBreakpointState {
         let statics = static_vars(node);
-        let mut vars = node_prompt_variables(statics, inputs);
+        // Only an agent's executor hands a long text as a file; a code node gets it whole.
+        let agent = matches!(node.kind, NodeKind::Harness { .. });
+        let spilled = (scratch_dir.filter(|_| agent))
+            .and_then(|dir| hand_long_texts_as_files(inputs, dir).ok());
+        let shown = spilled.as_ref().map_or(inputs, |(shown, _)| shown);
+        let mut vars = node_prompt_variables(statics, shown);
         vars.insert("iteration", iteration.to_string());
         let static_brief = statics.is_some_and(|s| s.contains_key(BRIEF));
         let named_values = inputs
@@ -409,7 +423,7 @@ mod tests {
     fn hold(plan: &mut BreakpointPlan) -> Option<HeldBreakpointState> {
         let node = harness("a", true);
         let target = plan.hold_target(&node)?;
-        Some(plan.held_state(target, &node, &handoff(), 1, false, 7))
+        Some(plan.held_state(target, &node, &handoff(), None, 1, false, 7))
     }
 
     #[test]
@@ -448,7 +462,7 @@ mod tests {
             let Some(target) = plan.hold_target(&node) else {
                 panic!("node a holds at its breakpoint");
             };
-            let held = plan.held_state(target, &node, &inputs, 1, false, 7);
+            let held = plan.held_state(target, &node, &inputs, None, 1, false, 7);
             let pairs = |v: &[(&str, &str)]| -> BTreeMap<String, String> {
                 v.iter()
                     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -480,7 +494,7 @@ mod tests {
                 brief.as_ref(),
                 named_values.as_ref(),
             );
-            let edited = plan.held_state(held.target.clone(), &node, &inputs, 1, false, 9);
+            let edited = plan.held_state(held.target.clone(), &node, &inputs, None, 1, false, 9);
             assert_eq!(edited.resolved_prompt, after);
             assert_eq!(edited.brief, "a new plan");
         }
@@ -499,7 +513,7 @@ mod tests {
         let target = BreakpointTarget::Node {
             node_id: node.id.clone(),
         };
-        let held = plan.held_state(target, &node, &handoff(), 3, false, 7);
+        let held = plan.held_state(target, &node, &handoff(), None, 3, false, 7);
         assert_eq!(held.resolved_prompt, "Round 3: the plan");
     }
 

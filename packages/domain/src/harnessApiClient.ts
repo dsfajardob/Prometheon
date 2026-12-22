@@ -71,6 +71,7 @@ import {
   parseAgentCategory,
   parseAgentProfile,
   parseContextMode,
+  parseDataFieldDef,
   parseHarnessId,
   parseInvocationBudgets,
   parseLoopGuard,
@@ -911,6 +912,9 @@ function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBinding
     ...(rec['timeout_secs'] !== undefined ? { timeout_secs: expectNumber(rec['timeout_secs'], `${field}.timeout_secs`) } : {}),
     ...(rec['env_names'] !== undefined ? { env_names: expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
     ...(rec['reviewed'] !== undefined ? { reviewed: expectBoolean(rec['reviewed'], `${field}.reviewed`) } : {}),
+    ...(rec['data_fields'] !== undefined && rec['data_fields'] !== null
+      ? { data_fields: expectArray(rec['data_fields'], `${field}.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.data_fields[${String(idx)}]`)) }
+      : {}),
     ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
     ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
     ...(rec['parent_loop_id'] !== undefined

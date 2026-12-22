@@ -79,6 +79,7 @@ import type { WebSocketConnectionState } from './runTelemetryStore';
 import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
+  parseDataFieldDef,
   parseHarnessId,
   parseInvocationBudgets,
   parseNullableEffortId,
@@ -768,6 +769,9 @@ export function parseNodeKind(value: unknown, field: string): NodeKind {
           ? { env_names: expectStringArray(payload.env_names, `${field}.Code.env_names`) }
           : {}),
         ...(reviewed !== null ? { reviewed } : {}),
+        ...(payload.data_fields !== undefined && payload.data_fields !== null
+          ? { data_fields: expectArray(payload.data_fields, `${field}.Code.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.Code.data_fields[${String(idx)}]`)) }
+          : {}),
       },
     };
   }

@@ -97,10 +97,11 @@ CREATE INDEX IF NOT EXISTS idx_events_invocation_id ON events(invocation_id, seq
 ALTER TABLE invocations ADD COLUMN final_text TEXT; \
 ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
+const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 37;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 38;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1304,6 +1305,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
     // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
+    // The run key and the handoff hash of a recorded node (step 38).
+    apply_additive_migration(pool, MIGRATION_EPC006_REPLAY_KEYS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1483,7 +1486,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
     }
 }
 
-fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
+pub(crate) fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
     let node_id: String = row.try_get("node_id")?;
     let status_raw: String = row.try_get("status")?;
     let iteration: i64 = row.try_get("iteration")?;
@@ -2729,7 +2732,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (38, 38));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2935,6 +2938,92 @@ mod tests {
         )
         .execute(ws_db.pool())
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_37_gains_the_replay_key_columns() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use flow_contracts::{RunKeyScope, SessionId, TurnId};
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        // A store as schema 37 left it, with a node recorded before run keys existed.
+        sqlx::raw_sql(
+            "DROP INDEX idx_node_runs_run_key;
+             ALTER TABLE node_runs DROP COLUMN handoff_hash;
+             ALTER TABLE node_runs DROP COLUMN run_key;
+             INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json, outputs_json)
+             VALUES ('run_old', 'writer', 'succeeded', 1, '{}', '{}');
+             PRAGMA user_version = 37",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let old: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT run_key, handoff_hash FROM node_runs WHERE run_id = 'run_old'")
+                .fetch_one(upgraded.pool())
+                .await?;
+        assert_eq!(
+            old,
+            (None, None),
+            "an earlier row has no key and is never reused"
+        );
+
+        // The rows of a unit's work are read by the bounds of its scope, whatever run wrote them.
+        let scope = |turn: &str| RunKeyScope {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            turn_id: TurnId::new(turn),
+            card_id: None,
+            revision: std::num::NonZeroU32::MIN,
+        };
+        let node = flow_contracts::NodeId::from("writer");
+        for (run, turn) in [
+            ("run_a", "trn_build"),
+            ("run_b", "trn_build"),
+            ("run_c", "trn_b"),
+        ] {
+            sqlx::query(
+                "INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json,
+                    outputs_json, run_key, handoff_hash)
+                 VALUES (?1, 'writer', 'succeeded', 1, '{}', '{}', ?2, 'h1')",
+            )
+            .bind(run)
+            .bind(scope(turn).node_key(&node, 1).to_string())
+            .execute(upgraded.pool())
+            .await?;
+        }
+        let (from, before) = scope("trn_build").key_range();
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM node_runs WHERE run_key >= ?1 AND run_key < ?2 ORDER BY run_id",
+        )
+        .bind(from)
+        .bind(before)
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(runs, ["run_a", "run_b"]);
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%run_key%' OR name = 'node_runs'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: run keys live only in the workspace store"
+        );
         Ok(())
     }
 }

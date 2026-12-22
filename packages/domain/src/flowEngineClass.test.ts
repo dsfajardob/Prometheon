@@ -936,6 +936,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const codeNode: Required<FlowCodeBindingDef> = {
       node_id: 'code_1', label: 'Lint', language: 'Shell', script: 'echo ok', output_kind: 'Text',
       writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
+      data_fields: [{ name: 'warnings', field_type: 'number', required: true, description: 'How many warnings' }],
       turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
     };
     // Every nested value Required too: a field the parser drops fails the deep equality below.
@@ -1804,6 +1805,21 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
 
     const extracted = turnRoundFlowEngine.extractConfigFile(compiled);
     expect(extracted.code_nodes).toEqual([codeBinding]);
+    expect(codeNode?.kind).not.toHaveProperty('Code.data_fields');
+    expect(extracted.code_nodes?.[0]).not.toHaveProperty('data_fields');
+
+    // A code node that declares its fields keeps them through the parsers and both conversions.
+    const withFields: FlowConfigFile = {
+      ...config,
+      code_nodes: [{ ...codeBinding, data_fields: [{ name: 'ok', field_type: 'yes_no', required: true, description: 'Whether it went well' }] }],
+    };
+    const parsedConfig = parseFlowConfigFile(JSON.parse(JSON.stringify(withFields)) as unknown);
+    expect(parsedConfig.code_nodes).toEqual(withFields.code_nodes);
+    const compiledWithFields = turnRoundFlowEngine.compileConfigToGraph(parsedConfig);
+    const kindWithFields = compiledWithFields.nodes.find((n) => n.id === 'code-1')?.kind;
+    expect(kindWithFields).toHaveProperty('Code.data_fields', withFields.code_nodes?.[0]?.data_fields);
+    expect(parseNodeKind(JSON.parse(JSON.stringify(kindWithFields)) as unknown, 'kind')).toEqual(kindWithFields);
+    expect(turnRoundFlowEngine.extractConfigFile(compiledWithFields).code_nodes).toEqual(withFields.code_nodes);
   });
 
   it('FlowApiClient supports testRunCodeNode and markCodeNodeReviewed with NodeKind::Code decoding', async () => {

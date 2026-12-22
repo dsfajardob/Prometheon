@@ -247,6 +247,7 @@ mod tests {
             timeout_secs: 30,
             env_names: Vec::new(),
             reviewed: true,
+            data_fields: None,
         };
         let (ci, co) = default_ports_for_kind(&code_kind);
         let graph = FlowGraph {
@@ -358,6 +359,7 @@ mod tests {
                 timeout_secs: 30,
                 env_names: Vec::new(),
                 reviewed: true,
+                data_fields: None,
             };
             n
         };
