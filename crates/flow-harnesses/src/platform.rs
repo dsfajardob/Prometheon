@@ -1021,15 +1021,17 @@ pub use imp::{
 pub const COMMAND_LINE_ARGUMENTS_MAX: usize = 64;
 /// The most bytes (UTF-8, after cleaning) of one command line returned, all arguments together.
 pub const COMMAND_LINE_BYTES_MAX: usize = 4096;
+/// Shown after `NAME=` in place of the value of a trailing `NAME=value` argument.
+pub const COMMAND_LINE_HIDDEN_VALUE: &str = "…";
 
 /// The command line of one running process, read at the moment a person asked for it.
 ///
 /// UNMASKED: AN ARGUMENT MAY BE A KEY. NOTHING LEAVES BUT THROUGH [`Self::into_masked`]; ITS
 /// BYTES ARE ZEROED WHEN IT IS DROPPED. It holds what the system reports as arguments, as `ps`
-/// shows them to the same user: a process that rewrote its argument area (a title) can shift its
-/// environment into them. The check on the daemon's variable names and the caller's mask are the
-/// nets; what stays is a variable the daemon does not have, text glued into an argument, a read
-/// on an `exec`, and a secret of no known shape. No `Clone`; `Debug` prints the count only.
+/// shows them to the same user. A program that changed its title can shift its environment into
+/// them, at their END, so the name check, the hidden values of trailing `NAME=value` arguments
+/// and the caller's mask are the nets; what stays is text glued into an argument, a read on an
+/// `exec`, and a secret of no known shape. No `Clone`; `Debug` prints the count only.
 #[derive(Default)]
 pub struct UnmaskedCommandLine {
     /// `argv[0]` first, each cleaned UTF-8 (see `printable`), never grown after it was filled.
@@ -1049,23 +1051,41 @@ pub struct MaskedCommandLine {
 }
 
 impl UnmaskedCommandLine {
-    /// The only way out: every argument through `mask` (key shapes, the values of key
-    /// variables). The unmasked bytes are zeroed when `self` is dropped, at the end of this call.
+    /// The only way out: `mask` is called once per argument, IN ORDER (a promise). A program that
+    /// changed its title can show its environment at the end of its arguments, so each of the
+    /// trailing `NAME=value` ones (empty ones skipped, never `argv[0]`) reaches it as `NAME=` and
+    /// [`COMMAND_LINE_HIDDEN_VALUE`]: the value never shows, the name stays. Zeroed at the end.
     #[must_use]
-    pub fn into_masked(self, mask: impl Fn(&str) -> String) -> MaskedCommandLine {
-        let masked = |argument: &Vec<u8>| mask(std::str::from_utf8(argument).unwrap_or_default());
+    pub fn into_masked(self, mut mask: impl FnMut(&str) -> String) -> MaskedCommandLine {
+        let all = &self.arguments;
+        let other = |a: &Vec<u8>| !a.is_empty() && assignment(a).is_none();
+        let hidden_from = all.iter().rposition(other).map_or(1, |at| at + 1);
+        let arguments = all.iter().enumerate().map(|(at, argument)| {
+            match assignment(argument).filter(|_| at >= hidden_from) {
+                Some(name) => mask(&format!("{name}{COMMAND_LINE_HIDDEN_VALUE}")),
+                None => mask(std::str::from_utf8(argument).unwrap_or_default()),
+            }
+        });
         MaskedCommandLine {
-            arguments: self.arguments.iter().map(masked).collect(),
+            arguments: arguments.collect(),
             cut: self.cut,
             more: self.more,
         }
     }
 
     fn wipe(&mut self) {
-        for argument in &mut self.arguments {
-            drop(ZeroOnDrop(argument));
-        }
+        self.arguments.iter_mut().for_each(|a| drop(ZeroOnDrop(a)));
     }
+}
+
+/// Pure. `NAME=` of an argument that reads `NAME=…` (a letter or `_`, then letters, digits, `_`).
+fn assignment(argument: &[u8]) -> Option<&str> {
+    let end = argument
+        .iter()
+        .position(|&b| !b.is_ascii_alphanumeric() && b != b'_')?;
+    let word = end > 0 && argument.first().is_some_and(|b| !b.is_ascii_digit());
+    let name = argument.get(..=end).filter(|n| word && n.ends_with(b"="))?;
+    std::str::from_utf8(name).ok()
 }
 
 impl Drop for UnmaskedCommandLine {
@@ -1085,11 +1105,11 @@ impl std::fmt::Debug for UnmaskedCommandLine {
 pub enum CommandLineUnavailable {
     /// No process has the pid, or it names another process now (another start token).
     Ended,
-    /// Not given (Linux, Windows, another user's, a zombie, odd layout), or an argument is `NAME=`.
+    /// Linux, Windows, another user's process, a zombie, an odd layout, or a name-check hit.
     NotAvailable,
     /// Not read within the caller's timeout; what the read gives later is dropped.
     TimedOut,
-    /// Not checked: pid 0 or 1, the daemon's, a row without a start token, or an unreadable one.
+    /// Pid 0, pid 1, the daemon's own pid, a row without a start token, or one this user cannot read.
     Refused,
 }
 
@@ -1135,10 +1155,9 @@ fn bounded_command_line(area: &[u8]) -> UnmaskedCommandLine {
 
 /// Pure. The arguments in a `KERN_PROCARGS2` buffer: a native-endian `int` argc, the path the
 /// process was started from, NULs up to a multiple of 8 bytes (the kernel's layout, seen on
-/// macOS 27), argc NUL-ended strings, then the environment. The walk stops at the argc-th NUL; it
-/// cannot see where a process that rewrote them ends its arguments (`reaches_environment` checks
-/// that). Anything else (argc below 0 or above 4096, another padding, an empty first argument a
-/// longer padding could hide, fewer than argc strings) is `NotAvailable`, never a partial list.
+/// macOS 27), argc NUL-ended strings, then the environment. The walk stops at the argc-th NUL
+/// (where a rewritten area ends its arguments it cannot see). Anything else (argc below 0 or over
+/// 4096, another padding, an empty first argument, too few strings) is `NotAvailable`.
 #[cfg(any(target_os = "macos", test))]
 fn parse_procargs2(buffer: &[u8]) -> Result<UnmaskedCommandLine, CommandLineUnavailable> {
     const ARGC_MAX: usize = 4096;
@@ -1164,8 +1183,7 @@ fn parse_procargs2(buffer: &[u8]) -> Result<UnmaskedCommandLine, CommandLineUnav
 }
 
 /// Pure. Whether an argument reads `NAME=…` for a NAME of `names` (exact bytes) or starting with
-/// `PROMETHEON_` (a run's own variables): then the walk took environment. Blind to a variable the
-/// daemon does not have and to text glued into an argument; refuses `env NAME=x cmd` too.
+/// `PROMETHEON_` (a run's own): the walk took environment (or it is `env HOME=x cmd`).
 fn reaches_environment(arguments: &[Vec<u8>], names: &BTreeSet<Vec<u8>>) -> bool {
     arguments.iter().any(|argument| {
         let name = argument.iter().position(|&b| b == b'=');
@@ -1174,9 +1192,8 @@ fn reaches_environment(arguments: &[Vec<u8>], names: &BTreeSet<Vec<u8>>) -> bool
     })
 }
 
-/// Zeroes the bytes it borrows when dropped, on every way out of the function that holds it, by
-/// `write_volatile`, which the compiler must keep although nothing reads the bytes again (a
-/// `fill(0)` before a free is a dead store it may remove; `black_box` is only a hint).
+/// Zeroes the bytes it borrows when dropped (every way out) by `write_volatile`, which the compiler
+/// must keep (a `fill(0)` before a free is a dead store it may remove; `black_box` is a hint).
 struct ZeroOnDrop<'a>(&'a mut [u8]);
 
 impl Drop for ZeroOnDrop<'_> {
@@ -1201,10 +1218,10 @@ fn sysctl_read(mib: &mut [libc::c_int], out: &mut [u8]) -> Option<usize> {
 }
 
 /// macOS: `sysctl(KERN_PROCARGS2)` copies the whole argument area, arguments AND environment,
-/// into a buffer that never leaves this function: lent to the call and to `inspect` (whose answer
-/// cannot borrow from it), never returned, kept, formatted or logged, zeroed on every way out by
-/// the guard declared after it. It is `KERN_ARGMAX` long; the kernel fills it whole, from inside,
-/// for a longer area without an error, so a copy that comes near its end is refused.
+/// into a buffer that never leaves this function: lent to the call and to `inspect` (which must
+/// not copy it out), never returned, kept, formatted or logged, zeroed on every way out by the
+/// guard declared after it. It is `KERN_ARGMAX` long; the kernel fills it whole, from inside, for
+/// a longer area without an error, so a copy that comes near its end is refused.
 #[cfg(target_os = "macos")]
 fn procargs2<T>(pid: u32, inspect: impl FnOnce(&[u8]) -> T) -> Result<T, CommandLineUnavailable> {
     const BUFFER_MAX: usize = 4 << 20; // A bound on the allocation: `KERN_ARGMAX` is 1 MiB.
@@ -1238,9 +1255,8 @@ fn read_command_line(_pid: u32) -> Result<UnmaskedCommandLine, CommandLineUnavai
     Err(CommandLineUnavailable::NotAvailable)
 }
 
-/// Pure over its readers. The start token is checked before the read (another, none, or no
-/// process: nothing is read) and after it (another: the pid was given again during the read,
-/// what was read is dropped); then the arguments against the names, gathered once.
+/// Pure over its readers. The start token before the read (another, none, no process: nothing is
+/// read) and after it (another: what was read is dropped), then the names, gathered once.
 fn read_checked(
     pid: u32,
     start_token: &str,
@@ -1269,9 +1285,9 @@ fn read_checked(
 
 /// The command line of ONE running process of a run, read at the moment a person asks for it:
 /// the process of the caller's row, `pid` with the `start_token` that row holds (none: refused),
-/// checked before and after the read. Nothing is stored, logged or kept, the process watch never
-/// calls it, the result leaves only through a mask (see [`UnmaskedCommandLine`]). No process is
-/// started: system calls on a blocking thread, given up after `timeout`; macOS only for now.
+/// checked before and after the read, then against the NAMES (never values) of the daemon's
+/// environment. Nothing is stored, logged or kept; the watch never calls it; the result leaves
+/// only through a mask. No process is started; given up after `timeout`; macOS only for now.
 ///
 /// # Errors
 /// [`CommandLineUnavailable`], never a text of the process or the OS.
@@ -1282,7 +1298,6 @@ pub async fn read_process_command_line(
 ) -> Result<UnmaskedCommandLine, CommandLineUnavailable> {
     let token = start_token.to_owned();
     let read = tokio::task::spawn_blocking(move || {
-        // The names, never the values, of the daemon's own environment variables.
         let names = || {
             std::env::vars_os()
                 .map(|(name, _)| name.into_encoded_bytes())
@@ -1993,6 +2008,8 @@ mod tests {
         assert!(!arguments.iter().any(leaks));
 
         let read = read_process_command_line;
+        // The read takes milliseconds; it could only be ready at the first poll if this thread
+        // lost the CPU for that long right after `spawn_blocking` (very unlikely).
         let zero = read(pid, &token, Duration::ZERO).await.err();
         assert_eq!(zero, Some(CommandLineUnavailable::TimedOut));
         assert_eq!(
@@ -2159,8 +2176,10 @@ mod tests {
             through(3, &[b"env", b"X=1", b"tool", b"HOME=/x"]),
             kept(&["env", "X=1", "tool"])
         );
-        let foreign = through(2, &[b"node s.js", b"WRAPPER_ONLY=v", b"HOME=/x"]);
-        assert_eq!(foreign, kept(&["node s.js", "WRAPPER_ONLY=v"]));
+        // A one-off variable first in the environment (`sh -c 'TOKEN=v exec node s.js'`) passes
+        // the name check, but the value of a trailing `NAME=value` never shows; the name does.
+        let foreign = through(2, &[b"node s.js", b"TOKEN=not-a-key-0123", b"HOME=/x"]);
+        assert_eq!(foreign, kept(&["node s.js", "TOKEN=…"]));
 
         let hit = |argument: &str| reaches_environment(&[argument.as_bytes().to_vec()], &names);
         assert!(hit("HOME=/x") && hit("PATH=") && hit("PROMETHEON_ANY=1"));
@@ -2216,8 +2235,37 @@ mod tests {
     fn the_command_line_leaves_through_the_mask_and_is_zeroed() {
         let line = bounded_command_line(b"tool\0--token\0sk-value\0");
         assert_eq!(format!("{line:?}"), "UnmaskedCommandLine(3 arguments)");
-        let masked = line.into_masked(|a| a.replace("sk-value", "[key]"));
-        assert_eq!(masked.arguments, ["tool", "--token", "[key]"]);
+        let mut after_token = false;
+        let masked = line.into_masked(|a| {
+            let shown = if after_token {
+                "[key]".to_owned()
+            } else {
+                a.to_owned()
+            };
+            after_token = a == "--token";
+            shown
+        });
+        assert_eq!(
+            masked.arguments,
+            ["tool", "--token", "[key]"],
+            "called in order"
+        );
+
+        let trailing: [(&[u8], &[&str]); 7] = [
+            (b"make\0CC=clang\0", &["make", "CC=…"]),
+            (b"env\0X=1\0cmd\0", &["env", "X=1", "cmd"]),
+            (b"title\0A=1\0B=2\0\0\0", &["title", "A=…", "B=…", "", ""]),
+            (b"A=B\0", &["A=B"]),
+            (b"A=B\0C=D\0", &["A=B", "C=…"]),
+            (
+                b"A=B\0--flag=value\0_x1=2\0",
+                &["A=B", "--flag=value", "_x1=…"],
+            ),
+            (b"tool\x001A=x\0", &["tool", "1A=x"]),
+        ];
+        for (area, expected) in trailing {
+            assert_eq!(shown(bounded_command_line(area)).0, expected);
+        }
 
         let mut line = bounded_command_line(b"tool\0sk-value\0");
         line.wipe();
