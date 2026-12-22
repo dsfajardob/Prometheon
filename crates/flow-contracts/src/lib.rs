@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod delivery;
 pub mod disclaimer;
 pub mod export;
+mod flow_context;
 pub mod flow_schema;
 pub mod harness;
 pub mod invocations;
@@ -58,6 +59,7 @@ pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
     DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
+pub use flow_context::*;
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
@@ -553,6 +555,11 @@ pub enum NodeKind {
         env_names: Vec<String>,
         #[serde(default = "default_true")]
         reviewed: bool,
+        /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+        /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+        /// type fails the node. Fields beyond the list are kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     },
     Harness {
         cli_bin: String,
@@ -1046,6 +1053,11 @@ pub struct FlowCodeBindingDef {
     pub env_names: Vec<String>,
     #[serde(default = "default_true")]
     pub reviewed: bool,
+    /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+    /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+    /// type fails the node. Fields beyond the list are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

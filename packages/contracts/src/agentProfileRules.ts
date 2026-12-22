@@ -2,6 +2,13 @@ import type { DataFieldDef, DataFieldType } from './bindings';
 
 export const MAX_ENV_NAME_LEN: number = 128;
 
+/** The most fields one data output declares (`DATA_FIELDS_MAX`). */
+export const DATA_FIELDS_MAX: number = 40;
+/** The most characters of a field's name (`DATA_FIELD_NAME_MAX_CHARS`). */
+export const DATA_FIELD_NAME_MAX_CHARS: number = 40;
+/** The most characters of a field's one-line description (`DATA_FIELD_DESCRIPTION_MAX_CHARS`). */
+export const DATA_FIELD_DESCRIPTION_MAX_CHARS: number = 200;
+
 export const RESERVED_DATA_FIELD_NAMES: readonly string[] = [
   'type', 'usage', 'tool_calls', 'reasoning', 'kpis', 'brief', 'decisions',
 ];
@@ -18,7 +25,8 @@ function isValidEnvName(name: string): boolean {
   return name.length > 0 && name.length <= MAX_ENV_NAME_LEN && ENV_NAME_RE.test(name);
 }
 
-function isValidDataFieldName(name: string): boolean {
+/** Whether `name` has the shape of a data field's name (`is_valid_data_field_name`). A part of a name of the flow context has the same shape. */
+export function isValidDataFieldName(name: string): boolean {
   return DATA_FIELD_NAME_RE.test(name);
 }
 
@@ -40,16 +48,25 @@ export function validateEnvNames(names: readonly string[]): Record<string, strin
   return errors;
 }
 
+/**
+ * What is wrong with a list of data fields, by field: the twin of Rust `validate_data_fields`,
+ * with the same sentences. Both run `tests/fixtures/data-field-cases.json`.
+ */
 export function validateDataFields(fields: readonly DataFieldDef[]): Record<string, string> {
   if (fields.length === 0) {
     return { 'output_contract.fields': 'Data output contract must declare at least one field.' };
+  }
+  if (fields.length > DATA_FIELDS_MAX) {
+    return { 'output_contract.fields': `A data output has at most ${String(DATA_FIELDS_MAX)} fields.` };
   }
   const errors: Record<string, string> = {};
   const seen = new Set<string>();
   fields.forEach((def, idx) => {
     const nameKey = `output_contract.fields[${String(idx)}].name`;
     if (!isValidDataFieldName(def.name)) {
-      errors[nameKey] = `Data field name '${def.name}' must use lowercase letters, digits, and underscores.`;
+      errors[nameKey] = `Data field name '${def.name}' must start with a lowercase letter and contain only lowercase letters, digits, and underscores.`;
+    } else if (def.name.length > DATA_FIELD_NAME_MAX_CHARS) {
+      errors[nameKey] = `Field name '${def.name}' is longer than ${String(DATA_FIELD_NAME_MAX_CHARS)} characters.`;
     } else if (RESERVED_SET.has(def.name)) {
       errors[nameKey] = `Data field name '${def.name}' is reserved by the runtime envelope.`;
     } else if (seen.has(def.name)) {
@@ -57,8 +74,12 @@ export function validateDataFields(fields: readonly DataFieldDef[]): Record<stri
     } else {
       seen.add(def.name);
     }
-    if (def.description !== undefined && def.description !== null && /[\r\n]/.test(def.description)) {
-      errors[`output_contract.fields[${String(idx)}].description`] = 'Data field description must be a single line.';
+    const description = def.description ?? '';
+    const descriptionKey = `output_contract.fields[${String(idx)}].description`;
+    if (/[\r\n]/.test(description)) {
+      errors[descriptionKey] = 'Data field description must be a single line.';
+    } else if (Array.from(description).length > DATA_FIELD_DESCRIPTION_MAX_CHARS) {
+      errors[descriptionKey] = `The description of field '${def.name}' is longer than ${String(DATA_FIELD_DESCRIPTION_MAX_CHARS)} characters.`;
     }
   });
   return errors;

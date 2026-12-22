@@ -234,6 +234,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     timeout_secs,
                     env_names,
                     reviewed,
+                    data_fields,
                 } => {
                     code_nodes.push(FlowCodeBindingDef {
                         node_id: node.id.clone(),
@@ -245,6 +246,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         timeout_secs: *timeout_secs,
                         env_names: env_names.clone(),
                         reviewed: *reviewed,
+                        data_fields: data_fields.clone(),
                         turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
                         round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
                         parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
@@ -514,6 +516,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     timeout_secs: code.timeout_secs,
                     env_names: code.env_names.clone(),
                     reviewed: code.reviewed,
+                    data_fields: code.data_fields.clone(),
                 };
                 let (inputs, outputs) = default_ports_for_kind(&kind);
                 nodes.push(FlowNode {
@@ -1607,12 +1610,18 @@ mod tests {
                 node_id: NodeId::from("code-1"),
                 label: "Lint Check".to_owned(),
                 language: flow_contracts::CodeLanguage::Python,
-                script: "print('{\"verdict\": \"approved\"}')".to_owned(),
-                output_kind: OutputKind::Verdict,
+                script: "print('{\"warnings\": 0}')".to_owned(),
+                output_kind: OutputKind::Data,
                 writes_code: false,
                 timeout_secs: 120,
                 env_names: vec!["CI".to_owned()],
                 reviewed: true,
+                data_fields: Some(vec![flow_contracts::projects_agents::DataFieldDef {
+                    name: "warnings".to_owned(),
+                    field_type: flow_contracts::projects_agents::DataFieldType::Number,
+                    required: true,
+                    description: Some("How many warnings the linter gave".to_owned()),
+                }]),
                 turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,

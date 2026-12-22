@@ -1,6 +1,72 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { DataFieldDef } from './bindings';
-import { validateDataFields, validateEnvNames } from './agentProfileRules';
+import {
+  ALL_DATA_FIELD_TYPES,
+  DATA_FIELD_DESCRIPTION_MAX_CHARS,
+  DATA_FIELD_NAME_MAX_CHARS,
+  DATA_FIELDS_MAX,
+  validateDataFields,
+  validateEnvNames,
+} from './agentProfileRules';
+
+// `tests/fixtures/data-field-cases.json` is one file that the Rust test of `validate_data_fields`
+// reads too: it pins both sides, their limits and their sentences.
+
+interface DataFieldCase {
+  readonly label: string;
+  readonly fields: readonly DataFieldDef[];
+  /** Field and sentence of each finding, in order. */
+  readonly errors: readonly (readonly [string, string])[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function text(value: unknown): string {
+  if (typeof value !== 'string') throw new Error(`not text: ${JSON.stringify(value)}`);
+  return value;
+}
+
+function list(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error(`not a list: ${JSON.stringify(value)}`);
+  return value;
+}
+
+function fieldDef(item: unknown): DataFieldDef {
+  if (!isRecord(item)) throw new Error(`not a field: ${JSON.stringify(item)}`);
+  const fieldType = ALL_DATA_FIELD_TYPES.find((known) => known === item['field_type']);
+  const { required, description } = item;
+  if (fieldType === undefined) throw new Error(`unknown type in ${JSON.stringify(item)}`);
+  return {
+    name: text(item['name']),
+    field_type: fieldType,
+    ...(typeof required === 'boolean' ? { required } : {}),
+    ...(typeof description === 'string' || description === null ? { description } : {}),
+  };
+}
+
+function dataFieldCase(item: unknown): DataFieldCase {
+  if (!isRecord(item)) throw new Error(`not a case: ${JSON.stringify(item)}`);
+  return {
+    label: text(item['label']),
+    fields: list(item['fields']).map(fieldDef),
+    errors: list(item['errors']).map((error) => {
+      if (!isRecord(error)) throw new Error(`not a finding: ${JSON.stringify(error)}`);
+      return [text(error['field']), text(error['message'])];
+    }),
+  };
+}
+
+const parsedShared: unknown = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'fixtures', 'data-field-cases.json'), 'utf8'),
+);
+const SHARED: { readonly limits: unknown; readonly cases: readonly DataFieldCase[] } = isRecord(parsedShared)
+  ? { limits: parsedShared['limits'], cases: list(parsedShared['cases']).map(dataFieldCase) }
+  : { limits: null, cases: [] };
 
 describe('worker v2 pure rules (table-driven)', () => {
   it.each<{
@@ -21,52 +87,19 @@ describe('worker v2 pure rules (table-driven)', () => {
     const errors = validateEnvNames(names);
     expect(Object.keys(errors)).toEqual(expectedErrorKeys);
   });
+});
 
-  it.each<{
-    readonly label: string;
-    readonly fields: readonly DataFieldDef[];
-    readonly expectedErrorKeys: readonly string[];
-  }>([
-    {
-      label: 'empty list rejected',
-      fields: [],
-      expectedErrorKeys: ['output_contract.fields'],
-    },
-    {
-      label: 'valid fields',
-      fields: [
-        { name: 'score', field_type: 'number', required: true, description: 'Overall score' },
-        { name: 'is_ready', field_type: 'yes_no', required: false, description: null },
-      ],
-      expectedErrorKeys: [],
-    },
-    {
-      label: 'uppercase name invalid',
-      fields: [{ name: 'Score', field_type: 'number', required: true }],
-      expectedErrorKeys: ['output_contract.fields[0].name'],
-    },
-    {
-      label: 'reserved envelope name rejected',
-      fields: [{ name: 'decisions', field_type: 'list', required: true }],
-      expectedErrorKeys: ['output_contract.fields[0].name'],
-    },
-    {
-      label: 'duplicate field name rejected',
-      fields: [
-        { name: 'summary', field_type: 'text', required: true },
-        { name: 'summary', field_type: 'text', required: false },
-      ],
-      expectedErrorKeys: ['output_contract.fields[1].name'],
-    },
-    {
-      label: 'multiline description rejected',
-      fields: [
-        { name: 'summary', field_type: 'text', required: true, description: 'line 1\nline 2' },
-      ],
-      expectedErrorKeys: ['output_contract.fields[0].description'],
-    },
-  ])('validateDataFields: $label', ({ fields, expectedErrorKeys }) => {
-    const errors = validateDataFields(fields);
-    expect(Object.keys(errors)).toEqual(expectedErrorKeys);
+describe('data field rules (twin of validate_data_fields)', () => {
+  it('keeps the limits of the shared cases', () => {
+    expect(SHARED.limits).toEqual({
+      fields: DATA_FIELDS_MAX,
+      name_chars: DATA_FIELD_NAME_MAX_CHARS,
+      description_chars: DATA_FIELD_DESCRIPTION_MAX_CHARS,
+    });
+    expect(SHARED.cases.length).toBeGreaterThan(10);
+  });
+
+  it.each(SHARED.cases)('$label', ({ fields, errors }) => {
+    expect(Object.entries(validateDataFields(fields))).toEqual(errors);
   });
 });
