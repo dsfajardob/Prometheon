@@ -36,7 +36,8 @@ use crate::live::{LiveToolCall, LiveWorkerState};
 use crate::session_runtime::InspectableBlobRef;
 use crate::{LibraryItemId, impl_branded_id};
 
-/// The longest command line kept for a watched process, in characters.
+/// The longest program name kept for a watched process ([`RunProcessRecord::command`]), in
+/// characters. A process's command line is never kept.
 pub const PROCESS_COMMAND_MAX_CHARS: usize = 300;
 
 /// How many sub-agents at work one [`InsideChangedEvent`] describes; more are counted only.
@@ -350,9 +351,9 @@ pub struct RunProcessRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_token: Option<String>,
     pub kind: ProcessKind,
-    /// What is kept of its command line: at most [`PROCESS_COMMAND_MAX_CHARS`] characters, with
-    /// every secret replaced by the name of the pattern it matched, or the program's name alone
-    /// where the OS gives no more. Never a value of its environment (hard constraint 2).
+    /// The program's name, without its folder, at most [`PROCESS_COMMAND_MAX_CHARS`]
+    /// characters. Nothing of its command line is kept: no argument and no value of its
+    /// environment (hard constraint 2).
     pub command: String,
     #[specta(type = specta_typescript::Number)]
     pub first_seen_utc_ms: i64,
