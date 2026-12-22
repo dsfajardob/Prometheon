@@ -824,6 +824,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             author_name: None,
             round: None,
             size: Some(CardSize::S),
+            chat_draft: None,
         })?),
     )
     .await?;
@@ -1702,6 +1703,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
                 author_name: None,
                 round: None,
                 size: None,
+                chat_draft: None,
             })?),
         )
         .await?;
@@ -1733,6 +1735,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             author_name: None,
             round: None,
             size: None,
+            chat_draft: None,
         })?),
     )
     .await?;
@@ -1788,6 +1791,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             author_name: None,
             round: None,
             size: None,
+            chat_draft: None,
         })?),
     )
     .await?;
@@ -2389,6 +2393,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             author_name: Some("User".to_owned()),
             round: None,
             size: None,
+            chat_draft: None,
         })?),
     )
     .await?;

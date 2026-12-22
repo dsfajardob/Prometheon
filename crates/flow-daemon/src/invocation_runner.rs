@@ -40,7 +40,10 @@ use flow_engine::{
     output_checks::{RepairDecision, decide_repair},
 };
 use flow_git_cas::GitWorktreeDriver;
-use flow_harnesses::{runner::StreamSummary, tool_transport::plan_tool_run};
+use flow_harnesses::{
+    runner::StreamSummary,
+    tool_transport::{ToolRunPlan, plan_coordinator_run, plan_tool_run},
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior},
@@ -49,6 +52,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
@@ -78,6 +82,18 @@ pub struct InvocationRequest {
     /// consults). A flow run's coordinator owns its nodes' events, so its bridge passes `false`.
     pub publish_node_events: bool,
     pub cancel: CancellationToken,
+    /// A session chat reply: its CLI is given the coordinator's tool server when it declares
+    /// commands. `None` for every other run.
+    pub coordinator: Option<CoordinatorReply>,
+}
+
+/// A coordinator run's session, the served commands its agent declares and, for a chat reply,
+/// the message it answers (`None`: its commands' notes go to no chat).
+#[derive(Clone, Debug)]
+pub struct CoordinatorReply {
+    pub session_id: SessionId,
+    pub commands: Vec<CoordinatorCommandKind>,
+    pub chat: Option<CoordinatorChatRef>,
 }
 
 /// Runs invocations. Harness classes come from a swappable [`HarnessRegistry`] and processes
@@ -119,6 +135,10 @@ struct Trace {
     stuck: Option<StuckDetails>,
     /// When the last attempt's CLI said its quota comes back, if it said.
     reset_at: Option<i64>,
+    /// The changes a chat reply's commands made so far, across its attempts.
+    coordinator_changes: u32,
+    /// Whether the chat was told that the reply runs without its commands.
+    commands_unreached: bool,
 }
 
 /// What the guard makes of one stream event.
@@ -847,7 +867,6 @@ impl InvocationRunner {
             invocation.stdin_prompt = invocation.stdin_prompt.as_ref().map(|_| prompt.clone());
         }
         let (b, ep) = (&*backend, &self.endpoint);
-        let mut run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
         // The CLI runs from where detection found it, never by its bare name from `PATH`; with
         // no detection at all, nothing runs.
         let detected = match &self.detection {
@@ -861,7 +880,6 @@ impl InvocationRunner {
             );
             return Err((Class::ProviderNotSupported, msg));
         };
-        run.command_line.program = program.to_string_lossy().into_owned();
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
@@ -871,19 +889,47 @@ impl InvocationRunner {
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
-            grants: run.grants.clone(),
+            grants: grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
-        // A ticket only when the run has a tool it could call with it: a granted one, a host
-        // module's offered to this node for this kind of invocation, or a plugin's.
         let ttl = remaining.saturating_add(TICKET_GRACE);
+        // A chat reply declaring commands gets the coordinator's tool server and ticket; when
+        // neither can be had it runs without commands, its prompt says so and so does the chat.
+        let reply = req.coordinator.as_ref().filter(|r| !r.commands.is_empty());
+        let coordinated = reply.and_then(|reply| {
+            let at = trace.coordinator_changes;
+            self.coordinated(b, &invocation, reply, ctx.clone(), ttl, at)
+        });
+        if let (Some(reply), None) = (reply, &coordinated) {
+            let note = crate::coordinator_runner::NO_COMMANDS_THIS_REPLY;
+            invocation.system_prompt = format!("{}\n\n{note}", invocation.system_prompt);
+            if !std::mem::replace(&mut trace.commands_unreached, true) {
+                let id = &plan.invocation_id;
+                Box::pin(crate::coordinator_runner::note_no_commands(
+                    store, reply, id,
+                ))
+                .await;
+            }
+        }
+        let (mut run, chat_ticket, scope) = match coordinated {
+            Some((run, ticket, scope)) => (run, Some(ticket), Some(scope)),
+            None => {
+                let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+                (run, None, None)
+            }
+        };
+        run.command_line.program = program.to_string_lossy().into_owned();
+        // A ticket only when the run has a tool it could call with it: a granted one, a host
+        // module's offered to this node for this kind of invocation, or a plugin's. A chat
+        // reply has the coordinator's ticket or none.
         let kind = crate::plugin_modules::run_kind(plan.kind);
         let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
         // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
         let plugins = !b.harness_capabilities().mcp
             && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
         let has_tools = !run.grants.tools.is_empty() || offered || plugins;
-        let ticket = has_tools.then(|| self.tools.issue(ctx, ttl));
+        let worker = has_tools && req.coordinator.is_none();
+        let ticket = chat_ticket.or_else(|| worker.then(|| self.tools.issue(ctx, ttl)));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
@@ -933,6 +979,9 @@ impl InvocationRunner {
         };
         let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
+        if let Some(scope) = scope {
+            trace.coordinator_changes = scope.changes_made();
+        }
         trace.reset_at = match &executed {
             Ok(HarnessOutcome {
                 quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
@@ -970,6 +1019,34 @@ impl InvocationRunner {
                 Err(err) => Err((classify_error(&err), err.to_string())),
             }
         }
+    }
+
+    /// A chat reply's tool server and ticket, its scope starting at `changes` made; `None`
+    /// when the CLI takes no MCP server or no ticket is issued (the session is not the run's).
+    fn coordinated(
+        &self,
+        backend: &dyn CliHarnessBackend,
+        invocation: &AgentInvocation,
+        reply: &CoordinatorReply,
+        ctx: ToolContext,
+        ttl: Duration,
+        changes: u32,
+    ) -> Option<(ToolRunPlan, RunTicket, Arc<CoordinatorScope>)> {
+        let base = self.endpoint.base_url.trim_end_matches('/');
+        let url = format!("{base}{}", crate::coordinator_tools::COORDINATOR_MCP_PATH);
+        let run = plan_coordinator_run(backend, invocation, &url, &self.helper)?;
+        let scope = CoordinatorScope::new(
+            reply.session_id.clone(),
+            reply.chat.clone(),
+            reply.commands.clone(),
+            changes,
+        );
+        let ticket = self.tools.issue_coordinator(ctx, scope, ttl)?;
+        let Some((_, scope)) = self.tools.coordinator_context(ticket.expose()) else {
+            self.tools.revoke(&ticket);
+            return None;
+        };
+        Some((run, ticket, scope))
     }
 
     /// The guard of one attempt, from the agent's loop guard and the app's stall settings.

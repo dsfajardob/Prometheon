@@ -1737,11 +1737,14 @@ pub enum SessionCommand {
         card_id: CardId,
         confirm_delete_commits: bool,
     },
-    /// A person returns the card to the Backlog, with an optional comment kept on its move.
+    /// A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+    /// Backlog, with an optional comment kept on its move.
     ReturnCard {
         card_id: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_chat: Option<bool>,
     },
     /// A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
     /// added or taken off): refused, with nothing changed, while the run holds the card.
@@ -2405,6 +2408,8 @@ pub struct InspectedToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_invocation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args_blob: Option<InspectableBlobRef>,
@@ -2427,6 +2432,7 @@ impl From<ToolCallRecord> for InspectedToolCall {
             duration_ms: record.duration_ms,
             module_tool: record.module_tool,
             plugin_tool: record.plugin_tool,
+            coordinator_command: record.coordinator_command,
             consult_invocation_id: None,
             args_blob: None,
             result_blob: None,
@@ -3163,6 +3169,7 @@ mod tests {
         );
         let from_call_json = serde_json::to_string(&from_call)?;
         for absent in [
+            r#""coordinator_command":"#,
             r#""consult_invocation_id":"#,
             r#""args_blob":"#,
             r#""result_blob":"#,

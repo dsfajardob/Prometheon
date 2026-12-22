@@ -133,6 +133,42 @@ function readDirJsonEntries(subdir, errors) {
   return entries;
 }
 
+const COORDINATOR_COMMAND_KINDS = new Set([
+  'session_state',
+  'read_artifact',
+  'pause_session',
+  'resume_session',
+  'create_card',
+  'return_card_to_backlog',
+  'request_cards_step',
+]);
+
+function validateCoordinatorCommands(fileName, data, errors) {
+  const cmds = data.coordinator_commands;
+  if (cmds === undefined || cmds === null) {
+    return;
+  }
+  if (!Array.isArray(cmds)) {
+    errors.push(
+      `${fileName}: coordinator_commands must be an array when present (got ${JSON.stringify(cmds)})`,
+    );
+    return;
+  }
+  if (data.runtime_kind === 'custom_program' && cmds.length > 0) {
+    errors.push(`${fileName}: custom_program agent cannot declare coordinator_commands`);
+  }
+  const seen = new Set();
+  for (const cmd of cmds) {
+    if (typeof cmd !== 'string' || !COORDINATOR_COMMAND_KINDS.has(cmd)) {
+      errors.push(`${fileName}: coordinator_commands contains unknown command '${String(cmd)}'`);
+    } else if (seen.has(cmd)) {
+      errors.push(`${fileName}: coordinator_commands contains duplicate command '${cmd}'`);
+    } else {
+      seen.add(cmd);
+    }
+  }
+}
+
 function validateAgents(agentEntries, errors) {
   const knownAgentIds = new Set();
   for (const { fileName, data } of agentEntries) {
@@ -153,6 +189,7 @@ function validateAgents(agentEntries, errors) {
     }
     validateOptionalSortIndex(fileName, data, errors);
     validateOptionalDefinitionVersion(fileName, data, errors);
+    validateCoordinatorCommands(fileName, data, errors);
   }
   return knownAgentIds;
 }

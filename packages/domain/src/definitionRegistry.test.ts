@@ -544,4 +544,31 @@ describe('definitionRegistry agent config import/export round-trip', () => {
       }
     }
   });
+
+  it('ships agt_coordinator with read-only ClaudeCode tools and all seven coordinator_commands', () => {
+    const entry = BUNDLED_AGENT_DEFINITION_FILES.find((f) => f.fileName === 'agents/agt_coordinator.json');
+    expect(entry).toBeDefined();
+    if (entry === undefined) return;
+    const parsed = parseAndValidateAgentConfigJson(entry.rawJson, 1);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.config.agent_id).toBe('agt_coordinator');
+    expect(parsed.config.provider).toBe('ClaudeCode');
+    expect(parsed.config.tools).toEqual({
+      read: true,
+      edit: false,
+      shell: false,
+      web: false,
+      library_item_ids: [],
+    });
+    expect(parsed.config.coordinator_commands).toEqual([
+      'session_state',
+      'read_artifact',
+      'pause_session',
+      'resume_session',
+      'create_card',
+      'return_card_to_backlog',
+      'request_cards_step',
+    ]);
+  });
 });

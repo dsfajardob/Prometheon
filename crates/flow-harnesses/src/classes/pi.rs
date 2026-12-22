@@ -100,6 +100,8 @@ impl_cli_harness_backend! {
                 session_fork: true,
                 cost_reporting: true,
                 mcp: true,
+                // `--tools`, `--exclude-tools` and `--no-mcp` hold the limits (confirmed for 1.8.0).
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -134,13 +136,17 @@ impl_cli_harness_backend! {
                 .map(|tool| (*tool).to_owned())
                 .chain(invocation.mcp_servers.iter().map(|s| pi_mcp_tool_pattern(&s.name)))
                 .collect();
-            if !tools.is_empty() {
+            if tools.is_empty() {
+                // Nothing allowed: `--no-tools` turns the person's extension tools off too,
+                // where a denylist of the built-ins would leave them on (confirmed for 1.8.0).
+                args.push("--no-tools".to_owned());
+            } else {
                 args.push("--tools".to_owned());
                 args.push(tools.join(","));
-            }
-            if !denied.is_empty() {
-                args.push("--exclude-tools".to_owned());
-                args.push(denied.join(","));
+                if !denied.is_empty() {
+                    args.push("--exclude-tools".to_owned());
+                    args.push(denied.join(","));
+                }
             }
             let mut scratch_files = Vec::new();
             if invocation.mcp_servers.is_empty() {

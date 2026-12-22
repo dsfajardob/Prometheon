@@ -74,6 +74,10 @@ function parseArgs(argv) {
     outputFormat: string | null;
     verbose: boolean;
     mcpFail: string | null;
+    resumeSession: string | null;
+    forkSession: boolean;
+    startedFile: string | null;
+    resultText: string | null;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -102,6 +106,13 @@ function parseArgs(argv) {
     outputFormat: null,
     verbose: false,
     mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
+    resumeSession: null,
+    forkSession: false,
+    startedFile: process.env.FAKE_CLI_STARTED_FILE ?? null,
+    resultText: process.env.FAKE_CLI_RESULT_TEXT ?? null,
+    // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
+    // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
+    toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
   };
 
   let i = 0;
@@ -205,25 +216,43 @@ function parseArgs(argv) {
         opts.verbose = true;
         break;
       }
+      case '--resume':
+      case '--session': {
+        opts.resumeSession = takeValue();
+        break;
+      }
+      case '--fork': {
+        opts.resumeSession = takeValue();
+        opts.forkSession = true;
+        break;
+      }
       case '--format':
       case '--setting-sources':
       case '--permission-mode':
       case '--tools':
       case '--allowedTools':
       case '--allowed-tools':
-      case '--resume':
       case '--mode':
       case '--session-dir':
       case '--exclude-tools':
-      case '--session':
-      case '--fork':
-      case '--mcp-config': {
+      case '--sandbox':
+      case '--mcp-config':
+      case '--extension': {
         takeValue();
+        break;
+      }
+      case '--fork-session': {
+        opts.forkSession = true;
         break;
       }
       case '--strict-mcp-config':
       case '--disable-slash-commands':
-      case '--fork-session': {
+      case '--no-mcp':
+      case '--no-session':
+      case '--no-tools':
+      case '--no-skills':
+      case '--no-prompt-templates':
+      case '--no-context-files': {
         break;
       }
       case '--deliverable': {
@@ -259,6 +288,14 @@ function parseArgs(argv) {
       }
       case '--mcp-fail': {
         opts.mcpFail = takeValue();
+        break;
+      }
+      case '--started-file': {
+        opts.startedFile = takeValue();
+        break;
+      }
+      case '--result-text': {
+        opts.resultText = takeValue();
         break;
       }
       case '--stream-fixture': {
@@ -301,6 +338,11 @@ async function readPipedStdin() {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+
+  if (opts.startedFile && !opts.showVersion) {
+    fs.mkdirSync(path.dirname(opts.startedFile), { recursive: true });
+    fs.writeFileSync(opts.startedFile, `${process.pid}\n`, 'utf8');
+  }
 
   if (opts.sleepMs !== null && opts.sleepMs > 0) {
     await sleep(opts.sleepMs);
@@ -376,6 +418,18 @@ async function main() {
     await sleep(30_000);
   }
 
+  for (const [i, params] of opts.toolCalls.entries()) {
+    const res = await fetch(process.env.PROMETHEON_TOOL_URL ?? '', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET ?? ''}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }),
+    });
+    process.stderr.write(`tool ${params.name}: HTTP ${res.status}\n`);
+  }
+
   if (opts.quotaExhausted) {
     process.stdout.write(
       `${JSON.stringify({
@@ -416,8 +470,20 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ type: kind, provider: opts.provider })}\n`);
   }
 
+  if (process.env.FAKE_CLI_SESSION_ID) {
+    const sid = process.env.FAKE_CLI_SESSION_ID;
+    const init =
+      opts.provider === 'pi'
+        ? { type: 'session', id: sid }
+        : { type: 'system', subtype: 'init', session_id: sid };
+    process.stdout.write(`${JSON.stringify(init)}\n`);
+  }
+
   if (opts.streamFixture) {
-    const content = fs.readFileSync(opts.streamFixture, 'utf8');
+    const forkSummary = `fork=${opts.forkSession} resume=${opts.resumeSession ?? 'none'}`;
+    const content = fs
+      .readFileSync(opts.streamFixture, 'utf8')
+      .replaceAll('{{FAKE_CLI_FORK_SUMMARY}}', forkSummary);
     process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
     process.exitCode = opts.exitCode ?? 0;
     return;
@@ -433,16 +499,20 @@ async function main() {
     })}\n`,
   );
 
-  process.stdout.write(
-    `${JSON.stringify({
-      type: 'result',
-      ok: (opts.exitCode ?? 0) === 0,
-      provider: opts.provider,
-      model: opts.model,
-      effort: opts.effort,
-      deliverable: writtenDeliverable,
-    })}\n`,
-  );
+  const resultEvent = {
+    type: 'result',
+    ok: (opts.exitCode ?? 0) === 0,
+    provider: opts.provider,
+    model: opts.model,
+    effort: opts.effort,
+    deliverable: writtenDeliverable,
+  };
+  if (opts.resultText !== null) {
+    resultEvent.subtype = (opts.exitCode ?? 0) === 0 ? 'success' : 'error_during_execution';
+    resultEvent.is_error = (opts.exitCode ?? 0) !== 0;
+    resultEvent.result = opts.resultText;
+  }
+  process.stdout.write(`${JSON.stringify(resultEvent)}\n`);
 
   process.exitCode = opts.exitCode ?? 0;
 }

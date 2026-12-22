@@ -219,6 +219,7 @@ pub fn pick_order(
     let open = |c: &&SessionCard| {
         c.column == BoardColumn::Backlog
             && c.later != Some(true)
+            && c.chat_draft != Some(true)
             && !plan.later_codes.contains(&c.code)
     };
     let in_waves = (plan.waves.iter().flat_map(|w| &w.card_codes))
@@ -384,7 +385,18 @@ mod tests {
             depends_on_codes: vec!["K-2".to_owned()],
             ..card.clone()
         };
-        let order = pick_order(&SessionId::new("ses"), &[later, waiting, card], &[], None);
+        let chat_draft = SessionCard {
+            id: CardId::new("crd_4"),
+            code: "K-4".to_owned(),
+            chat_draft: Some(true),
+            ..card.clone()
+        };
+        let order = pick_order(
+            &SessionId::new("ses"),
+            &[later, waiting, chat_draft, card],
+            &[],
+            None,
+        );
         assert_eq!(order, [CardId::new("crd")]);
         Ok(())
     }

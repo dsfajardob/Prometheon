@@ -1237,6 +1237,7 @@ mod e2e_session_events {
             check_command: None,
             publish_node_events: true,
             cancel: CancellationToken::new(),
+            coordinator: None,
         };
         let q_store = Arc::clone(&ws_store);
         let q_task = tokio::spawn(async move { quota_runner.run(&q_store, q_req).await });

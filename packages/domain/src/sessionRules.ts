@@ -1,6 +1,8 @@
 import type {
   AgentProfile,
+  InvocationRecord,
   ModelPrice,
+  NodeId,
   Session,
   SessionCard,
   SessionId,
@@ -182,6 +184,27 @@ function turnApiEquivalentUsd(
           priceOf(exec),
         ),
       ),
+    0,
+  );
+}
+
+/**
+ * The node the daemon records the session chat's replies under: they belong to no step of the
+ * flow. The same value as `COORDINATOR_NODE_ID` of `flow-contracts`.
+ */
+export const COORDINATOR_NODE_ID: NodeId = '_coordinator';
+
+/** What one reply of the chat would cost on the API, model by model; `null` when a price is missing. */
+function invocationApiEquivalentUsd(invocation: InvocationRecord, priceOf: RunPriceLookup): number | null {
+  const usage = invocation.usage ?? [];
+  if (usage.length === 0) {
+    return computeApiEquivalentUsd(invocation.input_tokens, invocation.output_tokens, 0, undefined);
+  }
+  return usage.reduce<number | null>(
+    (total, u) => addUsd(total, computeApiEquivalentUsd(
+      u.usage.input_tokens, u.usage.output_tokens, u.cached_input_tokens,
+      priceOf({ agent_id: invocation.agent_id, model_label: u.model }),
+    )),
     0,
   );
 }
@@ -636,6 +659,8 @@ interface AgentAccumulator {
   cachedTokens: number;
   durationMs: number;
   turnsCount: number;
+  /** Replies in the session chat, which belong to no turn. */
+  chatReplies: number;
   successfulTurnsCount: number;
   errorsCount: number;
   limitHits: number;
@@ -646,6 +671,10 @@ interface AgentAccumulator {
 export function computeSessionUsage(
   session: Session,
   priceOf: RunPriceLookup = NO_RUN_PRICES,
+  /** The session's invocation records: the chat's replies among them count for the agent that answered. */
+  invocations: readonly InvocationRecord[] = [],
+  /** Names those agents; one missing here is named by its id. */
+  roster: readonly AgentProfile[] = [],
 ): SessionUsageSummary {
   let inputTokens = 0;
   let outputTokens = 0;
@@ -684,6 +713,7 @@ export function computeSessionUsage(
       cachedTokens: 0,
       durationMs: 0,
       turnsCount: 0,
+      chatReplies: 0,
       successfulTurnsCount: 0,
       errorsCount: 0,
       limitHits: 0,
@@ -799,6 +829,37 @@ export function computeSessionUsage(
     }
   }
 
+  // The chat's replies run outside every turn: what they spent goes to the agent that answered.
+  let chatApiEquivalentUsd: number | null = 0;
+  for (const reply of invocations) {
+    if (reply.node_id !== COORDINATOR_NODE_ID) {
+      continue;
+    }
+    const cached = (reply.usage ?? []).reduce((sum, u) => sum + u.cached_input_tokens, 0);
+    const usd = invocationApiEquivalentUsd(reply, priceOf);
+    inputTokens += reply.input_tokens;
+    outputTokens += reply.output_tokens;
+    cachedTokens += cached;
+    chatApiEquivalentUsd = addUsd(chatApiEquivalentUsd, usd);
+    const acc = ensureAgent(roster.find((a) => a.id === reply.agent_id)?.name ?? reply.agent_id);
+    acc.inputTokens += reply.input_tokens;
+    acc.outputTokens += reply.output_tokens;
+    acc.cachedTokens += cached;
+    acc.apiEquivalentUsd = addUsd(acc.apiEquivalentUsd, usd);
+    acc.durationMs += reply.duration_ms;
+    acc.answersCount += 1;
+    acc.chatReplies += 1;
+    if (!reply.succeeded) {
+      acc.errorsCount += 1;
+    }
+    if (reply.incomplete_metrics) {
+      acc.incomplete = true;
+    }
+    if (reply.moved != null) {
+      acc.limitHits += 1;
+    }
+  }
+
   const spanWindowMs =
     earliestStartMs !== null && latestEndMs !== null && latestEndMs > earliestStartMs
       ? latestEndMs - earliestStartMs
@@ -842,6 +903,7 @@ export function computeSessionUsage(
       acc.turnsCount > 0
         ? Math.round((acc.successfulTurnsCount / acc.turnsCount) * 100)
         : null;
+    const runs = acc.turnsCount + acc.chatReplies;
     return {
       agentName: acc.agentName,
       agentRole: acc.agentRole,
@@ -852,8 +914,7 @@ export function computeSessionUsage(
       outputTokens: acc.outputTokens,
       cachedTokens: acc.cachedTokens,
       durationMs: acc.durationMs,
-      avgDurationMs:
-        acc.turnsCount > 0 ? Math.round(acc.durationMs / acc.turnsCount) : 0,
+      avgDurationMs: runs > 0 ? Math.round(acc.durationMs / runs) : 0,
       turnsCount: acc.turnsCount,
       validOutputPercent,
       errorsCount: acc.errorsCount,
@@ -878,7 +939,7 @@ export function computeSessionUsage(
     billedUsd: 0,
     apiEquivalentUsd: session.turns.reduce<number | null>(
       (total, turn) => addUsd(total, turnApiEquivalentUsd(turn, priceOf)),
-      0,
+      chatApiEquivalentUsd,
     ),
     incompleteAgentNames,
     agents,

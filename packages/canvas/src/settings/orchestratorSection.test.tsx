@@ -16,16 +16,16 @@ const ALL: readonly CoordinatorCommandKind[] = ['session_state', 'read_artifact'
 function caps(mcp: boolean): HarnessCapabilities {
   return { structured_stream: false, system_prompt: false, resume: false, fork: false, reasoning_stream: false, mcp, sub_agents: false, plan_windows: false, list_models: false, asset_generation: false, reasoning: false, session_resume: false, session_fork: false, cost_reporting: false, web_tools: false, permission_rules: false, local_model_server: false };
 }
-function harness(id: string): HarnessOverview {
+function harness(id: string, holdsToolLimits = false): HarnessOverview {
   return {
     descriptor: {
-      harness_id: id, harness_class: `${id}Harness`, display_name: `${id} CLI`, binary_name: id.toLowerCase(), capabilities: caps(true), commands: [],
+      harness_id: id, harness_class: `${id}Harness`, display_name: `${id} CLI`, binary_name: id.toLowerCase(), capabilities: { ...caps(true), holds_tool_limits: holdsToolLimits }, commands: [],
       models: [{ id: `${id}-m1`, label: `${id} M1`, efforts: ['low', 'high'] }, { id: `${id}-m2`, label: `${id} M2`, efforts: [] }],
     },
     detection: { harness_id: id, installed: true, login: 'unknown' },
   };
 }
-const HARNESSES = [harness('Alpha'), harness('Beta')];
+const HARNESSES = [harness('Alpha'), harness('Beta', true)];
 
 function agent(id: string, name: string, commands: CoordinatorCommandKind[] | null, projectId: string | null = null): AgentProfile {
   return {
@@ -141,7 +141,8 @@ describe('Orchestrator section (1440x900)', () => {
     [{ kind: 'no_agent' }, 'No agent declares commands for this yet, so nobody answers plain chat messages.'],
     [{ kind: 'unknown_agent', agent_id: 'agt_gone' }, 'The chosen agent no longer exists, so nobody answers. Choose another.'],
     [{ kind: 'not_runnable', reason: { HarnessNotInstalled: { harness_id: 'Beta' } } }, 'Beta CLI is not installed or not signed in, so nobody answers.'],
-    [{ kind: 'no_tool_server', harness_id: 'Alpha' }, 'Alpha CLI cannot run the orchestrator’s commands, so nobody answers. Choose another CLI.'],
+    [{ kind: 'no_tool_server', harness_id: 'Alpha' }, 'Alpha CLI cannot keep a chat reply to reading only, so nobody answers. Choose another CLI.'],
+    [{ kind: 'no_tool_server', harness_id: 'Beta' }, 'Beta CLI cannot be given the orchestrator’s commands, so it answers in words only.'],
   ];
   it.each(UNAVAILABLE)('says in one sentence why nobody answers (%o) and still lets the user edit', async (unavailable, text) => {
     mount(fakeDaemon({ agent_id: 'agt_gone' }, unavailable).client);
@@ -179,5 +180,41 @@ describe('Orchestrator section (1440x900)', () => {
     for (const query of ['orchestrator', 'coordinator', 'chat']) {
       expect(searchSettings([orchestratorSectionPlugin], query).map((h) => h.sectionId)).toContain('orchestrator');
     }
+  });
+
+  it('discloses Codex read-only sandbox and reachable local Codex MCP servers/plugins only when Codex is active', async () => {
+    const codex: HarnessOverview = {
+      descriptor: {
+        harness_id: 'Codex',
+        harness_class: 'CodexHarness',
+        display_name: 'Codex',
+        binary_name: 'codex',
+        capabilities: { ...caps(false), holds_tool_limits: true },
+        commands: [],
+        models: [{ id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['low', 'high'] }],
+      },
+      detection: { harness_id: 'Codex', installed: true, login: 'signed_in' },
+    };
+    const harnessesWithCodex = [...HARNESSES, codex];
+    const { client } = fakeDaemon({ default_harness_id: 'Codex' }, { kind: 'no_tool_server', harness_id: 'Codex' });
+    render(
+      <SettingsClientsContext.Provider value={{ harnesses: harnessesWithCodex, settingsApiClient: client }}>
+        <OrchestratorSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+      </SettingsClientsContext.Provider>,
+    );
+    await loaded();
+    expect(screen.getByTestId('settings-orchestrator-status').textContent).toBe(
+      'Codex cannot be given the orchestrator’s commands, so it answers in words only.',
+    );
+    expect(screen.getByTestId('settings-orchestrator-codex-note').textContent).toBe(
+      'Codex runs under its read-only shell sandbox; local Codex MCP servers and plugins in your Codex config remain reachable.',
+    );
+    const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+
+    cleanup();
+    mount(fakeDaemon().client);
+    await loaded();
+    expect(screen.queryByTestId('settings-orchestrator-codex-note')).toBeNull();
   });
 });

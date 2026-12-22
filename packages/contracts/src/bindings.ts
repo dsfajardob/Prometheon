@@ -464,7 +464,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
-"plugin_tool";
+"plugin_tool" | 
+/**
+ *  A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
+ *  are logged. Never granted: commands come only from the coordinator ticket's declared set.
+ */
+"coordinator_command";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -1448,8 +1453,9 @@ export type ChatMessage = {
 	 */
 	in_reply_to?: ChatMessageId | null,
 	/**
-	 *  The CLI run that wrote the message (`GET /api/invocations/{id}`), written by whoever ran
-	 *  the responder. `None` on a user's or a `System` message.
+	 *  The CLI run the message comes from (`GET /api/invocations/{id}`): the run that wrote a
+	 *  reply, or the run whose command a `System` note records. Set by whoever ran the
+	 *  responder. `None` on a user's message and on a `System` message no command made.
 	 */
 	invocation_id?: string | null,
 	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
@@ -1962,6 +1968,7 @@ export type CreateSessionCardRequest = {
 	author_name?: string | null,
 	round?: number | null,
 	size?: CardSize | null,
+	chat_draft?: boolean | null,
 };
 
 export type CreateSessionRequest = {
@@ -3415,6 +3422,13 @@ export type HarnessCapabilities = {
 	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
 	 */
 	live_tool_events?: boolean,
+	/**
+	 *  Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+	 *  off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+	 *  read-only run can still read every file the person can (it runs as the person):
+	 *  read-only means it changes nothing.
+	 */
+	holds_tool_limits?: boolean,
 };
 
 /**
@@ -3788,6 +3802,7 @@ export type InspectedToolCall = {
 	duration_ms: number,
 	module_tool?: string | null,
 	plugin_tool?: string | null,
+	coordinator_command?: string | null,
 	consult_invocation_id?: string | null,
 	args_blob?: InspectableBlobRef | null,
 	result_blob?: InspectableBlobRef | null,
@@ -6483,6 +6498,18 @@ export type SessionCard = {
 	 *  when the session is read.
 	 */
 	chosen_for_round?: boolean | null,
+	/**
+	 *  Created by the chat coordinator and waiting on the Backlog until a person clicks
+	 *  Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+	 *  driver until accepted (`None`). Kept in the workspace store.
+	 */
+	chat_draft?: boolean | null,
+	/**
+	 *  Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+	 *  card, awaiting user confirmation on the Board before cutting running work. Kept in
+	 *  the workspace store.
+	 */
+	pending_chat_return?: string | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
@@ -6563,8 +6590,11 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
-/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
-{ type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+ *  Backlog, with an optional comment kept on its move.
+ */
+{ type: "return_card"; card_id: CardId; comment?: string | null; from_chat?: boolean | null } | 
 /**
  *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
  *  added or taken off): refused, with nothing changed, while the run holds the card.
@@ -7678,6 +7708,8 @@ export type ToolCallRecord = {
 	module_tool?: string | null,
 	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
 	plugin_tool?: string | null,
+	/**  `<command>` when `tool` is `coordinator_command`. */
+	coordinator_command?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */
@@ -8049,6 +8081,10 @@ export type UpdateSessionCardRequest = {
 	later?: boolean | null,
 	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
 	preselected?: boolean | null,
+	/**  Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`). */
+	chat_draft?: boolean | null,
+	/**  Clears `card.pending_chat_return` (`true`) without stopping the card's running work. */
+	dismiss_chat_return?: boolean | null,
 };
 
 export type UpdateSessionRequest = {

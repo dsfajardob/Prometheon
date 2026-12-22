@@ -37,6 +37,9 @@ pub mod concurrency_pool;
 pub mod consultations;
 pub mod conversations_db;
 pub mod conversations_routes;
+pub mod coordinator_runner;
+pub mod coordinator_settings;
+pub mod coordinator_tools;
 pub mod custom_agents_routes;
 pub mod dashboard_db;
 pub mod dashboard_recorder;
@@ -231,7 +234,7 @@ impl RunningDaemon {
     }
 
     /// Gracefully cuts active runs (each kept as a server-stopped cut run, its uncommitted
-    /// changes saved to the workspace CAS), pauses the sessions it stopped for the restart and
+    /// changes saved to the workspace CAS) and the chat replies in flight, pauses the sessions it stopped for the restart and
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
@@ -254,6 +257,8 @@ impl RunningDaemon {
             tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
         self.state.run_manager.cancel_all_active().await;
+        // The chat replies in flight are cut and awaited, notes stored, before the stores close.
+        self.state.run_manager.coordinator_runs().shutdown().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();
@@ -530,6 +535,14 @@ async fn start_daemon_inner(
             state: state.clone(),
         })
     });
+    // The coordinator answers plain chat messages; an emergency stop cuts a reply's loose CLI.
+    state.set_chat_dispatch_maker(Some(Arc::new(|state: &routes::AppState| {
+        let responder: Arc<dyn flow_contracts::ChatDispatchHook> =
+            Arc::new(coordinator_runner::CoordinatorResponder {
+                state: state.clone(),
+            });
+        responder
+    })));
 
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.

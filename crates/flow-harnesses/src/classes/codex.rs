@@ -58,6 +58,12 @@ impl_cli_harness_backend! {
                 reasoning: true,
                 session_resume: true,
                 permission_rules: true,
+                // Decision 2: `build_invocation` always passes `--sandbox read-only` (or
+                // `-c sandbox_mode="read-only"` on resume) when neither `edit` nor `shell` is
+                // granted, holding model shell commands to read-only. Local Codex MCP servers
+                // and plugins configured in the user's `config.toml` remain reachable and are
+                // disclosed in Settings > Orchestrator and the session chat drawer.
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -80,21 +86,21 @@ impl_cli_harness_backend! {
                 args.push("-c".to_owned());
                 args.push(format!("model_reasoning_effort=\"{level}\""));
             }
+            // Always a sandbox, so the user's own config never decides: read-only unless edit or
+            // shell is on.
             let p = &invocation.permissions;
-            if p.read || p.edit || p.shell || p.web {
-                let mode = if p.edit || p.shell {
-                    "workspace-write"
-                } else {
-                    "read-only"
-                };
-                // `codex exec resume` has no `--sandbox`; a config override works on both.
-                if resume_id.is_some() {
-                    args.push("-c".to_owned());
-                    args.push(format!("sandbox_mode=\"{mode}\""));
-                } else {
-                    args.push("--sandbox".to_owned());
-                    args.push(mode.to_owned());
-                }
+            let mode = if p.edit || p.shell {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            // `codex exec resume` has no `--sandbox`; a config override works on both.
+            if resume_id.is_some() {
+                args.push("-c".to_owned());
+                args.push(format!("sandbox_mode=\"{mode}\""));
+            } else {
+                args.push("--sandbox".to_owned());
+                args.push(mode.to_owned());
             }
             // No MCP flag: `codex exec --help` offers none, and its `-c` keys for MCP servers are
             // not confirmed, so `mcp` stays false and runs reach the tools through the helper.
@@ -313,7 +319,12 @@ mod tests {
     fn codex_invocation_supports_exec_json_and_exec_resume() {
         let base = preview_invocation(None, None, String::new(), "Fix bug".to_owned());
         let fresh = CodexHarness.build_invocation(&base);
-        assert_eq!(fresh.args, vec!["exec", "--json", "--", "Fix bug"]);
+        // Every tool off is read-only, never the user's own config.
+        let read_only = ["--sandbox", "read-only"];
+        assert_eq!(
+            fresh.args,
+            [&["exec", "--json"][..], &read_only, &["--", "Fix bug"]].concat()
+        );
 
         let via_field = CodexHarness.build_invocation(&AgentInvocation {
             resume_session_id: Some("thr_123".to_owned()),
@@ -321,7 +332,16 @@ mod tests {
         });
         assert_eq!(
             via_field.args,
-            vec!["exec", "resume", "--json", "thr_123", "--", "Fix bug"]
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "thr_123",
+                "-c",
+                "sandbox_mode=\"read-only\"",
+                "--",
+                "Fix bug"
+            ]
         );
 
         let via_mode = CodexHarness.build_invocation(&AgentInvocation {
@@ -332,7 +352,16 @@ mod tests {
         });
         assert_eq!(
             via_mode.args,
-            vec!["exec", "resume", "--json", "thr_456", "--", "Fix bug"]
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "thr_456",
+                "-c",
+                "sandbox_mode=\"read-only\"",
+                "--",
+                "Fix bug"
+            ]
         );
 
         let mut with_tools = base;

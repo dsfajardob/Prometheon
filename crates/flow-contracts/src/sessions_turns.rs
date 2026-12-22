@@ -453,6 +453,16 @@ pub struct SessionCard {
     /// when the session is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_for_round: Option<bool>,
+    /// Created by the chat coordinator and waiting on the Backlog until a person clicks
+    /// Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+    /// driver until accepted (`None`). Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
+    /// Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+    /// card, awaiting user confirmation on the Board before cutting running work. Kept in
+    /// the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_chat_return: Option<String>,
 }
 
 /// The commits of a card's work in one linked folder of its session
@@ -1069,6 +1079,8 @@ pub struct CreateSessionCardRequest {
     pub author_name: Option<String>,
     pub round: Option<u32>,
     pub size: Option<CardSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1095,6 +1107,12 @@ pub struct UpdateSessionCardRequest {
     /// Ticks (`true`) or unticks (`false`) the card in advance at the next selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preselected: Option<bool>,
+    /// Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
+    /// Clears `card.pending_chat_return` (`true`) without stopping the card's running work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismiss_chat_return: Option<bool>,
 }
 
 // ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────
@@ -1459,13 +1477,28 @@ mod tests {
                 SessionCard {
                     later: Some(true),
                     preselected: Some(false),
-                    ..card
+                    ..card.clone()
                 },
                 Some("\"later\":true,\"preselected\":false"),
             ),
+            (
+                SessionCard {
+                    chat_draft: Some(true),
+                    pending_chat_return: Some("Hold on".to_owned()),
+                    ..card
+                },
+                Some("\"chat_draft\":true,\"pending_chat_return\":\"Hold on\""),
+            ),
         ] {
             let json = serde_json::to_string(&card)?;
-            let optional = ["auto_approved", "qa_passed", "later", "preselected"];
+            let optional = [
+                "auto_approved",
+                "qa_passed",
+                "later",
+                "preselected",
+                "chat_draft",
+                "pending_chat_return",
+            ];
             assert_eq!(wire.is_none(), optional.iter().all(|k| !json.contains(k)));
             assert!(wire.is_none_or(|w| json.contains(w)));
             assert_eq!(serde_json::from_str::<SessionCard>(&json)?, card);

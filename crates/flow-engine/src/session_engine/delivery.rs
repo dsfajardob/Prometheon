@@ -277,6 +277,7 @@ pub fn bring_target_in(
         column: BoardColumn::Backlog,
         selected: true,
         kind: CardKind::ConflictFix,
+        chat_draft: false,
     };
     let state = apply(state, &EngineEvent::CardAdded { card })?;
     let mut state = select_fix_card(state, &card_id)?;
@@ -1052,6 +1053,7 @@ mod tests {
             column: BoardColumn::Backlog,
             selected: true,
             kind: CardKind::ConflictFix,
+            chat_draft: false,
         };
         let mut rebuilt = run(s, &[EngineEvent::CardAdded { card: added }])?;
         let opened_ev = SessionEvent::GateOpened {
@@ -1161,6 +1163,7 @@ mod tests {
                 column: BoardColumn::InProgress,
                 selected: false,
                 kind: CardKind::Integration,
+                chat_draft: false,
             },
         };
         // Passed over (no integration run in this round): never due.
