@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId, EntityVersionSummary, LabAdoptResponse, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId, PluginSurfaceProps, PromptTarget, PromptVariant, RunId, VariantScore,
@@ -11,6 +11,8 @@ import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
 import { RubricEditor } from './RubricEditor';
 import { ScoreSummary } from './ScoreSummary';
 import { PromptHistoryPanel } from './PromptHistoryPanel';
+import { ProposalsPanel, proposalsOf } from './ProposalsPanel';
+import type { ProposalsClient } from './ProposalsPanel';
 
 /** One prompt the lab may vary, with its current saved text. */
 export interface PromptLabTarget {
@@ -22,8 +24,8 @@ export interface PromptLabTarget {
   readonly current: string;
 }
 
-/** What the workbench asks of the daemon; injected through `pluginUiRegistry.ts` (PLUGUI-04). */
-export interface PromptLabClient {
+/** What the workbench asks of the daemon; injected through `pluginUiRegistry.ts` (PLUGUI-04). With the proposal routes, the page shows the inbox. */
+export interface PromptLabClient extends Partial<ProposalsClient> {
   readonly listTargets: () => Promise<readonly PromptLabTarget[]>;
   readonly listExperiments: () => Promise<readonly LabExperimentSummary[]>;
   readonly createExperiment: (exp: LabExperiment) => Promise<LabExperiment>;
@@ -115,6 +117,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [limitsDraft, setLimitsDraft] = useState({ maxRuns: '12', maxTokens: '400000' });
   const scoreSeqRef = useRef(0);
   const [historyKey, setHistoryKey] = useState(0);
+  const proposals = useMemo(() => proposalsOf(client), [client]);
 
   const attempt = (work: () => Promise<void>): void => {
     setError(null);
@@ -265,6 +268,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     <div className="space-y-6" data-testid="prompt-lab">
       <PageHeader title="Prompt Lab" description="Try drafts of one prompt on a set of cases, beside its current version." />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="lab-error" />
+      {proposals === null ? null : <ProposalsPanel {...props} client={proposals} />}
       <div className="grid grid-cols-[1fr_auto] items-end gap-3">
         <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment" disabled={running}
           options={experiments.map((e) => ({ value: e.experiment_id, label: `${e.name}${e.running ? ' (running)' : ''}` }))}
