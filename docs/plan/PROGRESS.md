@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 753 | 535 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 303 | 184 | 61% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 753 | 536 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 303 | 185 | 61% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -50,7 +50,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 011 Human coordination | 44 | 28 | 64% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 52 | 7 | 13% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
+| 006 Custom and composite | 52 | 8 | 15% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
 | 016 Workspace navigation | 22 | 0 | 0% | — |
 | 015 Asset production | 41 | 0 | 0% | — |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
@@ -81,7 +81,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 7 | 70% | 06 built, gate PASS, security review FIX (small): fix round running (the filter is told the CLI that really runs; a CLI with no list is held to every declared key); then the new 06B (the Builder's app-level tick, the limit check gets the ticked key), 07 and the feature gate | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 0 | 0% | 01 (the mask function) built, gate PASS, security review running; 02 to 06 need LIVE in the branch; 07 last | `feature/EPC-018-MASKING` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 7 | 100% | all seven tasks merged (`7bdfb534`); the feature full gate, the Fable feature review and the browser check are next | `feature/EPC-014-COACH` | 2026-12-21 |
-| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 52 | 7 | 13% | KEYS-02 and 02B merged; KEYS-03: review FIX small, applied, tests being added; CUSTOM-02: one more required fix in work; new row CUSTOM-02C (a step's value is its last node's); CONTEXT: pre-build check done, eight rows in the plan, the contract task starting | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
+| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 52 | 8 | 15% | KEYS-02, 02B, 03 and CUSTOM-02 merged; CUSTOM-02B in work; KEYS-03B and 03C next; CONTEXT: eight rows, the contract task in work; pre-build checks of ROUND and CHANGES reading | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 41 | 0 | 0% | ASSET: pre-build check done, 23 rows in the plan, the contract task starting; the others queued | — | |
 
 When a feature starts, A8 and A9 get split into one line per feature.
@@ -195,7 +195,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | CUSTOM-02 | A | merged (`87a261b7`) | PASS (fast) three times | FIX (Fable; 2 required), applied; fix-only review FIX (1 required), applied and read by the orchestrator | `feature/EPC-006-CUSTOM` | 2026-12-21 |
 | COACH-04 | A | merged (`7bdfb534`) | PASS (fast) twice (+608 non-test) | FIX (Fable; 2 small) plus rulings, applied and read by the orchestrator | `feature/EPC-014-COACH` | 2026-12-21 |
 | KEYS-02B | A | merged (`b749da6c`) | PASS (fast) | orchestrator (one correction of its own: the step's name, no false alarm while a code node gives the value) | `feature/EPC-006-KEYS` | 2026-12-21 |
-| KEYS-03 | A | built (`a83da15d`), two one-line review fixes by the orchestrator (`ab607466`), tests being added | PASS (fast) on the first commit | FIX small (Fable), applied | `task/KEYS-03` | 2026-12-21 |
+| KEYS-03 | A | merged (`c7248c6f`) | PASS (fast) twice (+273 non-test) | FIX small (Fable), applied by the orchestrator, tests by the implementer | `feature/EPC-006-KEYS` | 2026-12-21 |
 | ATTENTION-02B | A | built (`37d6d7be`, +436 non-test) | fast gate running | Fable review running | `task/ATTENTION-02B` | 2026-12-21 |
 | INSIDE-04 | A | merged (`67f92436`) | PASS (fast) | orchestrator (two contract rulings); Fable at the feature review | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-07B | A | merged (`dc7f9f36`) | PASS (fast, +254 non-test) | orchestrator look; feature review and browser check | `feature/EPC-012-INSIDE` | 2026-12-21 |
