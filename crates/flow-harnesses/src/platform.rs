@@ -34,12 +34,104 @@ fn unknown_identity(pid: u32) -> flow_contracts::OsProcessIdentity {
     }
 }
 
+/// The most processes one listing of a run returns; [`RunProcessList::more`] counts the rest.
+/// It is above the process watch's default `max_per_run` (200), so a watch at its bound still
+/// sees every process it keeps.
+pub const RUN_PROCESSES_LISTED_MAX: usize = 256;
+
+/// The most pids one listing reads from the OS before it sorts and cuts (4 KB of pids on macOS,
+/// 8 KB on Windows). A run with more at one moment has `more` as a lower bound.
+#[cfg(any(target_os = "macos", windows))]
+const RUN_PROCESSES_SCANNED_MAX: usize = 1024;
+
+/// One process of a run, as the OS gives it WITHOUT its arguments or its environment: nothing
+/// here was read from a command line, so nothing here can hold one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunProcess {
+    pub pid: u32,
+    /// `None` on Windows (a Job Object does not give it) and for a process this user may not read.
+    pub parent_pid: Option<u32>,
+    /// The same text [`inspect_process_identity`] gives for this pid, which tells the process
+    /// from a later one with the same pid.
+    pub start_token: Option<String>,
+    /// When it was created, on macOS and Windows; `None` on Linux.
+    pub started_at_utc_ms: Option<i64>,
+    /// The executable's file name, or the kernel's short name of the process, never with a
+    /// folder and never taken from the arguments. `None` when this user may not read it.
+    pub program: Option<String>,
+    /// The run's cleanup ends it: a member of the run's process group (Unix) or Job Object
+    /// (Windows). `false` for a descendant that moved to a group of its own, which outlives it.
+    pub in_run_group: bool,
+}
+
+/// One listing of a run's processes: oldest first, at most [`RUN_PROCESSES_LISTED_MAX`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunProcessList {
+    pub processes: Vec<RunProcess>,
+    /// The processes of the run beyond the bound: counted, not listed.
+    pub more: u32,
+}
+
+impl RunProcess {
+    fn from_identity(
+        identity: flow_contracts::OsProcessIdentity,
+        parent_pid: Option<u32>,
+        in_run_group: bool,
+    ) -> Self {
+        Self {
+            pid: identity.pid,
+            parent_pid,
+            start_token: identity.start_token,
+            started_at_utc_ms: identity.started_at_utc_ms,
+            program: identity.executable,
+            in_run_group,
+        }
+    }
+}
+
+/// Pure. Oldest first (start time, then a numeric start token, then pid), cut at
+/// [`RUN_PROCESSES_LISTED_MAX`]; `unseen` counts processes the OS reported but did not hand over.
+fn bounded_listing(mut processes: Vec<RunProcess>, unseen: usize) -> RunProcessList {
+    processes.sort_by_key(|p| {
+        let ticks = p.start_token.as_deref().and_then(|t| t.parse::<u64>().ok());
+        (p.started_at_utc_ms, ticks, p.pid)
+    });
+    let cut = processes.len().saturating_sub(RUN_PROCESSES_LISTED_MAX);
+    processes.truncate(RUN_PROCESSES_LISTED_MAX);
+    RunProcessList {
+        processes,
+        more: u32::try_from(cut.saturating_add(unseen)).unwrap_or(u32::MAX),
+    }
+}
+
+/// The name of a Linux process: its short name (`comm`, cut by the kernel at 15 bytes), or the
+/// executable's file name when that short name is a cut of it.
+#[cfg(any(target_os = "linux", test))]
+fn linux_program(comm: Option<String>, exe: Option<&str>) -> Option<String> {
+    match (comm, exe.and_then(extract_basename)) {
+        (Some(c), Some(exe)) if c.len() >= 15 && exe.starts_with(&c) => Some(exe),
+        (Some(c), _) => Some(c),
+        (None, exe) => exe,
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn parse_linux_proc_stat(
     pid: u32,
     stat_contents: &str,
     exe_basename: Option<&str>,
 ) -> Option<flow_contracts::OsProcessIdentity> {
+    parse_linux_stat_row(pid, stat_contents, exe_basename).map(|(identity, _)| identity)
+}
+
+/// Pure. One `/proc/<pid>/stat` line as the identity and the parent pid; `None` for a zombie,
+/// a process that is ending, or a cut line.
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_stat_row(
+    pid: u32,
+    stat_contents: &str,
+    exe_basename: Option<&str>,
+) -> Option<(flow_contracts::OsProcessIdentity, u32)> {
     let (open_paren, close_paren) = (stat_contents.find('(')?, stat_contents.rfind(')')?);
     if close_paren <= open_paren || stat_contents[..open_paren].trim().parse::<u32>().ok()? != pid {
         return None;
@@ -49,26 +141,83 @@ fn parse_linux_proc_stat(
     if matches!(fields.next()?, "Z" | "X" | "x") {
         return None;
     }
-    let _ppid = fields.next()?;
+    let ppid: u32 = fields.next()?.parse().ok()?;
     let pgid: u32 = fields.next()?.parse().ok()?;
     let start_ticks = fields
         .nth(16)
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?;
-    let executable = match (
-        extract_basename(comm),
-        exe_basename.and_then(extract_basename),
-    ) {
-        (Some(c), Some(exe)) if c.len() >= 15 && exe.starts_with(&c) => Some(exe),
-        (Some(c), _) => Some(c),
-        (None, exe) => exe,
-    };
-    Some(flow_contracts::OsProcessIdentity {
+    let identity = flow_contracts::OsProcessIdentity {
         pid,
         pgid: Some(pgid),
         start_token: Some(start_ticks.to_owned()),
         started_at_utc_ms: None,
-        executable,
-    })
+        executable: linux_program(extract_basename(comm), exe_basename),
+    };
+    Some((identity, ppid))
+}
+
+/// Pure. The run's rows of a whole process table: the members of group `pgid`, `root` and
+/// every descendant of either through the parent pids.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn select_run_rows(
+    rows: Vec<(flow_contracts::OsProcessIdentity, u32)>,
+    root: u32,
+    pgid: u32,
+) -> Vec<RunProcess> {
+    let mut keep: Vec<bool> = rows
+        .iter()
+        .map(|(id, _)| id.pid == root || id.pgid == Some(pgid))
+        .collect();
+    let mut parents: Vec<u32> = rows
+        .iter()
+        .zip(&keep)
+        .filter_map(|((id, _), kept)| kept.then_some(id.pid))
+        .chain([root])
+        .collect();
+    while let Some(parent) = parents.pop() {
+        for ((id, ppid), kept) in rows.iter().zip(keep.iter_mut()) {
+            if *ppid == parent && !*kept {
+                *kept = true;
+                parents.push(id.pid);
+            }
+        }
+    }
+    rows.into_iter()
+        .zip(keep)
+        .filter(|(_, kept)| *kept)
+        .map(|((id, ppid), _)| {
+            let in_group = id.pgid == Some(pgid);
+            RunProcess::from_identity(id, Some(ppid), in_group)
+        })
+        .collect()
+}
+
+/// Linux: the run's processes from a `/proc` table (`proc_dir` is `/proc`; a test gives a
+/// folder of its own). Only `<pid>/stat` of each process and `<pid>/exe` of a kept one are
+/// read: never `cmdline` and never `environ`, which alone hold arguments and environment.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn list_linux_run(proc_dir: &std::path::Path, root: u32, pgid: u32) -> RunProcessList {
+    let Ok(entries) = std::fs::read_dir(proc_dir) else {
+        return RunProcessList::default();
+    };
+    let rows = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            parse_linux_stat_row(pid, &stat, None)
+        })
+        .collect();
+    let processes = select_run_rows(rows, root, pgid)
+        .into_iter()
+        .map(|mut process| {
+            let exe = std::fs::read_link(proc_dir.join(process.pid.to_string()).join("exe")).ok();
+            let exe = exe.as_deref().and_then(std::path::Path::to_str);
+            process.program = linux_program(process.program.take(), exe);
+            process
+        })
+        .collect();
+    bounded_listing(processes, 0)
 }
 
 #[cfg(unix)]
@@ -87,6 +236,9 @@ mod imp {
     #[derive(Debug)]
     pub struct ProcessTreeGuard {
         pgid: Option<libc::pid_t>,
+        /// The child's start token at attach: tells a later process with its pid (and so the
+        /// group id) from it.
+        root_start_token: Option<String>,
     }
 
     impl ProcessTreeGuard {
@@ -107,13 +259,131 @@ mod imp {
                 }
                 None => None,
             };
-            Ok(Self { pgid })
+            let root_start_token = child
+                .id()
+                .and_then(inspect_process_identity)
+                .and_then(|identity| identity.start_token);
+            Ok(Self {
+                pgid,
+                root_start_token,
+            })
         }
 
         /// Disarms drop-time cleanup once the child process has exited and been reaped normally.
         pub fn disarm(&mut self) {
             self.pgid = None;
         }
+
+        /// The processes of this run now: the members of its process group and every descendant
+        /// of the child reached through parent pids (the child is the group's leader). Never
+        /// another run's or user's: a whole table is filtered here, and when the child's pid now
+        /// names a later process (the group ended and its id was given again) the list is empty.
+        /// A process that left the group AND whose parent in the run ended (a daemon that forked
+        /// twice and called `setsid`) is out of reach and not looked for. An ended group, a
+        /// disarmed guard or an OS that refuses gives an empty list, never an error.
+        ///
+        /// Never a process's arguments or environment, by the calls made:
+        /// - macOS: `proc_listpgrppids` and `proc_listchildpids` return arrays of pids;
+        ///   `proc_pidinfo(PROC_PIDTBSDINFO)` a fixed struct of ids, state, start time and the
+        ///   kernel's short names (set at `exec` from the executable's file name);
+        ///   `proc_pidpath` the executable's path. Arguments and environment live in the
+        ///   process's memory, reachable only through `sysctl(KERN_PROCARGS2)`, never called.
+        /// - Linux: `/proc/<pid>/stat` and the `/proc/<pid>/exe` link, never `cmdline` or
+        ///   `environ`. NOT RUN on the machine this was written on beyond its `/proc` reader,
+        ///   which the tests drive over a folder of their own.
+        ///
+        /// Cost: no process started. macOS: two calls for the child's identity, one
+        /// `proc_listpgrppids`, one `proc_listchildpids` per process seen and two per process
+        /// read (about 20 calls and a few KB of stack for five processes). Linux: every
+        /// process's `stat` (about 300 bytes each) and one `exe` link per kept process.
+        /// Blocking, well under a millisecond on macOS.
+        #[must_use]
+        pub fn list_run_processes(&self) -> super::RunProcessList {
+            let Some(pgid) = self
+                .pgid
+                .and_then(|p| u32::try_from(p).ok())
+                .filter(|&p| p > 1)
+            else {
+                return super::RunProcessList::default();
+            };
+            if inspect_process_identity(pgid).is_some_and(|now| {
+                now.start_token.is_none() || now.start_token != self.root_start_token
+            }) {
+                return super::RunProcessList::default();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                list_macos_run(pgid)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                super::list_linux_run(std::path::Path::new("/proc"), pgid, pgid)
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                super::RunProcessList::default()
+            }
+        }
+    }
+
+    /// One of libproc's pid lists (`proc_listpgrppids`, `proc_listchildpids`) of `of`: pids
+    /// only, at most [`super::RUN_PROCESSES_SCANNED_MAX`].
+    #[cfg(target_os = "macos")]
+    fn pid_table(
+        list: unsafe extern "C" fn(libc::pid_t, *mut libc::c_void, libc::c_int) -> libc::c_int,
+        of: u32,
+    ) -> Vec<u32> {
+        let mut buf = [0 as libc::pid_t; super::RUN_PROCESSES_SCANNED_MAX];
+        let (Ok(of), Ok(size)) = (
+            libc::pid_t::try_from(of),
+            libc::c_int::try_from(std::mem::size_of_val(&buf)),
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: `buf` has `size` writable bytes and the call writes pids into it, no more.
+        let filled = unsafe { list(of, buf.as_mut_ptr().cast(), size) };
+        // libproc gives a count of pids; the zeroed buffer also reads right if it gave bytes.
+        let filled = usize::try_from(filled).unwrap_or(0).min(buf.len());
+        buf[..filled]
+            .iter()
+            .filter_map(|&pid| u32::try_from(pid).ok())
+            .filter(|&pid| pid > 0)
+            .collect()
+    }
+
+    /// macOS: the group's members, then the children of each process seen (breadth first).
+    #[cfg(target_os = "macos")]
+    fn list_macos_run(pgid: u32) -> super::RunProcessList {
+        let group = pid_table(libc::proc_listpgrppids, pgid);
+        let mut seen = group.clone();
+        if !seen.contains(&pgid) {
+            seen.push(pgid);
+        }
+        let mut next = 0;
+        while let Some(&parent) = seen.get(next) {
+            next += 1;
+            if seen.len() >= super::RUN_PROCESSES_SCANNED_MAX {
+                break;
+            }
+            for child in pid_table(libc::proc_listchildpids, parent) {
+                if !seen.contains(&child) {
+                    seen.push(child);
+                }
+            }
+        }
+        let unseen = seen.len().saturating_sub(super::RUN_PROCESSES_SCANNED_MAX);
+        seen.truncate(super::RUN_PROCESSES_SCANNED_MAX);
+        let processes = seen
+            .into_iter()
+            .filter_map(|pid| {
+                let (identity, parent_pid) = read_bsd_identity(pid)?;
+                let in_group = identity.pgid.map_or(group.contains(&pid), |g| g == pgid);
+                Some(super::RunProcess::from_identity(
+                    identity, parent_pid, in_group,
+                ))
+            })
+            .collect();
+        super::bounded_listing(processes, unseen)
     }
 
     impl Drop for ProcessTreeGuard {
@@ -238,67 +508,77 @@ mod imp {
         super::extract_basename(&String::from_utf8_lossy(&bytes))
     }
 
+    /// macOS: the identity and the parent pid of `pid` from `proc_pidinfo(PROC_PIDTBSDINFO)` and
+    /// `proc_pidpath`; `None` for a zombie or a process that is gone. A process this user may
+    /// not read gives its pid alone.
+    #[cfg(target_os = "macos")]
+    fn read_bsd_identity(pid: u32) -> Option<(flow_contracts::OsProcessIdentity, Option<u32>)> {
+        let pid_t = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
+        // SAFETY: `proc_bsdinfo` is a plain C POD struct initialized to zero bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let info_size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+        // SAFETY: `info` has `info_size` writable bytes; `PROC_PIDTBSDINFO` reads kernel BSD
+        // metadata only and never touches `KERN_PROCARGS2`, CLI args, or process env.
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                pid_t,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                info_size,
+            )
+        };
+        if ret < info_size {
+            let is_eperm = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            return is_eperm.then(|| (super::unknown_identity(pid), None));
+        }
+        if info.pbi_status == 5 {
+            return None;
+        }
+        let mut path_buf = [0_u8; 4096];
+        // SAFETY: `path_buf` has 4096 writable bytes; queries executable vnode path only.
+        let path_len = unsafe { libc::proc_pidpath(pid_t, path_buf.as_mut_ptr().cast(), 4096) };
+        let executable = usize::try_from(path_len)
+            .ok()
+            .filter(|&len| len > 0)
+            .and_then(|len| {
+                let slice = &path_buf[..len.min(path_buf.len())];
+                let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
+                super::extract_basename(&String::from_utf8_lossy(trimmed))
+            })
+            .or_else(|| c_chars_to_basename(&info.pbi_name))
+            .or_else(|| c_chars_to_basename(&info.pbi_comm));
+        let ms = info
+            .pbi_start_tvsec
+            .saturating_mul(1_000)
+            .saturating_add(info.pbi_start_tvusec / 1_000);
+        let identity = flow_contracts::OsProcessIdentity {
+            pid,
+            pgid: Some(info.pbi_pgid),
+            start_token: Some(format!(
+                "{}.{:06}",
+                info.pbi_start_tvsec, info.pbi_start_tvusec
+            )),
+            started_at_utc_ms: i64::try_from(ms).ok(),
+            executable,
+        };
+        Some((identity, Some(info.pbi_ppid)))
+    }
+
     /// Reads OS process identity (`pid`, `pgid`, creation `start_token`, and executable basename)
     /// without inspecting process arguments or environment variables (hard constraint 2).
     #[must_use]
     pub fn inspect_process_identity(pid: u32) -> Option<flow_contracts::OsProcessIdentity> {
-        let pid_t = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
-
         #[cfg(target_os = "macos")]
         {
-            // SAFETY: `proc_bsdinfo` is a plain C POD struct initialized to zero bytes.
-            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-            let info_size =
-                libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-            // SAFETY: `info` has `info_size` writable bytes; `PROC_PIDTBSDINFO` reads kernel BSD
-            // metadata only and never touches `KERN_PROCARGS2`, CLI args, or process env.
-            let ret = unsafe {
-                libc::proc_pidinfo(
-                    pid_t,
-                    libc::PROC_PIDTBSDINFO,
-                    0,
-                    (&raw mut info).cast(),
-                    info_size,
-                )
-            };
-            if ret < info_size {
-                let is_eperm = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-                return is_eperm.then(|| super::unknown_identity(pid));
-            }
-            if info.pbi_status == 5 {
-                return None;
-            }
-            let mut path_buf = [0_u8; 4096];
-            // SAFETY: `path_buf` has 4096 writable bytes; queries executable vnode path only.
-            let path_len = unsafe { libc::proc_pidpath(pid_t, path_buf.as_mut_ptr().cast(), 4096) };
-            let executable = usize::try_from(path_len)
-                .ok()
-                .filter(|&len| len > 0)
-                .and_then(|len| {
-                    let slice = &path_buf[..len.min(path_buf.len())];
-                    let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
-                    super::extract_basename(&String::from_utf8_lossy(trimmed))
-                })
-                .or_else(|| c_chars_to_basename(&info.pbi_name))
-                .or_else(|| c_chars_to_basename(&info.pbi_comm));
-            let ms = info
-                .pbi_start_tvsec
-                .saturating_mul(1_000)
-                .saturating_add(info.pbi_start_tvusec / 1_000);
-            Some(flow_contracts::OsProcessIdentity {
-                pid,
-                pgid: Some(info.pbi_pgid),
-                start_token: Some(format!(
-                    "{}.{:06}",
-                    info.pbi_start_tvsec, info.pbi_start_tvusec
-                )),
-                started_at_utc_ms: i64::try_from(ms).ok(),
-                executable,
-            })
+            read_bsd_identity(pid).map(|(identity, _)| identity)
         }
 
         #[cfg(target_os = "linux")]
         {
+            if pid == 0 || libc::pid_t::try_from(pid).is_err() {
+                return None;
+            }
             let stat_contents = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Ok(text) => text,
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -314,6 +594,7 @@ mod imp {
 
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
+            let _ = pid;
             None
         }
     }
@@ -375,11 +656,12 @@ mod imp {
 
     use tokio::process::Child;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, STILL_ACTIVE},
+        Foundation::{CloseHandle, ERROR_MORE_DATA, FILETIME, HANDLE, STILL_ACTIVE},
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
                 SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
@@ -478,6 +760,67 @@ mod imp {
         /// Closes the Job Object handle cleanly after normal process exit.
         pub fn disarm(&mut self) {
             self.close_handle();
+        }
+
+        /// The processes of this run now: the members of its Job Object (every descendant of
+        /// the child, which cannot break away from it). A process started for it by a service
+        /// (not a descendant) is out of reach. A closed job or a refused call gives an empty
+        /// list, never an error. `parent_pid` is `None`: the job does not give it.
+        ///
+        /// Never a process's arguments or environment: `QueryInformationJobObject` with
+        /// `JobObjectBasicProcessIdList` returns pids, then [`inspect_process_identity`] reads the
+        /// image file's path and the creation time. The command line lives in the process's
+        /// memory, readable only through `NtQueryInformationProcess` and `ReadProcessMemory`,
+        /// never called. NOT RUN on the machine this was written on (no Windows target there).
+        ///
+        /// Cost: no process started; one job query, then per process one `OpenProcess` and
+        /// three reads. A pid may end between the job's list and its read and be skipped.
+        #[must_use]
+        pub fn list_run_processes(&self) -> super::RunProcessList {
+            #[repr(C)]
+            struct PidList {
+                assigned: u32,
+                listed: u32,
+                pids: [usize; super::RUN_PROCESSES_SCANNED_MAX],
+            }
+            let Some(job) = self.job_handle else {
+                return super::RunProcessList::default();
+            };
+            let mut list = PidList {
+                assigned: 0,
+                listed: 0,
+                pids: [0; super::RUN_PROCESSES_SCANNED_MAX],
+            };
+            let Ok(size) = u32::try_from(std::mem::size_of::<PidList>()) else {
+                return super::RunProcessList::default();
+            };
+            // SAFETY: `job` is the guard's open Job Object handle; `list` has the layout of
+            // `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for its pids and `size` writable bytes.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job as HANDLE,
+                    JobObjectBasicProcessIdList,
+                    (&raw mut list).cast(),
+                    size,
+                    std::ptr::null_mut(),
+                )
+            };
+            let more_data = std::io::Error::last_os_error().raw_os_error()
+                == Some(ERROR_MORE_DATA.cast_signed());
+            if ok == 0 && !more_data {
+                return super::RunProcessList::default();
+            }
+            let listed = usize::try_from(list.listed)
+                .unwrap_or(0)
+                .min(list.pids.len());
+            let processes = list.pids[..listed]
+                .iter()
+                .filter_map(|&pid| u32::try_from(pid).ok())
+                .filter_map(inspect_process_identity)
+                .map(|identity| super::RunProcess::from_identity(identity, None, true))
+                .collect();
+            let unseen = usize::try_from(list.assigned.saturating_sub(list.listed)).unwrap_or(0);
+            super::bounded_listing(processes, unseen)
         }
 
         fn terminate_and_close(&mut self) {
@@ -712,6 +1055,183 @@ mod tests {
 
         let zombie = "4242 (sh) Z 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987654321 0 0\n";
         assert_eq!(parse_linux_proc_stat(4242, zombie, None), None);
+    }
+
+    #[cfg(unix)]
+    fn stat_line(pid: u32, comm: &str, state: &str, ppid: u32, pgid: u32, start: u64) -> String {
+        format!(
+            "{pid} ({comm}) {state} {ppid} {pgid} {pgid} 0 -1 4194304 1 0 0 0 1 2 0 0 20 0 1 0 {start} 1234 56\n"
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_table_lists_the_run_only_and_names_programs() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let proc_dir = tempfile::TempDir::new()?;
+        let rows = [
+            (100, stat_line(100, "node", "S", 1, 100, 500)),
+            (101, stat_line(101, "my worker", "S", 100, 100, 510)),
+            (102, stat_line(102, "long-binary-nam", "S", 101, 100, 520)),
+            (103, stat_line(103, "sh", "Z", 100, 100, 530)),
+            (104, stat_line(104, "daemon", "S", 101, 104, 540)),
+            (105, stat_line(105, "nohup", "S", 1, 100, 505)),
+            (200, stat_line(200, "other", "S", 1, 200, 400)),
+            (201, stat_line(201, "other-child", "S", 200, 200, 410)),
+            (300, "300 (cut) S 1 100".to_owned()),
+        ];
+        for (pid, stat) in &rows {
+            let dir = proc_dir.path().join(pid.to_string());
+            std::fs::create_dir(&dir)?;
+            std::fs::write(dir.join("stat"), stat)?;
+        }
+        std::fs::create_dir(proc_dir.path().join("self"))?;
+        std::os::unix::fs::symlink(
+            "/opt/bin/long-binary-name-cli",
+            proc_dir.path().join("102").join("exe"),
+        )?;
+
+        let listing = list_linux_run(proc_dir.path(), 100, 100);
+        let got: Vec<_> = listing
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.parent_pid, p.program.as_deref(), p.in_run_group))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (100, Some(1), Some("node"), true),
+                (105, Some(1), Some("nohup"), true),
+                (101, Some(100), Some("my worker"), true),
+                (102, Some(101), Some("long-binary-name-cli"), true),
+                (104, Some(101), Some("daemon"), false),
+            ]
+        );
+        assert_eq!(listing.more, 0);
+        let root_token = parse_linux_proc_stat(100, &rows[0].1, None).and_then(|id| id.start_token);
+        assert_eq!(listing.processes[0].start_token, root_token);
+
+        let empty = tempfile::TempDir::new()?;
+        assert_eq!(
+            list_linux_run(empty.path(), 100, 100),
+            RunProcessList::default()
+        );
+        let missing = empty.path().join("missing");
+        assert_eq!(
+            list_linux_run(&missing, 100, 100),
+            RunProcessList::default()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_listing_keeps_the_oldest_and_counts_the_rest() {
+        let processes = (0..300_u32)
+            .rev()
+            .map(|i| RunProcess {
+                pid: 1000 + i,
+                parent_pid: Some(1),
+                start_token: Some(i.to_string()),
+                started_at_utc_ms: Some(i64::from(i)),
+                program: Some("worker".to_owned()),
+                in_run_group: true,
+            })
+            .collect();
+        let listing = bounded_listing(processes, 7);
+        assert_eq!(listing.processes.len(), RUN_PROCESSES_LISTED_MAX);
+        assert_eq!(listing.more, 300 - 256 + 7);
+        assert_eq!(listing.processes.first().map(|p| p.pid), Some(1000));
+        assert_eq!(listing.processes.last().map(|p| p.pid), Some(1255));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_listing_names_programs_and_never_their_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let secret_arg = format!("sk-live-{}{}", "Zq9XwV3mT8pL", std::process::id());
+        let secret_env = format!("ghp_{}{}", std::process::id(), "Lk2PqR7sN4");
+        let mut leader_cmd = Command::new("sh");
+        leader_cmd
+            .args([
+                "-c",
+                &format!("sleep 30 & wait # {secret_arg}"),
+                &secret_arg,
+            ])
+            .env("FLOW_LISTING_MARKER", &secret_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_process_group(&mut leader_cmd);
+        let mut leader = leader_cmd.spawn()?;
+        let mut guard = ProcessTreeGuard::attach(&leader)?;
+        let leader_pid = leader.id().ok_or("missing leader pid")?;
+        let mut tagged_cmd = Command::new("sleep");
+        tagged_cmd
+            .arg0(&secret_arg)
+            .arg("30")
+            .env("FLOW_LISTING_MARKER", &secret_env)
+            .stdin(Stdio::null())
+            .process_group(i32::try_from(leader_pid)?);
+        let mut tagged = tagged_cmd.spawn()?;
+        let tagged_pid = tagged.id().ok_or("missing tagged pid")?;
+
+        let is_grandchild = |p: &RunProcess| {
+            p.parent_pid == Some(leader_pid) && p.program.as_deref() == Some("sleep")
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let listing = loop {
+            let listing = guard.list_run_processes();
+            if listing.processes.iter().any(is_grandchild) || Instant::now() >= deadline {
+                break listing;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        let text = format!("{listing:?}");
+        assert!(
+            !text.contains(&secret_arg)
+                && !text.contains(&secret_env)
+                && !text.contains("FLOW_LISTING_MARKER"),
+            "a listing must hold no argument and no environment: {text}"
+        );
+        let row = |pid: u32| listing.processes.iter().find(|p| p.pid == pid);
+        let leader_row = row(leader_pid).ok_or("leader not listed")?;
+        assert_eq!(leader_row.parent_pid, Some(std::process::id()));
+        assert!(matches!(
+            leader_row.program.as_deref(),
+            Some("sh" | "bash" | "dash" | "zsh")
+        ));
+        let tagged_row = row(tagged_pid).ok_or("tagged sleep not listed")?;
+        assert_eq!(tagged_row.program.as_deref(), Some("sleep"));
+        assert_eq!(tagged_row.parent_pid, Some(std::process::id()));
+        let grandchild = listing
+            .processes
+            .iter()
+            .find(|p| is_grandchild(p))
+            .ok_or(text.clone())?;
+        assert!(listing.processes.iter().all(|p| p.in_run_group));
+        assert_eq!(listing.processes.len(), 3, "{text}");
+        assert_eq!(listing.more, 0);
+        for process in &listing.processes {
+            let now = inspect_process_identity(process.pid).and_then(|id| id.start_token);
+            assert!(process.start_token.is_some());
+            assert_eq!(now, process.start_token, "start token of {}", process.pid);
+        }
+
+        tagged.kill().await?;
+        let next = guard.list_run_processes();
+        assert!(!next.processes.iter().any(|p| p.pid == tagged_pid));
+        assert!(next.processes.iter().any(|p| p.pid == grandchild.pid));
+
+        terminate_process_group(leader_pid, 100).await?;
+        let _ = leader.wait().await;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !guard.list_run_processes().processes.is_empty() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(guard.list_run_processes(), RunProcessList::default());
+        guard.disarm();
+        assert_eq!(guard.list_run_processes(), RunProcessList::default());
+        Ok(())
     }
 
     #[tokio::test]
