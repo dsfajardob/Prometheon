@@ -5,7 +5,7 @@ import type {
   LabExperiment, LabExperimentView, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewSource, PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, Proposal,
   ProposalImpact, ProposalTarget, ProposalView,
 } from '@prometheon/contracts';
-import { Spec002ApiError, createDefinitionRegistry, createLabApiClient, parsePluginManifest } from '@prometheon/domain';
+import { Spec002ApiError, createDefinitionRegistry, createLabApiClient, isDefaultExperimentReviewer, parsePluginManifest } from '@prometheon/domain';
 import { PluginSettingsForm } from '@prometheon/ui';
 import { COACH_PROPOSALS_SURFACE, PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
 import type { PromptLabClient, PromptLabTarget } from './PromptLabPage';
@@ -291,18 +291,28 @@ describe('Coach proposals (1440x900)', () => {
 
   it('listTargets marks only the shipped improver by contract and requestReview sends agent_id for an experiment', async () => {
     const reg = createDefinitionRegistry();
-    const agents = PLUGIN_AGENTS.flatMap((raw) => {
+    const loaded = PLUGIN_AGENTS.flatMap((raw) => {
       const parsed = reg.registerAgentJson(raw, 1);
-      return parsed.ok ? [parsed.profile] : [];
+      const file: unknown = JSON.parse(raw);
+      const outputContract = typeof file === 'object' && file !== null && 'output_contract' in file ? file.output_contract : undefined;
+      return parsed.ok ? [{ profile: parsed.profile, wire: { ...parsed.profile, ...(outputContract === undefined ? {} : { output_contract: outputContract }) } }] : [];
     });
-    expect(agents).toHaveLength(3);
-    const bodies = [json(agents), json([]), json(EXP_PREFLIGHT), json(EXP_REVIEW, 202), json(answer([], { reviews: [EXP_REVIEW] }))];
+    expect(loaded).toHaveLength(3);
+    const writerPluginAgent = loaded.find((x) => x.profile.ui_meta?.category === 'Writer')?.profile;
+    if (writerPluginAgent === undefined) throw new Error('missing writer plugin agent');
+    const schemaOnlyWriter = { ...writerPluginAgent, id: 'agt_writer_schema', name: 'Schema Writer', output_contract: { kind: 'data' as const, json_schema: null } };
+    const otherFieldWriter = {
+      ...writerPluginAgent, id: 'agt_writer_notes', name: 'Notes Writer',
+      output_contract: { kind: 'data' as const, json_schema: null, fields: [{ name: 'notes', field_type: 'text' as const }] },
+    };
+    expect(isDefaultExperimentReviewer(schemaOnlyWriter)).toBe(false);
+    expect(isDefaultExperimentReviewer(otherFieldWriter)).toBe(false);
+    const bodies = [json([...loaded.map((x) => x.wire), schemaOnlyWriter, otherFieldWriter]), json([]), json(EXP_PREFLIGHT), json(EXP_REVIEW, 202), json(answer([], { reviews: [EXP_REVIEW] }))];
     const spy = vi.fn((_u: string, _i?: RequestInit) => Promise.resolve(bodies.shift() ?? json(null)));
     vi.stubGlobal('fetch', spy);
     const c = createLabApiClient('http://d.test/', () => 'prj');
     const defaults = (await c.listTargets()).filter((t) => t.defaultReviewer === true);
-    const writerPluginAgent = agents.find((a) => a.ui_meta?.category === 'Writer');
-    expect(defaults.map((t) => t.agentId)).toEqual(writerPluginAgent === undefined ? [] : [writerPluginAgent.id]);
+    expect(defaults.map((t) => t.agentId)).toEqual([writerPluginAgent.id]);
     await c.requestReview({ source: EXP_SOURCE, agent_id: 'a_pick' });
     await c.requestReview({ source: EXP_SOURCE, agent_id: 'a_pick', confirmed_preflight_hash: 'he1' });
     await c.listProposals(EXP_SOURCE);

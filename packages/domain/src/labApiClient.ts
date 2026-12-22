@@ -35,7 +35,7 @@ export function isDefaultExperimentReviewer(agent: AgentProfile): boolean {
   if (agent.ui_meta?.category !== 'Writer') return false;
   if (!(agent.ui_meta.capabilities?.includes('read-only-audit') ?? false)) return false;
   if (agent.output_contract.kind !== 'data') return false;
-  return agent.output_contract.fields == null || agent.output_contract.fields.some((f) => f.name === 'proposals');
+  return agent.output_contract.fields?.some((f) => f.name === 'proposals') ?? false;
 }
 
 /** The Prompt Lab routes (`/api/modules/prompt_lab`, in the open project) plus what the workbench reads around them. */
