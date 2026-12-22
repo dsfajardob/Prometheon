@@ -2,14 +2,25 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InvocationRecord, SessionViewTab, UserQuestion } from '@prometheon/contracts';
-import { createFakeQuestionApiClient, useSessionStore } from '@prometheon/domain';
+import type {
+  AgentDecisionRecord,
+  HarnessCapabilities,
+  HarnessOverview,
+  InvocationRecord,
+  Session,
+  SessionViewTab,
+  UserQuestion,
+  YoloConfig,
+} from '@prometheon/contracts';
+import { createFakeQuestionApiClient, createSpec003ApiClient, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { EventStreamClient, EventStreamListener, QuestionApiClient } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { invocationAsked } from './AnswerGatePanel';
+import { buildSessionSummaryMarkdown, buildSessionSummaryText } from './sessionFormatters';
 import { SessionWorkspace } from './SessionWorkspace';
 
 const FORBIDDEN = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
+const FORBIDDEN_WORDS = /\b(?:consult|dispatch|ticket|hook|asking|batch)\b/i;
 const SESSION = 'ses_q';
 const CARD = 'crd_C-1';
 const q = (id: string, extra: Partial<UserQuestion> = {}): UserQuestion => ({
@@ -19,9 +30,19 @@ const q = (id: string, extra: Partial<UserQuestion> = {}): UserQuestion => ({
 const FREE = q('qst_2', { choices: [], default_answer: 'Use SQLite' });
 const ON_CARD = q('qst_3', { card_id: CARD });
 
-function harness(questions: readonly UserQuestion[], first: SessionViewTab, invocations?: readonly InvocationRecord[]) {
-  const fake = createFakeQuestionApiClient({ questions });
-  const client = { ...fake, answerQuestions: vi.fn(fake.answerQuestions), answerCardQuestions: vi.fn(fake.answerCardQuestions) } satisfies QuestionApiClient;
+function harness(
+  questions: readonly UserQuestion[],
+  first: SessionViewTab,
+  invocations?: readonly InvocationRecord[],
+  decisions?: readonly AgentDecisionRecord[],
+) {
+  const fake = createFakeQuestionApiClient({ questions, ...(decisions === undefined ? {} : { decisions }) });
+  const client = {
+    ...fake,
+    listDecisions: vi.fn(fake.listDecisions),
+    answerQuestions: vi.fn(fake.answerQuestions),
+    answerCardQuestions: vi.fn(fake.answerCardQuestions),
+  } satisfies QuestionApiClient;
   const listeners: EventStreamListener[] = [];
   const stream: EventStreamClient = {
     openSessionStream: (sessionId, listener) => {
@@ -56,7 +77,7 @@ function harness(questions: readonly UserQuestion[], first: SessionViewTab, invo
       }
     });
   };
-  return { fake, client, push, streams: () => listeners.length };
+  return { fake, client, session, push, streams: () => listeners.length };
 }
 
 const panel = (): HTMLElement => screen.getByTestId('answer-panel');
@@ -72,8 +93,9 @@ beforeEach(() => {
   window.innerHeight = 900;
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
   useSessionStore.getState().reset();
+  useAgentRosterStore.getState().reset();
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useAgentRosterStore.getState().reset(); });
 
 describe('worker questions on the session screen', () => {
   it('answers the turn own questions with a choice and a free text, sends Ask me more, and keeps a card question out', async () => {
@@ -215,5 +237,243 @@ describe('worker questions on the session screen', () => {
     expect(client.answerQuestions).not.toHaveBeenCalled();
     fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
     await waitFor(() => { expect(client.answerQuestions).toHaveBeenCalledWith(SESSION, { answers: [{ question_id: 'qst_1', mode: 'free_text', answer: 'Both' }] }); });
+  });
+
+  it('shows Decided for you and Agent decisions & assumptions on Summary, includes both in copied Markdown and plain text, and omits human or pending items', async () => {
+    const capabilities: HarnessCapabilities = {
+      structured_stream: false, system_prompt: false, resume: false, fork: false, reasoning_stream: false, mcp: false, sub_agents: false,
+      plan_windows: false, list_models: false, asset_generation: false, reasoning: false, session_resume: false, session_fork: false,
+      cost_reporting: false, web_tools: false, permission_rules: false, local_model_server: false,
+    };
+    const claudeHarness: HarnessOverview = {
+      descriptor: {
+        harness_id: 'claude',
+        harness_class: 'ClaudeCodeHarness',
+        display_name: 'Claude Code',
+        binary_name: 'claude',
+        capabilities,
+        commands: [],
+        models: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: [] }],
+      },
+      detection: { harness_id: 'claude', installed: true, login: 'unknown' },
+    };
+    useAgentRosterStore.setState({ harnesses: [claudeHarness] });
+
+    const byOrchestrator = q('qst_1', {
+      prompt_text: 'Which storage engine?',
+      answer: 'SQLite',
+      answer_mode: 'choice',
+      answered_by: 'orchestrator',
+      answer_reason: 'The request calls for one local file.',
+      attribution: {
+        agent_id: 'agt_lead',
+        agent_name: 'Lead',
+        harness_id: 'claude',
+        harness_display_name: 'Claude Code',
+        model_id: 'claude-sonnet-4-6',
+      },
+      answered_at_utc_ms: 10,
+    });
+    const byDefaultModel = q('qst_2', {
+      prompt_text: 'Timestamp zone?',
+      answer: 'UTC',
+      answer_mode: 'free_text',
+      answered_by: 'orchestrator',
+      answer_reason: 'Keeps logs comparable across machines.',
+      attribution: {
+        agent_id: 'agt_lead',
+        agent_name: 'Lead',
+        harness_id: 'claude',
+        harness_display_name: 'Claude Code',
+      },
+      answered_at_utc_ms: 11,
+    });
+    const byFallback = q('qst_3', {
+      prompt_text: 'Retry ceiling?',
+      answer: 'Left',
+      answer_mode: 'default',
+      answered_by: 'default_fallback',
+      answer_reason: 'No answering agent was available.',
+      answered_at_utc_ms: 12,
+    });
+    const byHuman = q('qst_4', {
+      prompt_text: 'Human choice?',
+      answer: 'Right',
+      answer_mode: 'choice',
+      answered_by: 'human',
+      answered_at_utc_ms: 13,
+    });
+    const waiting = q('qst_5', { prompt_text: 'Still waiting?' });
+    const decisions: readonly AgentDecisionRecord[] = [
+      {
+        session_id: SESSION,
+        turn_id: 'trn_1',
+        node_id: 'node_dev',
+        invocation_id: 'inv_1',
+        summary: 'Enabled WAL journaling on workspace store',
+        rationale: 'Allows concurrent read-only opens.',
+        decided_at_utc_ms: 20,
+      },
+      {
+        session_id: SESSION,
+        turn_id: 'trn_2',
+        node_id: 'node_dev',
+        invocation_id: 'inv_2',
+        summary: 'Kept migrations idempotent',
+        decided_at_utc_ms: 21,
+      },
+    ];
+
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    const { client, session } = harness(
+      [byOrchestrator, byDefaultModel, byFallback, byHuman, waiting],
+      'summary',
+      undefined,
+      decisions,
+    );
+
+    const decidedSection = await screen.findByTestId('summary-decided-for-you');
+    const decisionsSection = await screen.findByTestId('summary-agent-decisions');
+    expect(client.listDecisions).toHaveBeenCalledWith(SESSION);
+    expect(Boolean(decidedSection.compareDocumentPosition(decisionsSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    expect(screen.getByTestId('summary-decided-for-you-count').textContent).toBe('3');
+    expect(screen.getByTestId('summary-decided-for-you-count').className).toContain('tabular-nums');
+    expect(screen.getByTestId('summary-agent-decisions-count').textContent).toBe('2');
+    expect(screen.getByTestId('summary-agent-decisions-count').className).toContain('tabular-nums');
+
+    expect(screen.getByTestId('summary-decided-by-qst_1').textContent).toBe('Lead · Claude Code · Claude Sonnet 4.6');
+    expect(screen.getByTestId('summary-decided-reason-qst_1').textContent).toBe('The request calls for one local file.');
+    expect(screen.getByTestId('summary-decided-qst_1').textContent).toContain('Which storage engine?');
+    expect(screen.getByTestId('summary-decided-qst_1').textContent).toContain('SQLite');
+
+    expect(screen.getByTestId('summary-decided-by-qst_2').textContent).toBe('Lead · Claude Code · default model');
+    expect(screen.getByTestId('summary-decided-by-qst_3').textContent).toBe('Default taken');
+    expect(screen.getByTestId('summary-decided-reason-qst_3').textContent).toBe('No answering agent was available.');
+    expect(screen.queryByTestId('summary-decided-qst_4')).toBeNull();
+    expect(screen.queryByTestId('summary-decided-qst_5')).toBeNull();
+
+    expect(screen.getByTestId('summary-decision-0').textContent).toContain('Enabled WAL journaling on workspace store');
+    expect(screen.getByTestId('summary-decision-0').textContent).toContain('Allows concurrent read-only opens.');
+    expect(screen.getByTestId('summary-decision-1').textContent).toBe('Kept migrations idempotent');
+
+    const summaryEl = screen.getByTestId('session-view-summary');
+    expect(FORBIDDEN.test(summaryEl.outerHTML)).toBe(false);
+    expect(FORBIDDEN_WORDS.test(summaryEl.textContent ?? '')).toBe(false);
+
+    fireEvent.click(screen.getByTestId('summary-copy-markdown'));
+    await waitFor(() => { expect(writeText).toHaveBeenCalledTimes(1); });
+    const copiedMarkdown = buildSessionSummaryMarkdown(session, {
+      questions: [byOrchestrator, byDefaultModel, byFallback, byHuman, waiting],
+      decisions,
+      harnesses: [claudeHarness],
+    });
+    expect(writeText).toHaveBeenCalledWith(copiedMarkdown);
+    expect(copiedMarkdown.indexOf('## Decided for you')).toBeGreaterThan(0);
+    expect(copiedMarkdown.indexOf('## Agent decisions & assumptions')).toBeGreaterThan(
+      copiedMarkdown.indexOf('## Decided for you'),
+    );
+    expect(copiedMarkdown).toContain(
+      '- **Which storage engine?** → SQLite (Lead · Claude Code · Claude Sonnet 4.6) — The request calls for one local file.',
+    );
+    expect(copiedMarkdown).toContain(
+      '- **Retry ceiling?** → Left (Default taken) — No answering agent was available.',
+    );
+    expect(copiedMarkdown).toContain('- Enabled WAL journaling on workspace store — Allows concurrent read-only opens.');
+    expect(copiedMarkdown).toContain('- Kept migrations idempotent');
+    expect(copiedMarkdown).not.toContain('Human choice?');
+
+    fireEvent.click(screen.getByTestId('summary-export-menu'));
+    fireEvent.click(await screen.findByTestId('summary-write-text'));
+    const plainPre = await screen.findByTestId('summary-plain-text');
+    const plainText = plainPre.textContent ?? '';
+    expect(plainText).toBe(
+      buildSessionSummaryText(session, {
+        questions: [byOrchestrator, byDefaultModel, byFallback, byHuman, waiting],
+        decisions,
+        harnesses: [claudeHarness],
+      }),
+    );
+    expect(plainText.indexOf('Decided for you:')).toBeGreaterThan(0);
+    expect(plainText.indexOf('Agent decisions & assumptions:')).toBeGreaterThan(plainText.indexOf('Decided for you:'));
+    expect(plainText).toContain(
+      '* Which storage engine? -> SQLite (Lead · Claude Code · Claude Sonnet 4.6) — The request calls for one local file.',
+    );
+    expect(plainText).toContain('* Enabled WAL journaling on workspace store — Allows concurrent read-only opens.');
+  });
+
+  it('omits Decided for you and Agent decisions & assumptions when both are empty', async () => {
+    const byHuman = q('qst_1', { answer: 'Left', answer_mode: 'choice', answered_by: 'human', answered_at_utc_ms: 2 });
+    const waiting = q('qst_2');
+    const { client, session } = harness([byHuman, waiting], 'summary', undefined, []);
+    const summaryEl = await screen.findByTestId('session-view-summary');
+    await waitFor(() => { expect(client.listDecisions).toHaveBeenCalledWith(SESSION); });
+    expect(screen.queryByTestId('summary-decided-for-you')).toBeNull();
+    expect(screen.queryByTestId('summary-agent-decisions')).toBeNull();
+    expect(summaryEl.textContent).not.toContain('Decided for you');
+    expect(summaryEl.textContent).not.toContain('Agent decisions & assumptions');
+    expect(FORBIDDEN.test(summaryEl.outerHTML)).toBe(false);
+    expect(FORBIDDEN_WORDS.test(summaryEl.textContent ?? '')).toBe(false);
+
+    const md = buildSessionSummaryMarkdown(session, { questions: [byHuman, waiting], decisions: [] });
+    const txt = buildSessionSummaryText(session, { questions: [byHuman, waiting], decisions: [] });
+    expect(md).not.toContain('Decided for you');
+    expect(md).not.toContain('Agent decisions & assumptions');
+    expect(txt).not.toContain('Decided for you');
+    expect(txt).not.toContain('Agent decisions & assumptions');
+  });
+
+  it('toggles "Answer the agents\' questions" in the YOLO popover through auto_answer_questions', async () => {
+    const baseSession = makeSession({ id: SESSION, status: 'Running' });
+    const bodies: YoloConfig[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+      expect(url).toBe(`http://daemon.test/api/sessions/${SESSION}/yolo`);
+      expect(init?.method).toBe('PATCH');
+      const raw: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      const yolo: YoloConfig =
+        typeof raw === 'object' && raw !== null && 'yolo' in raw && typeof raw.yolo === 'object' && raw.yolo !== null
+          ? raw.yolo
+          : {};
+      bodies.push(yolo);
+      const on = (yolo.auto_resolve_gates ?? []).length > 0 || yolo.auto_answer_questions === true;
+      const updated: Session = { ...baseSession, yolo_enabled: on, ...(on ? { yolo } : {}) };
+      return Promise.resolve(new Response(JSON.stringify(updated), { status: 200 }));
+    }));
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
+    useSessionStore.getState().setSessions([baseSession]);
+
+    function LiveYolo(): ReactElement {
+      const live = useSessionStore((s) => s.sessions[0]) ?? baseSession;
+      return <SessionWorkspace session={live} activeTab="summary" agents={[]} onChangeTab={() => {}} onBackToHome={() => {}} />;
+    }
+    render(<LiveYolo />);
+
+    expect(screen.getByTestId('session-yolo-toggle').textContent).toContain('YOLO off');
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    const popover = screen.getByTestId('session-yolo-toggle-popover');
+    expect(FORBIDDEN.test(popover.outerHTML)).toBe(false);
+    expect(FORBIDDEN_WORDS.test(popover.textContent ?? '')).toBe(false);
+
+    const autoAnswerSwitch = within(popover).getByRole('switch', { name: /Answer the agents' questions/ });
+    expect(autoAnswerSwitch.getAttribute('data-testid')).toBe('session-yolo-toggle-switch-auto_answer_questions');
+    expect(autoAnswerSwitch.tabIndex).toBeGreaterThanOrEqual(0);
+    expect(autoAnswerSwitch).toHaveProperty('checked', false);
+
+    fireEvent.click(autoAnswerSwitch);
+    await waitFor(() => { expect(bodies).toHaveLength(1); });
+    expect(bodies[0]).toEqual({ auto_answer_questions: true });
+    await waitFor(() => { expect(screen.getByTestId('session-yolo-toggle').textContent).toContain('YOLO on'); });
+    expect(autoAnswerSwitch).toHaveProperty('checked', true);
+
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_card'));
+    await waitFor(() => { expect(bodies).toHaveLength(2); });
+    expect(bodies[1]).toEqual({ auto_resolve_gates: ['approve_card'], auto_answer_questions: true });
+
+    fireEvent.click(autoAnswerSwitch);
+    await waitFor(() => { expect(bodies).toHaveLength(3); });
+    expect(bodies[2]).toEqual({ auto_resolve_gates: ['approve_card'], auto_answer_questions: false });
+    expect(autoAnswerSwitch).toHaveProperty('checked', false);
   });
 });
