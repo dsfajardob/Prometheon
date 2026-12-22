@@ -11,7 +11,10 @@
 //! `POST .../cards/{card_id}/questions/answer` take the person's answers, all or none: 404 for a
 //! question the route does not cover, 409 for one answered already or an ended session, 400 for
 //! an answer that breaks its mode, 422 naming the field for a secret (checked first). A paused
-//! session takes answers and starts nothing.
+//! session takes answers and starts nothing. `GET /api/sessions/{id}/decisions` lists what the
+//! session's agents decided themselves, read from their stored outputs (no table of its own),
+//! oldest first, read-only and bounded to the newest (`conversations_db::session_decisions`:
+//! a very long session's oldest decisions are left out).
 
 use axum::{
     Json, Router,
@@ -21,8 +24,8 @@ use axum::{
 };
 use flow_contracts::{
     AnswerQuestionsRequest, AnswerQuestionsResponse, CardId, FieldValidationError,
-    QuestionAnswerMode, QuestionAnsweredBy, Session, SessionId, SessionQuestionsResponse,
-    UserQuestion, now_utc_ms,
+    QuestionAnswerMode, QuestionAnsweredBy, Session, SessionDecisionsResponse, SessionId,
+    SessionQuestionsResponse, UserQuestion, now_utc_ms,
 };
 use flow_engine::{
     QuestionInputError, session_engine::lifecycle::is_ended, validate_question_answer,
@@ -45,6 +48,7 @@ pub fn questions_router() -> Router<AppState> {
             "/sessions/{id}/cards/{card_id}/questions",
             get(list_questions),
         )
+        .route("/sessions/{id}/decisions", get(list_decisions))
         .route("/sessions/{id}/questions/answer", post(answer_questions))
         .route(
             "/sessions/{id}/cards/{card_id}/questions/answer",
@@ -106,6 +110,31 @@ async fn list_questions(
         .await?;
     let questions = found.into_write_result(format!("Session '{sid}' not found"))?;
     Ok(Json(SessionQuestionsResponse { questions }))
+}
+
+/// The decisions of the session `id`, from a store opened read-only; 404 for an unknown session.
+async fn list_decisions(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionDecisionsResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let db = store.db();
+                match db
+                    .get_session(&sid, Some((&entry.id, entry.name.as_str())))
+                    .await?
+                {
+                    Some(_) => Ok(Some(db.session_decisions(&sid).await?)),
+                    None => Ok(None),
+                }
+            }
+        })
+        .await?;
+    let decisions = found.into_write_result(format!("Session '{sid}' not found"))?;
+    Ok(Json(SessionDecisionsResponse { decisions }))
 }
 
 /// `question` answered by the person in `mode` with `answer` at `now`; a turn's question also

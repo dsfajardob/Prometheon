@@ -9,7 +9,8 @@
 //! `record_asking` survive a restart with their pending list, one question of one node for one
 //! scope is one row, every event is committed before it is broadcast and comes in the order of
 //! the rows, the answer routes are all or nothing (404, 409, 400, 422), and a paused session
-//! takes answers and starts nothing while an ended one answers 409.
+//! takes answers and starts nothing while an ended one answers 409. The decisions route reads
+//! what agents decided from their stored outputs, oldest first and bounded.
 
 mod support;
 
@@ -20,13 +21,15 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    Actor, AgentId, AnswerQuestionsResponse, CardId, EventPayload, EventStore, NodeId,
-    QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionAnsweredBy, QuestionId, Session, SessionEvent,
-    SessionQuestionsResponse, SessionStatus, StoredEvent, TurnId, UserQuestion,
+    Actor, AgentDecisionRecord, AgentId, AnswerQuestionsResponse, CardId, EventPayload, EventStore,
+    NodeId, QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionAnsweredBy, QuestionId,
+    RecordedDecision, Session, SessionDecisionsResponse, SessionEvent, SessionQuestionsResponse,
+    SessionStatus, StoredEvent, SubmitOutputPayload, SubmittedOutput, TurnId, UserQuestion,
     generate_prefixed_ulid,
 };
 use flow_daemon::{
     DaemonConfig, DaemonError, RunningDaemon,
+    conversations_db::{DECISION_OUTPUTS_READ_MAX, DECISIONS_LIST_MAX},
     questions_db::{QuestionScope, record_answers, record_asking},
     workspace_stores::WorkspaceStore,
 };
@@ -672,6 +675,203 @@ async fn the_store_refuses_bad_texts_and_a_second_answer_itself() -> TestResult 
         .await?;
     let listed = store.db().list_session_questions(&session.id).await?;
     assert_eq!(listed.iter().map(|q| &q.id).collect::<Vec<_>>(), [&a.id]);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// An output with the decisions `made` (summary, rationale).
+fn decided(made: &[(&str, Option<&str>)]) -> SubmitOutputPayload {
+    let decisions = made.iter().map(|(summary, rationale)| RecordedDecision {
+        summary: (*summary).to_owned(),
+        rationale: rationale.map(str::to_owned),
+    });
+    SubmitOutputPayload {
+        output: SubmittedOutput::Text {
+            text: "Done.".to_owned(),
+        },
+        decisions: Some(decisions.collect()).filter(|d: &Vec<_>| !d.is_empty()),
+    }
+}
+
+/// An invocation `inv` of `node` for `session` (turn `trn_1`, on `card` or the step) that ran
+/// from `start` for `took` ms, with `output` stored as the runner stores it.
+async fn ran(
+    store: &WorkspaceStore,
+    (session, card): (&Session, Option<&CardId>),
+    (inv, node): (&str, &str),
+    (start, took): (i64, i64),
+    output: Option<&SubmitOutputPayload>,
+) -> TestResult {
+    sqlx::query(
+        "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, duration_ms,
+            session_id, turn_id, card_id) VALUES (?1, 'run_1', ?2, 'agt_dev', ?3, ?4, ?5, 'trn_1', ?6)",
+    )
+    .bind(inv)
+    .bind(node)
+    .bind(start)
+    .bind(took)
+    .bind(session.id.as_str())
+    .bind(card.map(CardId::as_str))
+    .execute(store.db().pool())
+    .await?;
+    if let Some(output) = output {
+        store.db().record_invocation_output(inv, output).await?;
+    }
+    Ok(())
+}
+
+async fn decisions_of(
+    d: &RunningDaemon,
+    session: &Session,
+) -> TestResult<Vec<AgentDecisionRecord>> {
+    let uri = format!("/api/sessions/{}/decisions", session.id);
+    let listed: SessionDecisionsResponse = ok(d, Method::GET, &uri, Value::Null).await?;
+    Ok(listed.decisions)
+}
+
+/// QUESTIONS-03B: the decisions route reads each invocation's stored output (no table of its
+/// own), one record per decision, oldest first by the end of the deciding run. No output, an
+/// output that is no JSON or no payload gives no record and no error; another session's are not
+/// answered; the records answered and the outputs read are bounded; an unknown session is 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decisions_are_read_from_the_stored_outputs_oldest_first_and_bounded() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let (store, session) = new_session(&d, ws.path()).await?;
+    let card = session.cards.first().ok_or("no card")?.id.clone();
+    let (_, other) = new_session(&d, ws.path()).await?;
+    let (_, long) = new_session(&d, ws.path()).await?;
+    let (_, quiet) = new_session(&d, ws.path()).await?;
+    // Another session's decision, the oldest of all.
+    let theirs = decided(&[("Theirs", None)]);
+    ran(
+        &store,
+        (&other, None),
+        ("inv_o", "n_dev"),
+        (0, 1),
+        Some(&theirs),
+    )
+    .await?;
+    let on_card = decided(&[("Used SQLite", Some("One file.")), ("Kept port 80", None)]);
+    ran(
+        &store,
+        (&session, Some(&card)),
+        ("inv_a", "n_dev"),
+        (10, 40),
+        Some(&on_card),
+    )
+    .await?;
+    let on_step = decided(&[("Split the step", Some("Two parts."))]);
+    ran(
+        &store,
+        (&session, None),
+        ("inv_b", "n_lead"),
+        (20, 10),
+        Some(&on_step),
+    )
+    .await?;
+    ran(&store, (&session, None), ("inv_c", "n_dev"), (30, 1), None).await?;
+    for (inv, output) in [
+        ("inv_d", "not json"),
+        (
+            "inv_e",
+            r#"{"output":{"kind":"nope"},"decisions":[{"summary":"Hidden"}]}"#,
+        ),
+    ] {
+        ran(&store, (&session, None), (inv, "n_dev"), (40, 1), None).await?;
+        sqlx::query("UPDATE invocations SET output_json = ?2 WHERE id = ?1")
+            .bind(inv)
+            .bind(output)
+            .execute(store.db().pool())
+            .await?;
+    }
+    let record = |(inv, node): (&str, &str),
+                  on: Option<&CardId>,
+                  (summary, why): (&str, Option<&str>),
+                  at| {
+        AgentDecisionRecord {
+            session_id: session.id.clone(),
+            turn_id: TurnId::from("trn_1"),
+            card_id: on.cloned(),
+            node_id: NodeId::from(node),
+            invocation_id: inv.to_owned(),
+            summary: summary.to_owned(),
+            rationale: why.map(str::to_owned),
+            decided_at_utc_ms: at,
+        }
+    };
+    // `inv_b` started later but ended first.
+    let expected = vec![
+        record(
+            ("inv_b", "n_lead"),
+            None,
+            ("Split the step", Some("Two parts.")),
+            30,
+        ),
+        record(
+            ("inv_a", "n_dev"),
+            Some(&card),
+            ("Used SQLite", Some("One file.")),
+            50,
+        ),
+        record(("inv_a", "n_dev"), Some(&card), ("Kept port 80", None), 50),
+    ];
+    assert_eq!(decisions_of(&d, &session).await?, expected);
+    let missing = send(
+        &d,
+        Method::GET,
+        "/api/sessions/ses_missing/decisions",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+
+    // The bounds: the newest DECISIONS_LIST_MAX records of the newest outputs, oldest first.
+    let names: Vec<String> = (0..=DECISIONS_LIST_MAX).map(|i| format!("d{i}")).collect();
+    let many: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
+    ran(
+        &store,
+        (&long, None),
+        ("inv_many", "n_dev"),
+        (0, 1),
+        Some(&decided(&many)),
+    )
+    .await?;
+    let listed = decisions_of(&d, &long).await?;
+    let summaries: Vec<_> = listed.iter().map(|r| r.summary.clone()).collect();
+    assert_eq!(summaries, names[1..]);
+    let old = decided(&[("Too old", None)]);
+    ran(
+        &store,
+        (&quiet, None),
+        ("inv_old", "n_dev"),
+        (0, 1),
+        Some(&old),
+    )
+    .await?;
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+         INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, session_id,
+             turn_id, output_json)
+         SELECT 'inv_quiet_' || i, 'run_1', 'n_dev', 'agt_dev', i, ?1, 'trn_1', ?3 FROM n",
+    )
+    .bind(quiet.id.as_str())
+    .bind(i64::from(DECISION_OUTPUTS_READ_MAX))
+    .bind(serde_json::to_string(&decided(&[]))?)
+    .execute(store.db().pool())
+    .await?;
+    let late = decided(&[("Newest", None)]);
+    ran(
+        &store,
+        (&quiet, None),
+        ("inv_late", "n_dev"),
+        (5_000, 1),
+        Some(&late),
+    )
+    .await?;
+    let listed = decisions_of(&d, &quiet).await?;
+    let summaries: Vec<_> = listed.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(summaries, ["Newest"]);
     d.shutdown().await;
     Ok(())
 }
