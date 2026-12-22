@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
     HarnessRegistry, HarnessRequest, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
-    QuotaStatus, RawLogChunk, ScratchFile, StreamSource, TelemetryReportingState, TokenUsage,
-    TrackedProcessRecord, TrackedProcessState, UsageScope, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
+    ProcessWatchPolicy, QuotaStatus, RawLogChunk, ScratchFile, StreamSource,
+    TelemetryReportingState, TokenUsage, TrackedProcessRecord, TrackedProcessState, UsageScope,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -34,6 +34,7 @@ use crate::{
         ProcessTreeGuard, configure_process_group, extract_basename, inspect_process_identity,
         terminate_process_tree,
     },
+    process_watch::ProcessWatch,
     registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
 
@@ -194,6 +195,7 @@ pub struct HeadlessHarnessAdapter {
     grace_period_ms: u64,
     registry: Arc<dyn HarnessRegistry>,
     process_registry: Option<Arc<dyn ProcessRegistrySink>>,
+    process_watch: Option<Arc<dyn ProcessWatchPolicy>>,
 }
 
 impl fmt::Debug for HeadlessHarnessAdapter {
@@ -217,6 +219,7 @@ impl HeadlessHarnessAdapter {
             grace_period_ms,
             registry: Arc::new(DefaultHarnessRegistry::default()),
             process_registry: None,
+            process_watch: None,
         }
     }
 
@@ -226,12 +229,21 @@ impl HeadlessHarnessAdapter {
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
             registry,
             process_registry: None,
+            process_watch: None,
         }
     }
 
     #[must_use]
     pub fn with_process_registry(mut self, sink: Arc<dyn ProcessRegistrySink>) -> Self {
         self.process_registry = Some(sink);
+        self
+    }
+
+    /// Watches each run's processes under `policy` and sends the long ones and those left
+    /// running as `HarnessInsideNote` lines. Without it: no task, no listing, no note.
+    #[must_use]
+    pub fn with_process_watch(mut self, policy: Arc<dyn ProcessWatchPolicy>) -> Self {
+        self.process_watch = Some(policy);
         self
     }
 
@@ -952,6 +964,12 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
         }
 
+        // The run is marked running: its process watch starts, when the adapter has a policy.
+        // Its looks borrow the guard on a blocking thread.
+        let mut guard = Arc::new(guard);
+        let mut watch = (self.process_watch.clone())
+            .map(|policy| ProcessWatch::start(policy, &guard, &child, &log_tx, &req.node_id));
+
         let stdin_task = child
             .stdin
             .take()
@@ -1044,27 +1062,40 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             armed: true,
         };
 
-        // `None` means the run was stopped early because a tool server did not attach.
-        let wait_outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => Err(ContractError::Cancelled),
-            Some(()) = tool_failure_rx.recv() => Ok(None),
-            wait_res = child.wait() => wait_res.map(Some).map_err(ContractError::from),
+        // `None` means the run was stopped early because a tool server did not attach. The
+        // process watch steps last, so the run's end and its cancellation always come first.
+        let wait_outcome = loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break Err(ContractError::Cancelled),
+                Some(()) = tool_failure_rx.recv() => break Ok(None),
+                wait_res = child.wait() => break wait_res.map(Some).map_err(ContractError::from),
+                () = ProcessWatch::step(watch.as_mut()) => {}
+            }
         };
+        // Its last look: after the CLI ended, before its group is cleaned up.
+        if let Some(watch) = watch.take() {
+            watch.finish().await;
+        }
 
         if let Some(task) = stdin_task {
             task.abort();
             let _ = task.await;
         }
 
-        let (stdout_cut_off, stderr_cut_off) = cleanup_process_group_and_drain(
-            &mut child,
-            &mut guard,
-            self.grace_period_ms,
-            stdout_task,
-            stderr_task,
-        )
-        .await;
+        let (stdout_cut_off, stderr_cut_off) = if let Some(guard) = Arc::get_mut(&mut guard) {
+            let grace_ms = self.grace_period_ms;
+            cleanup_process_group_and_drain(&mut child, guard, grace_ms, stdout_task, stderr_task)
+                .await
+        } else {
+            // A look of the process watch outlived its bound and still holds the guard: the
+            // CLI is ended now, its group once that look returns and lets the guard go.
+            let _ = child.kill().await;
+            tokio::join!(
+                drain_optional_reader(stdout_task),
+                drain_optional_reader(stderr_task)
+            )
+        };
         self.remove_tracked_row(tracked_record.as_ref()).await;
 
         let cut_streams = match (stdout_cut_off, stderr_cut_off) {
