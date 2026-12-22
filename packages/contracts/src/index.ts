@@ -6,3 +6,4 @@ export * from './agentProfileRules';
 export * from './gateRules';
 export * from './loopPolicyRules';
 export * from './stepRules';
+export * from './contextNames';
