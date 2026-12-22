@@ -19,10 +19,12 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
-import type { DurableEventFrame, EventStreamClient, QueuedNode } from '@prometheon/domain';
+import { isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
+import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
+import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -275,6 +277,8 @@ export type GraphTurnNodeData = {
   readonly consultConversations?: readonly ConversationRecord[] | undefined;
   /** Per-agent asked/answered counts, active consult state, and latest invocation id. */
   readonly agentConsults?: Readonly<Record<string, AgentConsultInfo>> | undefined;
+  /** Running invocations of this turn's agents by agent key (live badge), and the session's cards they may be on. */
+  readonly live?: { readonly invocations: Readonly<Record<string, string>>; readonly cards: readonly SessionCard[] } | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
@@ -814,7 +818,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const consultInfo = agentConsults?.[agentKey];
       const hasConsultCounts = consultInfo !== undefined && (consultInfo.asked > 0 || consultInfo.answered > 0);
       const isConsultActive = consultInfo?.active === true;
-      const agentInvocationId = consultInfo?.invocationId;
+      const liveInvocationId = data.live?.invocations[agentKey];
+      // The run that runs now comes from the store's one list: the graph may have opened after its start.
+      const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
       return (
         <div
           key={agentKey}
@@ -861,7 +867,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             )}
           </div>
           <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
-            {exec.model_label}
+            {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
@@ -1176,6 +1182,15 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
   );
 }
 
+// A running agent's invocation that runs now, by any of its names in this turn, from the store's running list.
+function liveInvocationsOf(turn: SessionTurn, aliases: ReadonlyMap<string, ReadonlySet<string>> | undefined, running: readonly RunningInvocation[]): Readonly<Record<string, string>> {
+  return Object.fromEntries(turn.agents.flatMap((exec) => {
+    const key = resolveTurnAgentKey(exec), refs = aliases?.get(key);
+    const id = exec.status === 'Running' && refs !== undefined ? runningInvocationOf(running, { turnId: turn.id, refs }) : null;
+    return id !== null ? [[key, id] as const] : [];
+  }));
+}
+
 const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-terminal': GraphTerminalNode,
   'graph-turn': GraphTurnNode,
@@ -1291,6 +1306,48 @@ const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean): Edge => ({
   data: active ? { isTalkLine: true, consultActive: true } : { isTalkLine: true },
 });
 
+export interface NodeSize { readonly width: number; readonly height: number }
+
+/** The measured sizes after `changes`, by node id; `prev` itself when none changed. */
+export function keepMeasuredSizes(prev: ReadonlyMap<string, NodeSize>, changes: readonly NodeChange<SessionGraphFlowNode>[]): ReadonlyMap<string, NodeSize> {
+  let next: Map<string, NodeSize> | null = null;
+  for (const change of changes) {
+    if (change.type !== 'dimensions' || change.dimensions === undefined) continue;
+    const { width, height } = change.dimensions, old = prev.get(change.id);
+    if (old !== undefined && old.width === width && old.height === height) continue;
+    next ??= new Map(prev);
+    next.set(change.id, { width, height });
+  }
+  return next ?? prev;
+}
+
+/** The topology's nodes with the positions dragged and the sizes measured: a rebuilt node without its size stays hidden until it is measured again. */
+export function withKeptLayout(nodes: readonly SessionGraphFlowNode[], positions: ReadonlyMap<string, NodePosition>, sizes: ReadonlyMap<string, NodeSize>): SessionGraphFlowNode[] {
+  return nodes.map((node) => {
+    const position = positions.get(node.id), measured = sizes.get(node.id);
+    if (position === undefined && measured === undefined) return node;
+    return { ...node, ...(position === undefined ? {} : { position }), ...(measured === undefined ? {} : { measured }) };
+  });
+}
+
+/**
+ * The consults asked now, from what is stored: a view opened late or reloaded saw no question go
+ * by, so a question with no answer yet whose recipient runs a consult now is one.
+ */
+export function consultsAskedNow(messages: readonly AgentMessageRecord[], running: readonly RunningInvocation[]): ActiveConsult[] {
+  const thread = (m: AgentMessageRecord): string => `${m.conversation_id}|${m.thread_id}`;
+  const answered = new Set(messages.filter((m) => m.kind === 'answer').map(thread));
+  return messages.flatMap((m): ActiveConsult[] => {
+    const consult = m.kind === 'question' && !answered.has(thread(m)) ? running.find((r) => r.kind === 'consult' && r.nodeId === m.recipient) : undefined;
+    if (consult === undefined) return [];
+    return [{
+      key: m.thread_id, conversationId: m.conversation_id, threadId: m.thread_id, fromNode: m.sender, toNode: m.recipient,
+      consultInvocationId: consult.invocationId, ...(consult.turnId === null ? {} : { turnId: consult.turnId }),
+      ...(m.invocation_id == null ? {} : { fromInvocationId: m.invocation_id }),
+    }];
+  });
+}
+
 function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEventFrame): LiveConsultStreamState {
   if (frame.stream !== 'session') return prev;
   const ev = frame.event, kind = frame.eventType;
@@ -1316,14 +1373,10 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
       ? [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'answer' as const, ...(frame.turn_id !== null ? { turnId: frame.turn_id } : {}) }] : prev.records;
     return { ...prev, active, records, invocationIdsByRef: consultInv !== null && fromNode !== null ? { ...prev.invocationIdsByRef, [fromNode]: consultInv } : prev.invocationIdsByRef };
   }
-  if (kind === 'invocation_started' || kind === 'invocation_finished') {
+  if (kind === 'invocation_finished') {
     const invId = readStr(ev, 'invocation_id') ?? frame.invocation_id;
     if (invId === null) return prev;
-    const nodeId = readStr(ev, 'node_id') ?? frame.node_id, agentId = readStr(ev, 'agent_id');
-    const active = kind === 'invocation_finished'
-      ? prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId)
-      : prev.active;
-    return { ...prev, active, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
+    return { ...prev, active: prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId) };
   }
   return prev;
 }
@@ -1392,6 +1445,8 @@ export function buildSessionGraphTopology(params: {
   readonly activeConsults?: readonly ActiveConsult[] | undefined;
   readonly invocations?: readonly InvocationRecord[] | undefined;
   readonly liveInvocationIdsByRef?: Readonly<Record<string, string>> | undefined;
+  /** The session's running invocations (the store's one source): the ones shown live. */
+  readonly running?: readonly RunningInvocation[] | undefined;
   /** The open gates of the daemon; a turn one waits on shows "Needs you". */
   readonly gates?: readonly OpenGate[] | null | undefined;
   /** Nodes of the session waiting for a place to run, from its live events. */
@@ -1419,6 +1474,7 @@ export function buildSessionGraphTopology(params: {
     activeConsults = [],
     invocations = [],
     liveInvocationIdsByRef = {},
+    running = [],
     gates,
     queued = [],
     yolo = sessionYoloSwitches(session),
@@ -1468,8 +1524,9 @@ export function buildSessionGraphTopology(params: {
   for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
     let invId: string | undefined;
     for (const m of sortedMessages) if (m.invocation_id != null && aliases.has(m.sender)) invId = m.invocation_id;
-    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const alias of aliases) if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
+    // A stored record wins over the run a consult event named: it may be newer.
+    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
     if (invId !== undefined) ensureInfo(turn.id, agentKey).invocationId = invId;
   }
@@ -1621,6 +1678,7 @@ export function buildSessionGraphTopology(params: {
             }
           : {}),
         ...(turnConsults !== undefined ? { agentConsults: turnConsults } : {}),
+        live: { cards: session.cards, invocations: liveInvocationsOf(turn, aliasesByTurn.get(turn.id), running) },
         onInspect,
         onInspectAgent,
         ...(onInspectInvocation !== undefined ? { onInspectInvocation } : {}),
@@ -1801,25 +1859,17 @@ function SessionGraphCanvasInner(props: {
   const [customPositions, setCustomPositions] = useState<
     ReadonlyMap<string, NodePosition>
   >(() => new Map());
+  const [measuredSizes, setMeasuredSizes] = useState<ReadonlyMap<string, NodeSize>>(() => new Map());
 
   const nodes = useMemo<SessionGraphFlowNode[]>(
-    () =>
-      topology.nodes.map((node) => {
-        const override = customPositions.get(node.id);
-        if (override === undefined) {
-          return node;
-        }
-        return {
-          ...node,
-          position: override,
-        };
-      }),
-    [topology.nodes, customPositions],
+    () => withKeptLayout(topology.nodes, customPositions, measuredSizes),
+    [topology.nodes, customPositions, measuredSizes],
   );
   const edges = useMemo<Edge[]>(() => [...topology.edges], [topology.edges]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SessionGraphFlowNode>[]) => {
+      setMeasuredSizes((prev) => keepMeasuredSizes(prev, changes));
       setCustomPositions((prev) => {
         let next: Map<string, NodePosition> | null = null;
         for (const change of changes) {
@@ -2135,12 +2185,6 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return (): void => { handle.close(); };
   }, [effectiveEventStreamClient, session.id]);
   const scopedLiveState = liveStreamState.sessionId === session.id ? liveStreamState : null;
-  const mergedActiveConsults = useMemo<readonly ActiveConsult[]>(() => {
-    const live = scopedLiveState?.active ?? [];
-    if (activeConsultsProp === undefined || activeConsultsProp.length === 0) return live;
-    const keys = new Set(live.map((c) => c.key));
-    return [...activeConsultsProp.filter((c) => !keys.has(c.key)), ...live];
-  }, [activeConsultsProp, scopedLiveState]);
 
   const [filterMode, setFilterMode] = useState<GraphFilterMode>('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('graph');
@@ -2270,6 +2314,13 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const sessionClient = useSessionStore((state) => state.client);
   const gates = useSessionStore((state) => state.gates);
   const queued = useSessionStore((state) => state.queuedNodes[session.id]);
+  const running = useRunningInvocations(session.id);
+  const mergedActiveConsults = useMemo<readonly ActiveConsult[]>(() => {
+    const live = scopedLiveState?.active ?? [];
+    const keys = new Set(live.map((c) => c.key)), rest: ActiveConsult[] = [];
+    for (const c of [...(activeConsultsProp ?? []), ...consultsAskedNow(consultMessages ?? [], running)]) if (!keys.has(c.key)) { keys.add(c.key); rest.push(c); }
+    return [...rest, ...live];
+  }, [activeConsultsProp, scopedLiveState, consultMessages, running]);
   const liveYolo = useLiveYolo(session);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
@@ -2290,12 +2341,12 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         session, filterMode, selectedTurnId, selectedAgentKey: effectiveSelectedAgentKey, heatMode, showTalkLines,
         agents: resolvedAgents, selectedTurnConversations, consultMessages, liveConsultRecords: scopedLiveState?.records,
         activeConsults: mergedActiveConsults, invocations: effectiveInvocations, liveInvocationIdsByRef: scopedLiveState?.invocationIdsByRef,
-        gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
+        running, gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
         onInspectInvocation: effectiveOnInspectInvocation, onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
       selectedTurnConversations, consultMessages, scopedLiveState, mergedActiveConsults, effectiveInvocations,
-      effectiveOnInspectInvocation, gates, queued, liveYolo, session, filterMode, selectedTurnId,
+      effectiveOnInspectInvocation, running, gates, queued, liveYolo, session, filterMode, selectedTurnId,
       effectiveSelectedAgentKey, heatMode, showTalkLines, resolvedAgents, handleInspectTurn, handleInspectAgent, handleJumpToConsultTarget,
     ],
   );
@@ -2395,6 +2446,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         </div>
 
         <div className="flex items-center gap-2">
+        <LiveOverflowNote />
         <PauseChecklist session={session} />
         <div
           role="group"

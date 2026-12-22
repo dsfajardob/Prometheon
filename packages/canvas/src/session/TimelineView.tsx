@@ -12,9 +12,9 @@ import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
+  formatClockTime,
   formatDateTimeStamp,
   formatDurationCompact,
-  formatTimelineTick,
 } from './sessionFormatters';
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
@@ -259,7 +259,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             <div className="col-span-10 flex justify-between tabular-nums">
               {ticks.map((tick, idx) => (
                 <span key={`${String(tick)}-${String(idx)}`}>
-                  {formatTimelineTick(tick)}
+                  {formatClockTime(tick, false)}
                 </span>
               ))}
             </div>
@@ -457,7 +457,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     </span>
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums text-muted-foreground">
-                    {formatTimelineTick(span.start_utc_ms)}
+                    {formatClockTime(span.start_utc_ms, false)}
                   </td>
                   <td className="py-1.5 text-right tabular-nums">
                     {formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}

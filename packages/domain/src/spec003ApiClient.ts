@@ -2,6 +2,7 @@ import type {
   ActiveNodeState,
   Actor,
   InvocationRecord,
+  LiveRunningInvocation,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
@@ -422,6 +423,8 @@ export interface Spec003ApiClient {
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
   /** Historical invocations recorded across every turn/card run of a session (`GET /api/sessions/{id}/invocations`). */
   listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
+  /** The invocations of a session that run now, as the daemon holds them in memory (`GET /api/sessions/{id}/invocations/running`); empty after a restart. */
+  listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
   /** Loads raw UTF-8 text from an inspectable blob download URL or CAS hash. */
@@ -482,6 +485,21 @@ function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
     decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
     decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
     ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningInvocation {
+  const rec = expectRecord(value, field);
+  const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
+  const turnId = expectNullableString(rec['turn_id'], `${field}.turn_id`);
+  const cardId = expectNullableString(rec['card_id'], `${field}.card_id`);
+  const kind = rec['kind'];
+  return {
+    invocation_id: str('invocation_id'), node_id: str('node_id'), agent_id: str('agent_id'),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(turnId !== null ? { turn_id: turnId } : {}),
+    ...(cardId !== null ? { card_id: cardId } : {}),
+    ...(kind === 'work' || kind === 'consult' ? { kind } : {}),
   };
 }
 
@@ -721,13 +739,11 @@ function connectSessionEventStream(
     current.addEventListener('close', (): void => {
       if (closed || socket !== current) return;
       socket = null;
-      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
-        handlers.onStateChange?.('error');
-        return;
-      }
-      handlers.onStateChange?.('disconnected');
-      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
-      attempts += 1;
+      // Past its attempts it says it cannot reach the daemon and keeps trying at its longest delay.
+      const spent = attempts >= MAX_RECONNECT_ATTEMPTS;
+      handlers.onStateChange?.(spent ? 'error' : 'disconnected');
+      const delay = spent ? RECONNECT_MAX_MS : Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      if (!spent) attempts += 1;
       timer = setTimeout((): void => {
         timer = null;
         open();
@@ -2619,6 +2635,12 @@ export function createSpec003ApiClient(
     listSessionInvocations(sessionId: SessionId): Promise<InvocationRecord[]> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'InvocationRecord[]').map((item, i) => parseInvocationRecord(item, `InvocationRecord[${String(i)}]`)),
+      );
+    },
+
+    listRunningInvocations(sessionId: SessionId): Promise<LiveRunningInvocation[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations/running`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'LiveRunningInvocation[]').map((item, i) => parseLiveRunningInvocation(item, `LiveRunningInvocation[${String(i)}]`)),
       );
     },
 

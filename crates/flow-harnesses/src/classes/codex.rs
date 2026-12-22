@@ -1,6 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, SessionRecordLocator,
+    StreamSource, TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -120,6 +121,43 @@ impl_cli_harness_backend! {
             parse_structured_or_text_line(line, source, parse_codex_json)
         }
 
+        /// `codex exec --json` prints usage only with `turn.completed`, at the end. While it
+        /// runs, its counts come from the session record (`session_record_locator`).
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::NotReportedUntilEnd
+        }
+
+        /// Codex keeps each session as `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`
+        /// below `CODEX_HOME`, or below `~/.codex` when that is not set.
+        fn session_record_locator(&self, session_id: &str) -> Option<SessionRecordLocator> {
+            Some(SessionRecordLocator {
+                search_dirs: vec!["$CODEX_HOME/sessions".to_owned(), "~/.codex/sessions".to_owned()],
+                file_name_suffix: format!("-{session_id}.jsonl"),
+            })
+        }
+
+        /// Reads only `token_count` lines, and of them only the session's running total: every
+        /// other line of the record holds prompts, answers or tool output and is never parsed.
+        fn parse_session_record_line(&self, line: &str) -> Vec<HarnessStreamEvent> {
+            if !line.contains(r#""token_count""#) {
+                return Vec::new();
+            }
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) else {
+                return Vec::new();
+            };
+            let payload = map.get("payload").and_then(Value::as_object);
+            if payload.and_then(|p| p.get("type")).and_then(Value::as_str) != Some("token_count") {
+                return Vec::new();
+            }
+            payload
+                .and_then(|p| p.get("info"))
+                .and_then(|info| info.get("total_token_usage"))
+                .and_then(Value::as_object)
+                .and_then(|u| codex_usage_from_obj(u, None, UsageScope::Total))
+                .into_iter()
+                .collect()
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             Some(HarnessCommandLine {
                 program: self.binary_name().to_owned(),
@@ -143,6 +181,7 @@ impl_cli_harness_backend! {
 fn codex_usage_from_obj(
     u: &Map<String, Value>,
     model: Option<String>,
+    scope: UsageScope,
 ) -> Option<HarnessStreamEvent> {
     let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
     let cache_write = u
@@ -155,6 +194,7 @@ fn codex_usage_from_obj(
         .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
     let reasoning = u
         .get("reasoning_tokens")
+        .or_else(|| u.get("reasoning_output_tokens"))
         .and_then(Value::as_u64)
         .or_else(|| {
             u.get("output_tokens_details")
@@ -170,7 +210,7 @@ fn codex_usage_from_obj(
         reasoning,
         u.get("cost_usd").and_then(Value::as_f64),
         model,
-        UsageScope::Delta,
+        scope,
     )
 }
 
@@ -192,7 +232,7 @@ fn parse_codex_json(
             let mut events: Vec<HarnessStreamEvent> = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model))
+                .and_then(|u| codex_usage_from_obj(u, model, UsageScope::Delta))
                 .into_iter()
                 .collect();
             let is_error = map.get("status").and_then(Value::as_str) == Some("failed")
@@ -219,7 +259,7 @@ fn parse_codex_json(
             let usage = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model));
+                .and_then(|u| codex_usage_from_obj(u, model, UsageScope::Delta));
             let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true);
             finalize_result_events(map, trimmed, source, usage, is_error)
         }

@@ -45,6 +45,7 @@ import {
   createQuestionApiClient,
   parseInvocationRecord,
   selectFirstPendingQuestion,
+  selectLiveUnreachable,
   selectPendingTotal,
   sessionYoloSwitches,
   useAttentionStore,
@@ -53,6 +54,7 @@ import {
   useNavigationStore,
   useProjectStore,
   useQuestionStore,
+  useRunTelemetryStore,
   useSessionStore,
   withYoloFlips,
 } from '@prometheon/domain';
@@ -102,6 +104,7 @@ import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue } from './AnswerGatePanel';
+import { LiveActivityScope } from './LiveNodeBadge';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -479,6 +482,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph' || activeTab === 'usage'),
     refreshKey: session.updated_at_utc_ms,
   });
+  // Holds the session's live socket across tab changes and reads nothing: a frame renders only what shows it.
+  useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
+  // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
+  const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -681,9 +688,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             Home
           </Button>
 
+          {/* Not connected, the status is what was last known: the dot claims no run. */}
           <span
-            className={`size-2 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
-            title={session.status}
+            data-testid="session-status-dot"
+            className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : getSessionStatusDotClass(session.status)}`}
+            title={unreachable ? `Last known: ${session.status}` : session.status}
           />
 
           {editingTitle ? (
@@ -790,6 +799,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </>
             ) : null}
           </span>
+
+          {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
+          {unreachable ? (
+            <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              Not connected to the app. Trying again…
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1111,14 +1127,18 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {inspectedInvocationId !== null ? (
         <div className="fixed inset-y-0 right-0 z-40 flex">
-          <Suspense fallback={null}>
-            <LazyInvocationInspectorDrawer
-              key={inspectedInvocationId} invocationId={inspectedInvocationId}
-              loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation}
-              onClose={(): void => { setInspectedInvocation(null); }}
-            />
-          </Suspense>
+          <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
+            {(live) => (
+              <Suspense fallback={null}>
+                <LazyInvocationInspectorDrawer
+                  key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                  loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live}
+                  onClose={(): void => { setInspectedInvocation(null); }}
+                />
+              </Suspense>
+            )}
+          </LiveActivityScope>
         </div>
       ) : null}
     </div>

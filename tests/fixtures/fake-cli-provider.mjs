@@ -325,6 +325,48 @@ function parseArgs(argv) {
   return opts;
 }
 
+function writeStdout(text) {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
+}
+
+/**
+ * Plays a stream fixture line by line. A line `{"fake_cli":{...}}` is an action instead of
+ * output, so a test can shape a live run: `pid_file` writes this process's pid there,
+ * `sleep_ms` waits, `append_file` + `line` appends one line to a file (a CLI's own session
+ * record), `wait_for_file` (+ `timeout_ms`) waits until the test creates that file.
+ */
+async function playStreamScript(content) {
+  for (const line of content.split('\n')) {
+    if (line.trim() === '') {
+      continue;
+    }
+    let action = null;
+    try {
+      action = JSON.parse(line).fake_cli ?? null;
+    } catch {
+      action = null;
+    }
+    if (action === null) {
+      await writeStdout(`${line}\n`);
+    } else if (action.pid_file) {
+      fs.writeFileSync(`${action.pid_file}.tmp`, `${process.pid}\n`);
+      fs.renameSync(`${action.pid_file}.tmp`, action.pid_file);
+    } else if (action.sleep_ms !== undefined) {
+      await sleep(parseNonNegativeInt(action.sleep_ms, 0));
+    } else if (action.append_file) {
+      fs.mkdirSync(path.dirname(action.append_file), { recursive: true });
+      fs.appendFileSync(action.append_file, `${action.line ?? ''}\n`);
+    } else if (action.wait_for_file) {
+      const deadline = Date.now() + parseNonNegativeInt(action.timeout_ms, 10_000);
+      while (!fs.existsSync(action.wait_for_file) && Date.now() < deadline) {
+        await sleep(20);
+      }
+    }
+  }
+}
+
 async function readPipedStdin() {
   if (process.stdin.isTTY) {
     return '';
@@ -484,7 +526,11 @@ async function main() {
     const content = fs
       .readFileSync(opts.streamFixture, 'utf8')
       .replaceAll('{{FAKE_CLI_FORK_SUMMARY}}', forkSummary);
-    process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
+    if (content.includes('"fake_cli"')) {
+      await playStreamScript(content);
+    } else {
+      process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
+    }
     process.exitCode = opts.exitCode ?? 0;
     return;
   }

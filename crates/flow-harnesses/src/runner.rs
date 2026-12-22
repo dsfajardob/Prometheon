@@ -11,10 +11,10 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
-    HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
-    RawLogChunk, ScratchFile, StreamSource, TokenUsage, TrackedProcessRecord, TrackedProcessState,
-    UsageScope, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
-    traits::ProcessRegistrySink,
+    HarnessRegistry, HarnessRequest, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
+    QuotaStatus, RawLogChunk, ScratchFile, StreamSource, TelemetryReportingState, TokenUsage,
+    TrackedProcessRecord, TrackedProcessState, UsageScope, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -22,12 +22,13 @@ use tokio::{
     fs::{self, File, OpenOptions},
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    sync::{Mutex, mpsc},
-    task::JoinHandle,
+    sync::{Mutex, mpsc, oneshot},
+    task::{AbortHandle, JoinHandle},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    codex_session::{ChildEnv, RecordFollower, last_record_read},
     parser::{detect_tool_server_failure, merge_quota_status, parse_generic_stream_line},
     platform::{
         ProcessTreeGuard, configure_process_group, extract_basename, inspect_process_identity,
@@ -265,6 +266,10 @@ pub struct StreamSummary {
     /// exits 0 with one left over failed all the same.
     pub stream_error: Option<String>,
     has_text_line: bool,
+    /// At least one usage report was folded (a report of zero tokens counts too).
+    any_usage: bool,
+    /// The session id of the first `SessionStarted`, for the session record follower.
+    session_id: Option<String>,
 }
 
 impl StreamSummary {
@@ -283,14 +288,20 @@ impl StreamSummary {
                     self.has_text_line = true;
                     self.text.push_str(&text);
                 }
-                HarnessStreamEvent::Usage { usage, scope, .. } => match scope {
-                    UsageScope::Delta => {
-                        self.token_usage = self.token_usage.saturating_add(&usage);
+                HarnessStreamEvent::Usage { usage, scope, .. } => {
+                    self.any_usage = true;
+                    match scope {
+                        UsageScope::Delta => {
+                            self.token_usage = self.token_usage.saturating_add(&usage);
+                        }
+                        UsageScope::Total => {
+                            self.token_usage = usage;
+                        }
                     }
-                    UsageScope::Total => {
-                        self.token_usage = usage;
-                    }
-                },
+                }
+                HarnessStreamEvent::SessionStarted { session_id, .. } => {
+                    self.session_id.get_or_insert(session_id);
+                }
                 HarnessStreamEvent::Quota { status } => {
                     let current = std::mem::take(&mut self.quota_status);
                     self.quota_status = merge_quota_status(current, status);
@@ -307,6 +318,12 @@ impl StreamSummary {
                         // end-of-run marker (no text, no JSON) is no answer.
                         if is_result || !text.is_empty() || json.is_some() {
                             self.stream_error = None;
+                        }
+                        // A successful result after a limit hit: the run went on, so the hit
+                        // that came before it is at most a warning.
+                        if is_result && matches!(self.quota_status, QuotaStatus::Exhausted { .. }) {
+                            let message = "A limit was hit before the run answered.".to_owned();
+                            self.quota_status = QuotaStatus::Warning { message };
                         }
                         if let Some(val) = json {
                             self.result_json = Some(val);
@@ -331,14 +348,14 @@ impl StreamSummary {
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Asset { .. }
                 | HarnessStreamEvent::LimitHit { .. }
-                | HarnessStreamEvent::Conversation { .. }
-                | HarnessStreamEvent::SessionStarted { .. } => {}
+                | HarnessStreamEvent::Conversation { .. } => {}
             }
         }
     }
 
     #[must_use]
     pub fn merge(mut stdout: Self, stderr: Self) -> Self {
+        stdout.any_usage |= stderr.any_usage;
         stdout.token_usage = stdout.token_usage.saturating_add(&stderr.token_usage);
         stdout.quota_status = merge_quota_status(stdout.quota_status, stderr.quota_status);
         stdout.unknown_event_count = stdout
@@ -585,6 +602,9 @@ struct StreamCaptureState {
     /// Signalled when this stream reports that an MCP tool server did not attach. Set only when
     /// the run attaches a tool server, so a broken server from the user's own CLI config is ignored.
     tool_failure_tx: Option<mpsc::Sender<()>>,
+    /// Gets the CLI's session id once this stream reports it. Set only when a session record
+    /// follower waits for it.
+    session_tx: Option<oneshot::Sender<String>>,
 }
 
 fn lock_capture_state(
@@ -655,6 +675,12 @@ async fn drain_stream<R>(
                             let _ = tx.try_send(());
                         }
                     }
+                    let state = &mut *state;
+                    if let Some(id) = &state.summary.session_id
+                        && let Some(tx) = state.session_tx.take()
+                    {
+                        let _ = tx.send(id.clone());
+                    }
                 }
 
                 {
@@ -700,20 +726,76 @@ async fn write_system_line(
     node_id: &NodeId,
     text: &str,
 ) {
-    let line = format!("{text}\n");
+    let chunk = system_chunk(node_id, text);
     {
         let mut file = log_file.lock().await;
-        let _ = file.write_all(line.as_bytes()).await;
+        let _ = file.write_all(&chunk.bytes).await;
         let _ = file.flush().await;
     }
-    let _ = log_tx
-        .send(RawLogChunk {
-            node_id: node_id.clone(),
-            stream: LogStream::System,
-            bytes: line.into_bytes(),
-            timestamp_unix_ms: now_unix_ms(),
-        })
-        .await;
+    let _ = log_tx.send(chunk).await;
+}
+
+/// One runner line (`text` has no line end) as a chunk of the live log channel's System stream.
+pub(crate) fn system_chunk(node_id: &NodeId, text: &str) -> RawLogChunk {
+    RawLogChunk {
+        node_id: node_id.clone(),
+        stream: LogStream::System,
+        bytes: format!("{text}\n").into_bytes(),
+        timestamp_unix_ms: now_unix_ms(),
+    }
+}
+
+/// How long a cut run waits to hand its last telemetry note to the live log channel.
+const CUT_NOTE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The last telemetry note of a cut run: what the session record follower read after its last
+/// note, and the totals folded from the CLI's stream when at least one usage report was folded
+/// (`partial`). `None` when it would say nothing.
+fn cut_note_line(events: Vec<HarnessStreamEvent>, partial: Option<TokenUsage>) -> Option<String> {
+    if events.is_empty() && partial.is_none() {
+        return None;
+    }
+    HarnessTelemetryNote { events, partial }.to_log_line()
+}
+
+/// Sends the last telemetry note of a run whose `execute` future is dropped before it has an
+/// outcome. It asks the readers to stop first, but `abort` only asks: a reader in the middle of a
+/// poll on another worker can still fold and send one more read after the note. It uses
+/// `try_send`, which neither blocks nor panics. The `ProcessTreeGuard` kills the process group.
+struct CutNoteGuard {
+    captures: [Arc<std::sync::Mutex<StreamCaptureState>>; 2],
+    tasks: Vec<AbortHandle>,
+    log_tx: mpsc::Sender<RawLogChunk>,
+    node_id: NodeId,
+    armed: bool,
+}
+
+impl CutNoteGuard {
+    /// The tokens folded from both streams so far, `None` when no usage report was folded.
+    fn partial(&self) -> Option<TokenUsage> {
+        let mut any_usage = false;
+        let mut usage = TokenUsage::default();
+        for capture in &self.captures {
+            let state = lock_capture_state(capture);
+            any_usage |= state.summary.any_usage;
+            usage = usage.saturating_add(&state.summary.token_usage);
+        }
+        any_usage.then_some(usage)
+    }
+}
+
+impl Drop for CutNoteGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for task in &self.tasks {
+            task.abort();
+        }
+        if let Some(line) = cut_note_line(Vec::new(), self.partial()) {
+            let _ = self.log_tx.try_send(system_chunk(&self.node_id, &line));
+        }
+    }
 }
 
 #[async_trait]
@@ -835,6 +917,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             None
         };
 
+        // Before the spawn: a session record the CLI makes from its first moment is this run's.
+        let run_started = SystemTime::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(source) => {
@@ -904,6 +988,33 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         };
         let (stdout_capture, stderr_capture) = (new_capture(), new_capture());
 
+        // A CLI whose stream has no counts before the end: its session record is followed,
+        // from the session id its stream gives.
+        let follow_stop = CancellationToken::new();
+        let follower = harness
+            .clone()
+            .filter(|backend| {
+                backend.live_usage_reporting() == TelemetryReportingState::NotReportedUntilEnd
+            })
+            .map(|backend| {
+                let (session_tx, session) = oneshot::channel();
+                lock_capture_state(&stdout_capture).session_tx = Some(session_tx);
+                let ticket_var = req
+                    .tool_access
+                    .as_ref()
+                    .map(|a| a.wiring.ticket_var.as_str());
+                RecordFollower {
+                    backend,
+                    env: ChildEnv::of(cmd.as_std(), ticket_var),
+                    session,
+                    run_started,
+                    stop: follow_stop.clone(),
+                    log_tx: log_tx.clone(),
+                    node_id: req.node_id.clone(),
+                }
+                .spawn()
+            });
+
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(
                 stdout,
@@ -927,6 +1038,19 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 Arc::clone(&stderr_capture),
             ))
         });
+
+        let mut cut_guard = CutNoteGuard {
+            captures: [Arc::clone(&stdout_capture), Arc::clone(&stderr_capture)],
+            tasks: [&stdout_task, &stderr_task]
+                .into_iter()
+                .flatten()
+                .map(JoinHandle::abort_handle)
+                .chain(follower.as_ref().map(JoinHandle::abort_handle))
+                .collect(),
+            log_tx: log_tx.clone(),
+            node_id: req.node_id.clone(),
+            armed: true,
+        };
 
         // `None` means the run was stopped early because a tool server did not attach.
         let wait_outcome = tokio::select! {
@@ -988,7 +1112,30 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .await;
         }
 
-        let exit_status = wait_outcome?;
+        let exit_status = match wait_outcome {
+            Ok(status) => {
+                // The CLI's own stream reported the end: the record's counts were interim.
+                if let Some(task) = follower {
+                    task.abort();
+                }
+                cut_guard.armed = false;
+                status
+            }
+            Err(err) => {
+                // Cancelled or timed out. The readers are drained; their totals ride on the
+                // last note, since the error result cannot carry them.
+                let record = match follower {
+                    Some(task) => last_record_read(&follow_stop, task).await,
+                    None => Vec::new(),
+                };
+                if let Some(line) = cut_note_line(record, cut_guard.partial()) {
+                    let note = write_system_line(&shared_log_file, &log_tx, &req.node_id, &line);
+                    let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, note).await;
+                }
+                cut_guard.armed = false;
+                return Err(err);
+            }
+        };
 
         {
             let mut file = shared_log_file.lock().await;
@@ -1001,9 +1148,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             finalize_capture_state(&stderr_capture, harness.as_deref(), LogStream::Stderr);
 
         let summary = StreamSummary::merge(stdout_acc, stderr_acc);
+        // An error after a normal exit cannot carry the folded tokens either: as on a cut run,
+        // they ride on a last note when at least one usage report was folded.
+        let last_note = cut_note_line(Vec::new(), summary.any_usage.then_some(summary.token_usage));
+        let write_last_note = async || {
+            if let Some(line) = &last_note {
+                write_system_line(&shared_log_file, &log_tx, &req.node_id, line).await;
+            }
+        };
         if let Some(reason) = summary.tool_server_failure {
             let line = format!("[harness] tool_server_unreachable: {reason}");
             write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+            write_last_note().await;
             return Err(HarnessError::ToolServerUnreachable(reason).into());
         }
         if let Some(report) = summary.unknown_events_report() {
@@ -1030,9 +1186,17 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 &format!("[harness] {err}"),
             )
             .await;
+            write_last_note().await;
             return Err(err.into());
         }
-        let captured_files = collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)?;
+        let captured_files = match collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)
+        {
+            Ok(files) => files,
+            Err(err) => {
+                write_last_note().await;
+                return Err(err);
+            }
+        };
 
         // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
         let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
@@ -1309,6 +1473,26 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_successful_result_after_a_limit_hit_leaves_at_most_a_warning() {
+        let exhausted = || HarnessStreamEvent::Quota {
+            status: QuotaStatus::Exhausted {
+                provider: "cli".to_owned(),
+                reset_unix_ms: Some(1),
+            },
+        };
+        let result = || HarnessStreamEvent::Result {
+            text: "Done.".to_owned(),
+            json: None,
+        };
+        let mut went_on = StreamSummary::default();
+        went_on.fold_events(StreamSource::Stdout, vec![exhausted(), result()]);
+        assert!(matches!(went_on.quota_status, QuotaStatus::Warning { .. }));
+        let mut ended = StreamSummary::default();
+        ended.fold_events(StreamSource::Stdout, vec![result(), exhausted()]);
+        assert!(matches!(ended.quota_status, QuotaStatus::Exhausted { .. }));
     }
 
     #[test]

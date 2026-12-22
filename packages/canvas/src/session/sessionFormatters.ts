@@ -60,6 +60,53 @@ export function formatDurationCompact(ms: number): string {
   return `${String(minutes)} min ${String(seconds)} s`;
 }
 
+/**
+ * A running time as a clock (`0:40`, `1:03`, `1:02:03`), the one form of the card, the turn row,
+ * the node and the inspector: a count that ticks keeps its words and, in `tabular-nums`, its width.
+ */
+export function formatLiveElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1_000));
+  const hours = Math.floor(total / 3_600), minutes = Math.floor((total % 3_600) / 60);
+  const seconds = String(total % 60).padStart(2, '0');
+  return hours > 0 ? `${String(hours)}:${String(minutes).padStart(2, '0')}:${seconds}` : `${String(minutes)}:${seconds}`;
+}
+
+const LAST_ACTION_VALUE_CHARS = 60;
+const cutValue = (text: string): string => (text.length > LAST_ACTION_VALUE_CHARS ? `${text.slice(0, LAST_ACTION_VALUE_CHARS - 1)}…` : text);
+
+function firstString(value: unknown): string | null {
+  if (typeof value === 'string') return value.length > 0 ? value : null;
+  if (value === null || typeof value !== 'object') return null;
+  for (const inner of Object.values(value)) {
+    const found = firstString(inner);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * The last action in words, never raw JSON: a tool's name and, when its input is a JSON object,
+ * the first string in it, cut (`Read docs/brief.md`); a JSON input without one gives the name alone.
+ * A search reads with its pattern first (`Grep "todo" in src`). A line that is not JSON is kept as it is.
+ */
+export function formatLastAction(action: string): string {
+  const space = action.indexOf(' ');
+  const name = space < 0 ? action : action.slice(0, space), input = space < 0 ? '' : action.slice(space + 1).trim();
+  if (!input.startsWith('{') && !input.startsWith('[')) return action;
+  let value: string | null;
+  try {
+    const parsed: unknown = JSON.parse(input);
+    const fields = new Map<string, unknown>(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.entries(parsed) : []);
+    const pattern = fields.get('pattern') ?? fields.get('query'), where = fields.get('path');
+    if (typeof pattern === 'string' && pattern.length > 0) return `${name} "${cutValue(pattern)}"${typeof where === 'string' && where.length > 0 ? ` in ${cutValue(where)}` : ''}`;
+    value = Array.isArray(parsed) ? null : firstString(parsed);
+  } catch {
+    // The daemon cuts a long line, so its JSON may end early: the first quoted value is still there.
+    value = /^\{\s*"(?:[^"\\]|\\.)*"\s*:\s*"((?:[^"\\]|\\.)+)/.exec(input)?.[1] ?? null;
+  }
+  return value === null ? name : `${name} ${cutValue(value)}`;
+}
+
 export function formatTokensCompact(count: number): string {
   if (!Number.isFinite(count) || count <= 0) {
     return '0';
@@ -127,11 +174,10 @@ interface StampParts {
   readonly seconds: number;
 }
 
-function stampParts(utcMs: number, local: boolean): StampParts {
+// Every time a person reads is in their own time zone: two screens never give two clock times for one moment.
+function stampParts(utcMs: number): StampParts {
   const d = new Date(utcMs);
-  return local
-    ? { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() }
-    : { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate(), hours: d.getUTCHours(), minutes: d.getUTCMinutes(), seconds: d.getUTCSeconds() };
+  return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() };
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
@@ -159,29 +205,18 @@ function formatDate(p: StampParts): string {
   }
 }
 
-function formatStamp(utcMs: number | null | undefined, local: boolean): string {
+/** A date and time, in local time; `—` when there is none. */
+export function formatDateTimeStamp(utcMs: number | null | undefined): string {
   if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
     return '—';
   }
-  const p = stampParts(utcMs, local);
+  const p = stampParts(utcMs);
   return `${formatDate(p)} at ${formatTime(p, false)}`;
 }
 
-export function formatDateTimeStamp(utcMs: number | null | undefined): string {
-  return formatStamp(utcMs, false);
-}
-
-/** The same stamp in the person's own time zone. */
-export function formatLocalDateTimeStamp(utcMs: number | null | undefined): string {
-  return formatStamp(utcMs, true);
-}
-
-export function formatClockTime(utcMs: number): string {
-  return formatTime(stampParts(utcMs, false), true);
-}
-
-export function formatTimelineTick(utcMs: number): string {
-  return formatTime(stampParts(utcMs, false), false);
+/** A clock time, in local time; without seconds for the ticks of a time axis. */
+export function formatClockTime(utcMs: number, withSeconds = true): string {
+  return formatTime(stampParts(utcMs), withSeconds);
 }
 
 export function formatRelativeTime(

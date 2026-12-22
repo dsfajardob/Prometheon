@@ -66,7 +66,7 @@ describe('attention parsers', () => {
   it('tells the attention frame by its field before the seq test', () => {
     const raw = { seq: 0, ts_utc_ms: 77, attention: { items: [BARE_ITEM], notices: [], activity: [] } };
     const frame = parseEventStreamFrame(raw);
-    expect(frame.kind).toBe('attention');
+    expect(frame?.kind).toBe('attention');
     expect(frame).toEqual({ kind: 'attention', frame: parseAttentionChangedFrame(raw) });
     expect(parseAttentionChangedFrame(raw).attention.items[0]?.id).toBe(BARE_ITEM.id);
   });

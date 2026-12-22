@@ -25,6 +25,7 @@ import type {
 import {
   FLOW_WORKSPACES_STORAGE_KEY,
   FlowApiError,
+  createEventStreamClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
@@ -38,6 +39,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type {
+  EventWebSocketLike,
   FlowApiClient,
   HarnessConfigApiClient,
   RunEventHandlers,
@@ -53,6 +55,8 @@ import {
   toReactFlowEdge,
 } from './index';
 import { buildFlowCanvasTopology } from './FlowCanvas';
+import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { TurnView } from './session/TurnView';
 
 interface MockApiHarness {
   readonly client: FlowApiClient;
@@ -1426,5 +1430,46 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     fireEvent.click(screen.getByTestId('flow-last-instance-delete-accept'));
     expect(screen.queryByTestId('flow-last-instance-delete-confirm')).toBeNull();
     expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
+  });
+
+  it('14) gives the session store its event stream client, so a frame on the session socket reaches a live line, and takes it back on unmount (LIVE-06)', async () => {
+    class Socket implements EventWebSocketLike {
+      readyState = 0;
+      private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+      constructor(readonly url: string) {}
+      send(): void {}
+      close(): void { this.readyState = 3; }
+      addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
+      fire(type: string, event: unknown): void { act(() => { for (const l of this.listeners.get(type) ?? []) l(event); }); }
+    }
+    const sockets: Socket[] = [];
+    const streamClient = createEventStreamClient({ baseUrl: 'http://127.0.0.1:4310', webSocketFactory: (url) => { const s = new Socket(url); sockets.push(s); return s; } });
+    const session = makeSession({ id: 'ses_wb', status: 'Running', turns: [makeTurn({ id: 'trn_wb', session_id: 'ses_wb', status: 'Running', agents: [makeExec({ agent_id: 'agt_wb', agent_name: 'Builder', status: 'Running' })] })] });
+    const spec003Client: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      listSessions: vi.fn(async () => [session]), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), listSessionInvocations: vi.fn(async () => []),
+    };
+    const view = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310" apiClient={{ ...createMockApiClient().client, eventStreamClient: () => streamClient }} spec003Client={spec003Client}
+        renderSessionWorkspace={(s) => <TurnView session={s} agents={[]} flows={[]} selectedTurnId="trn_wb" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />}
+      />,
+    );
+    expect(useSessionStore.getState().eventStreamClient).toBe(streamClient);
+    await waitFor(() => { expect(useSessionStore.getState().sessions.map((s) => s.id)).toContain('ses_wb'); });
+    act(() => { useNavigationStore.getState().openSession('ses_wb', 'turn'); });
+    const socket = sockets.find((s) => s.url.endsWith('/ws/sessions/ses_wb'));
+    if (socket === undefined) throw new Error('the session socket did not open');
+    socket.fire('open', {});
+    const frame = (seq: number, payload: unknown): void => { socket.fire('message', { data: JSON.stringify({ seq, ts_utc_ms: 1, session_id: 'ses_wb', invocation_id: 'inv_wb', payload }) }); };
+    // The replay is empty: the daemon says at once that it is over.
+    frame(0, { type: 'replay_done' });
+    frame(1, { stream: 'session', event: { type: 'invocation_started', invocation_id: 'inv_wb', turn_id: 'trn_wb', agent_id: 'agt_wb', run_id: 'run_wb', node_id: 'n_wb' } });
+    frame(0, { type: 'progress', state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 2_000 });
+    expect(screen.getByTestId('live-activity-inv_wb').textContent).toBe('Thinking · 0:02');
+
+    view.unmount();
+    expect(useSessionStore.getState().eventStreamClient).toBeNull();
+    expect(socket.readyState).toBe(3);
   });
 });

@@ -389,8 +389,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [resolvedApiBaseUrl]);
 
   useEffect(() => {
+    // The live views (follows, running invocations, session sockets) read the store's stream client.
+    const resolvedEventStreamClient = resolvedApiClient.eventStreamClient?.() ?? null;
     useSessionStore.getState().setClient(resolvedSpec003Client);
     useSessionStore.getState().setArtifactsClient(resolvedArtifactsClient);
+    useSessionStore.getState().setEventStreamClient(resolvedEventStreamClient);
     void useSessionStore
       .getState()
       .loadSessions(resolvedSpec003Client)
@@ -404,8 +407,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useSessionStore.getState().artifactsClient === resolvedArtifactsClient) {
         useSessionStore.getState().setArtifactsClient(null);
       }
+      if (useSessionStore.getState().eventStreamClient === resolvedEventStreamClient) {
+        useSessionStore.getState().setEventStreamClient(null);
+      }
     };
-  }, [resolvedSpec003Client, resolvedArtifactsClient]);
+  }, [resolvedApiClient, resolvedSpec003Client, resolvedArtifactsClient]);
 
   // What waits for the person, kept current for the app's whole life on its one global socket.
   useEffect(
