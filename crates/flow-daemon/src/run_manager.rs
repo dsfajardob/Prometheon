@@ -873,6 +873,18 @@ impl Drop for DoneGuard {
     }
 }
 
+/// Where a session step's run picks up ([`RunManager::start_run_picking_up`]).
+pub enum PickUp {
+    /// From the beginning.
+    Start,
+    /// From the run it replaces, which was cut, drained or stopped with the app: that run's
+    /// whole checkpoint ([`crate::recovery::run_checkpoint`]). Nothing is planned.
+    Cut(RunCheckpoint),
+    /// After the attempt before it failed without being cut: from the recorded nodes whose
+    /// answer still holds ([`RunKeying::plan_after_failure`]), else from the beginning.
+    AfterFailure,
+}
+
 /// Unified input accepted by [`RunManager::start_run`] across both `POST /api/flows/{id}/runs`
 /// and `POST /api/projects/{id}/flows/{flow}/runs`.
 #[allow(clippy::large_enum_variant)]
@@ -1441,8 +1453,22 @@ impl RunManager {
         launch: RunLaunch,
         checkpoint: Option<RunCheckpoint>,
         base: Option<String>,
-        mut external_talk: ExternalTalk,
+        external_talk: ExternalTalk,
     ) -> Result<StartRunResponse, StartRunError> {
+        let from = checkpoint.map_or(PickUp::Start, PickUp::Cut);
+        let started = self.start_run_picking_up(launch, from, base, external_talk);
+        Ok(Box::pin(started).await?.0)
+    }
+
+    /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
+    /// failure took from their records ([`PickUp::AfterFailure`]; none otherwise).
+    pub async fn start_run_picking_up(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
+        mut external_talk: ExternalTalk,
+    ) -> Result<(StartRunResponse, Vec<NodeId>), StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
@@ -1954,7 +1980,8 @@ impl RunManager {
             })
         });
         // A session unit's agent and code nodes run under their run keys; any other run does not.
-        let keying = (session.as_ref()).and_then(|ctx| RunKeying::of(&db, ctx));
+        let start_commit = workspace_git_head.as_deref();
+        let keying = (session.as_ref()).and_then(|ctx| RunKeying::of(&db, ctx, start_commit));
         // A session step's work gets the context its agents' plugin providers return for its brief.
         let pinned = match session.as_ref().zip(project).filter(|_| !is_trial) {
             Some((ctx, _)) => {
@@ -2176,6 +2203,16 @@ impl RunManager {
                 return Err(DaemonError::Unprocessable(err.to_string()).into());
             }
         }
+        // After a plain failure the run goes on from the recorded nodes whose answer still holds,
+        // planned on the graph as it runs (its workspace Inputs rewritten above).
+        let (checkpoint, kept) = match (from, keying.as_ref()) {
+            (PickUp::Cut(checkpoint), _) => (Some(checkpoint), Vec::new()),
+            (PickUp::AfterFailure, Some(keying)) => match keying.plan_after_failure(&flow).await {
+                Some((checkpoint, kept)) => (Some(checkpoint), kept),
+                None => (None, Vec::new()),
+            },
+            (PickUp::Start, _) | (PickUp::AfterFailure, None) => (None, Vec::new()),
+        };
 
         if trial_meta.is_none() {
             self.daemon_db
@@ -2405,7 +2442,7 @@ impl RunManager {
             }
         });
 
-        Ok(response)
+        Ok((response, kept))
     }
 
     /// The host modules and the app's data folder, for the session end hook.
