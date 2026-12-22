@@ -443,8 +443,9 @@ fn turn_row(s: &Session, t: &SessionTurn, taken: &BTreeSet<&TurnId>) -> Option<A
         },
     );
     let infix = if failed { "failed_" } else { "" };
+    // Without its own time, the session's creation: a time that no later write moves.
     let (end, start) = (t.ended_at_utc_ms, t.started_at_utc_ms);
-    let at = (if failed { end } else { start }).unwrap_or(s.updated_at_utc_ms);
+    let at = (if failed { end } else { start }).unwrap_or(s.created_at_utc_ms);
     let id = format!("att_turn_{infix}{}", t.id);
     let mut item = row(id, kind, sentence, action, at);
     item.turn_id = Some(t.id.clone());
@@ -519,7 +520,7 @@ fn question_rows(pending: &[(&UserQuestion, &Session)]) -> Vec<AttentionItem> {
 
 /// Rule 7: a session that is paused; never one still pausing, nor one that never started.
 fn paused_row(s: &Session) -> Option<AttentionItem> {
-    let since = (s.paused_at_utc_ms).or(s.pause_reason.as_ref().map(|_| s.updated_at_utc_ms));
+    let since = (s.paused_at_utc_ms).or(s.pause_reason.as_ref().map(|_| s.created_at_utc_ms));
     let since = since.filter(|_| s.status == SessionStatus::Paused)?;
     let what = match &s.pause_reason {
         None | Some(PauseReason::User) => "is paused",
@@ -1782,7 +1783,7 @@ mod tests {
                 paused,
                 Some(PauseReason::User),
                 None,
-                Some(("'Checkout' is paused", None, 2)),
+                Some(("'Checkout' is paused", None, 1)),
             ),
             (
                 paused,

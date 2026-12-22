@@ -13,7 +13,6 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -30,15 +29,15 @@ use crate::{
     routes::AppState,
     sessions_db::gate_closed_by,
     triggers_service::blocked_trigger_facts,
-    workspace_stores::WorkspaceLookup,
+    workspace_stores::{WorkspaceLookup, warn_due},
 };
 
 /// How long one workspace may take to read before it is left out.
 pub const WORKSPACE_READ_BOUND: Duration = Duration::from_secs(2);
 /// How many workspaces are read at a time.
 const READS_AT_ONCE: usize = 8;
-/// A project whose read keeps failing is warned about at most this often.
-const WARN_EVERY: Duration = Duration::from_secs(60);
+/// How long the last whole facts of a project stand in while its reads keep failing.
+pub(crate) const KEEP_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// The attention route (nested under `/api`).
 pub fn attention_router() -> Router<AppState> {
@@ -82,6 +81,16 @@ pub enum LeftOutReason {
     TimedOut,
 }
 
+impl LeftOutReason {
+    /// Whether it can pass by itself: the watch reads again; the last whole facts stand in.
+    pub fn passes(self) -> bool {
+        match self {
+            Self::ReadFailed(_) | Self::TimedOut => true,
+            Self::FolderGone | Self::StoreNotMade | Self::OlderSchema => false,
+        }
+    }
+}
+
 impl LeftOut {
     fn of(entry: &WorkspaceListEntry, why: LeftOutReason) -> Self {
         let (project_id, project_name) = (entry.id.clone(), entry.name.clone());
@@ -94,7 +103,7 @@ impl LeftOut {
 }
 
 /// The facts of one workspace, and what of it could not be read.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WorkspaceRead {
     sessions: Vec<Session>,
     gates: Vec<OpenGate>,
@@ -116,7 +125,7 @@ impl WorkspaceRead {
         read: Result<Vec<T>, DaemonError>,
     ) -> Vec<T> {
         read.unwrap_or_else(|err| {
-            if warn_due(&entry.id) {
+            if warn_due(&entry.id.0) {
                 tracing::warn!(project = %entry.id.0, part, error = %err, "part of a project unreadable; left out of Needs you");
             }
             self.left_out
@@ -145,17 +154,72 @@ impl WorkspaceRead {
     }
 }
 
-/// Whether a failed read of `project` is due a warning: at most one a minute for each.
-fn warn_due(project: &ProjectId) -> bool {
-    static WARNED: OnceLock<Mutex<HashMap<ProjectId, Instant>>> = OnceLock::new();
-    let mut warned =
-        (WARNED.get_or_init(Mutex::default).lock()).unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    let due = (warned.get(project)).is_none_or(|at| now.duration_since(*at) >= WARN_EVERY);
-    if due {
-        warned.insert(project.clone(), now);
+/// Keeps `kept` when `lost`, else replaces it with `fresh`.
+fn refresh<T>(lost: bool, kept: &mut Vec<T>, fresh: Vec<T>) {
+    if !lost {
+        *kept = fresh;
     }
-    due
+}
+
+/// What the watch keeps between its reads, in memory only: the facts (never the rows) of each
+/// project's last whole read, and since when its reads fail.
+#[derive(Default)]
+pub struct KeptFacts {
+    whole: HashMap<ProjectId, WorkspaceRead>,
+    failing: HashMap<ProjectId, Instant>,
+}
+
+impl KeptFacts {
+    /// `read` of `entry`; while its reads fail for a passing reason, and for at most
+    /// [`KEEP_FOR`], the facts of its last whole read stand in for each part that failed (the
+    /// sessions with their gates; all for the store or a timeout). A lasting reason drops them.
+    fn stand_in(
+        &mut self,
+        entry: &WorkspaceListEntry,
+        read: WorkspaceRead,
+        now: Instant,
+    ) -> WorkspaceRead {
+        let id = &entry.id;
+        if read.left_out.is_empty() || read.left_out.iter().any(|l| !l.why.passes()) {
+            self.failing.remove(id);
+            if read.left_out.is_empty() {
+                self.whole.insert(id.clone(), read.clone());
+            } else {
+                self.whole.remove(id);
+            }
+            return read;
+        }
+        let since = *self.failing.entry(id.clone()).or_insert(now);
+        let Some(facts) = self.whole.get_mut(id) else {
+            return read;
+        };
+        if now.duration_since(since) >= KEEP_FOR {
+            tracing::warn!(project = %id.0, "project unreadable for 10 minutes; its rows leave Needs you");
+            self.whole.remove(id);
+            return read;
+        }
+        let lost = |part| {
+            let all = [LeftOutReason::TimedOut, LeftOutReason::ReadFailed("store")];
+            (read.left_out.iter())
+                .any(|l| all.contains(&l.why) || l.why == LeftOutReason::ReadFailed(part))
+        };
+        let (sessions, triggers) = (lost("sessions"), lost("triggers"));
+        let gates = sessions || lost("gates");
+        refresh(sessions, &mut facts.sessions, read.sessions);
+        refresh(gates, &mut facts.gates, read.gates);
+        refresh(triggers, &mut facts.triggers, read.triggers);
+        WorkspaceRead {
+            sessions: facts.sessions.clone(),
+            gates: facts.gates.clone(),
+            triggers: facts.triggers.clone(),
+            left_out: read.left_out,
+        }
+    }
+
+    /// Whether every project whose reads fail has failed for [`KEEP_FOR`] or longer.
+    pub fn failing_long(&self, now: Instant) -> bool {
+        (self.failing.values()).all(|since| now.duration_since(*since) >= KEEP_FOR)
+    }
 }
 
 /// Reads the facts of the workspace `entry`; each part that cannot be read is left out alone.
@@ -207,8 +271,31 @@ pub async fn read_attention_within(
     state: &AppState,
     bound: Duration,
 ) -> Result<AttentionRead, Spec002ApiError> {
+    read_with(state, bound, None).await
+}
+
+/// [`read_attention_within`] for the watch: a project left out for a passing reason shows the
+/// facts of its last whole read, kept in `kept`, and the engine derives from all facts.
+///
+/// # Errors
+/// As [`read_attention_within`]; `kept` is then untouched.
+pub async fn read_attention_cached(
+    state: &AppState,
+    bound: Duration,
+    kept: &mut KeptFacts,
+) -> Result<AttentionRead, Spec002ApiError> {
+    read_with(state, bound, Some(kept)).await
+}
+
+async fn read_with(
+    state: &AppState,
+    bound: Duration,
+    mut kept: Option<&mut KeptFacts>,
+) -> Result<AttentionRead, Spec002ApiError> {
     let entries = state.db.list_workspaces().await.map_err(|err| {
-        tracing::warn!(error = %err, "known workspaces unreadable; Needs you not read");
+        if warn_due(":workspaces") {
+            tracing::warn!(error = %err, "known workspaces unreadable; Needs you not read");
+        }
         unavailable()
     })?;
     let read_one = async |at: usize, entry: &WorkspaceListEntry| {
@@ -226,12 +313,21 @@ pub async fn read_attention_within(
         .await;
     // The facts keep the order of the known workspaces, whichever read finished first.
     reads.sort_unstable_by_key(|(at, _)| *at);
-    let mut all = WorkspaceRead::default();
-    for (_, read) in reads {
+    let (mut all, now) = (WorkspaceRead::default(), Instant::now());
+    for ((_, read), entry) in reads.into_iter().zip(&entries) {
+        let read = match kept.as_deref_mut() {
+            Some(kept) => kept.stand_in(entry, read, now),
+            None => read,
+        };
         all.sessions.extend(read.sessions);
         all.gates.extend(read.gates);
         all.triggers.extend(read.triggers);
         all.left_out.extend(read.left_out);
+    }
+    if let Some(kept) = kept {
+        let known = |id: &ProjectId| entries.iter().any(|e| &e.id == id);
+        kept.whole.retain(|id, _| known(id));
+        kept.failing.retain(|id, _| known(id));
     }
     for left in &all.left_out {
         tracing::debug!(project = %left.project_id.0, why = ?left.why, "project left out of Needs you");
@@ -260,4 +356,130 @@ pub async fn read_attention_within(
         snapshot,
         left_out: all.left_out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use flow_contracts::{GateId, GateKind, SessionId, TriggerId};
+
+    use super::*;
+
+    /// A whole read is kept; a read that fails for a passing reason shows the kept facts of the
+    /// parts that failed, and only those, for ten minutes of failures in a row and then loses
+    /// them; a lasting reason loses them at once.
+    #[test]
+    fn kept_facts_stand_in_for_ten_minutes_of_passing_failures_only() {
+        let entry = WorkspaceListEntry {
+            id: ProjectId("prj_1".to_owned()),
+            name: "Shop".to_owned(),
+            root_path: "/nowhere".into(),
+            created_at_utc_ms: 1,
+            updated_at_utc_ms: 1,
+        };
+        let whole = WorkspaceRead {
+            triggers: vec![BlockedTriggerFact {
+                project_id: Some(entry.id.clone()),
+                project_name: entry.name.clone(),
+                trigger_id: TriggerId::new("trg_1"),
+                trigger_name: "Nightly".to_owned(),
+                detail: None,
+                fired_at_utc_ms: 5,
+            }],
+            ..WorkspaceRead::default()
+        };
+        let failed = |why| WorkspaceRead::default().without(&entry, why);
+        let shown = |read: &WorkspaceRead| (read.triggers.len(), read.left_out.len());
+        let (mut kept, t0) = (KeptFacts::default(), Instant::now());
+        assert_eq!(shown(&kept.stand_in(&entry, whole.clone(), t0)), (1, 0));
+        let minute = Duration::from_secs(60);
+        for (why, after, want) in [
+            (LeftOutReason::TimedOut, minute, (1, 1)),
+            (LeftOutReason::ReadFailed("triggers"), 9 * minute, (1, 1)),
+            // The triggers were read (none): only the gates stand in.
+            (LeftOutReason::ReadFailed("gates"), 9 * minute, (0, 1)),
+            (LeftOutReason::TimedOut, 11 * minute, (0, 1)),
+            (LeftOutReason::TimedOut, 12 * minute, (0, 1)),
+        ] {
+            let read = kept.stand_in(&entry, failed(why), t0 + after);
+            assert_eq!(shown(&read), want, "{why:?} after {after:?}");
+        }
+        // Failing since the first minute: long once ten minutes have passed since then.
+        let long = |after| kept.failing_long(t0 + after);
+        assert_eq!((long(10 * minute), long(11 * minute)), (false, true));
+        // Whole again, then a gone folder: nothing stands in.
+        kept.stand_in(&entry, whole, t0);
+        let gone = kept.stand_in(&entry, failed(LeftOutReason::FolderGone), t0);
+        assert_eq!(shown(&gone), (0, 1));
+        let after = kept.stand_in(&entry, failed(LeftOutReason::TimedOut), t0);
+        assert_eq!(shown(&after), (0, 1));
+    }
+
+    /// A partly fresh read writes the fresh parts back into the kept facts, so a later timeout
+    /// does not bring back a gate that already left while another part kept failing.
+    #[test]
+    fn partly_fresh_read_updates_kept_facts_before_later_timeout() {
+        let entry = WorkspaceListEntry {
+            id: ProjectId("prj_1".to_owned()),
+            name: "Shop".to_owned(),
+            root_path: "/nowhere".into(),
+            created_at_utc_ms: 1,
+            updated_at_utc_ms: 1,
+        };
+        let gate = OpenGate {
+            gate_id: GateId::new("gt_1"),
+            session_id: SessionId::new("ses_1"),
+            kind: GateKind::ApproveOutput,
+            version: NonZeroU32::MIN,
+            prompt: "Ship?".to_owned(),
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            opened_at_utc_ms: 5,
+            closed_note: None,
+            run_id: None,
+            sends_back: None,
+        };
+        let trigger = BlockedTriggerFact {
+            project_id: Some(entry.id.clone()),
+            project_name: entry.name.clone(),
+            trigger_id: TriggerId::new("trg_1"),
+            trigger_name: "Nightly".to_owned(),
+            detail: None,
+            fired_at_utc_ms: 5,
+        };
+        let (mut kept, t0, min) = (
+            KeptFacts::default(),
+            Instant::now(),
+            Duration::from_secs(60),
+        );
+        let whole = WorkspaceRead {
+            gates: vec![gate.clone()],
+            triggers: vec![trigger],
+            ..WorkspaceRead::default()
+        };
+        let counts = |r: &WorkspaceRead| (r.gates.len(), r.triggers.len());
+        assert_eq!(counts(&kept.stand_in(&entry, whole, t0)), (1, 1));
+
+        let still_open = WorkspaceRead {
+            gates: vec![gate],
+            ..WorkspaceRead::default()
+        }
+        .without(&entry, LeftOutReason::ReadFailed("triggers"));
+        assert_eq!(counts(&kept.stand_in(&entry, still_open, t0 + min)), (1, 1));
+
+        let gate_left =
+            WorkspaceRead::default().without(&entry, LeftOutReason::ReadFailed("triggers"));
+        assert_eq!(
+            counts(&kept.stand_in(&entry, gate_left, t0 + 2 * min)),
+            (0, 1)
+        );
+
+        let timed_out = WorkspaceRead::default().without(&entry, LeftOutReason::TimedOut);
+        assert_eq!(
+            counts(&kept.stand_in(&entry, timed_out, t0 + 3 * min)),
+            (0, 1)
+        );
+    }
 }
