@@ -55,11 +55,15 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   healthy run prints `rate_limit_event` with `status: allowed`. A resumed run's `result.usage` is
   that run's alone.
 - **Codex.** `item.started` / `item.completed` with `collab_tool_call` (`receiver_thread_ids`,
-  `agents_states`) and `sub_agent_activity`. Each sub-agent is a thread with its own session record
-  (`source.subagent.thread_spawn.parent_thread_id`, `agent_nickname`, `agent_path`) and its own
-  token counts; the run's own counts do not hold them. A resumed run's `turn.completed.usage` is
-  the whole session's total again (63,466 input tokens after the first run, 80,193 after the
-  resumed one, which used 16,727): `last_token_usage` in the session record is the run's own.
+  `agents_states`) and `sub_agent_activity`. `spawn_agent` returns `completed` with empty
+  `agents_states` as soon as the thread is started (30 ms) while the sub-agent runs on, and
+  `sub_agent_activity` on stdout omits `agent_thread_id`. Each sub-agent is a thread with its own
+  session record (`source.subagent.thread_spawn.parent_thread_id`, `agent_nickname`, `agent_path`,
+  `task_complete`) and its own token counts; the run's own counts do not hold them (`Codex.json`
+  declares `added_separately`). A resumed run's `turn.completed.usage` is the whole session's
+  parent total again (63,466 input tokens after the first run, 80,193 after the resumed one,
+  which used 16,727): `turn_token_usage` / `last_token_usage` in the session record is the turn's
+  own.
 - **OpenCode.** The tool is `subagent`; the stream shows the run's session only. Each sub-agent is a
   child session (`info.parentID`) with its own `tokens`, read with `opencode session export`.
   `opencode run` 2.6.5 lists no `--tools` flag in its help.
