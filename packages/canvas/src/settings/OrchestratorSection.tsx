@@ -58,7 +58,12 @@ function unavailableText(u: CoordinatorUnavailable, harnesses: readonly HarnessO
       const id = harnessOf(u.reason);
       return `${id !== null ? cliDisplayName(harnesses, id) : 'Its CLI'} is not installed or not signed in, so nobody answers.`;
     }
-    case 'no_tool_server': return `${cliDisplayName(harnesses, u.harness_id)} cannot run the orchestrator’s commands, so nobody answers. Choose another CLI.`;
+    case 'no_tool_server': {
+      // The chat still answers on such a CLI, in words only, when it holds a reply to reading only.
+      const cli = cliDisplayName(harnesses, u.harness_id);
+      const holds = harnesses.some((h) => h.descriptor.harness_id === u.harness_id && h.descriptor.capabilities.holds_tool_limits === true);
+      return holds ? `${cli} cannot be given the orchestrator’s commands, so it answers in words only.` : `${cli} cannot keep a chat reply to reading only, so nobody answers. Choose another CLI.`;
+    }
     default: return u satisfies never;
   }
 }

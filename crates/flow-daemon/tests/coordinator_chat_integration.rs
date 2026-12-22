@@ -8,10 +8,10 @@
 
 //! A plain session chat message is answered by one run of the coordinator agent, fake CLIs
 //! only: the reply is stored scrubbed with who answered (a fallback's CLI when the run moved)
-//! and its usage, read-only in the workspace root; a CLI without a tool server answers with no
-//! commands, and only a CLI that holds a reply to its tool limits answers or is moved to; a
-//! session paused for a reason or ended starts no CLI and says why; a failed run and an
-//! emergency stop leave one plain note; the settings are checked, stored whole and read fresh.
+//! and its usage, read-only in the workspace root; only a CLI that holds a reply to its tool
+//! limits answers or is moved to (not Codex, for now); a session paused for a reason or ended
+//! starts no CLI and says why; a failed run and an emergency stop leave one plain note; the
+//! settings are checked, stored whole and read fresh.
 
 mod support;
 
@@ -140,8 +140,9 @@ async fn api(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestR
     Ok(value)
 }
 
-/// A daemon with fake `claude` and `codex`, a coordinator agent on Claude Code (one command
-/// declared, Codex as its fallback) and a session between turns.
+/// A daemon with fake `claude`, `codex`, `pi` and `agy`, a coordinator agent on Claude Code (one
+/// command declared, Codex as its fallback, which a reply never moves to) and a session between
+/// turns.
 async fn fixture() -> TestResult<Fixture> {
     let tmp = TempDir::new()?;
     let dirs = ["data", "bin", "ctl", "rec", "ws"].map(|name| tmp.path().join(name));
@@ -153,7 +154,7 @@ async fn fixture() -> TestResult<Fixture> {
         data.join("settings.json"),
         r#"{"profile":{"display_name":"Ada"}}"#,
     )?;
-    for binary in ["claude", "codex", "agy"] {
+    for binary in ["claude", "codex", "pi", "agy"] {
         install_shim(bin, ctl, rec, binary)?;
     }
     let detector = HostCliProviderDetector::with_options(
@@ -426,12 +427,15 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reply_that_moved_names_the_fallback_that_answered() -> TestResult {
     let f = fixture().await?;
+    let pi = json!({ "harness_id": "Pi", "model": "pi-model" });
+    let settings = json!({ "agent_id": f.agent, "fallback_models": [pi] });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", settings).await?;
     f.script("claude", &[("FAKE_CLI_QUOTA_EXHAUSTED", "1".to_owned())])?;
-    let message = json!({ "type": "item.completed", "item": { "id": "m1", "type": "agent_message", "text": "From the fallback." } });
-    let usage =
-        json!({ "type": "turn.completed", "usage": { "input_tokens": 3, "output_tokens": 2 } });
-    let stream = f.stream("codex.jsonl", &[message, usage])?;
-    f.script("codex", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
+    let text = json!([{ "type": "text", "text": "From the fallback." }]);
+    let end = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "stop",
+        "content": text, "usage": { "input": 3, "output": 2 } } });
+    let stream = f.stream("pi.jsonl", &[end, json!({ "type": "agent_settled" })])?;
+    f.script("pi", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
     let (asked, _) = post(&f, "Status?").await?;
     let reply = reply_to(&f, &asked).await?;
     assert_eq!(
@@ -441,7 +445,7 @@ async fn a_reply_that_moved_names_the_fallback_that_answered() -> TestResult {
     let who = reply.attribution.ok_or("no attribution")?;
     assert_eq!(
         (who.harness_id.as_str(), who.model_id.as_deref()),
-        ("Codex", Some("gpt-5.4"))
+        ("Pi", Some("pi-model"))
     );
     Ok(())
 }
@@ -502,26 +506,24 @@ async fn a_reply_never_moves_onto_a_cli_that_cannot_hold_its_limits() -> TestRes
     Ok(())
 }
 
-/// Acceptance: a CLI that cannot be given the commands still answers, with none and no note.
+/// Acceptance: the app's coordinator on a CLI that cannot hold a reply to reading only (Codex,
+/// for now) starts nothing and says in one sentence where to choose another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reply_on_a_cli_without_a_tool_server_answers_with_no_commands() -> TestResult {
+async fn a_coordinator_on_codex_is_refused_in_one_sentence() -> TestResult {
     let f = fixture().await?;
     let body = json!({ "agent_id": f.agent, "default_harness_id": "Codex" });
     api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
-    let message = json!({ "type": "item.completed", "item": { "id": "m1", "type": "agent_message", "text": "On Codex." } });
-    let stream = f.stream("codex.jsonl", &[message])?;
-    f.script("codex", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
     let (asked, dispatched) = post(&f, "Status?").await?;
-    let reply = reply_to(&f, &asked).await?;
-    assert!(
-        dispatched && reply.role == ChatRole::Orchestrator,
-        "{reply:?}"
-    );
-    assert_eq!(
-        reply.attribution.map(|w| w.harness_id),
-        Some(HarnessId::new("Codex"))
-    );
-    assert!(received(&f, "codex")?.contains("ARG read-only"));
+    let note = reply_to(&f, &asked).await?;
+    assert!(!dispatched && note.role == ChatRole::System, "{note:?}");
+    let refused = note
+        .content
+        .starts_with("Nobody answers in this chat: Lead runs on")
+        && note
+            .content
+            .ends_with("Choose who answers in Settings > Orchestrator.");
+    assert!(refused, "{note:?}");
+    assert!(!f.rec().join("codex.rec").exists(), "a CLI started");
     Ok(())
 }
 

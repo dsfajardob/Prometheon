@@ -55,7 +55,8 @@ async fn patch_coordinator_settings(
 }
 
 /// Exactly one of `resolved` and `unavailable` is set. A CLI that cannot be given the
-/// commands shows as `no_tool_server` here, though a chat reply still answers on it.
+/// commands shows as `no_tool_server` here; Settings words it as answering in words only when
+/// its class holds a reply to its tool limits (the chat answers on it then), else as nobody.
 fn answer(facts: &Facts, settings: CoordinatorSettings) -> CoordinatorSettingsResponse {
     let resolved = facts.resolve(None, &settings, ToolServerRule::Required);
     let found = resolved.as_ref().ok();
