@@ -532,7 +532,7 @@ mod tests {
                 prompt: "Generate hero banner.",
                 expected_full_args: &[
                     "--output-format",
-                    "json",
+                    "stream-json",
                     "--model",
                     "model-a",
                     "--effort",
@@ -541,7 +541,7 @@ mod tests {
                 ],
                 expected_minimal_args: &[
                     "--output-format",
-                    "json",
+                    "stream-json",
                     "--prompt=Generate hero banner.",
                 ],
                 expected_stdin: None,
@@ -1254,8 +1254,9 @@ mod tests {
                     .scratch_files
                     .iter()
                     .any(|f| f.relative_path == "mcp.json"),
-            // A class that reads its CLI's sub-agents says that its CLI starts them.
-            sub_agents: h.reports_sub_agents(),
+            // A class offers the sub-agent switch only when it reads its CLI's sub-agents; one
+            // that reads them but cannot turn them off does not offer it.
+            sub_agents: actual.sub_agents && h.reports_sub_agents(),
             plan_windows: has_meters,
             list_models: h.output_parsers().iter().any(|p| p.contains("model")),
             asset_generation: evs
