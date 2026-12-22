@@ -7,7 +7,7 @@ use flow_contracts::{
     FlowGraph, FlowNode, FlowTurnDef, NodeId, NodeKind, StepId,
 };
 
-use crate::validator::validate_flow;
+use crate::{custom_turns::step_last_nodes, validator::validate_flow};
 
 pub(crate) fn is_disabled(node: &FlowNode) -> bool {
     let ui = node.ui_meta.as_ref();
@@ -187,6 +187,30 @@ fn broken(
     }
 }
 
+/// The step of `node` when turning `node` off leaves that step, which declares an output or a
+/// gate, with no node that returns its value in `run`, the graph a session runs
+/// ([`bypass_disabled_nodes`]: what a node turned off was handed goes on to its downstream).
+/// A run takes a step's value from one of the step's nodes that returned something
+/// (`session_driver::finish_run`), so a step keeps a value while one of the nodes that can give
+/// it ([`step_last_nodes`]) is on, whatever was passed through; a step without one does not
+/// start (`turn_missing_active_node`).
+fn step_left_without_value<'a>(
+    run: &FlowGraph,
+    node: &FlowNode,
+    turns: &'a [FlowTurnDef],
+) -> Option<&'a FlowTurnDef> {
+    let returns = matches!(
+        node.kind,
+        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+    );
+    let tid = turn_id(node).filter(|_| returns)?;
+    turns.iter().find(|t| {
+        t.id == *tid
+            && (t.output_name.is_some() || t.gate.is_some())
+            && step_last_nodes(run, &t.id, &|_| false).is_empty()
+    })
+}
+
 /// Predicts the structural and downstream impact of disabling each node in `disabled_node_ids`
 /// (in deterministic [`NodeId`] order) combined with any nodes already disabled in `graph`.
 #[must_use]
@@ -203,6 +227,7 @@ pub fn predict_disabled_node_effects(
     disabled.extend(disabled_node_ids.iter().cloned());
 
     let reduced = reduce_graph(graph, &disabled);
+    let run = bypass_disabled_nodes(graph, &disabled);
     let (orig_agents, rem_agents) = (agent_count(graph), agent_count(&reduced));
     let (orig_turns, rem_turns) = (turn_agent_counts(graph), turn_agent_counts(&reduced));
     let turns: &[FlowTurnDef] = graph.ui_meta.as_ref().map_or(&[], |m| m.turns.as_slice());
@@ -233,17 +258,22 @@ pub fn predict_disabled_node_effects(
             if orig_agents > 0 && rem_agents == 0 && matches!(node.kind, NodeKind::Agent { .. }) {
                 errors.push("Disabling leaves zero executable agent nodes in the flow".to_owned());
             }
-            if matches!(node.kind, NodeKind::Agent { .. })
-                && let Some(tid) = turn_id(node)
-                && turns.iter().any(|t| {
-                    t.id == *tid
-                        && (t.output_name.is_some() || t.gate.is_some())
-                        && orig_turns.get(&t.id).copied().unwrap_or(0) > 0
-                        && rem_turns.get(&t.id).copied().unwrap_or(0) == 0
-                })
-            {
+            // One sentence a step, by its name. A step whose agents are all off still runs while
+            // a code node gives its value (the launch check agrees), so that case says nothing.
+            if let Some(step) = step_left_without_value(&run, node, turns) {
+                let agents =
+                    |counts: &BTreeMap<&StepId, usize>| counts.get(&step.id).copied().unwrap_or(0);
+                let last_agent_off = matches!(node.kind, NodeKind::Agent { .. })
+                    && agents(&orig_turns) > 0
+                    && agents(&rem_turns) == 0;
+                let missing = if last_agent_off {
+                    "agents"
+                } else {
+                    "node that returns its value"
+                };
                 errors.push(format!(
-                    "Step '{tid}' requires an output or gate and has no remaining agents"
+                    "Step '{}' requires an output or gate and has no remaining {missing}",
+                    step.title.trim()
                 ));
             }
             check_ports_and_loops(graph, &reduced, &disabled, node, &mut errors);
@@ -337,8 +367,9 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
 #[cfg(test)]
 mod tests {
     use flow_contracts::{
-        AgentId, DisabledImpactSeverity, FlowEdge, FlowGraphUiMeta, FlowId, FlowNodeUiMeta,
-        NodePosition, OutputKind, PortDataType, PortId, PortSpec, default_ports_for_kind, ports,
+        AgentId, CodeLanguage, DisabledImpactSeverity, FlowEdge, FlowGraphUiMeta, FlowId,
+        FlowNodeUiMeta, GateKind, NodePosition, OutputKind, PortDataType, PortId, PortSpec,
+        StepGateDef, default_ports_for_kind, ports,
     };
 
     use super::*;
@@ -408,6 +439,134 @@ mod tests {
             is_default: None,
             fan_out: None,
             handoff_mode: None,
+        }
+    }
+
+    fn code_node(id: &str, turn_id: &str) -> FlowNode {
+        let kind = NodeKind::Code {
+            language: CodeLanguage::Shell,
+            script: "true".to_owned(),
+            output_kind: OutputKind::Text,
+            writes_code: false,
+            timeout_secs: 60,
+            env_names: Vec::new(),
+            reviewed: true,
+        };
+        FlowNode {
+            kind,
+            ..agent_node(id, Some(turn_id))
+        }
+    }
+
+    /// A run takes a step's value from one of its nodes that returned something: turning the
+    /// last node off breaks the flow only when the step keeps none of them, whatever is passed
+    /// through. The sentence names the step; a step with no agent left keeps its own, once, and
+    /// says nothing while a code node still gives its value.
+    #[test]
+    fn a_step_left_with_no_node_that_returns_its_value_breaks_the_flow() {
+        let e = |src: &str, dst: &str| {
+            let (out, inp) = (ports::HARNESS_OUT_TEXT, ports::HARNESS_IN_PROMPT);
+            forward_edge(&format!("{src}>{dst}"), src, out, dst, inp)
+        };
+        let no_value = "Step 'Build' requires an output or gate and has no remaining node that \
+                        returns its value";
+        let no_agent = "Step 'Build' requires an output or gate and has no remaining agents";
+        let (a, b) = (agent_node("a", Some("s")), agent_node("b", Some("s")));
+        let [k, k1, k2] = ["k", "k1", "k2"].map(|id| code_node(id, "s"));
+        // (case, the nodes of step `s`, edges, what `s` declares, the node off, its errors)
+        let cases = vec![
+            (
+                "the agent before the last one passes its value on",
+                vec![a.clone(), b],
+                vec![e("a", "b"), e("b", "next")],
+                "output",
+                "b",
+                vec![],
+            ),
+            (
+                "the only last node off, the node before it passes its value on",
+                vec![k1.clone(), k2.clone()],
+                vec![e("k1", "k2"), e("k2", "next")],
+                "output",
+                "k2",
+                vec![],
+            ),
+            (
+                "two last nodes, one off",
+                vec![k1, k2],
+                vec![e("k1", "next"), e("k2", "next")],
+                "output",
+                "k2",
+                vec![],
+            ),
+            (
+                "the last node off, nothing passed through",
+                vec![k.clone()],
+                vec![e("k", "next")],
+                "output",
+                "k",
+                vec![no_value],
+            ),
+            (
+                "a gate and no output",
+                vec![k.clone()],
+                vec![e("k", "next")],
+                "gate",
+                "k",
+                vec![no_value],
+            ),
+            (
+                "the only agent off, the code node after it still gives the value",
+                vec![a.clone(), k.clone()],
+                vec![e("a", "k"), e("k", "next")],
+                "output",
+                "a",
+                vec![],
+            ),
+            (
+                "no output and no gate",
+                vec![k],
+                vec![e("k", "next")],
+                "nothing",
+                "k",
+                vec![],
+            ),
+            (
+                "no agent left",
+                vec![a],
+                vec![e("a", "next")],
+                "output",
+                "a",
+                vec![no_agent],
+            ),
+        ];
+        for (case, mut nodes, edges, declares, off, want) in cases {
+            nodes.push(agent_node("next", Some("t")));
+            let mut build = turn_def("s", (declares == "output").then_some("build"));
+            build.title = "Build".to_owned();
+            build.gate = (declares == "gate").then_some(StepGateDef {
+                kind: GateKind::ApproveOutput,
+                prompt: None,
+            });
+            let graph = FlowGraph {
+                id: FlowId::from("flow_steps"),
+                name: "Steps".to_owned(),
+                description: String::new(),
+                nodes,
+                edges,
+                ui_meta: Some(FlowGraphUiMeta {
+                    turns: vec![build, turn_def("t", None)],
+                    ..FlowGraphUiMeta::default()
+                }),
+            };
+            let off = BTreeSet::from([NodeId::from(off)]);
+            let effects = predict_disabled_node_effects(&graph, &off);
+            let got: Vec<&str> = (effects.iter().flat_map(|e| &e.validation_errors))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(got, want, "{case}");
+            let breaks = effects.iter().any(|e| e.severity == Sev::BreaksFlow);
+            assert_eq!(breaks, !want.is_empty(), "{case}");
         }
     }
 
