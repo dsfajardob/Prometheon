@@ -74,6 +74,8 @@ function parseArgs(argv) {
     outputFormat: string | null;
     verbose: boolean;
     mcpFail: string | null;
+    resumeSession: string | null;
+    forkSession: boolean;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -102,6 +104,8 @@ function parseArgs(argv) {
     outputFormat: null,
     verbose: false,
     mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
+    resumeSession: null,
+    forkSession: false,
     // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
     // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
     toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
@@ -208,26 +212,43 @@ function parseArgs(argv) {
         opts.verbose = true;
         break;
       }
+      case '--resume':
+      case '--session': {
+        opts.resumeSession = takeValue();
+        break;
+      }
+      case '--fork': {
+        opts.resumeSession = takeValue();
+        opts.forkSession = true;
+        break;
+      }
       case '--format':
       case '--setting-sources':
       case '--permission-mode':
       case '--tools':
       case '--allowedTools':
       case '--allowed-tools':
-      case '--resume':
       case '--mode':
       case '--session-dir':
       case '--exclude-tools':
-      case '--session':
-      case '--fork':
       case '--sandbox':
-      case '--mcp-config': {
+      case '--mcp-config':
+      case '--extension': {
         takeValue();
+        break;
+      }
+      case '--fork-session': {
+        opts.forkSession = true;
         break;
       }
       case '--strict-mcp-config':
       case '--disable-slash-commands':
-      case '--fork-session': {
+      case '--no-mcp':
+      case '--no-session':
+      case '--no-tools':
+      case '--no-skills':
+      case '--no-prompt-templates':
+      case '--no-context-files': {
         break;
       }
       case '--deliverable': {
@@ -432,8 +453,20 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ type: kind, provider: opts.provider })}\n`);
   }
 
+  if (process.env.FAKE_CLI_SESSION_ID) {
+    const sid = process.env.FAKE_CLI_SESSION_ID;
+    const init =
+      opts.provider === 'pi'
+        ? { type: 'session', id: sid }
+        : { type: 'system', subtype: 'init', session_id: sid };
+    process.stdout.write(`${JSON.stringify(init)}\n`);
+  }
+
   if (opts.streamFixture) {
-    const content = fs.readFileSync(opts.streamFixture, 'utf8');
+    const forkSummary = `fork=${opts.forkSession} resume=${opts.resumeSession ?? 'none'}`;
+    const content = fs
+      .readFileSync(opts.streamFixture, 'utf8')
+      .replaceAll('{{FAKE_CLI_FORK_SUMMARY}}', forkSummary);
     process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
     process.exitCode = opts.exitCode ?? 0;
     return;

@@ -10,11 +10,38 @@
 //! handed in.
 
 use flow_contracts::{
-    AgentMessageRecord, CardId, ConversationRecord, ConversationsResponse, NodeId, RunId, StepId,
-    TurnId, projects_agents::SubmitOutputPayload,
+    AgentId, AgentMessageKind, AgentMessageRecord, CardId, ChatId, ConversationRecord,
+    ConversationsResponse, NodeId, RunId, SessionId, StepId, TurnId,
+    projects_agents::SubmitOutputPayload,
 };
 
 use crate::{WorkspaceDb, error::DaemonError};
+
+/// Sender/recipient identifier recorded on user-to-agent chat `@mention` conversation rows.
+pub const USER_CONVERSATION_NODE: &str = "user";
+/// Prefix of `ConversationRecord::talk_line_id` for user-to-agent chat `@mention` conversations.
+pub const USER_CHAT_TALK_LINE_PREFIX: &str = "user_chat:";
+
+/// Deterministic `talk_…` conversation id for user `@mention` questions to `to_node` in `chat_id`.
+#[must_use]
+pub fn user_conversation_id(session_id: &SessionId, chat_id: &ChatId, to_node: &NodeId) -> String {
+    let key = format!("user_chat\n{session_id}\n{chat_id}\n{to_node}");
+    format!("talk_{}", &blake3::hash(key.as_bytes()).to_hex()[..24])
+}
+
+/// One user `@mention` question in a session chat and the flow agent's scrubbed answer.
+pub struct UserConversationPair<'a> {
+    pub session_id: &'a SessionId,
+    pub chat_id: &'a ChatId,
+    pub run_id: &'a RunId,
+    pub to_node: &'a NodeId,
+    pub to_agent_id: &'a AgentId,
+    pub question: &'a str,
+    pub answer: &'a str,
+    pub invocation_id: &'a str,
+    pub card_id: Option<&'a CardId>,
+    pub created_at_utc_ms: i64,
+}
 
 /// Reads rows that SQLite already shaped as the wire type's JSON.
 fn rows<T: serde::de::DeserializeOwned>(json: Vec<String>) -> Result<Vec<T>, DaemonError> {
@@ -134,6 +161,127 @@ impl WorkspaceDb {
         .fetch_optional(self.pool())
         .await?;
         Ok(id)
+    }
+
+    /// The CLI session of `node_id`'s latest work invocation in `session_id` to fork a user
+    /// `@mention` consult from: for `card_id` when one is active (falling back to a turn-level
+    /// `card_id IS NULL` invocation of that node, never another card's), or for `turn_id` /
+    /// the session's non-card work when no card is active.
+    pub async fn latest_node_cli_session(
+        &self,
+        session_id: &SessionId,
+        node_id: &NodeId,
+        card_id: Option<&CardId>,
+        turn_id: Option<&TurnId>,
+    ) -> Result<Option<String>, DaemonError> {
+        let id = match card_id {
+            Some(card) => {
+                sqlx::query_scalar(
+                    "SELECT cli_session_id FROM invocations
+                     WHERE session_id = ?1 AND node_id = ?2 AND kind = 'work'
+                       AND cli_session_id IS NOT NULL
+                       AND (card_id = ?3 OR card_id IS NULL)
+                     ORDER BY (card_id = ?3) DESC, started_at_utc_ms DESC, rowid DESC
+                     LIMIT 1",
+                )
+                .bind(session_id.as_str())
+                .bind(node_id.as_str())
+                .bind(card.as_str())
+                .fetch_optional(self.pool())
+                .await?
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT cli_session_id FROM invocations
+                     WHERE session_id = ?1 AND node_id = ?2 AND kind = 'work'
+                       AND cli_session_id IS NOT NULL
+                       AND card_id IS NULL
+                     ORDER BY (?3 IS NOT NULL AND turn_id = ?3) DESC,
+                              started_at_utc_ms DESC, rowid DESC
+                     LIMIT 1",
+                )
+                .bind(session_id.as_str())
+                .bind(node_id.as_str())
+                .bind(turn_id.map(TurnId::as_str))
+                .fetch_optional(self.pool())
+                .await?
+            }
+        };
+        Ok(id)
+    }
+
+    /// Records a user `@mention` question and its flow agent's answer as a user-to-agent
+    /// conversation pair in one transaction, emitting zero node-to-node consult events.
+    pub async fn record_user_conversation_pair(
+        &self,
+        pair: &UserConversationPair<'_>,
+    ) -> Result<String, DaemonError> {
+        let conv_id = user_conversation_id(pair.session_id, pair.chat_id, pair.to_node);
+        let talk_line_id = format!("{USER_CHAT_TALK_LINE_PREFIX}{}", pair.chat_id.as_str());
+        let thread_id = format!("conv_{}", uuid::Uuid::new_v4().simple());
+        let q_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
+        let a_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
+        let question_kind = serde_json::to_value(AgentMessageKind::Question)?;
+        let answer_kind = serde_json::to_value(AgentMessageKind::Answer)?;
+        let mut tx = self.pool().begin().await?;
+        sqlx::query(
+            "INSERT INTO conversations (id, run_id, session_id, talk_line_id, step_id,
+                from_node, to_node, from_agent_id, to_agent_id, max_messages, used,
+                created_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, NULL, ?7, 2, 1, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                max_messages = conversations.used + 2,
+                used = conversations.used + 1,
+                to_agent_id = COALESCE(excluded.to_agent_id, conversations.to_agent_id)",
+        )
+        .bind(&conv_id)
+        .bind(pair.run_id.as_str())
+        .bind(pair.session_id.as_str())
+        .bind(&talk_line_id)
+        .bind(USER_CONVERSATION_NODE)
+        .bind(pair.to_node.as_str())
+        .bind(pair.to_agent_id.as_str())
+        .bind(pair.created_at_utc_ms)
+        .execute(&mut *tx)
+        .await?;
+        for (id, sender, recipient, kind, content, inv_id) in [
+            (
+                &q_id,
+                USER_CONVERSATION_NODE,
+                pair.to_node.as_str(),
+                question_kind.as_str(),
+                pair.question,
+                None,
+            ),
+            (
+                &a_id,
+                pair.to_node.as_str(),
+                USER_CONVERSATION_NODE,
+                answer_kind.as_str(),
+                pair.answer,
+                Some(pair.invocation_id),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_messages (id, conversation_id, thread_id, sender, recipient,
+                    kind, content, invocation_id, created_at_utc_ms, turn_id, card_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
+            )
+            .bind(id)
+            .bind(&conv_id)
+            .bind(&thread_id)
+            .bind(sender)
+            .bind(recipient)
+            .bind(kind)
+            .bind(content)
+            .bind(inv_id)
+            .bind(pair.created_at_utc_ms)
+            .bind(pair.card_id.map(CardId::as_str))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(conv_id)
     }
 
     /// The session's conversations and their messages; with a turn or card, only those with a

@@ -30,12 +30,21 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ChatMessage, ChatRole,
-    CoordinatorCommandKind as Kind, CreateAgentProfileRequest, FallbackEntry, FallbackList,
-    HarnessId, InvocationBudgets, InvocationRecord, OutputContract, SessionId, ToolPermissions,
+    AgentConfigFile, AgentId, AgentInvocation, AgentMessageKind, AgentProfile, AgentRuntimeConfig,
+    AgentUiMetadata, CardId, ChatMessage, ChatRole, CliHarnessBackend, ComposedPromptBundle,
+    ConversationMode, ConversationsResponse, CoordinatorCommandKind as Kind,
+    CreateAgentProfileRequest, EffortId, EventFilter, EventPayload, EventStore, FallbackEntry,
+    FallbackList, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessRegistry, HarnessReportSection,
+    HarnessStreamEvent, InvocationBudgets, InvocationRecord, LoginState, NodeId, OutputContract,
+    RunId, SessionEvent, SessionId, StreamSource, ToolGrantSet, ToolPermissions,
     harness::AdapterErrorClass,
+    session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, coordinator_runner::CoordinatorResponder,
+    start_daemon_with_detector,
+};
 use flow_engine::default_chat_id;
 use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
@@ -1159,5 +1168,691 @@ async fn coordinator_settings_are_checked_stored_whole_and_read_fresh() -> TestR
     let (asked, dispatched) = post(&f, "Hello?").await?;
     let note = reply_to(&f, &asked).await?;
     assert!(!dispatched && note.content.contains("agt_gone"), "{note:?}");
+    Ok(())
+}
+
+/// Gives `f.sid` a launched flow with the bound agent nodes `(node_id, label, agent_id)`.
+async fn launched_with_agents(
+    f: &Fixture,
+    nodes: &[(&str, &str, &AgentId)],
+    responder: Option<&AgentId>,
+) -> TestResult {
+    let at = json!({ "x": 0.0, "y": 0.0 });
+    let anchor = |id: &str| json!({ "node_id": id, "label": id, "position": at });
+    let agents: Vec<Value> = nodes
+        .iter()
+        .map(|(node_id, label, agent_id)| {
+            json!({
+                "node_id": node_id,
+                "label": label,
+                "agent_id": agent_id,
+                "position": at,
+                "enabled": true,
+            })
+        })
+        .collect();
+    let flow = json!({
+        "schema_version": 1,
+        "flow_id": "flw_chat",
+        "name": "Chat",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": anchor("start"),
+        "end_node": anchor("end"),
+        "turns": [],
+        "inputs": [],
+        "loops": [],
+        "connections": [],
+        "agents": agents,
+        "default_responder_agent_id": responder,
+    });
+    let launch = json!({ "flow": flow, "skipped_step_ids": [], "launched_at_utc_ms": 1 });
+    let store =
+        f.d.state()
+            .workspaces
+            .open(&f.tmp.path().join("ws"))
+            .await?;
+    sqlx::query("UPDATE sessions SET launch_snapshot_json = ?1 WHERE id = ?2")
+        .bind(launch.to_string())
+        .bind(f.sid.as_str())
+        .execute(store.db().pool())
+        .await?;
+    Ok(())
+}
+
+async fn post_with_card(
+    f: &Fixture,
+    content: &str,
+    active_card_id: Option<&str>,
+) -> TestResult<(ChatMessage, bool)> {
+    let uri = format!("/api/chats/{}/messages", default_chat_id(&f.sid));
+    let mut body = json!({ "content": content });
+    if let Some(card_id) = active_card_id {
+        body["active_card_id"] = json!(card_id);
+    }
+    let posted = api(&f.d, Method::POST, &uri, body).await?;
+    let message = serde_json::from_value(posted["message"].clone())?;
+    Ok((message, posted["dispatched"] == json!(true)))
+}
+
+/// Records a completed work invocation for `(node_id, agent_id, card_id)` running in `workdir`
+/// with `cli_session_id`, simulating an earlier card worktree run of that flow agent.
+async fn record_work_session(
+    f: &Fixture,
+    inv_id: &str,
+    (node_id, agent_id, provider, model): (&str, &AgentId, &str, &str),
+    card_id: Option<&str>,
+    workdir: &Path,
+    cli_session_id: &str,
+    started_at_utc_ms: i64,
+) -> TestResult {
+    let store =
+        f.d.state()
+            .workspaces
+            .open(&f.tmp.path().join("ws"))
+            .await?;
+    let snapshot: AgentConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "agent_id": agent_id,
+        "name": node_id,
+        "role": "Worker",
+        "category": "Dev",
+        "harness_class": "ClaudeCodeHarness",
+        "provider": provider,
+        "model": model,
+        "system_prompt": "",
+        "main_prompt": "",
+        "output_contract": { "kind": "any" },
+        "tools": { "read": true, "edit": true, "shell": true, "web": false, "library_item_ids": [] },
+        "fallback_models": [],
+        "fallback_when_judging": false,
+        "capabilities": [],
+        "budgets": { "timeout_secs": 60 },
+    }))?;
+    let plan = InvocationPlan {
+        invocation_id: inv_id.to_owned(),
+        kind: InvocationKind::Work,
+        run_id: RunId::new(format!("run_{inv_id}")),
+        node_id: NodeId::new(node_id),
+        agent_id: agent_id.clone(),
+        iteration: 1,
+        session_id: Some(f.sid.clone()),
+        turn_id: None,
+        card_id: card_id.map(CardId::new),
+        parent_invocation_id: None,
+        conversation_id: None,
+        budgets: snapshot.budgets.clone(),
+        agent_snapshot: snapshot,
+        prompt: ComposedPromptBundle::default(),
+        invocation: AgentInvocation {
+            model: Some(model.to_owned()),
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "implement card".to_owned(),
+            conversation: ConversationMode::Fresh,
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: workdir.to_path_buf(),
+            extra_dirs: Vec::new(),
+            read_only_dirs: None,
+            mcp_servers: Vec::new(),
+            scratch_dir: workdir.to_path_buf(),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: Some(f.tmp.path().join("ws")),
+        },
+        grants: ToolGrantSet::default(),
+        expected_output: None,
+        start_ref: None,
+    };
+    let result = InvocationResult {
+        invocation_id: inv_id.to_owned(),
+        error_class: None,
+        error_message: None,
+        started_at_utc_ms,
+        first_output_at_utc_ms: Some(started_at_utc_ms),
+        duration_ms: 100,
+        cli_session_id: Some(cli_session_id.to_owned()),
+        final_text: Some("done".to_owned()),
+        reasoning_text: None,
+        output_validation: Vec::new(),
+        usage: Vec::new(),
+        meant_harness_id: None,
+        meant_model: None,
+        moved_reason: None,
+        attempt: None,
+        usage_incomplete: None,
+        cut_patch_artifact_id: None,
+        stuck: None,
+    };
+    store.db().record_invocation(&plan, &result).await?;
+    Ok(())
+}
+
+async fn session_conversations(
+    f: &Fixture,
+    card_id: Option<&str>,
+) -> TestResult<ConversationsResponse> {
+    let mut uri = format!("/api/conversations?session_id={}", f.sid);
+    if let Some(cid) = card_id {
+        uri.push_str(&format!("&card_id={cid}"));
+    }
+    Ok(serde_json::from_value(
+        api(&f.d, Method::GET, &uri, Value::Null).await?,
+    )?)
+}
+
+/// Wraps a [`CliHarnessBackend`] with `fork: false, session_fork: false` while preserving all
+/// other capabilities and command-line construction.
+struct NoForkBackend(Arc<dyn CliHarnessBackend>);
+
+impl CliHarnessBackend for NoForkBackend {
+    fn harness_id(&self) -> HarnessId {
+        self.0.harness_id()
+    }
+    fn class_name(&self) -> &'static str {
+        self.0.class_name()
+    }
+    fn display_name(&self) -> &'static str {
+        self.0.display_name()
+    }
+    fn binary_name(&self) -> &'static str {
+        self.0.binary_name()
+    }
+    fn capabilities(&self) -> Vec<String> {
+        self.0.capabilities()
+    }
+    fn harness_capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            fork: false,
+            session_fork: false,
+            ..self.0.harness_capabilities()
+        }
+    }
+    fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+        self.0.build_invocation(invocation)
+    }
+    fn build_agent_invocation_args(
+        &self,
+        model: &str,
+        effort: Option<EffortId>,
+        system_prompt: &str,
+        user_prompt: &str,
+        extra_args: &[String],
+    ) -> Vec<String> {
+        self.0
+            .build_agent_invocation_args(model, effort, system_prompt, user_prompt, extra_args)
+    }
+    fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+        self.0.parse_stream_line(line, source)
+    }
+    fn login_probe(&self) -> Option<HarnessCommandLine> {
+        self.0.login_probe()
+    }
+    fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+        self.0.parse_login_probe(output)
+    }
+    fn output_parsers(&self) -> &'static [&'static str] {
+        self.0.output_parsers()
+    }
+    fn parse_command_output(
+        &self,
+        spec: &HarnessCommandSpec,
+        output: &HarnessCommandOutput,
+    ) -> Vec<HarnessReportSection> {
+        self.0.parse_command_output(spec, output)
+    }
+}
+
+/// Wraps a [`HarnessRegistry`] so every harness reports `fork: false, session_fork: false`.
+struct NoForkRegistry(Arc<dyn HarnessRegistry>);
+
+impl HarnessRegistry for NoForkRegistry {
+    fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
+        self.0
+            .get(id)
+            .map(|b| Arc::new(NoForkBackend(b)) as Arc<dyn CliHarnessBackend>)
+    }
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+        self.0
+            .all()
+            .into_iter()
+            .map(|b| Arc::new(NoForkBackend(b)) as Arc<dyn CliHarnessBackend>)
+            .collect()
+    }
+    fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
+        self.0.descriptor(id).map(|mut d| {
+            d.capabilities.fork = false;
+            d.capabilities.session_fork = false;
+            d
+        })
+    }
+    fn descriptors(&self) -> Vec<HarnessDescriptor> {
+        self.0
+            .descriptors()
+            .into_iter()
+            .map(|mut d| {
+                d.capabilities.fork = false;
+                d.capabilities.session_fork = false;
+                d
+            })
+            .collect()
+    }
+}
+
+/// Acceptance 1, 2, 3: a leading `@AgentName` or `@node_id` runs that flow agent from the
+/// session's base workspace (never a card worktree) with zero tools, forks its last CLI session
+/// for the active card when the harness can, posts a scrubbed `ChatRole::Agent` reply with
+/// `agent_node_id` and attribution, records the question and answer as a user conversation pair,
+/// and emits zero node-to-node consult events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leading_mention_forks_active_card_session_in_base_workspace_and_stores_conversation_pair()
+-> TestResult {
+    let f = fixture().await?;
+    let dev = agent(&f, "Code Dev", "ClaudeCode", "claude-sonnet-4-6", &[]).await?;
+    let reviewer = agent(&f, "Reviewer", "Pi", "pi-model", &[]).await?;
+    launched_with_agents(
+        &f,
+        &[
+            ("n_dev", "Code Dev", &dev),
+            ("n_rev", "Reviewer", &reviewer),
+        ],
+        Some(&f.agent),
+    )
+    .await?;
+
+    let card_wt = f.tmp.path().join("card-wt");
+    std::fs::create_dir_all(&card_wt)?;
+    record_work_session(
+        &f,
+        "inv_other_card",
+        ("n_dev", &dev, "ClaudeCode", "claude-sonnet-4-6"),
+        Some("crd_other"),
+        &card_wt,
+        "sess_wrong_card",
+        500,
+    )
+    .await?;
+    record_work_session(
+        &f,
+        "inv_active_old",
+        ("n_dev", &dev, "ClaudeCode", "claude-sonnet-4-6"),
+        Some("crd_active"),
+        &card_wt,
+        "sess_active_old",
+        100,
+    )
+    .await?;
+    record_work_session(
+        &f,
+        "inv_active_latest",
+        ("n_dev", &dev, "ClaudeCode", "claude-sonnet-4-6"),
+        Some("crd_active"),
+        &card_wt,
+        "sess_active_latest",
+        300,
+    )
+    .await?;
+    record_work_session(
+        &f,
+        "inv_pi_card",
+        ("n_rev", &reviewer, "Pi", "pi-model"),
+        Some("crd_active"),
+        &card_wt,
+        "sess_pi_latest",
+        400,
+    )
+    .await?;
+
+    let stream = claude_result(
+        &f,
+        &format!("WAL avoids lock contention {KEY} [{{{{FAKE_CLI_FORK_SUMMARY}}}}].\u{7}"),
+    )?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
+
+    let (asked, dispatched) =
+        post_with_card(&f, "@code dev: why did we pick WAL?", Some("crd_active")).await?;
+    assert!(dispatched);
+    let reply = reply_to(&f, &asked).await?;
+    assert_eq!(reply.role, ChatRole::Agent);
+    assert_eq!(reply.agent_node_id, Some(NodeId::new("n_dev")));
+    assert_eq!(
+        reply.content,
+        "WAL avoids lock contention [withheld: it looked like a secret] \
+         [fork=true resume=sess_active_latest]."
+    );
+    let who = reply.attribution.clone().ok_or("no attribution")?;
+    assert_eq!(
+        (
+            &who.agent_id,
+            who.agent_name.as_str(),
+            who.harness_id.as_str(),
+        ),
+        (&dev, "Code Dev", "ClaudeCode")
+    );
+    assert_eq!(who.model_id.as_deref(), Some("claude-sonnet-4-6"));
+
+    let got = received(&f, "claude")?;
+    assert!(got.contains("TICKET unset"), "mention got a ticket: {got}");
+    assert!(got.contains("ARG Read,Glob,Grep"), "{got}");
+    assert!(
+        got.contains("ARG --resume\nARG sess_active_latest\nARG --fork-session"),
+        "expected fork args in: {got}"
+    );
+    assert!(!got.contains("sess_wrong_card"), "{got}");
+    for refused in ["Bash", "Edit", "WebFetch", "--mcp-config"] {
+        assert!(
+            !got.lines()
+                .any(|l| l.starts_with("ARG") && l.contains(refused)),
+            "{refused} in {got}"
+        );
+    }
+    let pwd = got
+        .lines()
+        .find_map(|l| l.strip_prefix("PWD "))
+        .ok_or("no PWD")?;
+    let ws = std::fs::canonicalize(f.tmp.path().join("ws"))?;
+    assert_eq!(
+        std::fs::canonicalize(pwd)?,
+        ws,
+        "must run in base workspace"
+    );
+
+    // Also address by `@node_id` on Pi (`--fork <session_id>`).
+    let pi_text = json!([{ "type": "text", "text": "Checked [{{FAKE_CLI_FORK_SUMMARY}}]." }]);
+    let pi_end = json!({
+        "type": "message_end",
+        "message": {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": pi_text,
+            "usage": { "input": 11, "output": 7 }
+        }
+    });
+    let pi_stream = f.stream(
+        "pi-mention.jsonl",
+        &[pi_end, json!({ "type": "agent_settled" })],
+    )?;
+    f.script("pi", &[("FAKE_CLI_STREAM_FIXTURE", pi_stream)])?;
+    let (asked_pi, dispatched_pi) =
+        post_with_card(&f, "@n_rev check edge cases", Some("crd_active")).await?;
+    assert!(dispatched_pi);
+    let reply_pi = reply_to(&f, &asked_pi).await?;
+    assert_eq!(reply_pi.role, ChatRole::Agent);
+    assert_eq!(reply_pi.agent_node_id, Some(NodeId::new("n_rev")));
+    assert_eq!(
+        reply_pi.content,
+        "Checked [fork=true resume=sess_pi_latest]."
+    );
+    let pi_got = received(&f, "pi")?;
+    assert!(
+        pi_got.contains("TICKET unset") && pi_got.contains("ARG --no-mcp"),
+        "{pi_got}"
+    );
+    assert!(
+        pi_got.contains("ARG --fork\nARG sess_pi_latest"),
+        "{pi_got}"
+    );
+
+    // User conversation pairs stored in `conversations_db.rs`, queryable by session and card.
+    let listed = session_conversations(&f, Some("crd_active")).await?;
+    assert_eq!(listed.conversations.len(), 2, "{listed:?}");
+    let dev_conv = listed
+        .conversations
+        .iter()
+        .find(|c| c.to_node == NodeId::new("n_dev"))
+        .ok_or("missing n_dev conversation")?;
+    assert_eq!(dev_conv.from_node, NodeId::new("user"));
+    assert_eq!(dev_conv.from_agent_id, None);
+    assert_eq!(dev_conv.to_agent_id, Some(dev.clone()));
+    assert_eq!(dev_conv.used, 1);
+    assert!(!dev_conv.is_closed());
+    let dev_msgs: Vec<_> = listed
+        .messages
+        .iter()
+        .filter(|m| m.conversation_id == dev_conv.id)
+        .collect();
+    let [q, a] = dev_msgs.as_slice() else {
+        return Err(format!("expected question + answer, got {dev_msgs:?}").into());
+    };
+    assert_eq!(q.thread_id, a.thread_id);
+    assert_eq!(
+        (
+            q.kind,
+            q.sender.as_str(),
+            q.recipient.as_str(),
+            q.content.as_str()
+        ),
+        (
+            AgentMessageKind::Question,
+            "user",
+            "n_dev",
+            "why did we pick WAL?"
+        )
+    );
+    assert_eq!(
+        (a.kind, a.sender.as_str(), a.recipient.as_str()),
+        (AgentMessageKind::Answer, "n_dev", "user")
+    );
+    assert_eq!(a.content, reply.content);
+    assert_eq!(a.invocation_id, reply.invocation_id);
+
+    // Zero node-to-node consult events emitted.
+    let store =
+        f.d.state()
+            .workspaces
+            .open(&f.tmp.path().join("ws"))
+            .await?;
+    let events = store
+        .db()
+        .event_store()
+        .replay(&EventFilter::default(), 0, 1000)
+        .await?;
+    let node_consult_events = events.iter().filter(|e| {
+        matches!(
+            &e.payload,
+            EventPayload::Session(
+                SessionEvent::ConsultAsked { .. } | SessionEvent::ConsultAnswered { .. }
+            )
+        )
+    });
+    assert_eq!(node_consult_events.count(), 0);
+    Ok(())
+}
+
+/// Acceptance 1, 3 & Ruling 1: a harness that cannot fork runs a fresh stateless read-only
+/// consult without failing (even when a card CLI session exists), and a harness that cannot hold
+/// a reply to reading only posts one plain `System` note and starts no CLI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mention_on_a_harness_that_cannot_fork_runs_fresh_and_unbounded_cli_is_refused()
+-> TestResult {
+    let f = fixture().await?;
+    let dev = agent(&f, "Code Dev", "ClaudeCode", "claude-sonnet-4-6", &[]).await?;
+    let codex_dev = agent(&f, "Codex Dev", "Codex", "gpt-5.4", &[]).await?;
+    launched_with_agents(
+        &f,
+        &[
+            ("n_dev", "Code Dev", &dev),
+            ("n_codex", "Codex Dev", &codex_dev),
+        ],
+        Some(&f.agent),
+    )
+    .await?;
+
+    let ws = f.tmp.path().join("ws");
+    record_work_session(
+        &f,
+        "inv_card_1",
+        ("n_dev", &dev, "ClaudeCode", "claude-sonnet-4-6"),
+        Some("crd_1"),
+        &ws,
+        "sess_prior_1",
+        100,
+    )
+    .await?;
+
+    // Swap in `NoForkRegistry` on the chat responder so the harness has `holds_tool_limits: true`
+    // and `fork: false, session_fork: false`.
+    let base_registry = Arc::clone(&f.d.state().harness_registry);
+    f.d.state().set_chat_dispatch_maker(Some(Arc::new(move |s| {
+        let mut state = s.clone();
+        state.harness_registry = Arc::new(NoForkRegistry(Arc::clone(&base_registry)));
+        Arc::new(CoordinatorResponder { state })
+    })));
+
+    let stream = claude_result(&f, "Stateless reply [{{FAKE_CLI_FORK_SUMMARY}}].")?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
+    let (asked, dispatched) =
+        post_with_card(&f, "@Code Dev explain the schema", Some("crd_1")).await?;
+    assert!(dispatched);
+    let reply = reply_to(&f, &asked).await?;
+    assert_eq!(reply.role, ChatRole::Agent);
+    assert_eq!(reply.agent_node_id, Some(NodeId::new("n_dev")));
+    assert_eq!(reply.content, "Stateless reply [fork=false resume=none].");
+    let got = received(&f, "claude")?;
+    for absent in ["--resume", "--fork-session", "sess_prior_1"] {
+        assert!(!got.contains(absent), "unexpected {absent} in {got}");
+    }
+    let listed = session_conversations(&f, Some("crd_1")).await?;
+    assert_eq!(listed.conversations.len(), 1);
+    assert_eq!(listed.messages.len(), 2);
+
+    // Mentioning an agent on Codex (`holds_tool_limits: false`) posts one plain System note and
+    // spawns no CLI.
+    let (asked_codex, dispatched_codex) = post(&f, "@Codex Dev explain the schema").await?;
+    assert!(!dispatched_codex);
+    let note = reply_to(&f, &asked_codex).await?;
+    assert_eq!(note.role, ChatRole::System);
+    assert!(
+        note.content.contains("Codex Dev could not answer:")
+            && note.content.contains("reading only")
+            && !note.content.contains('/'),
+        "{note:?}"
+    );
+    assert!(!f.rec().join("codex.rec").exists(), "codex must not start");
+    assert_eq!(
+        session_conversations(&f, None).await?.conversations.len(),
+        1
+    );
+    Ok(())
+}
+
+/// Ruling 3: a waiting `@mention` arriving while a coordinator reply is in flight is answered by
+/// the mentioned flow agent (not the coordinator), and Stop now cuts an in-flight `@mention`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_mention_is_answered_by_that_flow_agent_and_stop_now_cuts_mention_in_flight()
+-> TestResult {
+    let f = fixture().await?;
+    let reviewer = agent(&f, "Reviewer", "Pi", "pi-model", &[]).await?;
+    launched_with_agents(&f, &[("n_rev", "Reviewer", &reviewer)], None).await?;
+
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
+        (
+            "FAKE_CLI_STREAM_FIXTURE",
+            claude_result(&f, "Coordinator first.")?,
+        ),
+    ];
+    f.script("claude", &slow)?;
+    let pi_text = json!([{ "type": "text", "text": "Reviewer follow-up." }]);
+    let pi_end = json!({
+        "type": "message_end",
+        "message": {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": pi_text,
+            "usage": { "input": 5, "output": 4 }
+        }
+    });
+    let pi_stream = f.stream(
+        "pi-follow.jsonl",
+        &[pi_end, json!({ "type": "agent_settled" })],
+    )?;
+    f.script("pi", &[("FAKE_CLI_STREAM_FIXTURE", pi_stream)])?;
+
+    let (first, _) = post(&f, "Coordinator status please.").await?;
+    started(&f, "claude", None).await?;
+    let (_middle, mid_dispatched) = post(&f, "Plain message in between.").await?;
+    let (mention_msg, mention_dispatched) = post(&f, "@Reviewer did tests pass?").await?;
+    assert!(mid_dispatched && mention_dispatched);
+
+    let first_reply = reply_to(&f, &first).await?;
+    assert_eq!(
+        (first_reply.role, first_reply.content.as_str()),
+        (ChatRole::Orchestrator, "Coordinator first.")
+    );
+    let follow_reply = reply_to(&f, &mention_msg).await?;
+    assert_eq!(follow_reply.role, ChatRole::Agent);
+    assert_eq!(follow_reply.agent_node_id, Some(NodeId::new("n_rev")));
+    assert_eq!(follow_reply.content, "Reviewer follow-up.");
+    assert_eq!(
+        session_conversations(&f, None).await?.conversations.len(),
+        1
+    );
+
+    // Now start a slow `@mention` on Claude and cut it with Stop now.
+    let dev = agent(&f, "Code Dev", "ClaudeCode", "claude-sonnet-4-6", &[]).await?;
+    launched_with_agents(
+        &f,
+        &[
+            ("n_dev", "Code Dev", &dev),
+            ("n_rev", "Reviewer", &reviewer),
+        ],
+        None,
+    )
+    .await?;
+    let prev_pid = std::fs::read_to_string(f.rec().join("claude.rec"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("PID "))
+                .map(str::to_owned)
+        });
+    let slow_mention = [
+        ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+        (
+            "FAKE_CLI_STREAM_FIXTURE",
+            claude_result(&f, "Never finishes.")?,
+        ),
+    ];
+    f.script("claude", &slow_mention)?;
+    let (slow_asked, slow_dispatched) = post(&f, "@Code Dev take your time").await?;
+    assert!(slow_dispatched);
+    let pid = started(&f, "claude", prev_pid.as_deref()).await?;
+    api(
+        &f.d,
+        Method::POST,
+        &format!("/api/sessions/{}/stop-now", f.sid),
+        json!({}),
+    )
+    .await?;
+    let cut_note = reply_to(&f, &slow_asked).await?;
+    assert_eq!(
+        (cut_note.role, cut_note.content.as_str()),
+        (
+            ChatRole::System,
+            "The reply was stopped before it was finished."
+        )
+    );
+    let since = Instant::now();
+    while group_runs(&pid)? {
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "{pid} still runs"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The cut mention did not record an answered conversation pair.
+    assert_eq!(
+        session_conversations(&f, None).await?.conversations.len(),
+        1
+    );
     Ok(())
 }
