@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt,
@@ -16,6 +17,7 @@ use flow_contracts::{
     TrackedProcessRecord, TrackedProcessState, UsageScope, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
+use flow_engine::{MaskedStream, mask_secrets};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{
@@ -176,17 +178,18 @@ pub enum HarnessError {
 
 impl From<HarnessError> for ContractError {
     fn from(value: HarnessError) -> Self {
+        let message = mask_secrets(&value.to_string()).into_owned();
         match value {
             HarnessError::InvalidGlob { .. }
             | HarnessError::InvalidScratchPath { .. }
             | HarnessError::InvalidEnvVarName { .. }
             | HarnessError::InvalidTicketVar
-            | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
+            | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(message),
             HarnessError::Spawn { .. }
             | HarnessError::SpawnWithoutPath { .. }
             | HarnessError::ProcessGuard(_)
             | HarnessError::ToolServerUnreachable(_)
-            | HarnessError::LocalServerUnreachable(_) => Self::Harness(value.to_string()),
+            | HarnessError::LocalServerUnreachable(_) => Self::Harness(message),
         }
     }
 }
@@ -251,7 +254,12 @@ impl HeadlessHarnessAdapter {
         if let (Some(sink), Some(rec)) = (self.process_registry.as_ref(), record)
             && let Err(err) = sink.remove(&rec.id).await
         {
-            tracing::warn!(process_id = %rec.id, error = %err, "failed to remove process row");
+            let err_text = err.to_string();
+            tracing::warn!(
+                process_id = %rec.id,
+                error = %mask_secrets(&err_text),
+                "failed to remove process row"
+            );
         }
     }
 }
@@ -546,7 +554,7 @@ pub fn collect_output_globs(
         }
         if !is_safe_relative_path(pattern) {
             tracing::warn!(
-                pattern = %pattern,
+                pattern = %mask_secrets(pattern),
                 "skipping output glob outside workspace"
             );
             continue;
@@ -555,8 +563,8 @@ pub fn collect_output_globs(
         let pattern_str = full_pattern.to_string_lossy();
 
         let paths = glob::glob(&pattern_str).map_err(|err| HarnessError::InvalidGlob {
-            pattern: pattern.clone(),
-            message: err.to_string(),
+            pattern: mask_secrets(pattern).into_owned(),
+            message: mask_secrets(&err.to_string()).into_owned(),
         })?;
 
         for entry in paths {
@@ -569,9 +577,10 @@ pub fn collect_output_globs(
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    let err_text = err.to_string();
                     tracing::warn!(
-                        pattern = %pattern,
-                        error = %err,
+                        pattern = %mask_secrets(pattern),
+                        error = %mask_secrets(&err_text),
                         "skipping unreadable glob entry"
                     );
                 }
@@ -635,6 +644,8 @@ fn process_parsed_line(
 struct StreamCaptureState {
     summary: StreamSummary,
     pending_line: Vec<u8>,
+    masked: MaskedStream,
+    stream_finished: bool,
     /// Signalled when this stream reports that an MCP tool server did not attach. Set only when
     /// the run attaches a tool server, so a broken server from the user's own CLI config is ignored.
     tool_failure_tx: Option<mpsc::Sender<()>>,
@@ -652,11 +663,53 @@ fn lock_capture_state(
     }
 }
 
+fn feed_masked_bytes(
+    state: &mut StreamCaptureState,
+    backend_ref: Option<&dyn CliHarnessBackend>,
+    stream: LogStream,
+    masked_bytes: &[u8],
+) {
+    state.pending_line.extend_from_slice(masked_bytes);
+    while let Some(newline_pos) = state.pending_line.iter().position(|&byte| byte == b'\n') {
+        let line_bytes: Vec<u8> = state.pending_line.drain(..=newline_pos).collect();
+        let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
+        let armed = state.tool_failure_tx.is_some();
+        if process_parsed_line(&mut state.summary, backend_ref, stream, without_nl, armed)
+            && let Some(tx) = &state.tool_failure_tx
+        {
+            let _ = tx.try_send(());
+        }
+    }
+    if let Some(id) = &state.summary.session_id
+        && let Some(tx) = state.session_tx.take()
+    {
+        let _ = tx.send(id.clone());
+    }
+}
+
+fn take_unfinished_tail(
+    state: &std::sync::Mutex<StreamCaptureState>,
+    harness: Option<&dyn CliHarnessBackend>,
+    stream: LogStream,
+) -> Vec<u8> {
+    let mut captured = lock_capture_state(state);
+    if captured.stream_finished {
+        return Vec::new();
+    }
+    captured.stream_finished = true;
+    let tail = captured.masked.finish();
+    if !tail.is_empty() {
+        feed_masked_bytes(&mut captured, harness, stream, &tail);
+    }
+    tail
+}
+
 fn finalize_capture_state(
     state: &std::sync::Mutex<StreamCaptureState>,
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
 ) -> StreamSummary {
+    let _ = take_unfinished_tail(state, harness, stream);
     let mut captured = std::mem::take(&mut *lock_capture_state(state));
     if !captured.pending_line.is_empty() {
         let _ = process_parsed_line(
@@ -668,6 +721,35 @@ fn finalize_capture_state(
         );
     }
     captured.summary
+}
+
+async fn write_and_send_stream_chunk(
+    node_id: &NodeId,
+    stream: LogStream,
+    bytes: Vec<u8>,
+    log_file: &Mutex<File>,
+    log_tx: &mpsc::Sender<RawLogChunk>,
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    {
+        let mut file = log_file.lock().await;
+        if let Err(err) = file.write_all(&bytes).await {
+            tracing::warn!(
+                node_id = %node_id,
+                error = %err,
+                "failed to write harness bytes to log file"
+            );
+        }
+    }
+    let chunk = RawLogChunk {
+        node_id: node_id.clone(),
+        stream,
+        bytes,
+        timestamp_unix_ms: now_unix_ms(),
+    };
+    let _ = log_tx.send(chunk).await;
 }
 
 async fn drain_stream<R>(
@@ -688,55 +770,15 @@ async fn drain_stream<R>(
         match reader.read(&mut read_buf).await {
             Ok(0) => break,
             Ok(bytes_read) => {
-                let slice = &read_buf[..bytes_read];
-
-                {
+                let emitted = {
                     let mut state = lock_capture_state(&capture);
-                    state.pending_line.extend_from_slice(slice);
-                    while let Some(newline_pos) =
-                        state.pending_line.iter().position(|&byte| byte == b'\n')
-                    {
-                        let line_bytes: Vec<u8> =
-                            state.pending_line.drain(..=newline_pos).collect();
-                        let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
-                        let armed = state.tool_failure_tx.is_some();
-                        if process_parsed_line(
-                            &mut state.summary,
-                            backend_ref,
-                            stream,
-                            without_nl,
-                            armed,
-                        ) && let Some(tx) = &state.tool_failure_tx
-                        {
-                            let _ = tx.try_send(());
-                        }
+                    let emitted = state.masked.push(&read_buf[..bytes_read]);
+                    if !emitted.is_empty() {
+                        feed_masked_bytes(&mut state, backend_ref, stream, &emitted);
                     }
-                    let state = &mut *state;
-                    if let Some(id) = &state.summary.session_id
-                        && let Some(tx) = state.session_tx.take()
-                    {
-                        let _ = tx.send(id.clone());
-                    }
-                }
-
-                {
-                    let mut file = log_file.lock().await;
-                    if let Err(err) = file.write_all(slice).await {
-                        tracing::warn!(
-                            node_id = %node_id,
-                            error = %err,
-                            "failed to write harness bytes to log file"
-                        );
-                    }
-                }
-
-                let chunk = RawLogChunk {
-                    node_id: node_id.clone(),
-                    stream,
-                    bytes: slice.to_vec(),
-                    timestamp_unix_ms: now_unix_ms(),
+                    emitted
                 };
-                let _ = log_tx.send(chunk).await;
+                write_and_send_stream_chunk(&node_id, stream, emitted, &log_file, &log_tx).await;
             }
             Err(err) => {
                 tracing::warn!(
@@ -748,6 +790,17 @@ async fn drain_stream<R>(
             }
         }
     }
+
+    let tail = {
+        let mut state = lock_capture_state(&capture);
+        state.stream_finished = true;
+        let tail = state.masked.finish();
+        if !tail.is_empty() {
+            feed_masked_bytes(&mut state, backend_ref, stream, &tail);
+        }
+        tail
+    };
+    write_and_send_stream_chunk(&node_id, stream, tail, &log_file, &log_tx).await;
 
     {
         let mut file = log_file.lock().await;
@@ -773,11 +826,62 @@ async fn write_system_line(
 
 /// One runner line (`text` has no line end) as a chunk of the live log channel's System stream.
 pub(crate) fn system_chunk(node_id: &NodeId, text: &str) -> RawLogChunk {
+    let masked = mask_secrets(text);
     RawLogChunk {
         node_id: node_id.clone(),
         stream: LogStream::System,
-        bytes: format!("{text}\n").into_bytes(),
+        bytes: format!("{masked}\n").into_bytes(),
         timestamp_unix_ms: now_unix_ms(),
+    }
+}
+
+fn mask_json_strings(value: &mut Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::String(text) => {
+            if let Cow::Owned(masked) = mask_secrets(text) {
+                *text = masked;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                mask_json_strings(item);
+            }
+        }
+        Value::Object(map) => {
+            let entries = std::mem::take(map);
+            for (key, mut val) in entries {
+                mask_json_strings(&mut val);
+                map.insert(mask_secrets(&key).into_owned(), val);
+            }
+        }
+    }
+}
+
+fn mask_json_value(mut value: Value) -> Value {
+    mask_json_strings(&mut value);
+    let Ok(serialized) = serde_json::to_string(&value) else {
+        return value;
+    };
+    match mask_secrets(&serialized) {
+        Cow::Borrowed(_) => value,
+        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or(Value::String(masked)),
+    }
+}
+
+fn mask_quota_status(status: QuotaStatus) -> QuotaStatus {
+    match status {
+        QuotaStatus::Healthy => QuotaStatus::Healthy,
+        QuotaStatus::Warning { message } => QuotaStatus::Warning {
+            message: mask_secrets(&message).into_owned(),
+        },
+        QuotaStatus::Exhausted {
+            provider,
+            reset_unix_ms,
+        } => QuotaStatus::Exhausted {
+            provider: mask_secrets(&provider).into_owned(),
+            reset_unix_ms,
+        },
     }
 }
 
@@ -915,12 +1019,13 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
 
         configure_process_group(&mut cmd);
 
+        let workdir_display = req.workdir.to_string_lossy();
         tracing::debug!(
             run_id = %req.run_id,
             node_id = %req.node_id,
             iteration = req.iteration,
-            cli_bin = %program,
-            workdir = %req.workdir.display(),
+            cli_bin = %mask_secrets(&program),
+            workdir = %mask_secrets(&workdir_display),
             "spawning headless harness"
         );
 
@@ -1117,6 +1222,30 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         .await;
         self.remove_tracked_row(tracked_record.as_ref()).await;
 
+        for (stream, capture) in [
+            (LogStream::Stdout, &stdout_capture),
+            (LogStream::Stderr, &stderr_capture),
+        ] {
+            let tail = take_unfinished_tail(capture, harness.as_deref(), stream);
+            if !tail.is_empty() {
+                {
+                    let mut file = shared_log_file.lock().await;
+                    let _ = file.write_all(&tail).await;
+                    let _ = file.flush().await;
+                }
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(100),
+                    log_tx.send(RawLogChunk {
+                        node_id: req.node_id.clone(),
+                        stream,
+                        bytes: tail,
+                        timestamp_unix_ms: now_unix_ms(),
+                    }),
+                )
+                .await;
+            }
+        }
+
         let cut_streams = match (stdout_cut_off, stderr_cut_off) {
             (true, true) => Some("stdout and stderr"),
             (true, false) => Some("stdout"),
@@ -1131,27 +1260,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             tracing::warn!(
                 run_id = %req.run_id,
                 node_id = %req.node_id,
-                cli_bin = %program,
+                cli_bin = %mask_secrets(&program),
                 stdout_cut_off,
                 stderr_cut_off,
                 "{notice}"
             );
-            let notice_line = format!("{notice}\n");
+            let chunk = system_chunk(&req.node_id, &notice);
             {
                 let mut file = shared_log_file.lock().await;
-                let _ = file.write_all(notice_line.as_bytes()).await;
+                let _ = file.write_all(&chunk.bytes).await;
                 let _ = file.flush().await;
             }
-            let _ = tokio::time::timeout(
-                Duration::from_millis(100),
-                log_tx.send(RawLogChunk {
-                    node_id: req.node_id.clone(),
-                    stream: LogStream::System,
-                    bytes: notice_line.into_bytes(),
-                    timestamp_unix_ms: now_unix_ms(),
-                }),
-            )
-            .await;
+            let _ = tokio::time::timeout(Duration::from_millis(100), log_tx.send(chunk)).await;
         }
 
         let exit_status = match wait_outcome {
@@ -1199,16 +1319,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
         };
         if let Some(reason) = summary.tool_server_failure {
+            let reason = mask_secrets(&reason).into_owned();
             let line = format!("[harness] tool_server_unreachable: {reason}");
             write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
             write_last_note().await;
             return Err(HarnessError::ToolServerUnreachable(reason).into());
         }
         if let Some(report) = summary.unknown_events_report() {
+            let report = mask_secrets(&report);
             tracing::warn!(
                 run_id = %req.run_id,
                 node_id = %req.node_id,
-                cli_bin = %program,
+                cli_bin = %mask_secrets(&program),
                 unknown_event_count = summary.unknown_event_count,
                 "{report}"
             );
@@ -1220,7 +1342,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             && exit_code != 0
             && !local_server_answers(url).await
         {
-            let err = HarnessError::LocalServerUnreachable(url.clone());
+            let err = HarnessError::LocalServerUnreachable(mask_secrets(url).into_owned());
             write_system_line(
                 &shared_log_file,
                 &log_tx,
@@ -1243,6 +1365,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
         let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
             Some(message) if exit_code == 0 => {
+                let message = mask_secrets(&message).into_owned();
                 let line = format!("[harness] the CLI reported an error and exited 0: {message}");
                 write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
                 let text = if summary.text.trim().is_empty() {
@@ -1258,9 +1381,9 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         Ok(HarnessOutcome {
             exit_code,
             token_usage: summary.token_usage,
-            quota_status: summary.quota_status,
-            stdout_json,
-            stdout_text,
+            quota_status: mask_quota_status(summary.quota_status),
+            stdout_json: stdout_json.map(mask_json_value),
+            stdout_text: mask_secrets(&stdout_text).into_owned(),
             captured_files,
         })
     }
@@ -1608,6 +1731,88 @@ mod tests {
         // Clean EOF finishes inside the drain window and reports not cut off.
         let clean_task = tokio::spawn(async {});
         assert!(!drain_reader_task(clean_task).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn drain_stream_masks_key_split_across_paused_duplex_writes_without_empty_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let patterns_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/secret-patterns.json");
+        let patterns_json: Value = serde_json::from_str(&std::fs::read_to_string(patterns_path)?)?;
+        let shape = patterns_json["key_shapes"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .ok_or("missing key_shapes[0]")?;
+        let prefix = shape["prefix"].as_str().ok_or("missing prefix")?;
+        let min_len = usize::try_from(shape["min_length"].as_u64().ok_or("missing min_length")?)?;
+        let body: String = (0..min_len + 8)
+            .map(|idx| char::from(b"7a8b9c2d3e4f5g6h7j8k9m2n3p4q5r6s"[idx % 32]))
+            .collect();
+        let runtime_key = format!("{prefix}{body}");
+        let split_at = prefix.len() + 10;
+        let (half_a, half_b) = runtime_key.split_at(split_at);
+
+        let tmp = tempfile::TempDir::new()?;
+        let log_path = tmp.path().join("duplex-split.log");
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .await?;
+        let (reader, mut writer) = tokio::io::duplex(256);
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(16);
+        let capture = Arc::new(std::sync::Mutex::new(StreamCaptureState::default()));
+
+        let task = tokio::spawn(drain_stream(
+            reader,
+            None,
+            NodeId::from("duplex_scrub_node"),
+            LogStream::Stdout,
+            log_tx,
+            Arc::new(Mutex::new(log_file)),
+            Arc::clone(&capture),
+        ));
+
+        let mut channel_text = String::new();
+        writer
+            .write_all(format!("token {half_a}").as_bytes())
+            .await?;
+        writer.flush().await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        // During the pause, "token " leaves while the undecided key prefix stays held back.
+        while let Ok(chunk) = log_rx.try_recv() {
+            assert!(!chunk.bytes.is_empty(), "empty chunk emitted");
+            let text = String::from_utf8_lossy(&chunk.bytes);
+            assert!(
+                !text.contains(half_a),
+                "leaked first half during pause: {text:?}"
+            );
+            channel_text.push_str(&text);
+        }
+        assert_eq!(channel_text, "token ");
+
+        writer
+            .write_all(format!("{half_b} ok\ntail {prefix}short").as_bytes())
+            .await?;
+        writer.flush().await?;
+        drop(writer);
+        task.await?;
+
+        while let Some(chunk) = log_rx.recv().await {
+            assert!(!chunk.bytes.is_empty(), "empty chunk emitted");
+            channel_text.push_str(&String::from_utf8_lossy(&chunk.bytes));
+        }
+
+        let expected = format!(
+            "token {} ok\ntail {prefix}short",
+            flow_engine::SECRET_REMOVED_MARK
+        );
+        assert_eq!(channel_text, expected);
+        assert_eq!(std::fs::read_to_string(&log_path)?, expected);
+        let summary = finalize_capture_state(&capture, None, LogStream::Stdout);
+        assert_eq!(summary.text, expected);
+        assert!(flow_engine::collect_secret_pattern_hits(&channel_text).is_empty());
         Ok(())
     }
 
