@@ -1183,6 +1183,8 @@ impl Driver {
         self.store.db().save_checkpoint(&cp).await?;
         self.state
             .units
+            // `false`: only a unit that waits for no answer is given its next attempt here; one
+            // that waits would start again at once.
             .insert(slot, checkpoint_unit(&cp, unit.seq, false));
         Ok(())
     }
@@ -1903,6 +1905,8 @@ impl Driver {
                     }
                 }
             }
+            // `false`: no question is stored yet, so no unit waits. QUESTIONS-04B passes the
+            // unit's pending-question flag here on every wake.
             let unit = checkpoint_unit(&cp, seq, false);
             let slot = (cp.turn_id.clone(), cp.card_id.clone());
             state.units.insert(slot.clone(), unit);
@@ -6122,8 +6126,16 @@ impl Driver {
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
             HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
+            // Every card may wait at once (a card that asked holds no place): name the first five.
             HoldReason::Answers(codes) => {
-                format!("waiting for your answer on {}", codes.join(", "))
+                const SHOWN: usize = 5;
+                let more = codes.len().saturating_sub(SHOWN);
+                let more = (more > 0).then(|| format!(" and {more} more"));
+                let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
+                format!(
+                    "waiting for your answer on {shown}{}",
+                    more.unwrap_or_default()
+                )
             }
         }
     }

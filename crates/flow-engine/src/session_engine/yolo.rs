@@ -626,6 +626,24 @@ mod tests {
         Ok(())
     }
 
+    /// A step that waits for answers is no deadlock: YOLO keeps the hold and never blocks.
+    #[test]
+    fn a_wait_for_answers_never_blocks_a_yolo_session() -> Res<()> {
+        let k = key("spec", None, 1)?;
+        let events = [
+            EngineEvent::TurnStarted { key: k.clone() },
+            EngineEvent::QuestionsAsked { key: k },
+        ];
+        let s = run(sess(vec![turn("spec", 1, json!({}))?], &[])?, &events)?;
+        let out = auto_decide(s, &YoloContext::default()).map_err(|e| format!("{e:?}"))?;
+        let waits = EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_spec")),
+            reason: HoldReason::Answers(Vec::new()),
+        };
+        assert_eq!(out.commands, [waits]);
+        Ok(())
+    }
+
     /// One gate per card: YOLO approves the card QA passed and holds the other, which stays
     /// off Done; the session blocks only once nothing but held cards is left.
     #[test]

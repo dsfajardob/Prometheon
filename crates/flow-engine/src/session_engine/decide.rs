@@ -1561,13 +1561,24 @@ pub(super) mod tests {
             apply(s, &answered),
             Err(ApplyError::UnexpectedUnit(c1.clone()))
         );
-        let s = pass(sess(plan, &[card("C1", &[])])?, &c1)?;
-        assert_eq!(apply(s, &asked(&c1)), Err(ApplyError::UnexpectedUnit(c1)));
+        let s = pass(sess(plan.clone(), &[card("C1", &[])])?, &c1)?;
+        assert_eq!(
+            apply(s, &asked(&c1)),
+            Err(ApplyError::UnexpectedUnit(c1.clone()))
+        );
+        // A repair run may ask too.
+        let finished = EngineEvent::RunFinished { key: c1.clone() };
+        let to_repair = [EngineEvent::TurnStarted { key: c1.clone() }, finished];
+        let s = run(sess(plan, &[card("C1", &[])])?, &to_repair)?;
+        let s = run(s, &[checked(&c1, false, 1)?, asked(&c1)])?;
+        let phase = s.current_unit(&c1.turn_id, c1.card_id.as_ref());
+        assert_eq!(phase.map(|u| &u.phase), Some(&UnitPhase::Asked));
         Ok(())
     }
 
     /// After a send back at a card's gate, the rework fails for good: the session shows the
     /// failure beside the other card's gate that waits (both gates waiting before is no stop).
+    /// A rework that asks opens its step again: it waits for the answer, and is never blocked.
     #[test]
     fn a_failed_rework_after_a_card_gate_send_back_is_shown() -> Res<()> {
         let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
@@ -1594,17 +1605,38 @@ pub(super) mod tests {
             note: "again".into(),
         };
         let s = run(s, &[decided("g2", 1, back)?])?;
-        let s = fail(s, &key("impl", Some("C2"), 2)?)?;
+        let rework = key("impl", Some("C2"), 2)?;
         let failed = hold(impl_turn.as_ref(), HoldReason::Failed);
-        assert_eq!(decide(&s), [gate("g1"), failed.clone()]);
+        let started = EngineEvent::TurnStarted {
+            key: rework.clone(),
+        };
+        let asked = EngineEvent::QuestionsAsked {
+            key: rework.clone(),
+        };
+        let waits = hold(impl_turn.as_ref(), HoldReason::Answers(vec!["C2".into()]));
         let c1 = CardId::new("crd_C1");
         let approve = decided("g1", 1, GateDecision::Approve)?;
         let to_done = EngineEvent::CardMoved {
             card_id: c1,
             to: BoardColumn::Done,
         };
-        let s = run(s, &[approve, to_done])?;
-        assert_eq!(decide(&s), [failed]);
+        // (the rework's end, the session while C1's gate waits, and once C1 is Done)
+        for (s, waiting, alone) in [
+            (
+                fail(s.clone(), &rework)?,
+                [gate("g1"), failed.clone()],
+                failed,
+            ),
+            (
+                run(s, &[started, asked])?,
+                [waits.clone(), gate("g1")],
+                waits,
+            ),
+        ] {
+            assert_eq!(decide(&s), waiting);
+            let s = run(s, &[approve.clone(), to_done.clone()])?;
+            assert_eq!(decide(&s), [alone]);
+        }
         Ok(())
     }
 
