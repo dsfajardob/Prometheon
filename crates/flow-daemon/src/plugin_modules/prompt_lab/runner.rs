@@ -104,7 +104,7 @@ struct Lab {
 }
 
 /// The judge with every tool but reading off, so its CLI gets its read-only or sandbox flag.
-fn read_only(mut agent: AgentProfile) -> AgentProfile {
+pub(super) fn read_only(mut agent: AgentProfile) -> AgentProfile {
     if let AgentRuntimeConfig::CliHarness { tools, .. } = &mut agent.runtime {
         (tools.read, tools.edit, tools.shell, tools.web) = (true, false, false, false);
         tools.library_item_ids.clear();
@@ -112,7 +112,7 @@ fn read_only(mut agent: AgentProfile) -> AgentProfile {
     agent
 }
 
-fn text_of(view: &TrialRunView) -> String {
+pub(super) fn text_of(view: &TrialRunView) -> String {
     let node = view
         .run
         .nodes
@@ -375,12 +375,12 @@ enum Waited {
 }
 
 /// Whether the CLI's quota cut the run (a held CLI starts nothing and reports this too).
-fn quota_cut(view: Option<&TrialRunView>) -> bool {
+pub(super) fn quota_cut(view: Option<&TrialRunView>) -> bool {
     let nodes = view.map_or(&[][..], |v| v.run.nodes.as_slice());
     (nodes.iter()).any(|n| matches!(n.quota_status, QuotaStatus::Exhausted { .. }))
 }
 
-fn succeeded(view: Option<&TrialRunView>) -> bool {
+pub(super) fn succeeded(view: Option<&TrialRunView>) -> bool {
     view.is_some_and(|v| v.run.summary.status == RunStatus::Succeeded) && !quota_cut(view)
 }
 

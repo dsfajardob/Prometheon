@@ -30,6 +30,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use flow_contracts::HarnessId;
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, Blake3Hash,
     ComposedPromptBundle, ContractResult, EmergencyStopCounts, FieldValidationError, FlowId,
@@ -102,7 +103,7 @@ impl Labs {
         guard(&self.started).get(key).cloned()
     }
 
-    fn running(&self, key: &LabKey) -> bool {
+    pub(super) fn running(&self, key: &LabKey) -> bool {
         guard(&self.started).contains_key(key)
     }
 
@@ -166,7 +167,7 @@ pub(super) fn stop_router(labs: Arc<Labs>) -> Router<AppState> {
         .layer(Extension(labs))
 }
 
-fn root(scope: &HostModuleScope) -> ApiResult<&Path> {
+pub(super) fn root(scope: &HostModuleScope) -> ApiResult<&Path> {
     let app_wide = || Spec002ApiError::not_found("Experiments live in a project");
     scope.workspace_root.as_deref().ok_or_else(app_wide)
 }
@@ -188,7 +189,7 @@ pub(super) fn safe_id(field: &str, id: &str) -> ApiResult<()> {
 
 /// The lab file of the scope's workspace; 409 `symlinked_workspace_folder` when a folder on its
 /// way (or the file) is a symlink, so nothing is read or written through it.
-async fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
+pub(super) async fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
     let unsafe_id = || Spec002ApiError::internal("The plugin id is not a safe folder name");
     let store = LabStore::of(root(scope)?, &scope.plugin_id).ok_or_else(unsafe_id)?;
     if store.through_symlink().await {
@@ -202,7 +203,7 @@ async fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
 
 /// A hold of the scope's plugin for a write, taken after the gate: 409 while it is being
 /// uninstalled, and the gate's 404 when it was turned off or uninstalled since.
-async fn hold(st: &AppState, scope: &HostModuleScope) -> ApiResult<PluginHold> {
+pub(super) async fn hold(st: &AppState, scope: &HostModuleScope) -> ApiResult<PluginHold> {
     let Some(hold) = st.tool_service.plugin_inflight.hold(&scope.plugin_id) else {
         let mut err = Spec002ApiError::conflict("The plugin is being uninstalled.", Vec::new());
         err.0.plugin_refusal = Some(Box::new(PluginRefusal::PluginUninstalling));
@@ -613,7 +614,7 @@ async fn get_experiment(
     }))
 }
 
-fn refusal(r: LabRefusal) -> Spec002ApiError {
+pub(super) fn refusal(r: LabRefusal) -> Spec002ApiError {
     match r {
         LabRefusal::StalePreflight => {
             let msg = "The experiment changed since this preflight; look at the new one first";
@@ -654,7 +655,7 @@ fn refusal(r: LabRefusal) -> Spec002ApiError {
     }
 }
 
-async fn agent(st: &AppState, id: &AgentId) -> ApiResult<(u32, AgentProfile)> {
+pub(super) async fn agent(st: &AppState, id: &AgentId) -> ApiResult<(u32, AgentProfile)> {
     match find_agent_location(st, id, false).await? {
         WorkspaceSearch::Found((entry, agent)) => {
             let dir = agent_history_dir_for(&st.data_dir, entry.as_ref(), id)
@@ -666,6 +667,21 @@ async fn agent(st: &AppState, id: &AgentId) -> ApiResult<(u32, AgentProfile)> {
         ))),
         WorkspaceSearch::Unavailable(u) => Err(WorkspaceUnavailable::many_into_api_error(&u)),
     }
+}
+
+/// Each CLI's model catalog: its descriptor's models with the user's saved catalog over them.
+pub(super) async fn catalogs(st: &AppState) -> ApiResult<BTreeMap<HarnessId, HarnessCatalogView>> {
+    let saved = read_catalog(&st.data_dir).await?;
+    Ok((st.harness_registry.descriptors().into_iter())
+        .map(|d| {
+            let entry = saved.harnesses.get(&d.harness_id);
+            let default = entry
+                .and_then(|e| e.default_model.clone())
+                .or(d.default_model);
+            let models = merge_harness_catalog(&d.models, entry);
+            (d.harness_id, HarnessCatalogView::new(models, default))
+        })
+        .collect())
 }
 
 /// Everything a preflight or a start reads, gathered now from the definitions, the catalog and
@@ -708,17 +724,7 @@ async fn gather(
         LabScoring::ChecksOnly => None,
         LabScoring::BlindJudge { judge_agent_id } => Some(agent(st, judge_agent_id).await?.1),
     };
-    let saved = read_catalog(&st.data_dir).await?;
-    let catalogs: BTreeMap<_, _> = (st.harness_registry.descriptors().into_iter())
-        .map(|d| {
-            let entry = saved.harnesses.get(&d.harness_id);
-            let default = entry
-                .and_then(|e| e.default_model.clone())
-                .or(d.default_model);
-            let models = merge_harness_catalog(&d.models, entry);
-            (d.harness_id, HarnessCatalogView::new(models, default))
-        })
-        .collect();
+    let catalogs = catalogs(st).await?;
     let (mut past_runs, mut recorded_input_tokens, mut recorded_inputs) =
         (Vec::new(), BTreeMap::new(), BTreeMap::new());
     if let WorkspaceLookup::Open(ws) = st.workspaces.lookup(root).await? {

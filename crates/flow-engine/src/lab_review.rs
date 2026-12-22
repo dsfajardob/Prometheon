@@ -30,7 +30,7 @@ use serde::Serialize;
 use crate::prompt_lab::{backtick_fence, capped, is_unsafe_id, tokens_of};
 use crate::{
     HarnessCatalogView, LabRefusal, collect_secret_pattern_hits, estimate_cost_usd,
-    score_experiment,
+    score_experiment, target_value,
 };
 
 /// The most findings of one kind a digest lists; it says how many more it left out.
@@ -429,62 +429,46 @@ fn review_targets(snapshot: &ReviewSnapshot<'_>) -> Vec<(T, Option<String>)> {
     let mut out = Vec::new();
     for agent in snapshot.agents {
         let a = || agent.id.clone();
-        if let AgentRuntimeConfig::CliHarness {
-            model,
-            effort,
-            system_prompt,
-            main_prompt,
-            ..
-        } = &agent.runtime
-        {
-            let (system, main) = (Some(system_prompt.clone()), Some(main_prompt.clone()));
-            let (model, effort) = (Some(model.clone()), effort.as_ref().map(|e| e.to_string()));
-            out.push((T::AgentSystemPrompt { agent_id: a() }, system));
-            out.push((T::AgentMainPrompt { agent_id: a() }, main));
-            out.push((T::AgentModel { agent_id: a() }, model));
-            out.push((T::AgentEffort { agent_id: a() }, effort));
+        if let AgentRuntimeConfig::CliHarness { .. } = &agent.runtime {
+            out.push(T::AgentSystemPrompt { agent_id: a() });
+            out.push(T::AgentMainPrompt { agent_id: a() });
+            out.push(T::AgentModel { agent_id: a() });
+            out.push(T::AgentEffort { agent_id: a() });
         }
-        let b = &agent.budgets;
-        let secs = Some(b.timeout_secs.to_string());
-        let turns = b.max_turns.map(|n| n.to_string());
-        let consults = b.max_consults.map(|n| n.to_string());
-        out.push((lim(L::AgentTimeoutSecs { agent_id: a() }), secs));
-        out.push((lim(L::AgentMaxTurns { agent_id: a() }), turns));
-        out.push((lim(L::AgentMaxConsults { agent_id: a() }), consults));
+        out.push(lim(L::AgentTimeoutSecs { agent_id: a() }));
+        out.push(lim(L::AgentMaxTurns { agent_id: a() }));
+        out.push(lim(L::AgentMaxConsults { agent_id: a() }));
     }
     for flow in snapshot.flows {
         for node in &flow.nodes {
             let (flow_id, node_id) = (flow.id.clone(), node.id.clone());
             if let NodeKind::Agent {
-                agent_id: Some(_),
-                overrides,
-                ..
+                agent_id: Some(_), ..
             } = &node.kind
             {
-                let task = overrides.as_ref().and_then(|o| o.main_prompt.clone());
-                out.push((T::FlowNodeTask { flow_id, node_id }, task));
-            } else if let NodeKind::LoopController { policy } = &node.kind {
-                let rounds = Some(policy.max_iterations.to_string());
-                out.push((lim(L::LoopMaxIterations { flow_id, node_id }), rounds));
+                out.push(T::FlowNodeTask { flow_id, node_id });
+            } else if let NodeKind::LoopController { .. } = &node.kind {
+                out.push(lim(L::LoopMaxIterations { flow_id, node_id }));
             }
         }
         let talk_lines = flow.ui_meta.iter().flat_map(|m| m.talk_lines.iter());
         for line in talk_lines.flatten() {
             let (flow_id, talk_line_id) = (flow.id.clone(), line.id.clone());
-            let purpose = T::TalkLine {
+            out.push(T::TalkLine {
+                flow_id: flow_id.clone(),
+                talk_line_id: talk_line_id.clone(),
+            });
+            out.push(lim(L::TalkLineMaxMessages {
                 flow_id,
                 talk_line_id,
-            };
-            out.push((purpose, line.purpose.clone()));
-            let (flow_id, talk_line_id) = (flow.id.clone(), line.id.clone());
-            let messages = L::TalkLineMaxMessages {
-                flow_id,
-                talk_line_id,
-            };
-            out.push((lim(messages), line.max_messages.map(|n| n.to_string())));
+            }));
         }
     }
-    out
+    let valued = |t: T| {
+        let value = target_value(&t, snapshot).ok().flatten();
+        (t, value)
+    };
+    out.into_iter().map(valued).collect()
 }
 
 /// The whole prompt of a review run: what it is for, that it is read-only, the digest, the runs
