@@ -1231,8 +1231,9 @@ export type ChatMessage = {
 	 */
 	in_reply_to?: ChatMessageId | null,
 	/**
-	 *  The CLI run that wrote the message (`GET /api/invocations/{id}`), written by whoever ran
-	 *  the responder. `None` on a user's or a `System` message.
+	 *  The CLI run the message comes from (`GET /api/invocations/{id}`): the run that wrote a
+	 *  reply, or the run whose command a `System` note records. Set by whoever ran the
+	 *  responder. `None` on a user's message and on a `System` message no command made.
 	 */
 	invocation_id?: string | null,
 	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */

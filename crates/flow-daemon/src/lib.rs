@@ -35,6 +35,7 @@ pub mod concurrency_pool;
 pub mod consultations;
 pub mod conversations_db;
 pub mod conversations_routes;
+pub mod coordinator_tools;
 pub mod custom_agents_routes;
 pub mod dashboard_db;
 pub mod dashboard_recorder;
