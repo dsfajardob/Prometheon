@@ -48,7 +48,7 @@ use flow_daemon::{
     InvocationRunner, RunningDaemon, WorkspaceStores,
     code_executor::CodePluginTools,
     env_policy::StartupEnvironment,
-    limit_holds::{AdapterProbe, LimitProbe},
+    limit_holds::{AdapterProbe, LimitProbe, ProbeResult},
     plugin_context::SavedPluginLayers,
     run_manager::RunLaunch,
     start_daemon_with_detector,
@@ -880,30 +880,29 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
     Ok(())
 }
 
-#[tokio::test]
-async fn a_builder_turn_inherits_what_the_default_rules_pass() -> TestResult {
-    if std::env::var_os(probe("TOKEN")).is_none() {
-        return run_in_child("a_builder_turn_inherits_what_the_default_rules_pass", &[]);
-    }
-    let tmp = TempDir::new()?;
-    let bin = tmp.path().join("bin");
-    std::fs::create_dir_all(&bin)?;
+/// Two keys the shipped CLIs declare as billing: Claude Code's (Pi declares it too) and one of
+/// Pi's. The child is given them with a made-up value that looks like no key.
+const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
+const PI_KEY: &str = "OPENAI_API_KEY";
+const MADE_UP: &str = "made-up-06b";
+
+fn billing_keys() -> [(&'static str, &'static OsStr); 2] {
+    [CLAUDE_KEY, PI_KEY].map(|name| (name, OsStr::new(MADE_UP)))
+}
+
+/// A fake Claude Code in `bin` whose Builder turns write the NAMES they see.
+fn fake_claude(bin: &Path) -> TestResult<PathBuf> {
+    std::fs::create_dir_all(bin)?;
     let claude = bin.join("claude");
     let line = r#"{"type":"result","session_id":"conv-claude","result":"claude ok"}"#;
-    write_exec(
-        &claude,
-        &format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\necho '{line}'\n"),
-    )?;
-    let daemon = start(
-        &tmp.path().join("data"),
-        At(vec![("ClaudeCode", claude.clone())]),
-    )
-    .await?;
-    let mut client = Client {
-        daemon: &daemon,
-        bodies: Vec::new(),
-    };
-    let project = client.create_project(&tmp.path().join("ws")).await?;
+    let body = format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\necho '{line}'\n");
+    write_exec(&claude, &body)?;
+    Ok(claude)
+}
+
+/// Makes Claude Code the Builder's CLI and opens a chat: the address its turns are sent to.
+async fn builder_chat(client: &mut Client<'_>, ws: &Path) -> TestResult<String> {
+    let project = client.create_project(ws).await?;
     let cli = json!({ "harness_id": "ClaudeCode", "model": "claude-sonnet-4-6" });
     let settings = json!({ "default_cli": cli });
     client
@@ -913,54 +912,285 @@ async fn a_builder_turn_inherits_what_the_default_rules_pass() -> TestResult {
     let chat = client
         .call(Method::POST, "/api/builder/chats", Some(chat))
         .await?;
-    let chat = chat["chat"]["id"].as_str().ok_or("no chat id")?.to_owned();
-    let uri = format!("/api/builder/chats/{chat}/messages");
+    let chat = chat["chat"]["id"].as_str().ok_or("no chat id")?;
+    Ok(format!("/api/builder/chats/{chat}/messages"))
+}
+
+/// The first and the last run a fake recorded: the two Builder turns of a test.
+fn two_turns(script: &Path) -> TestResult<[BTreeSet<String>; 2]> {
+    let seen = names_of(script);
+    match (seen.len(), seen.first(), seen.last()) {
+        (2.., Some(first), Some(last)) => Ok([first.clone(), last.clone()]),
+        _ => Err("the Builder's CLI did not run twice".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_builder_turn_passes_a_key_that_bills_only_once_it_is_ticked_for_the_builder()
+-> TestResult {
+    let test = "a_builder_turn_passes_a_key_that_bills_only_once_it_is_ticked_for_the_builder";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(test, &billing_keys());
+    }
+    logs();
+    let tmp = TempDir::new()?;
+    let (data, claude) = (
+        tmp.path().join("data"),
+        fake_claude(&tmp.path().join("bin"))?,
+    );
+    let daemon = start(&data, At(vec![("ClaudeCode", claude.clone())])).await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let turn = builder_chat(&mut client, &tmp.path().join("ws")).await?;
     let message = json!({ "content": "Make a flow" });
-    client.call(Method::POST, &uri, Some(message)).await?;
+    client
+        .call(Method::POST, &turn, Some(message.clone()))
+        .await?;
+    let ticks = json!({ "builder_billing_opt_in": [CLAUDE_KEY] });
+    client
+        .call(Method::PATCH, "/api/settings", Some(ticks))
+        .await?;
+    // A GET of the settings or of what the CLIs declare changes nothing and starts nothing.
+    let file = data.join("settings.json");
+    let before = (std::fs::read(&file)?, names_of(&claude).len());
+    for uri in ["/api/settings", "/api/environment/harnesses"] {
+        client.call(Method::GET, uri, None).await?;
+    }
+    assert_eq!((std::fs::read(&file)?, names_of(&claude).len()), before);
+    client.call(Method::POST, &turn, Some(message)).await?;
+    let bodies = std::mem::take(&mut client.bodies);
     daemon.shutdown().await;
 
-    let seen = names_of(&claude);
-    let ran = seen.first().ok_or("the Builder's CLI did not run")?;
+    let [first, second] = two_turns(&claude)?;
     let (token, url) = (probe("TOKEN"), probe("URL"));
     let kept = ["PATH", "HOME", "PROMETHEON_BUILDER_MCP_URL"];
-    assert_sees(ran, &kept, &[&token, &url], "the Builder turn");
+    // Claude Code declares its key: held back until it is ticked. Pi's key is ordinary for it
+    // and looks like a secret: the default rules hold it back, ticked or not.
+    assert_sees(&first, &kept, &[CLAUDE_KEY, PI_KEY, &token, &url], "turn 1");
+    assert_sees(&second, &kept, &[PI_KEY, &token, &url], "turn 2");
+    assert_sees(&second, &[CLAUDE_KEY], &[], "turn 2");
+    // The start names the billing names passed and held back, never a value.
+    let log = logs();
+    let held = format!(r#"billing_passed=[] billing_held_back=["{CLAUDE_KEY}"]"#);
+    let passed = format!(r#"billing_passed=["{CLAUDE_KEY}"] billing_held_back=[]"#);
+    for start in [held, passed] {
+        assert!(log.contains(&start), "no start logged {start}");
+    }
+    assert!(!log.contains(MADE_UP), "a log line held a value");
+    assert!(
+        bodies.iter().all(|b| !b.contains(MADE_UP)),
+        "a body held a value"
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn a_limit_hold_probe_inherits_what_the_default_rules_pass() -> TestResult {
+async fn a_builder_on_a_cli_with_no_list_is_held_to_every_declared_name() -> TestResult {
     if std::env::var_os(probe("TOKEN")).is_none() {
         return run_in_child(
-            "a_limit_hold_probe_inherits_what_the_default_rules_pass",
+            "a_builder_on_a_cli_with_no_list_is_held_to_every_declared_name",
             &[],
         );
     }
     let tmp = TempDir::new()?;
-    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
-    for dir in [&bin, &ws] {
-        std::fs::create_dir_all(dir)?;
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(data.join("harnesses"))?;
+    // The user's harness files: Claude Code has no list, Hermes declares a key whose name looks
+    // like no secret (the default rules would pass it).
+    let (billing, plain) = (probe("BILLING"), probe("PLAIN"));
+    let declared = json!([{ "name": billing, "effect": "Bills another account." }]);
+    let files = [
+        (
+            "ClaudeCode",
+            json!({ "harness_id": "ClaudeCode", "billing_env_vars": null }),
+        ),
+        (
+            "Hermes",
+            json!({ "harness_id": "Hermes", "billing_env_vars": declared }),
+        ),
+    ];
+    for (id, file) in files {
+        let path = data.join("harnesses").join(format!("{id}.json"));
+        std::fs::write(path, file.to_string())?;
     }
-    let codex = bin.join("codex");
-    write_exec(&codex, &format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\n"))?;
-    let daemon = start(&tmp.path().join("data"), At(vec![("Codex", codex.clone())])).await?;
+    let claude = fake_claude(&tmp.path().join("bin"))?;
+    let daemon = start(&data, At(vec![("ClaudeCode", claude.clone())])).await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let turn = builder_chat(&mut client, &tmp.path().join("ws")).await?;
+    let message = json!({ "content": "Make a flow" });
+    client
+        .call(Method::POST, &turn, Some(message.clone()))
+        .await?;
+    // A key no list of Claude Code's names can be ticked: the Builder is held to it.
+    let ticks = json!({ "builder_billing_opt_in": [billing] });
+    client
+        .call(Method::PATCH, "/api/settings", Some(ticks))
+        .await?;
+    client.call(Method::POST, &turn, Some(message)).await?;
+    daemon.shutdown().await;
+
+    let [first, second] = two_turns(&claude)?;
+    assert_sees(&first, &["PATH", &plain], &[&billing], "turn 1");
+    assert_sees(&second, &["PATH", &plain, &billing], &[], "turn 2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_builder_tick_is_a_declared_name_never_a_value_and_a_stale_one_is_dropped() -> TestResult
+{
+    logs();
+    let tmp = TempDir::new()?;
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data)?;
+    // A tick stored before its CLI stopped declaring it: a GET leaves it, the next save drops
+    // it with a note, and the save goes through.
+    let (file, stale) = (data.join("settings.json"), "ENV06B_GONE_KEY");
+    let stored = json!({ "builder_billing_opt_in": [CLAUDE_KEY, stale] });
+    std::fs::write(&file, stored.to_string())?;
+    let daemon = start(&data, At(Vec::new())).await?;
+    let (router, addr) = (daemon.router(), daemon.addr());
+    let before = std::fs::read_to_string(&file)?;
+    let (status, got) = send(&router, addr, Method::GET, "/api/settings", None).await?;
+    assert!(status.is_success() && got.contains(stale), "{status} {got}");
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        before,
+        "a GET changed the file"
+    );
+    let other = json!({ "keep_awake_while_running": true });
+    let (status, saved) = send(&router, addr, Method::PATCH, "/api/settings", Some(other)).await?;
+    assert!(status.is_success(), "{status} {saved}");
+    let saved: Value = serde_json::from_str(&saved)?;
+    assert_eq!(saved["builder_billing_opt_in"], json!([CLAUDE_KEY]));
+    let note = |line: &str| line.contains(stale) && line.contains("no CLI declares any more");
+    assert!(
+        logs().lines().any(note),
+        "the stale tick was dropped without a note"
+    );
+
+    // A value, a NAME=value, text that is no name, or a name no CLI declares: refused, naming
+    // the field and never the text, and nothing is written.
+    let shaped = ["sk", &"abc123".repeat(4)].join("-");
+    let assigned = [CLAUDE_KEY, "x1"].join("=");
+    let written = std::fs::read_to_string(&file)?;
+    assert!(!written.contains(stale));
+    for text in [shaped.as_str(), &assigned, "TWO WORDS", "ENV06B_NOBODY_KEY"] {
+        let body = json!({ "builder_billing_opt_in": [CLAUDE_KEY, text] });
+        let (status, answer) =
+            send(&router, addr, Method::PATCH, "/api/settings", Some(body)).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(!answer.contains(text), "the refusal repeated the text");
+        let answer: Value = serde_json::from_str(&answer)?;
+        assert_eq!(answer["fields"][0]["field"], "builder_billing_opt_in[1]");
+        assert_eq!(std::fs::read_to_string(&file)?, written);
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limit_check_gets_what_a_run_of_its_project_gets_and_unreadable_rules_keep_the_hold()
+-> TestResult {
+    let test =
+        "a_limit_check_gets_what_a_run_of_its_project_gets_and_unreadable_rules_keep_the_hold";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(test, &billing_keys());
+    }
+    logs();
+    let tmp = TempDir::new()?;
+    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    let fixture = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let claude = bin.join("claude");
+    let fx = fixture.display();
+    let script =
+        format!("#!/usr/bin/env sh\n{RECORD}\nexec node '{fx}' --provider claude \"$@\"\n");
+    write_exec(&claude, &script)?;
+    let daemon = start(
+        &tmp.path().join("data"),
+        At(vec![("ClaudeCode", claude.clone())]),
+    )
+    .await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let project = client.create_project(&ws).await?;
+    let (token, plain, url) = (probe("TOKEN"), probe("PLAIN"), probe("URL"));
+    let rules = json!({ "pass": [token], "hold_back": [plain], "billing_opt_in": [CLAUDE_KEY] });
+    let env_uri = format!("/api/projects/{project}/environment");
+    client.call(Method::PUT, &env_uri, Some(rules)).await?;
+    let agent = json!({
+        "name": "Env Agent", "role": "Engineer",
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode",
+            "model": "claude-sonnet-4-6", "system_prompt": "", "main_prompt": "{{brief}}",
+            "tools": { "read": true, "edit": false, "shell": false, "web": false,
+                "library_item_ids": [] } },
+        "output_contract": { "kind": "text", "expected_files": [] },
+        "budgets": { "timeout_secs": 30 }
+    });
+    let agent = client
+        .call(Method::POST, "/api/agents", Some(agent))
+        .await?;
+    let agent = agent["id"].as_str().ok_or("no agent id")?.to_owned();
+    client.trial(&agent, &ws).await?;
+    let runs = names_of(&claude).len();
+
     let state = daemon.state().clone();
-    let probe_run = AdapterProbe {
+    let check = AdapterProbe {
         harnesses: Arc::clone(&state.harness_registry),
         adapter: Arc::clone(&state.harness_adapter),
         detection: state.detection_cache.clone(),
         loose_clis: state.emergency_stop.loose_clis(),
         environment: Arc::clone(&state.environment),
     };
-    let root = std::fs::canonicalize(&ws)?;
-    let _ = probe_run
-        .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))
-        .await;
-    daemon.shutdown().await;
+    let (cli, paths) = (
+        HarnessId::new("ClaudeCode"),
+        WorkspacePaths::of(&std::fs::canonicalize(&ws)?),
+    );
+    let _ = check.probe(&cli, &paths).await;
+    let seen = names_of(&claude);
+    let run = seen.first().ok_or("the run did not start")?;
+    let checked = seen.get(runs).ok_or("the check did not start")?;
+    // The run and the check are given the same: the ticked key and the name the project
+    // passes on, and nothing it holds back.
+    for (ran, what) in [(run, "the run"), (checked, "the check")] {
+        assert_sees(
+            ran,
+            &["PATH", CLAUDE_KEY, &token],
+            &[PI_KEY, &plain, &url],
+            what,
+        );
+    }
 
-    let seen = names_of(&codex);
-    let ran = seen.first().ok_or("the probe did not run")?;
-    let (token, url) = (probe("TOKEN"), probe("URL"));
-    assert_sees(ran, &["PATH", "HOME"], &[&token, &url], "the probe");
+    // Rules that cannot be read: the check does not start and the hold stays.
+    std::fs::write(&paths.settings_file, "{ not json")?;
+    let result = check.probe(&cli, &paths).await;
+    daemon.shutdown().await;
+    assert_eq!(
+        result,
+        ProbeResult::Held {
+            reset_at_utc_ms: None
+        }
+    );
+    assert_eq!(
+        names_of(&claude).len(),
+        runs + 1,
+        "the check started on unread rules"
+    );
+    let log = logs();
+    assert!(
+        log.contains("limit probe not started"),
+        "no reason was logged"
+    );
+    assert!(!log.contains(MADE_UP), "a log line held a value");
     Ok(())
 }
 

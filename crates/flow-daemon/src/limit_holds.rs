@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores,
     emergency_stop::{EmergencyStopCoordinator, LooseClis},
-    env_policy::{EnvFor, StartupEnvironment, process_env},
+    env_policy::{EnvFor, StartupEnvironment, log_billing_names, workspace_process_env},
 };
 
 /// How long one probe may run.
@@ -60,7 +60,8 @@ pub struct AdapterProbe {
     /// Where the probe registers its CLI, so the emergency stop ends it; no probe starts while a
     /// stop is under way.
     pub loose_clis: Arc<LooseClis>,
-    /// The run environment catalog in effect: the probe inherits what the default rules pass.
+    /// The run environment catalog in effect: the probe inherits what the rules of the held
+    /// project pass to a run of its CLI.
     pub environment: Arc<StartupEnvironment>,
 }
 
@@ -78,6 +79,26 @@ impl LimitProbe for AdapterProbe {
             tracing::debug!(harness = %harness_id, "limit probe skipped: the CLI is not detected");
             return held;
         };
+        // The same variables as the runs it gates: the project's rules and ticks, read now. Rules
+        // that cannot be read keep the hold, and nothing starts.
+        let probe = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: None,
+            keep_names: &[],
+            own_names: &[],
+            harness: Some(harness_id),
+            only: None,
+        };
+        let (catalog, registry) = (&self.environment.catalog, self.harnesses.as_ref());
+        let root = &paths.workspace_root;
+        let audit = match workspace_process_env(catalog, Some(registry), root, &probe).await {
+            Ok(audit) => audit,
+            Err(reason) => {
+                tracing::warn!(harness = %harness_id, reason, "limit probe not started");
+                return held;
+            }
+        };
+        log_billing_names("limit check", harness_id, &audit);
         // Registered before the CLI starts: a stop under way refuses it, and a later stop ends it.
         let Some(cli) = self.loose_clis.start() else {
             tracing::debug!(harness = %harness_id, "limit probe refused: an emergency stop is under way");
@@ -114,18 +135,6 @@ impl LimitProbe for AdapterProbe {
             program: program.to_string_lossy().into_owned(),
             ..backend.build_invocation(&invocation)
         };
-        // Of the user's variables, only what the default rules pass to a run of this CLI.
-        let probe = EnvFor {
-            scope: EnvScope::Agent,
-            agent_id: None,
-            keep_names: &[],
-            own_names: &[],
-            harness: Some(harness_id),
-            only: None,
-        };
-        let (catalog, registry) = (&self.environment.catalog, self.harnesses.as_ref());
-        let policy = ProjectEnvPolicy::default();
-        let audit = process_env(catalog, Some(registry), &policy, &probe);
         command_line.env.inherit_only = Some(audit.passed);
         let req = HarnessRequest {
             run_id,

@@ -40,9 +40,15 @@ ticks it, even if the agent's own definition names it; a Claude Code agent whose
 names `OPENAI_API_KEY` gets it with no tick, and one that does not name it does not get it. A
 tick is per name: it passes that key to every CLI held to it.
 
-Today a Builder turn and the short run that checks whether a CLI's usage limit is over follow no
-project's rules, only the defaults: a key that bills for their CLI cannot be ticked for them yet,
-so it is held back from them.
+Two starters of a CLI have no agent of a project to tick a key for. The Builder works in no
+project: it follows the default rules, and a key that bills for its CLI (every declared key, when
+that CLI has no list) reaches it only once it is ticked under "Keys the Builder may use" in
+Settings, which stores the key's name in the app's settings, never its value. The short run that
+checks whether a CLI's usage limit is over follows the rules and ticks of the held project, read
+as a run reads them; it has no agent, so an agent's own names do not reach it (a run whose agent
+names its sign-in key can pass where the check is held). When those rules cannot be read, the
+check does not start and the hold stays. Both log, by name only, the keys that bill they passed
+and held back.
 
 - Claude Code (`claude --help`, 2.1.352): `ANTHROPIC_API_KEY` changes who pays.
   `CLAUDE_CODE_OAUTH_TOKEN` is its sign-in variable; the help does not name it.

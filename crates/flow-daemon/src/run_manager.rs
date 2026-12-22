@@ -1556,8 +1556,8 @@ impl RunManager {
                     Some((n.id.clone(), ov.clone()))
                 })
                 .collect(),
-            // The binder runs a flow file's agent with its node's overrides (another CLI among
-            // them): the planned agent, and so the environment chosen for it, follows them.
+            // The binder runs a flow file's agent with its node's overrides: the planned agent,
+            // and so the environment chosen for it, follows them.
             RunLaunch::Config { config, .. } => (config.agents.iter())
                 .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
                 .collect(),

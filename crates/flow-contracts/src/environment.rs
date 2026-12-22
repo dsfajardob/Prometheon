@@ -214,8 +214,9 @@ pub struct ProjectEnvironmentResponse {
     pub harnesses: BTreeMap<HarnessId, HarnessEnvFacts>,
 }
 
-/// A held-back variable that a CLI is known to read (one of its login names or billing
-/// variables).
+/// A held-back variable that a CLI is held to: one of its login names, or a billing name its
+/// runs are held to (its own, or every declared one when its file has no list). Whether the
+/// CLI reads it is not known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct EnvCliReadName {
     pub harness_id: HarnessId,
@@ -231,7 +232,7 @@ pub struct EnvStartPreview {
     pub strict_mode: bool,
     /// How many variables are held back from at least one of the harnesses asked about.
     pub held_back_count: u32,
-    /// Those of them a CLI asked about is known to read.
+    /// Those of them that are a login name or a billing name of a CLI asked about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cli_read: Vec<EnvCliReadName>,
 }

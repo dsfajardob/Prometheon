@@ -233,7 +233,9 @@ fn unreadable_settings(path: &Path, err: &serde_json::Error) -> DaemonError {
 }
 
 /// The environment facts of every registered harness that declares any.
-fn harness_facts(registry: &dyn HarnessRegistry) -> BTreeMap<HarnessId, HarnessEnvFacts> {
+pub(crate) fn harness_facts(
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<HarnessId, HarnessEnvFacts> {
     (registry.all().iter())
         .filter_map(|harness| {
             let id = harness.harness_id();
@@ -250,7 +252,7 @@ fn billing_names(facts: &HarnessEnvFacts) -> Vec<String> {
 
 /// The billing names every registered harness declares: what a tick is checked against when
 /// the policy is saved, and what a CLI with no list of its own is held to.
-fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) -> Vec<String> {
+pub(crate) fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) -> Vec<String> {
     facts.values().flat_map(billing_names).collect()
 }
 
@@ -420,6 +422,17 @@ pub(crate) fn process_env(
         harness_billing_names: billing,
     };
     filter_process_env(&host, catalog, policy, &request)
+}
+
+/// Logs which billing names a start whose audit is not stored (a Builder turn, a limit check)
+/// passed to `harness` and which it held back as billing: names only, as the audit has them.
+pub(crate) fn log_billing_names(start: &str, harness: &HarnessId, audit: &EnvAuditSummary) {
+    let held: Vec<&str> = (audit.held_back.iter())
+        .filter(|held| held.reason == flow_contracts::EnvHeldBackReason::Billing)
+        .map(|held| held.name.as_str())
+        .collect();
+    let passed = &audit.billing_passed;
+    tracing::info!(start, harness = %harness, billing_passed = ?passed, billing_held_back = ?held, "billing names of a start");
 }
 
 /// [`process_env`] under the rules of the workspace at `root`, read now: an edit counts from

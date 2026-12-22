@@ -506,6 +506,12 @@ export type AppSettings = {
 	/**  The confirmations the user turned off (only those of actions with an undo). */
 	confirmations?: ConfirmationPreferences | null,
 	/**
+	 *  The billing variables the person ticked for the Builder, which works in no project: by
+	 *  NAME only, never a value, each one a CLI declares. The Builder's CLI is passed a ticked
+	 *  name it is held to; nothing is ticked when missing.
+	 */
+	builder_billing_opt_in?: string[] | null,
+	/**
 	 *  The execution disclaimer version the user accepted on this computer. Written only by
 	 *  `POST /api/disclaimer/accept`; no settings write, import or export changes it.
 	 */
@@ -2037,8 +2043,9 @@ export type EnvChanges = {
 };
 
 /**
- *  A held-back variable that a CLI is known to read (one of its login names or billing
- *  variables).
+ *  A held-back variable that a CLI is held to: one of its login names, or a billing name its
+ *  runs are held to (its own, or every declared one when its file has no list). Whether the
+ *  CLI reads it is not known.
  */
 export type EnvCliReadName = {
 	harness_id: HarnessId,
@@ -2094,7 +2101,7 @@ export type EnvStartPreview = {
 	strict_mode: boolean,
 	/**  How many variables are held back from at least one of the harnesses asked about. */
 	held_back_count: number,
-	/**  Those of them a CLI asked about is known to read. */
+	/**  Those of them that are a login name or a billing name of a CLI asked about. */
 	cli_read?: EnvCliReadName[],
 };
 
