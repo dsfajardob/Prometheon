@@ -1,10 +1,8 @@
-//! Replay safety: which recorded work a repeated run of a session's unit takes again, and when a
-//! text is too long for a brief. Pure (HC7): the daemon reads the rows and writes the files.
+//! Replay safety: which recorded work a retried attempt of a session's unit takes again, and
+//! when a text is too long for a brief. Pure (HC7): the daemon reads the rows and writes the
+//! files. Reuse of a finished loop is a later row: a loop and everything after it run again.
 
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     Blake3Hash, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeExecutionSnapshot, NodeId,
@@ -38,11 +36,12 @@ pub enum HandoffPayload {
 }
 
 /// The BLAKE3 hash of what a node is handed: its port values but the continuation port, and the
-/// words its work was asked with (always in one order, an absent one as `""`). It hashes bytes
-/// built here, never a serializer's: ports sorted, each value as its JSON tree with object keys
-/// sorted, an integer by its digits, a float by its IEEE-754 bits (`1` and `1.0` differ, as in
-/// the stored JSON), every text and list tagged and length-prefixed (so `("ab", "c")` and
-/// `("a", "bc")` differ, and so do a value and a word).
+/// words its work was asked with. `asked_with` is positional and of any length: the caller passes
+/// the same positions when a row is recorded and when a plan is made, an absent word as `""`.
+/// It hashes bytes built here, never a serializer's: ports sorted, each value as its JSON tree
+/// with object keys sorted, an integer by its digits, a float by its IEEE-754 bits (`1` and
+/// `1.0` differ, as in the stored JSON), every text and list tagged and length-prefixed (so
+/// `("ab", "c")` and `("a", "bc")` differ, and so do a value and a word).
 #[must_use]
 pub fn handoff_hash(inputs: &BTreeMap<PortId, FlowValue>, asked_with: &[&str]) -> Blake3Hash {
     let mut h = blake3::Hasher::new();
@@ -97,9 +96,10 @@ fn put_json(h: &mut blake3::Hasher, json: &Value) {
     }
 }
 
-/// The newest row (`recorded` is newest first) of `key`'s text whose node succeeded and was
-/// handed what hashes to `handoff`; none for a `disabled` node, though it was recorded. Nothing
-/// of the agent is in the key or the hash: an edited agent still takes its row.
+/// The newest succeeded row (`recorded` is newest first) of `key`'s text, when it was handed
+/// what hashes to `handoff`: an older row is never taken, though its hash is equal (a repair or a
+/// changed value came between). None for a `disabled` node. Nothing of the agent is in the key or
+/// the hash: an edited agent still takes its row.
 #[must_use]
 pub fn lookup_reusable_output<'a>(
     recorded: &'a [RecordedOutput],
@@ -108,44 +108,46 @@ pub fn lookup_reusable_output<'a>(
     disabled: bool,
 ) -> Option<&'a RecordedOutput> {
     let text = key.to_string();
-    let same = |r: &&RecordedOutput| r.run_key == text && r.handoff_hash == *handoff;
-    let mut rows = recorded.iter().filter(same);
-    rows.find(|r| succeeded(r) && r.node.node_id == key.node_id && !disabled)
+    let mut rows = recorded
+        .iter()
+        .filter(|r| r.run_key == text && r.node.node_id == key.node_id);
+    let newest = rows.find(|r| r.node.status == NodeRunStatus::Succeeded);
+    newest.filter(|r| r.handoff_hash == *handoff && !disabled)
 }
 
-fn succeeded(row: &RecordedOutput) -> bool {
-    row.node.status == NodeRunStatus::Succeeded
-}
-
-/// The nodes of `slice` a repeated run of `scope`'s work takes from `recorded` (newest first)
-/// instead of running: the snapshots to seed (`RunCheckpoint::completed`).
+/// The nodes of `slice` a retry of `scope`'s work takes from `recorded` (newest first) instead
+/// of running: the snapshots to seed (`RunCheckpoint::completed`). Call it only when the earlier
+/// attempt failed without being cut; a cut run resumes from the daemon's `run_checkpoint`.
 ///
-/// A node is taken when it is on, its feeders are taken, no connection into it has a condition
-/// and [`lookup_reusable_output`] finds a row for its key (iteration 1) and the hash of what it
-/// would be handed now; nothing after a node not taken is. With `after_failure` the step's last
-/// nodes (read by no other node; a loop read by none outside it) are not. A loop is taken whole
-/// or not at all, no hash compared inside: a row of its controller has the hash of what it is
-/// handed now and one a break reason, each node has a row (the last iteration's is seeded) and
-/// no key was recorded twice (two runs never mix). `Start` and `Input` nodes are taken as their
-/// executors leave them, so a taken node they feed is not started again; nothing is returned
-/// when no recorded node is taken.
+/// An agent, code or harness node is taken when it is on, every node feeding it is taken, no
+/// connection into it has a condition, at most one workspace reaches each of its `workspace` and
+/// `feedback` ports, and [`lookup_reusable_output`] finds a row for its key (iteration 1) and
+/// the hash of what it would be handed now (`asked_with` as in [`handoff_hash`]). Never taken,
+/// nor anything after them: the step's last nodes (read by no other node: the attempt failed,
+/// so what they recorded was refused), a loop and the nodes inside it, a router. `Start` and
+/// `Input` nodes are taken as their executors leave them, so a taken node they feed is not
+/// started again; nothing is returned when no recorded node is taken.
 #[must_use]
 pub fn plan_reuse(
     slice: &FlowGraph,
     scope: &RunKeyScope,
     asked_with: &[&str],
     recorded: &[RecordedOutput],
-    after_failure: bool,
 ) -> BTreeMap<NodeId, NodeExecutionSnapshot> {
     let mut nodes: BTreeMap<_, _> = slice.nodes.iter().map(|n| (&n.id, n)).collect();
     nodes.retain(|_, n| !is_visual_only_kind(&n.kind));
     let inside =
         |e: &&FlowEdge| nodes.contains_key(&e.source_node) && nodes.contains_key(&e.target_node);
-    let edges = slice.edges.iter().filter(inside).collect();
-    let units = units(slice, &nodes);
-    let resolved = BTreeMap::new();
+    let edges: Vec<_> = slice.edges.iter().filter(inside).collect();
+    let read: BTreeSet<_> = edges
+        .iter()
+        .filter(|e| e.source_node != e.target_node)
+        .map(|e| &e.source_node)
+        .collect();
+    let bodies = loop_body_nodes_map(slice);
+    let looped = bodies.keys().chain(bodies.values().flatten());
+    let resolved = looped.map(|id| (id.clone(), None)).collect();
     let mut walk = Walk {
-        nodes,
         edges,
         scope,
         asked_with,
@@ -155,57 +157,35 @@ pub fn plan_reuse(
     let (mut taken, mut any_recorded, mut progressed) = (BTreeMap::new(), false, true);
     while progressed {
         progressed = false;
-        for (controller, members) in &units {
-            let outside = |e: &&FlowEdge| !members.contains(&e.source_node);
-            let feeds = |e: &&FlowEdge| members.contains(&e.target_node) && outside(e);
+        for (id, node) in &nodes {
+            let feeds = |e: &&&FlowEdge| e.target_node == **id && e.source_node != **id;
             // For each feeder: `None` while undecided, `Some(None)` when it is not taken.
-            let state = |e: &&FlowEdge| feeds(e).then(|| walk.resolved.get(&e.source_node));
-            let states: Vec<_> = walk.edges.iter().filter_map(state).collect();
-            if members.iter().any(|m| walk.resolved.contains_key(m)) || states.contains(&None) {
+            let states: Vec<_> = walk
+                .edges
+                .iter()
+                .filter(feeds)
+                .map(|e| walk.resolved.get(&e.source_node))
+                .collect();
+            if walk.resolved.contains_key(*id) || states.contains(&None) {
                 continue;
             }
             progressed = true;
             let fed = !states.contains(&Some(&None));
-            let outcome = walk.take(controller.as_ref(), members, after_failure);
-            let Some((snapshots, recorded_work)) = outcome.filter(|_| fed) else {
-                walk.resolved
-                    .extend(members.iter().map(|m| (m.clone(), None)));
-                continue;
-            };
-            any_recorded |= recorded_work;
-            for snap in snapshots {
-                let id = snap.node_id.clone();
-                walk.resolved.insert(id.clone(), Some(snap.outputs.clone()));
-                taken.insert(id, snap);
-            }
+            let outcome = walk.take(node, !read.contains(*id)).filter(|_| fed);
+            any_recorded |= outcome
+                .as_ref()
+                .is_some_and(|(_, recorded_work)| *recorded_work);
+            let outputs = outcome.as_ref().map(|(snap, _)| snap.outputs.clone());
+            walk.resolved.insert((*id).clone(), outputs);
+            taken.extend(outcome.map(|(snap, _)| ((*id).clone(), snap)));
         }
     }
     if any_recorded { taken } else { BTreeMap::new() }
 }
 
-type Units = Vec<(Option<NodeId>, BTreeSet<NodeId>)>;
-
-/// What the walk decides on: each outermost loop with its body, and each node outside every
-/// loop. A loop's node never stands alone, so one an outermost body misses is never taken.
-fn units(slice: &FlowGraph, nodes: &BTreeMap<&NodeId, &FlowNode>) -> Units {
-    let bodies = loop_body_nodes_map(slice);
-    let nested: BTreeSet<&NodeId> = bodies.values().flatten().collect();
-    let mut units = Units::new();
-    for (controller, body) in bodies.iter().filter(|(c, _)| !nested.contains(c)) {
-        let members = body.iter().chain([controller]).cloned().collect();
-        units.push((Some(controller.clone()), members));
-    }
-    let alone = |id: &&&NodeId| !bodies.contains_key(**id) && !nested.contains(**id);
-    for id in nodes.keys().filter(alone) {
-        units.push((None, BTreeSet::from([(*id).clone()])));
-    }
-    units
-}
-
 type Outputs = BTreeMap<PortId, FlowValue>;
 
 struct Walk<'a> {
-    nodes: BTreeMap<&'a NodeId, &'a FlowNode>,
     edges: Vec<&'a FlowEdge>,
     scope: &'a RunKeyScope,
     asked_with: &'a [&'a str],
@@ -215,77 +195,36 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// A unit's snapshots, and whether it holds recorded work; `None` when it is not taken.
-    fn take(
-        &self,
-        controller: Option<&NodeId>,
-        members: &BTreeSet<NodeId>,
-        after_failure: bool,
-    ) -> Option<(Vec<NodeExecutionSnapshot>, bool)> {
-        let node = |m: &NodeId| self.nodes.get(m).copied();
-        let nodes: Vec<&FlowNode> = members.iter().map(node).collect::<Option<_>>()?;
-        if nodes.iter().any(|n| is_disabled(n)) {
+    /// The snapshot of a node whose feeders are all taken, and whether it is recorded work.
+    fn take(&self, node: &FlowNode, last: bool) -> Option<(NodeExecutionSnapshot, bool)> {
+        if is_disabled(node) {
             return None;
         }
-        if let [node] = nodes.as_slice()
-            && let Some(snap) = source_snapshot(node)
-        {
-            return Some((vec![snap], false));
-        }
-        let (mut read, mut read_outside) = (BTreeSet::new(), false);
-        for e in self.edges.iter().filter(|e| e.source_node != e.target_node) {
-            read.insert(&e.source_node);
-            read_outside |= members.contains(&e.source_node) && !members.contains(&e.target_node);
-        }
-        if after_failure && !(read_outside && members.iter().all(|m| read.contains(m))) {
-            return None;
-        }
-        let snapshots = match (controller, nodes.as_slice()) {
-            (Some(controller), _) => self.take_loop(controller, members)?,
-            (None, [node]) => {
-                let (key, handed) = (self.scope.node_key(&node.id, 1), self.handed(&node.id)?);
-                let hash = handoff_hash(&handed, self.asked_with);
+        let (port, value) = match &node.kind {
+            NodeKind::Start {} => (ports::START_OUT, FlowValue::Text("start".to_owned())),
+            NodeKind::Input { value } => (ports::INPUT_OUT, value.clone()),
+            NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. } if !last => {
+                let hash = handoff_hash(&self.handed(&node.id)?, self.asked_with);
+                let key = self.scope.node_key(&node.id, 1);
                 let row = lookup_reusable_output(self.recorded, &key, &hash, false)?;
-                vec![row.node.clone()]
+                return Some((row.node.clone(), true));
             }
-            (None, _) => return None,
+            NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::End {}
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => return None,
         };
-        Some((snapshots, true))
-    }
-
-    fn take_loop(
-        &self,
-        controller: &NodeId,
-        members: &BTreeSet<NodeId>,
-    ) -> Option<Vec<NodeExecutionSnapshot>> {
-        let own_key = |r: &RecordedOutput| {
-            let key = self.scope.node_key(&r.node.node_id, r.node.iteration);
-            r.run_key == key.to_string()
-        };
-        let in_loop =
-            |r: &&RecordedOutput| succeeded(r) && members.contains(&r.node.node_id) && own_key(r);
-        let mut rows: Vec<&RecordedOutput> = self.recorded.iter().filter(in_loop).collect();
-        let mut keys = BTreeSet::new();
-        if !rows.iter().all(|r| keys.insert(r.run_key.as_str())) {
-            return None;
-        }
-        rows.sort_by_key(|r| Reverse(r.node.iteration));
-        let door = handoff_hash(&self.handed(controller)?, self.asked_with);
-        let mine = |r: &&&RecordedOutput| r.node.node_id == *controller;
-        let entered = rows.iter().filter(mine).any(|r| r.handoff_hash == door);
-        let ended = |r: &&&RecordedOutput| mine(r) && r.node.break_reason.is_some();
-        let mut snapshots = vec![rows.iter().find(ended).filter(|_| entered)?.node.clone()];
-        for member in members.iter().filter(|m| *m != controller) {
-            let last = rows.iter().find(|r| r.node.node_id == *member)?;
-            snapshots.push(last.node.clone());
-        }
-        Some(snapshots)
+        Some((source_snapshot(node, port, &value), false))
     }
 
     /// What `node` would be handed now, gathered as `FlowCoordinator::collect_forward_inputs`
-    /// does; `None` when a feeder is not taken or a connection into it has a condition.
+    /// does; `None` when a feeder is not taken, a connection into it has a condition, or a second
+    /// workspace reaches it on `workspace` or `feedback` (that one goes only to the node's
+    /// `workspace_inputs`, which no hash sees).
     fn handed(&self, node: &NodeId) -> Option<Outputs> {
-        let mut inputs = Outputs::new();
+        let (mut inputs, mut workspaces) = (Outputs::new(), BTreeSet::new());
         let into = |e: &&&FlowEdge| e.target_node == *node && e.kind == EdgeKind::Forward;
         for edge in self.edges.iter().filter(into) {
             let when = edge.when.as_deref().is_some_and(|w| !w.trim().is_empty());
@@ -293,20 +232,22 @@ impl Walk<'_> {
                 return None;
             }
             let outputs = self.resolved.get(&edge.source_node)?.as_ref()?;
-            let source = &self.nodes.get(&edge.source_node)?.kind;
-            // An ended loop keeps `continue` quiet and hands its exit on any other port.
-            let port = match (source, edge.source_port.as_str()) {
-                (NodeKind::LoopController { .. }, ports::LOOP_CONTINUE) => continue,
-                (NodeKind::LoopController { .. }, p @ ports::LOOP_BREAK_REASON) => p,
-                (NodeKind::LoopController { .. }, _) => ports::LOOP_EXIT,
-                (_, port) => port,
-            };
-            let value = outputs.get(&PortId::from(port)).cloned();
-            let value = value.unwrap_or(FlowValue::Skip);
+            let value = outputs
+                .get(&edge.source_port)
+                .cloned()
+                .unwrap_or(FlowValue::Skip);
+            let port = edge.target_port.as_str();
+            let workspace = matches!(value, FlowValue::Workspace(_));
+            let merged = matches!(
+                port,
+                ports::HARNESS_IN_WORKSPACE | ports::HARNESS_IN_FEEDBACK
+            );
+            if workspace && merged && !workspaces.insert(port) {
+                return None;
+            }
             // A skip never covers what a port holds; the workspace port keeps its first value.
-            let workspace = edge.target_port.as_str() == ports::HARNESS_IN_WORKSPACE
-                && matches!(value, FlowValue::Workspace(_));
-            let keep = |held: &FlowValue| value.is_skip() || (workspace && !held.is_skip());
+            let first = workspace && port == ports::HARNESS_IN_WORKSPACE;
+            let keep = |held: &FlowValue| value.is_skip() || (first && !held.is_skip());
             if !inputs.get(&edge.target_port).is_some_and(keep) {
                 inputs.insert(edge.target_port.clone(), value);
             }
@@ -316,34 +257,28 @@ impl Walk<'_> {
 }
 
 /// A `Start` or `Input` node as its executor leaves it (`StartExecutor`, `InputExecutor`).
-fn source_snapshot(node: &FlowNode) -> Option<NodeExecutionSnapshot> {
-    let (port, value) = if let NodeKind::Input { value } = &node.kind {
-        (ports::INPUT_OUT, value.clone())
-    } else if matches!(node.kind, NodeKind::Start {}) {
-        (ports::START_OUT, FlowValue::Text("start".to_owned()))
-    } else {
-        return None;
-    };
-    Some(NodeExecutionSnapshot {
+fn source_snapshot(node: &FlowNode, port: &str, value: &FlowValue) -> NodeExecutionSnapshot {
+    NodeExecutionSnapshot {
         node_id: node.id.clone(),
         status: NodeRunStatus::Succeeded,
         iteration: 1,
         token_usage: TokenUsage::default(),
         quota_status: QuotaStatus::default(),
         break_reason: None,
-        outputs: build_broadcast_outputs(node, PortId::from(port), &value),
+        outputs: build_broadcast_outputs(node, PortId::from(port), value),
         log_asset: None,
         error: None,
         composed_prompt: None,
-    })
+    }
 }
 
 /// A text of at most [`HANDOFF_INLINE_MAX_CHARS`] characters stays inline; a longer one becomes
 /// the file `<port>.md` with the whole text. A port id that is not a safe file name (empty, over
-/// 64 characters, a character but an ASCII letter, digit, `_`, `-` or `.`, a `..`, a first one
-/// but a letter or digit, a name Windows reserves such as `con`) becomes `_<its first 48
-/// characters, all but letters and digits as _>_<8 hex of its BLAKE3 hash>`: no `/`, `\`, `..`,
-/// leading `-` or control character reaches a path, and it never equals a safe id's name.
+/// 64 characters, a character but a lowercase ASCII letter, digit, `_`, `-` or `.`, a first one
+/// but a letter or digit, a `..`, a last `.`, a name Windows reserves such as `con`) becomes
+/// `_<its first 48 characters, all but letters and digits as _>_<8 hex of its BLAKE3 hash>`: no
+/// path separator, `..`, leading `-` or control character reaches the name, ids that differ only
+/// in case never share a file, and it never equals a safe id's name.
 #[must_use]
 pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
     if text.chars().nth(HANDOFF_INLINE_MAX_CHARS).is_none() {
@@ -355,14 +290,14 @@ pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
     let device = |p: &str| stem.len() == 4 && stem.starts_with(p) && stem.ends_with(digit);
     let reserved =
         ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || device("COM") || device("LPT");
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
-    let first = |c: char| c.is_ascii_alphanumeric();
-    let safe =
-        id.len() <= 64 && id.starts_with(first) && id.chars().all(plain) && !id.contains("..");
+    let first = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let plain = |c: char| first(c) || matches!(c, '_' | '-' | '.');
+    let dots = id.contains("..") || id.ends_with('.');
+    let safe = id.len() <= 64 && id.starts_with(first) && id.chars().all(plain) && !dots;
     let name = if safe && !reserved {
         id.to_owned()
     } else {
-        let underscore = |c: char| if first(c) { c } else { '_' };
+        let underscore = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
         let kept: String = id.chars().take(48).map(underscore).collect();
         let hash = blake3::hash(id.as_bytes()).to_hex();
         format!("_{kept}_{}", hash.get(..8).unwrap_or_default())
@@ -373,14 +308,21 @@ pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::{
+        num::NonZeroU32,
+        path::{Path, PathBuf},
+    };
 
     use flow_contracts::{
-        AgentId, BreakReason, FlowId, FlowNodeUiMeta, LoopPolicy, NodePosition, SessionId, TurnId,
+        AgentId, AssetHandle, AssetKind, BreakReason, FlowId, FlowNodeUiMeta, GitSnapshot,
+        LoopPolicy, NodeExecutionRequest, NodeExecutor, NodePosition, RunId, SessionId, TurnId,
+        WorkspacePaths,
     };
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::executors::{InputExecutor, StartExecutor};
 
     const WORDS: [&str; 2] = ["", ""];
 
@@ -398,6 +340,15 @@ mod tests {
         FlowValue::Text(s.to_owned())
     }
 
+    fn workspace(sha: &str) -> FlowValue {
+        FlowValue::Workspace(GitSnapshot {
+            repo_root: PathBuf::from("/repo"),
+            commit_sha: sha.to_owned(),
+            hidden_ref: format!("refs/flows/run_1/{sha}"),
+            diff_asset: None,
+        })
+    }
+
     fn map(pairs: &[(&str, FlowValue)]) -> Outputs {
         (pairs.iter())
             .map(|(p, v)| (PortId::from(*p), v.clone()))
@@ -406,24 +357,6 @@ mod tests {
 
     fn out(v: &str) -> Outputs {
         map(&[("out", text(v))])
-    }
-
-    fn agent(id: &str, parent_loop: Option<&str>) -> FlowNode {
-        let kind = NodeKind::Agent {
-            agent_id: Some(AgentId::new(format!("agt_{id}"))),
-            overrides: None,
-            output_globs: Vec::new(),
-            required_output: None,
-        };
-        let ui_meta = parent_loop.map(|l| FlowNodeUiMeta {
-            parent_loop_id: Some(NodeId::from(l)),
-            ..FlowNodeUiMeta::default()
-        });
-        FlowNode {
-            kind,
-            ui_meta,
-            ..input(id, "")
-        }
     }
 
     fn input(id: &str, value: &str) -> FlowNode {
@@ -436,6 +369,23 @@ mod tests {
             outputs: Vec::new(),
             ui_meta: None,
         }
+    }
+
+    fn node(id: &str, kind: NodeKind) -> FlowNode {
+        FlowNode {
+            kind,
+            ..input(id, "")
+        }
+    }
+
+    fn agent(id: &str) -> FlowNode {
+        let kind = NodeKind::Agent {
+            agent_id: Some(AgentId::new(format!("agt_{id}"))),
+            overrides: None,
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        node(id, kind)
     }
 
     /// A forward connection from `src`'s `port` to the port of `dst` named after `src`.
@@ -466,15 +416,15 @@ mod tests {
         }
     }
 
-    /// The row of `node` at `iteration` under [`scope`], handed `handed`, returning `outputs`.
-    fn row(node: &str, iteration: u32, handed: &Outputs, outputs: Outputs) -> RecordedOutput {
+    /// The succeeded row of `node` at iteration 1 under [`scope`], handed `handed`.
+    fn row(node: &str, handed: &Outputs, outputs: Outputs) -> RecordedOutput {
         RecordedOutput {
-            run_key: scope().node_key(&NodeId::from(node), iteration).to_string(),
+            run_key: scope().node_key(&NodeId::from(node), 1).to_string(),
             handoff_hash: handoff_hash(handed, &WORDS),
             node: NodeExecutionSnapshot {
                 node_id: NodeId::from(node),
                 status: NodeRunStatus::Succeeded,
-                iteration,
+                iteration: 1,
                 token_usage: TokenUsage::default(),
                 quota_status: QuotaStatus::default(),
                 break_reason: None,
@@ -486,29 +436,33 @@ mod tests {
         }
     }
 
-    fn taken(slice: &FlowGraph, rows: &[RecordedOutput], after_failure: bool) -> Vec<String> {
-        let plan = plan_reuse(slice, &scope(), &WORDS, rows, after_failure);
+    fn taken(slice: &FlowGraph, rows: &[RecordedOutput]) -> Vec<String> {
+        let plan = plan_reuse(slice, &scope(), &WORDS, rows);
         plan.into_keys().map(|id| id.0).collect()
     }
 
-    /// `spec` → `a` → `b` → `c`, with the rows of a first try that was handed `v1`.
+    /// `spec` → `a` → `b` → `c` → `d`, with the rows of a first try that was handed `v1`.
     fn chain(spec: &str) -> (FlowGraph, Vec<RecordedOutput>) {
         let nodes = vec![
             input("spec", spec),
-            agent("a", None),
-            agent("b", None),
-            agent("c", None),
+            agent("a"),
+            agent("b"),
+            agent("c"),
+            agent("d"),
         ];
-        let slice = graph(
-            nodes,
-            &[("spec", "out", "a"), ("a", "out", "b"), ("b", "out", "c")],
-        );
+        let wires = [
+            ("spec", "out", "a"),
+            ("a", "out", "b"),
+            ("b", "out", "c"),
+            ("c", "out", "d"),
+        ];
         let rows = vec![
-            row("a", 1, &map(&[("spec", text("v1"))]), out("a1")),
-            row("b", 1, &map(&[("a", text("a1"))]), out("b1")),
-            row("c", 1, &map(&[("b", text("b1"))]), out("c1")),
+            row("a", &map(&[("spec", text("v1"))]), out("a1")),
+            row("b", &map(&[("a", text("a1"))]), out("b1")),
+            row("c", &map(&[("b", text("b1"))]), out("c1")),
+            row("d", &map(&[("c", text("c1"))]), out("d1")),
         ];
-        (slice, rows)
+        (graph(nodes, &wires), rows)
     }
 
     #[test]
@@ -552,47 +506,68 @@ mod tests {
         for (i, (a, b)) in differ.iter().enumerate() {
             assert_ne!(a, b, "case {i}");
         }
+        // Pinned: a change of a tag or of the serde shape of a value shows here.
+        let asset = FlowValue::Asset(AssetHandle {
+            hash: Blake3Hash::from("ab12"),
+            kind: AssetKind::Image,
+            mime: "image/png".to_owned(),
+            size_bytes: 7,
+            filename: "a.png".to_owned(),
+            producer_node: NodeId::from("a"),
+        });
+        let pinned = map(&[("w", workspace("c0ffee")), ("x", asset)]);
+        let pin = "efd694df3be89c27ce97b17d94372f1d616f802c5697f34bbbcf935d26b5e0be";
+        assert_eq!(hash(&pinned, &["fix", ""]).0, pin);
     }
 
     #[test]
-    fn the_newest_row_of_the_same_key_and_handoff_is_found_and_never_for_a_disabled_node() {
-        let handed = map(&[("spec", text("v1"))]);
-        let rows = [
-            row("a", 1, &handed, out("newer")),
-            row("a", 1, &handed, out("older")),
-        ];
+    fn only_the_newest_succeeded_row_of_a_key_is_found_and_never_for_a_disabled_node() {
+        let (v1, v2) = (map(&[("spec", text("v1"))]), map(&[("spec", text("v2"))]));
         let (key, hash) = (
             scope().node_key(&NodeId::from("a"), 1),
-            handoff_hash(&handed, &WORDS),
+            handoff_hash(&v1, &WORDS),
         );
-        let found = lookup_reusable_output(&rows, &key, &hash, false);
-        assert_eq!(found.map(|r| &r.node.outputs), Some(&out("newer")));
+        let find = |rows: &[RecordedOutput]| {
+            let found = lookup_reusable_output(rows, &key, &hash, false);
+            found.map(|r| r.node.outputs.clone())
+        };
+        let rows = [row("a", &v1, out("newer")), row("a", &v1, out("older"))];
+        assert_eq!(find(&rows), Some(out("newer")));
         assert_eq!(lookup_reusable_output(&rows, &key, &hash, true), None);
-        let other_revision = RunKeyScope {
+        let other = RunKeyScope {
             revision: NonZeroU32::MAX,
             ..scope()
         };
-        let other = other_revision.node_key(&NodeId::from("a"), 1);
-        assert_eq!(lookup_reusable_output(&rows, &other, &hash, false), None);
+        let other_key = other.node_key(&NodeId::from("a"), 1);
         assert_eq!(
-            lookup_reusable_output(&rows, &key, &handoff_hash(&handed, &["fix", ""]), false),
+            lookup_reusable_output(&rows, &other_key, &hash, false),
             None
         );
+        // A repair came between: the older row has the hash, the newest does not.
+        assert_eq!(
+            find(&[row("a", &v2, out("repaired")), row("a", &v1, out("a1"))]),
+            None
+        );
+        for status in [NodeRunStatus::Failed, NodeRunStatus::Cancelled] {
+            let mut refused = row("a", &v1, out("a1"));
+            refused.node.status = status;
+            assert_eq!(find(&[refused.clone()]), None, "{status:?}");
+            // The newest succeeded row is the one before it.
+            assert_eq!(find(&[refused, row("a", &v1, out("a0"))]), Some(out("a0")));
+        }
     }
 
     #[test]
     fn recorded_work_is_taken_also_after_its_agent_was_edited_but_not_after_a_change() {
         let (mut slice, rows) = chain("v1");
-        assert_eq!(taken(&slice, &rows, false), ["a", "b", "c", "spec"]);
-        let plan = plan_reuse(&slice, &scope(), &WORDS, &rows, false);
+        assert_eq!(taken(&slice, &rows), ["a", "b", "c", "spec"]);
+        let plan = plan_reuse(&slice, &scope(), &WORDS, &rows);
         assert_eq!(
             plan.get(&NodeId::from("b")).map(|s| &s.outputs),
             Some(&out("b1"))
         );
-        assert_eq!(
-            plan.get(&NodeId::from("spec")).map(|s| &s.outputs),
-            Some(&map(&[("out", text("v1"))]))
-        );
+        let spec = plan.get(&NodeId::from("spec")).map(|s| &s.outputs);
+        assert_eq!(spec, Some(&map(&[("out", text("v1"))])));
         let edited = NodeKind::Agent {
             agent_id: Some(AgentId::new("agt_other")),
             overrides: None,
@@ -602,50 +577,64 @@ mod tests {
         slice.nodes[1] = FlowNode {
             kind: edited,
             label: "edited".to_owned(),
-            ..agent("a", None)
+            ..agent("a")
         };
-        assert_eq!(taken(&slice, &rows, false), ["a", "b", "c", "spec"]);
+        assert_eq!(taken(&slice, &rows), ["a", "b", "c", "spec"]);
 
         let (changed_entry, rows) = chain("v2");
-        assert!(taken(&changed_entry, &rows, false).is_empty());
-        assert!(plan_reuse(&slice, &scope(), &["fix the tests", ""], &rows, false).is_empty());
+        assert!(taken(&changed_entry, &rows).is_empty());
+        assert!(plan_reuse(&slice, &scope(), &["fix the tests", ""], &rows).is_empty());
         let mut b_was_handed_else = rows.clone();
-        b_was_handed_else[1] = row("b", 1, &map(&[("a", text("a0"))]), out("b1"));
-        assert_eq!(taken(&slice, &b_was_handed_else, false), ["a", "spec"]);
+        b_was_handed_else[1] = row("b", &map(&[("a", text("a0"))]), out("b1"));
+        assert_eq!(taken(&slice, &b_was_handed_else), ["a", "spec"]);
+        let mut a_failed = rows.clone();
+        a_failed[0].node.status = NodeRunStatus::Failed;
+        assert!(taken(&slice, &a_failed).is_empty());
     }
 
     #[test]
-    fn a_disabled_node_in_the_middle_is_not_taken_nor_anything_after_it() {
+    fn a_disabled_node_a_router_or_a_condition_takes_nothing_from_there_on() {
         let (mut slice, rows) = chain("v1");
         slice.nodes[2].ui_meta = Some(FlowNodeUiMeta {
             enabled: Some(false),
             ..FlowNodeUiMeta::default()
         });
-        assert_eq!(taken(&slice, &rows, false), ["a", "spec"]);
+        assert_eq!(taken(&slice, &rows), ["a", "spec"]);
+
+        let (mut slice, rows) = chain("v1");
+        let router = NodeKind::Router {
+            route_field: None,
+            routes: Vec::new(),
+        };
+        slice.nodes[2] = node("b", router);
+        assert_eq!(taken(&slice, &rows), ["a", "spec"]);
+
+        for (when, is_default) in [(Some("x".to_owned()), None), (None, Some(true))] {
+            let (mut slice, rows) = chain("v1");
+            slice.edges[0] = FlowEdge {
+                when,
+                is_default,
+                ..edge("spec", "out", "a")
+            };
+            assert!(taken(&slice, &rows).is_empty());
+        }
     }
 
     #[test]
-    fn after_a_failure_the_last_nodes_run_again_and_the_ones_before_them_do_not() {
-        let (slice, rows) = chain("v1");
-        assert_eq!(taken(&slice, &rows, true), ["a", "b", "spec"]);
-        let nodes = vec![
-            input("spec", "v1"),
-            agent("a", None),
-            agent("l1", None),
-            agent("l2", None),
-        ];
+    fn the_last_nodes_of_the_step_run_again_and_the_ones_before_them_do_not() {
+        let nodes = vec![input("spec", "v1"), agent("a"), agent("l1"), agent("l2")];
         let fork = graph(
             nodes,
             &[("spec", "out", "a"), ("a", "out", "l1"), ("a", "out", "l2")],
         );
         let a_out = map(&[("a", text("a1"))]);
+        let (_, chain_rows) = chain("v1");
         let rows = [
-            rows[0].clone(),
-            row("l1", 1, &a_out, out("x")),
-            row("l2", 1, &a_out, out("y")),
+            chain_rows[0].clone(),
+            row("l1", &a_out, out("x")),
+            row("l2", &a_out, out("y")),
         ];
-        assert_eq!(taken(&fork, &rows, false), ["a", "l1", "l2", "spec"]);
-        assert_eq!(taken(&fork, &rows, true), ["a", "spec"]);
+        assert_eq!(taken(&fork, &rows), ["a", "spec"]);
     }
 
     #[test]
@@ -654,39 +643,87 @@ mod tests {
             let nodes = vec![
                 input("in1", "x"),
                 input("in2", y),
-                agent("b1", None),
-                agent("b2", None),
-                agent("j", None),
+                agent("b1"),
+                agent("b2"),
+                agent("j"),
+                agent("k"),
             ];
-            graph(
-                nodes,
-                &[
-                    ("in1", "out", "b1"),
-                    ("in2", "out", "b2"),
-                    ("b1", "out", "j"),
-                    ("b2", "out", "j"),
-                ],
-            )
+            let wires = [
+                ("in1", "out", "b1"),
+                ("in2", "out", "b2"),
+                ("b1", "out", "j"),
+                ("b2", "out", "j"),
+                ("j", "out", "k"),
+            ];
+            graph(nodes, &wires)
         };
         let rows = [
-            row("b1", 1, &map(&[("in1", text("x"))]), out("b1")),
-            row("b2", 1, &map(&[("in2", text("y1"))]), out("b2")),
+            row("b1", &map(&[("in1", text("x"))]), out("b1")),
+            row("b2", &map(&[("in2", text("y1"))]), out("b2")),
             row(
                 "j",
-                1,
                 &map(&[("b1", text("b1")), ("b2", text("b2"))]),
                 out("j"),
             ),
         ];
         assert_eq!(
-            taken(&diamond("y1"), &rows, false),
+            taken(&diamond("y1"), &rows),
             ["b1", "b2", "in1", "in2", "j"]
         );
-        assert_eq!(taken(&diamond("y2"), &rows, false), ["b1", "in1", "in2"]);
+        assert_eq!(taken(&diamond("y2"), &rows), ["b1", "in1", "in2"]);
     }
 
     #[test]
-    fn a_loop_is_taken_whole_or_not_at_all() {
+    fn a_join_of_two_workspaces_is_not_taken_nor_anything_after_it() {
+        for port in [ports::HARNESS_IN_WORKSPACE, ports::HARNESS_IN_FEEDBACK] {
+            let nodes = vec![
+                input("in1", "x"),
+                input("in2", "y"),
+                agent("b1"),
+                agent("b2"),
+                agent("j"),
+                agent("c"),
+                agent("d"),
+            ];
+            let wires = [
+                ("in1", "out", "b1"),
+                ("in2", "out", "b2"),
+                ("j", "out", "c"),
+                ("c", "out", "d"),
+            ];
+            let mut slice = graph(nodes, &wires);
+            for branch in ["b1", "b2"] {
+                let to_port = FlowEdge {
+                    target_port: PortId::from(port),
+                    ..edge(branch, "ws", "j")
+                };
+                slice.edges.push(to_port);
+            }
+            let first = if port == ports::HARNESS_IN_WORKSPACE {
+                "ws1"
+            } else {
+                "ws2"
+            };
+            let rows = [
+                row(
+                    "b1",
+                    &map(&[("in1", text("x"))]),
+                    map(&[("ws", workspace("ws1"))]),
+                ),
+                row(
+                    "b2",
+                    &map(&[("in2", text("y"))]),
+                    map(&[("ws", workspace("ws2"))]),
+                ),
+                row("j", &map(&[(port, workspace(first))]), out("j1")),
+                row("c", &map(&[("j", text("j1"))]), out("c1")),
+            ];
+            assert_eq!(taken(&slice, &rows), ["b1", "b2", "in1", "in2"], "{port}");
+        }
+    }
+
+    #[test]
+    fn no_loop_is_taken_nor_anything_after_it() {
         let policy = LoopPolicy {
             max_iterations: NonZeroU32::MIN.saturating_add(2),
             max_duration_ms: None,
@@ -696,70 +733,94 @@ mod tests {
             until_data: Vec::new(),
             exit_when: None,
         };
+        let inside = |id: &str| FlowNode {
+            ui_meta: Some(FlowNodeUiMeta {
+                parent_loop_id: Some(NodeId::from("l")),
+                ..FlowNodeUiMeta::default()
+            }),
+            ..agent(id)
+        };
         let nodes = vec![
             input("spec", "v1"),
-            agent("a", None),
-            FlowNode {
-                kind: NodeKind::LoopController { policy },
-                ..input("l", "")
-            },
-            agent("b", Some("l")),
-            agent("q", Some("l")),
-            agent("w", None),
+            agent("a"),
+            node("l", NodeKind::LoopController { policy }),
+            inside("b"),
+            // Inside the loop though nothing of the loop feeds it.
+            inside("b2"),
+            agent("w"),
+            agent("z"),
         ];
         let wires = [
             ("spec", "out", "a"),
             ("a", "out", "l"),
             ("l", ports::LOOP_CONTINUE, "b"),
-            ("b", "out", "q"),
+            ("a", "out", "b2"),
+            ("b2", "out", "b"),
             ("l", ports::LOOP_EXIT, "w"),
+            ("w", "out", "z"),
         ];
         let mut slice = graph(nodes, &wires);
         slice.edges.push(FlowEdge {
             kind: EdgeKind::LoopBack,
-            ..edge("q", "out", "l")
+            ..edge("b", "out", "l")
         });
         let mut ended = row(
             "l",
-            2,
             &map(&[("a", text("a1"))]),
-            map(&[(ports::LOOP_EXIT, text("q2"))]),
+            map(&[(ports::LOOP_EXIT, text("b1"))]),
         );
         ended.node.break_reason = Some(BreakReason::MaxIterationsReached);
-        let inside = |id: &str, i: u32| row(id, i, &Outputs::new(), out(&format!("{id}{i}")));
-        let rows = vec![
-            row("a", 1, &map(&[("spec", text("v1"))]), out("a1")),
-            ended.clone(),
-            inside("b", 2),
-            inside("b", 1),
-            inside("q", 2),
-            inside("q", 1),
-            row("w", 1, &map(&[("l", text("q2"))]), out("w1")),
+        let rows = [
+            row("a", &map(&[("spec", text("v1"))]), out("a1")),
+            ended,
+            row("b", &map(&[("l", text("a1"))]), out("b1")),
+            row("b2", &map(&[("a", text("a1"))]), out("b21")),
+            row("w", &map(&[("l", text("b1"))]), out("w1")),
+            row("z", &map(&[("w", text("w1"))]), out("z1")),
         ];
-        assert_eq!(
-            taken(&slice, &rows, false),
-            ["a", "b", "l", "q", "spec", "w"]
-        );
-        let plan = plan_reuse(&slice, &scope(), &WORDS, &rows, false);
-        assert_eq!(
-            plan.get(&NodeId::from("q")).map(|s| &s.outputs),
-            Some(&out("q2"))
-        );
-        assert_eq!(taken(&slice, &rows, true), ["a", "b", "l", "q", "spec"]);
+        assert_eq!(taken(&slice, &rows), ["a", "spec"]);
+    }
 
-        let no_q: Vec<_> = rows
-            .iter()
-            .filter(|r| r.node.node_id.as_str() != "q")
-            .cloned()
-            .collect();
-        let mut not_ended = rows.clone();
-        not_ended[1].node.break_reason = None;
-        let mut ran_twice = rows.clone();
-        ran_twice.insert(0, inside("b", 1));
-        let mut handed_else = rows.clone();
-        handed_else[1].handoff_hash = handoff_hash(&map(&[("a", text("a0"))]), &WORDS);
-        for broken in [no_q, not_ended, ran_twice, handed_else] {
-            assert_eq!(taken(&slice, &broken, false), ["a", "spec"]);
+    #[tokio::test]
+    async fn start_and_input_are_taken_as_their_executors_leave_them() {
+        let start = node("s", NodeKind::Start {});
+        let cases: [(FlowNode, &dyn NodeExecutor); 2] =
+            [(start, &StartExecutor), (input("i", "v"), &InputExecutor)];
+        for (node, executor) in cases {
+            let (run, paths, cancel) = (
+                RunId::from("run_1"),
+                WorkspacePaths::of(Path::new("/w")),
+                CancellationToken::new(),
+            );
+            let req = NodeExecutionRequest::new(
+                run,
+                paths,
+                node.clone(),
+                1,
+                Outputs::new(),
+                cancel,
+                None,
+            );
+            let executed = executor
+                .execute(req)
+                .await
+                .map(|r| r.outputs)
+                .unwrap_or_default();
+            // `x` was handed what the executor gives, so it is taken only if the plan gives it too.
+            let value = executed.get(&PortId::from("out")).cloned();
+            let handed = map(&[(node.id.as_str(), value.unwrap_or(FlowValue::Skip))]);
+            let rows = [row("x", &handed, out("x1"))];
+            let slice = graph(
+                vec![node.clone(), agent("x"), agent("y")],
+                &[(node.id.as_str(), "out", "x"), ("x", "out", "y")],
+            );
+            let plan = plan_reuse(&slice, &scope(), &WORDS, &rows);
+            assert_eq!(
+                plan.get(&node.id).map(|s| s.outputs.clone()),
+                Some(executed),
+                "{:?}",
+                node.kind
+            );
         }
     }
 
@@ -786,6 +847,8 @@ mod tests {
             "a\\b",
             "-rf",
             ".env",
+            "a.",
+            "Spec",
             "con",
             "COM1.txt",
             "a\u{0}\nb",
@@ -803,6 +866,7 @@ mod tests {
             );
         }
         assert_ne!(name("a/b"), name("a\\b"));
+        assert_ne!(name("Spec").to_lowercase(), name("spec").to_lowercase());
         assert_eq!(name("out-2.v1"), "out-2.v1.md");
     }
 }
