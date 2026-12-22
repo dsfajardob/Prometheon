@@ -1051,23 +1051,60 @@ fn root_path_validation_error(code: &str, message: String) -> StartRunError {
 }
 
 /// Why a plain run of a flow (outside a session) does not start: it asks no one and narrows
-/// nothing, so a flow with a step that waits for the person, or a step that takes less than
-/// all of a value, runs only as a session. `None` for a session's run and any other flow.
-fn plain_run_refusal(launch: &RunLaunch) -> Option<String> {
-    let steps = match launch {
+/// nothing, so a flow with a step or review node that waits for the person, or a step that
+/// takes less than all of a value, runs only as a session. `None` for a session's run and any
+/// other flow.
+fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
+    const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
+    let (steps, has_human_review) = match launch {
         RunLaunch::Graph {
             flow,
             session: None,
             ..
-        } => flow
-            .ui_meta
-            .as_ref()
-            .map_or(&[][..], |m| m.turns.as_slice()),
-        RunLaunch::Config { config, .. } => config.turns.as_slice(),
-        RunLaunch::Graph { .. } | RunLaunch::Trial { .. } => &[],
+        } => {
+            let steps = flow
+                .ui_meta
+                .as_ref()
+                .map_or(&[][..], |m| m.turns.as_slice());
+            let review = flow.nodes.iter().any(|n| {
+                let ui = n.ui_meta.as_ref();
+                let ov_off = matches!(
+                    &n.kind,
+                    NodeKind::Agent {
+                        overrides: Some(ov),
+                        ..
+                    } if ov.enabled == Some(false)
+                );
+                let off = disabled_nodes.contains(&n.id)
+                    || ov_off
+                    || ui.is_some_and(|m| {
+                        m.enabled == Some(false)
+                            || (m.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false))
+                    });
+                !off && ui.and_then(|m| m.gate_role)
+                    == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (steps, review)
+        }
+        RunLaunch::Config { config, .. } => {
+            let review = config.agents.iter().any(|a| {
+                let off = disabled_nodes.contains(&a.node_id)
+                    || a.enabled == Some(false)
+                    || a.overrides
+                        .as_ref()
+                        .is_some_and(|o| o.enabled == Some(false))
+                    || (a.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false));
+                !off && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (config.turns.as_slice(), review)
+        }
+        RunLaunch::Graph {
+            session: Some(_), ..
+        }
+        | RunLaunch::Trial { .. } => (&[][..], false),
     };
-    if steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
-        return Some("This flow has a step that waits for you. Start it as a session.".to_owned());
+    if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
+        return Some(WAITS_MSG.to_owned());
     }
     let narrows = |s: &&flow_contracts::FlowTurnDef| {
         let mut entries = s.inputs.iter().flatten();
@@ -1480,9 +1517,6 @@ impl RunManager {
         crate::disclaimer::require_accepted_in(data_dir)
             .await
             .map_err(StartRunError::Spec002)?;
-        if let Some(why) = plain_run_refusal(&launch) {
-            return Err(DaemonError::Unprocessable(why).into());
-        }
         let workspace = match &launch {
             RunLaunch::Config { workspace_root, .. } => {
                 validate_run_workspace(workspace_root, data_dir).await?
@@ -1549,6 +1583,18 @@ impl RunManager {
                 }
             }
         };
+        let disabled_nodes = match &launch {
+            RunLaunch::Graph { flow, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await
+            }
+            RunLaunch::Config { config, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &config.flow_id).await
+            }
+            RunLaunch::Trial { .. } => BTreeSet::new(),
+        };
+        if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
+            return Err(DaemonError::Unprocessable(why).into());
+        }
 
         let is_trial = matches!(&launch, RunLaunch::Trial { .. });
         let lab = match &launch {
@@ -1672,8 +1718,6 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let disabled_nodes =
-                    read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await;
                 let diag = validate_flow_diagnostics(
                     &flow,
                     &ValidationContext {

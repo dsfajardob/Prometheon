@@ -28,9 +28,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    Actor, AgentProfile, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
-    EventStore, FlowConfigFile, FlowEngineBackend, GateKind, HarnessDetection, HarnessId,
-    LoginState, Session, SessionCheckpoint, SessionEvent, SessionId, SessionStatus, TurnStatus,
+    Actor, AgentProfile, CardExecutionState, CliProviderDetector, DisabledNodeRef, EventFilter,
+    EventPayload, EventStore, FlowConfigFile, FlowEngineBackend, FlowId, GateKind,
+    HarnessDetection, HarnessId, LoginState, NodeId, ProjectSettingsFile, Session,
+    SessionCheckpoint, SessionEvent, SessionId, SessionStatus, TurnStatus, WorkspacePaths,
     session_runtime::OpenGate,
 };
 use flow_daemon::{
@@ -500,12 +501,72 @@ async fn narrowed(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult
     let (b, c) = (log(root, "B_STEP"), log(root, "C_STEP"));
     assert!(b.contains("HANDED-BY-A"), "B2 takes A whole: {b}");
     assert!(c.contains("C_STEP") && !c.contains("HANDED-BY-A"), "{c}");
-    let (status, body) = send(d, Method::POST, "/api/flows/flw_off/runs", run).await?;
+    let (status, body) = send(d, Method::POST, "/api/flows/flw_off/runs", run.clone()).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(
         body.to_string()
             .contains("Step 'C' takes only part of what it is handed."),
         "{body}"
+    );
+    // An enabled HumanReview node refuses a plain run, runs in a session, and allows a plain
+    // run once disabled.
+    let hr_flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_hr", "name": "flw_hr", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s_hr", "order_index": 1, "title": "HR", "description": ""}],
+        "agents": [
+            {"node_id": "n_work", "label": "n_work", "turn_id": "s_hr", "agent_id": "agt_b_step", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_rev", "label": "n_rev", "turn_id": "s_hr", "agent_id": "agt_c_step", "gate_role": "HumanReview", "position": {"x": 2, "y": 0}},
+        ],
+        "connections": [
+            {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_work", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "e2", "from_node": "n_work", "from_port": "text", "to_node": "n_rev", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+        ],
+        "inputs": [], "loops": [],
+    }))?;
+    let hr_graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&hr_flow)?)?;
+    ok(d, Method::POST, "/api/flows", hr_graph).await?;
+    let (status, body) = send(d, Method::POST, "/api/flows/flw_hr/runs", run.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("Start it as a session"), "{body}");
+    let sid = launch(d, project, "flw_hr", 1, json!({})).await?;
+    wait_for(d, root, &sid, |s| s.s.status == SessionStatus::NeedsYou).await?;
+    let hr_gate = store_of(d, root)
+        .await?
+        .db()
+        .list_gates(Some(&sid))
+        .await?
+        .into_iter()
+        .find_map(|(g, open)| (open && g.kind == GateKind::NodeHumanReview).then_some(g))
+        .ok_or("no human review gate")?;
+    decide(d, &sid, &hr_gate, "approve").await?;
+    wait_for(d, root, &sid, |s| s.s.status == SessionStatus::Completed).await?;
+    let sf = WorkspacePaths::of(&root.join("ws")).settings_file;
+    let mut ps: ProjectSettingsFile = std::fs::read_to_string(&sf)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    ps.disabled_nodes = Some(vec![DisabledNodeRef {
+        flow_id: FlowId::new("flw_hr"),
+        node_id: NodeId::new("n_rev"),
+    }]);
+    std::fs::write(&sf, serde_json::to_vec(&ps)?)?;
+    let started = ok(d, Method::POST, "/api/flows/flw_hr/runs", run).await?;
+    let rid = started["run_id"].as_str().ok_or("no run_id")?;
+    let mut plain_ok = false;
+    for _ in 0..200 {
+        let got = ok(d, Method::GET, &format!("/api/runs/{rid}"), Value::Null).await?;
+        if got["summary"]["status"] == "Succeeded" {
+            plain_ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        plain_ok,
+        "plain run with disabled HumanReview node did not finish"
     );
     Ok(())
 }
