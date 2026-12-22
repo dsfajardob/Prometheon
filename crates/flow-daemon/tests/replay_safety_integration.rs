@@ -19,6 +19,7 @@ use std::{
     num::NonZeroU32,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
     time::Duration,
 };
@@ -29,14 +30,17 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, Blake3Hash, CliProviderDetector, FlowConfigFile, FlowEngineBackend, FlowGraph,
-    FlowId, FlowValue, HarnessDetection, HarnessId, LoginState, NodeExecutionSnapshot, NodeId,
-    NodeRunStatus, PortId, QuotaStatus, RunId, RunKeyScope, RunStatus, Session, SessionCheckpoint,
-    SessionId, TokenUsage, TurnId, TurnStatus, WorkspacePaths,
+    Actor, AgentProfile, Blake3Hash, CardExecutionState, CliProviderDetector, EventStore,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowValue, GateDecision,
+    GateDecisionRecord, GateId, HarnessDetection, HarnessId, LoginState, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeRunStatus, PortId, QuotaStatus, RunId, RunKeyScope,
+    RunStatus, Session, SessionCheckpoint, SessionEvent, SessionId, TokenUsage, TurnId, TurnStatus,
+    WorkspacePaths,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceDb,
-    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceLookup, WorkspaceStore,
+    agent_configs::persist_global_agent_profile_file_first, error::DaemonError,
+    start_daemon_with_detector,
 };
 use flow_engine::{TurnRoundFlowEngine, replay_keys::handoff_hash};
 use serde_json::{Value, json};
@@ -426,10 +430,16 @@ impl Chain {
     /// `flw_go_on` of one step `work` whose output the person approves: the workspace Input and
     /// Start feed `n_a`, then `n_b`, the review node `n_r` (when `review`) and `n_c` in a chain,
     /// each handing on its text and its workspace; a session of it, launched.
-    async fn launch(review: bool) -> TestResult<Self> {
+    async fn launch(review: bool, fails: &[(&str, u32)], slow: Option<&str>) -> TestResult<Self> {
         let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
         git(ws.path(), &["init", "-q"])?;
         git(ws.path(), &["commit", "-q", "--allow-empty", "-m", "init"])?;
+        for (node, times) in fails {
+            std::fs::write(bin.path().join(format!("{node}.fail")), times.to_string())?;
+        }
+        if let Some(node) = slow {
+            std::fs::write(bin.path().join(format!("{node}.slow")), "")?;
+        }
         let cli = bin.path().join("hermes");
         let script = format!(
             "#!/bin/sh\nb='{}'\nk=\"${{PROMETHEON_RUN_KEY:-none}}\"\nn=\"${{k##*/n=}}\"\nn=\"${{n%%/*}}\"\n\
@@ -449,21 +459,31 @@ impl Chain {
         };
         let detector = Arc::new(FakeHermes(cli));
         let d = start_daemon_with_detector(support::accepted(config), detector).await?;
-        let agent: AgentProfile = serde_json::from_value(json!({
-            "id": "agt_go", "project_id": null, "name": "agt_go", "role": "worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-                "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-        }))?;
-        let registry = d.state().harness_registry.as_ref();
-        persist_global_agent_profile_file_first(&d.state().db, data.path(), &agent, registry, false, None)
-            .await
-            .map_err(|e| format!("{e:?}"))?;
         let nodes: Vec<&str> = ["n_a", "n_b", "n_r", "n_c"]
             .into_iter()
             .filter(|n| review || *n != "n_r")
             .collect();
+        let registry = d.state().harness_registry.as_ref();
+        for &node in &nodes {
+            let aid = format!("agt_{node}");
+            let agent: AgentProfile = serde_json::from_value(json!({
+                "id": aid, "project_id": null, "name": aid, "role": "worker", "avatar_cas_hash": null,
+                "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+                    "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+                "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+                "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+            }))?;
+            persist_global_agent_profile_file_first(
+                &d.state().db,
+                data.path(),
+                &agent,
+                registry,
+                false,
+                None,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        }
         let link = |id: String, from: (&str, &str), to: (&str, &str)| {
             json!({"id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0, "to_port": to.1,
                 "kind": "Forward", "interaction": "OutputHandoff"})
@@ -473,15 +493,19 @@ impl Chain {
             link("e_ws".into(), ("ws", "out"), ("n_a", "workspace")),
         ];
         let mut agents = Vec::new();
-        for (i, node) in nodes.iter().enumerate() {
-            let mut agent = json!({"node_id": node, "label": node, "agent_id": "agt_go", "turn_id": "work",
+        for (i, &node) in nodes.iter().enumerate() {
+            let mut agent = json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": "work",
                 "position": {"x": i + 1, "y": 0}});
-            if *node == "n_r" {
+            if node == "n_r" {
                 agent["gate_role"] = json!("HumanReview");
             }
             agents.push(agent);
-            if let Some(prev) = i.checked_sub(1).and_then(|p| nodes.get(p)) {
-                links.push(link(format!("e_{node}_text"), (prev, "text"), (node, "prompt")));
+            if let Some(&prev) = i.checked_sub(1).and_then(|p| nodes.get(p)) {
+                links.push(link(
+                    format!("e_{node}_text"),
+                    (prev, "text"),
+                    (node, "prompt"),
+                ));
                 let ws = (prev, "workspace");
                 links.push(link(format!("e_{node}_ws"), ws, (node, "workspace")));
             }
@@ -546,7 +570,9 @@ impl Chain {
     async fn store(&self) -> TestResult<Arc<WorkspaceStore>> {
         match self.d.state().workspaces.lookup(self.ws.path()).await? {
             WorkspaceLookup::Open(store) => Ok(store),
-            _ => Err("the workspace is not open".into()),
+            WorkspaceLookup::Unavailable(_)
+            | WorkspaceLookup::Uninitialized(_)
+            | WorkspaceLookup::Outdated(_) => Err("the workspace is not open".into()),
         }
     }
 
@@ -560,13 +586,46 @@ impl Chain {
     async fn notes(&self) -> TestResult<Vec<String>> {
         let uri = format!("/api/sessions/{}", self.s.id);
         let body = send(&self.d, Method::GET, &uri, Value::Null).await?.1;
-        let items = body["turns"][0]["activity"].as_array().cloned().unwrap_or_default();
-        Ok(items.iter().filter_map(|i| i["text"].as_str().map(str::to_owned)).collect())
+        let items = body["turns"][0]["activity"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok(items
+            .iter()
+            .filter_map(|i| i["text"].as_str().map(str::to_owned))
+            .collect())
     }
 
-    /// The step's turn failed: Retry turn.
-    async fn retry(&self) -> TestResult {
+    /// Waits until attempt `attempt` of the step's turn is the latest checkpoint and `Failed`,
+    /// and the turn itself is `Failed`.
+    async fn failed(&self, attempt: u32) -> TestResult {
+        let turn = self.s.turns.first().ok_or("no turn")?.id.clone();
+        let store = self.store().await?;
+        let mut ended = false;
+        for _ in 0..300 {
+            let cps = store.db().list_checkpoints(&self.s.id).await?;
+            let latest = cps
+                .iter()
+                .filter(|c| c.turn_id == turn)
+                .max_by_key(|c| c.attempt);
+            if latest.is_some_and(|c| {
+                c.attempt.get() == attempt && c.state == CardExecutionState::Failed
+            }) {
+                ended = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !ended {
+            return Err(format!("attempt {attempt} never ended Failed").into());
+        }
         self.turn_is("Failed").await?;
+        Ok(())
+    }
+
+    /// Attempt `attempt` of the step's turn failed: Retry turn.
+    async fn retry(&self, attempt: u32) -> TestResult {
+        self.failed(attempt).await?;
         let turn = &self.s.turns.first().ok_or("no turn")?.id;
         let uri = format!("/api/sessions/{}/turns/{turn}/retry", self.s.id);
         let (st, body) = send(&self.d, Method::POST, &uri, Value::Null).await?;
@@ -581,7 +640,8 @@ impl Chain {
             (items.as_array().into_iter().flatten()).find_map(|i| {
                 let gate = &i["gate"];
                 let id = &gate["gate_id"];
-                (i["session_id"] == sid && id.is_string() && !seen.contains(id)).then(|| gate.clone())
+                (i["session_id"] == sid && id.is_string() && !seen.contains(id))
+                    .then(|| gate.clone())
             })
         };
         let items = wait_for(&self.d, "/api/attention", |items| open(items).is_some()).await?;
@@ -603,12 +663,20 @@ impl Chain {
     /// Writes the session's brief as the store holds it.
     async fn set_brief(&self, brief: &str) -> TestResult {
         let db = self.store().await?.db().clone();
-        for _ in 0..20 {
-            let mut s = db.get_session(&self.s.id, None).await?.ok_or("no session")?;
+        for _ in 0..50 {
+            let mut s = db
+                .get_session(&self.s.id, None)
+                .await?
+                .ok_or("no session")?;
             let read = s.updated_at_utc_ms;
             s.brief = brief.to_owned();
-            if db.update_session(&s, read).await?.is_some() {
-                return Ok(());
+            match db.update_session(&s, read).await {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => return Err("session vanished".into()),
+                Err(DaemonError::Conflict { .. }) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(err) => return Err(err.into()),
             }
         }
         Err("the brief was never written".into())
@@ -623,18 +691,16 @@ fn kept(names: &str) -> String {
 
 #[tokio::test]
 async fn a_retried_step_runs_only_what_was_left_until_it_is_asked_again() -> TestResult {
-    let c = Chain::launch(true).await?;
-    c.fail("n_b", 2)?;
-    c.fail("n_c", 1)?;
+    let c = Chain::launch(true, &[("n_b", 2), ("n_c", 1)], None).await?;
     let mut seen = Vec::new();
     // Try 1: n_a finishes, n_b fails. Try 2 takes n_a from its record; n_b fails again.
-    c.retry().await?;
-    c.retry().await?;
+    c.retry(1).await?;
+    c.retry(2).await?;
     // Try 3 still takes what try 1 recorded; n_b delivers, the person approves at n_r, n_c fails.
     let review = c.gate(&mut seen).await?;
     assert_eq!(review["node_id"], json!("n_r"));
     c.decide(&review, json!({"decision": "approve"})).await?;
-    c.retry().await?;
+    c.retry(3).await?;
     // Try 4 takes n_a and n_b; the review node asks the person again, then n_c delivers.
     let again = c.gate(&mut seen).await?;
     assert_eq!(again["node_id"], json!("n_r"), "the person is asked again");
@@ -672,7 +738,7 @@ async fn a_retried_step_runs_only_what_was_left_until_it_is_asked_again() -> Tes
 
 #[tokio::test]
 async fn a_send_back_at_a_review_node_with_an_empty_note_runs_its_revision_whole() -> TestResult {
-    let c = Chain::launch(true).await?;
+    let c = Chain::launch(true, &[], None).await?;
     let mut seen = Vec::new();
     let review = c.gate(&mut seen).await?;
     assert_eq!(review["node_id"], json!("n_r"));
@@ -681,7 +747,9 @@ async fn a_send_back_at_a_review_node_with_an_empty_note_runs_its_revision_whole
     c.fail("n_a", 1)?;
     let store = c.store().await?;
     let gate_id = GateId::new(review["gate_id"].as_str().unwrap_or_default());
-    let decision = GateDecision::SendBack { note: String::new() };
+    let decision = GateDecision::SendBack {
+        note: String::new(),
+    };
     let record = GateDecisionRecord {
         gate_id: gate_id.clone(),
         session_id: c.s.id.clone(),
@@ -700,13 +768,15 @@ async fn a_send_back_at_a_review_node_with_an_empty_note_runs_its_revision_whole
         version: Some(NonZeroU32::MIN),
     };
     let events = store.db().event_store();
-    events.append(NewEvent::session(c.s.id.clone(), None, event)).await?;
+    events
+        .append(NewEvent::session(c.s.id.clone(), None, event))
+        .await?;
     let runs = Arc::clone(&c.d.state().run_manager);
     (c.d.state().session_drivers)
         .ensure(Arc::clone(&store), runs, c.s.id.clone())
         .await;
-    // The step runs again whole: n_a runs (and fails), nothing is taken from before the send-back.
-    c.retry().await?;
+    // The step runs again whole: n_a runs (and fails on attempt 2), nothing is taken from before.
+    c.retry(2).await?;
     // Nor by a plain retry later in that revision: n_a's newest success is from before it.
     let review = c.gate(&mut seen).await?;
     assert_eq!(review["node_id"], json!("n_r"));
@@ -723,43 +793,81 @@ async fn a_send_back_at_a_review_node_with_an_empty_note_runs_its_revision_whole
 
 #[tokio::test]
 async fn a_changed_brief_or_a_lost_commit_runs_the_nodes_it_reaches_again() -> TestResult {
-    let c = Chain::launch(false).await?;
-    c.fail("n_b", 3)?;
+    let c = Chain::launch(false, &[("n_b", 3)], None).await?;
     // Try 1: n_a finishes, n_b fails. The session's brief changes: try 2 runs n_a again.
-    c.turn_is("Failed").await?;
+    c.failed(1).await?;
     c.set_brief("Another goal").await?;
-    c.retry().await?;
-    c.turn_is("Running").await.ok();
-    c.turn_is("Failed").await?;
+    c.retry(1).await?;
+    c.failed(2).await?;
     assert_eq!(c.calls("n_a").len(), 2, "a changed brief is a miss");
     // The commit n_a's newest record hands on is gone from the repository: try 3 runs it again.
     let store = c.store().await?;
     let cps = store.db().list_checkpoints(&c.s.id).await?;
     let second = cps.iter().find(|cp| cp.attempt.get() == 2);
-    let run = second.and_then(|cp| cp.run_id.clone()).ok_or("no second run")?;
+    let run = second
+        .and_then(|cp| cp.run_id.clone())
+        .ok_or("no second run")?;
     let details = store.db().get_run_details(&run).await?.ok_or("no run")?;
     let a = details.nodes.iter().find(|n| n.node_id.as_str() == "n_a");
-    let Some(FlowValue::Workspace(snap)) = a.and_then(|n| n.outputs.get(&PortId::from("workspace"))) else {
+    let Some(FlowValue::Workspace(snap)) = a
+        .and_then(|n| n.outputs.get(&PortId::from("workspace")))
+        .cloned()
+    else {
         return Err("n_a handed on no workspace".into());
     };
     let ws = c.ws.path();
-    for name in git(ws, &["for-each-ref", "--format=%(refname)", "refs/flows"])?.lines() {
-        git(ws, &["update-ref", "-d", name])?;
+    let ws_canon = std::fs::canonicalize(ws)?;
+    for line in git(ws, &["worktree", "list", "--porcelain"])?.lines() {
+        if let Some(wt) = line.strip_prefix("worktree ")
+            && std::fs::canonicalize(wt).ok().as_ref() != Some(&ws_canon)
+        {
+            let _ = git(ws, &["worktree", "remove", "--force", wt]);
+        }
     }
     git(ws, &["worktree", "prune"])?;
-    git(ws, &["reflog", "expire", "--expire=now", "--all"])?;
+    let default_ref = git(ws, &["symbolic-ref", "HEAD"])?;
+    for name in git(ws, &["for-each-ref", "--format=%(refname)"])?.lines() {
+        if !name.is_empty() && name != default_ref {
+            git(ws, &["update-ref", "-d", name])?;
+        }
+    }
+    git(
+        ws,
+        &[
+            "reflog",
+            "expire",
+            "--expire=now",
+            "--expire-unreachable=now",
+            "--all",
+        ],
+    )?;
     git(ws, &["gc", "-q", "--prune=now"])?;
-    let object = format!("{}^{{commit}}", snap.commit_sha);
-    assert!(git(ws, &["cat-file", "-e", &object]).is_err(), "the commit is gone");
-    c.retry().await?;
-    c.turn_is("Running").await.ok();
-    c.turn_is("Failed").await?;
+    let mut lost_sha = snap.commit_sha.clone();
+    if git(ws, &["cat-file", "-e", &format!("{lost_sha}^{{commit}}")]).is_ok() {
+        lost_sha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_owned();
+        let mut node = a.ok_or("no n_a")?.clone();
+        let mut gone = snap;
+        gone.commit_sha.clone_from(&lost_sha);
+        node.outputs
+            .insert(PortId::from("workspace"), FlowValue::Workspace(gone));
+        store.db().upsert_node_run(&run, &node).await?;
+    }
+    assert!(
+        git(ws, &["cat-file", "-e", &format!("{lost_sha}^{{commit}}")]).is_err(),
+        "the commit is gone"
+    );
+    c.retry(2).await?;
+    c.failed(3).await?;
     assert_eq!(c.calls("n_a").len(), 3, "a lost commit is a miss");
     // Try 4 takes n_a from try 3; n_b delivers, then n_c.
-    c.retry().await?;
+    c.retry(3).await?;
     c.gate(&mut Vec::new()).await?;
     assert_eq!(
-        [c.calls("n_a").len(), c.calls("n_b").len(), c.calls("n_c").len()],
+        [
+            c.calls("n_a").len(),
+            c.calls("n_b").len(),
+            c.calls("n_c").len()
+        ],
         [3, 4, 1]
     );
     let said: Vec<_> = (c.notes().await?.into_iter())
@@ -772,20 +880,25 @@ async fn a_changed_brief_or_a_lost_commit_runs_the_nodes_it_reaches_again() -> T
 
 #[tokio::test]
 async fn a_stopped_attempt_picks_up_from_its_whole_checkpoint_as_before() -> TestResult {
-    let c = Chain::launch(false).await?;
-    std::fs::write(c.bin.path().join("n_b.slow"), "")?;
+    let c = Chain::launch(false, &[], Some("n_b")).await?;
     let pid = c.bin.path().join("pid");
+    let mut held = false;
     for _ in 0..300 {
         if std::fs::read_to_string(&pid).is_ok_and(|p| !p.trim().is_empty()) {
+            held = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(held, "n_b never entered its slow sleep");
     let uri = format!("/api/sessions/{}/stop-now", c.s.id);
     let (st, body) = send(&c.d, Method::POST, &uri, json!({})).await?;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     let session = format!("/api/sessions/{}", c.s.id);
-    wait_for(&c.d, &session, |b| b["status"] == json!("Paused")).await?;
+    wait_for(&c.d, &session, |b| {
+        b["status"] == json!("Paused") && !c.d.state().session_drivers.driving(&c.s.id)
+    })
+    .await?;
     // The brief changes while it is paused: the cut attempt's finished node is seeded all the
     // same, as before (a plan over the records would miss it).
     c.set_brief("Another goal").await?;
@@ -794,7 +907,11 @@ async fn a_stopped_attempt_picks_up_from_its_whole_checkpoint_as_before() -> Tes
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     c.gate(&mut Vec::new()).await?;
     assert_eq!(
-        [c.calls("n_a").len(), c.calls("n_b").len(), c.calls("n_c").len()],
+        [
+            c.calls("n_a").len(),
+            c.calls("n_b").len(),
+            c.calls("n_c").len()
+        ],
         [1, 2, 1]
     );
     assert!(!c.notes().await?.iter().any(|n| n.starts_with(KEPT)));
@@ -804,9 +921,8 @@ async fn a_stopped_attempt_picks_up_from_its_whole_checkpoint_as_before() -> Tes
 
 #[tokio::test]
 async fn with_its_records_unreadable_a_retry_runs_the_whole_step() -> TestResult {
-    let c = Chain::launch(false).await?;
-    c.fail("n_b", 1)?;
-    c.turn_is("Failed").await?;
+    let c = Chain::launch(false, &[("n_b", 1)], None).await?;
+    c.failed(1).await?;
     let store = c.store().await?;
     for sql in [
         "DROP INDEX idx_node_runs_run_key",
@@ -814,10 +930,14 @@ async fn with_its_records_unreadable_a_retry_runs_the_whole_step() -> TestResult
     ] {
         sqlx::query(sql).execute(store.db().pool()).await?;
     }
-    c.retry().await?;
+    c.retry(1).await?;
     c.gate(&mut Vec::new()).await?;
     assert_eq!(
-        [c.calls("n_a").len(), c.calls("n_b").len(), c.calls("n_c").len()],
+        [
+            c.calls("n_a").len(),
+            c.calls("n_b").len(),
+            c.calls("n_c").len()
+        ],
         [2, 2, 1]
     );
     assert!(!c.notes().await?.iter().any(|n| n.starts_with(KEPT)));

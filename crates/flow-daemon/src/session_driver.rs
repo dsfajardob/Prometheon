@@ -1094,7 +1094,10 @@ impl Driver {
     }
 
     /// The review node gate that sent the run `run_id` back, if any, with the person's note.
-    async fn sent_back_at(&self, run_id: &RunId) -> Result<Option<(OpenGate, String)>, DaemonError> {
+    async fn sent_back_at(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<(OpenGate, String)>, DaemonError> {
         let db = self.store.db();
         let decisions = db.list_gate_decisions(&self.sid).await?;
         let gates = db.list_gates(Some(&self.sid)).await?;
@@ -1133,8 +1136,8 @@ impl Driver {
         let Some(before) = tries.last() else {
             return Ok(false);
         };
-        let legacy = (before.error.as_deref())
-            .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        let legacy =
+            (before.error.as_deref()).is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
         if before.attempt.saturating_add(1) != of.attempt
             || before.round != Some(self.state.round)
             || before.state != Cp::Failed
@@ -4295,7 +4298,8 @@ impl Driver {
                     }
                 }
                 let cut = self.picks_up.remove(&slot);
-                let plain = cut.is_none() && self.after_plain_failure(&attempt, &checkpoints).await?;
+                let plain =
+                    cut.is_none() && self.after_plain_failure(&attempt, &checkpoints).await?;
                 let (pick_up, fresh) = match cut {
                     Some(from) => {
                         let db = self.store.db();

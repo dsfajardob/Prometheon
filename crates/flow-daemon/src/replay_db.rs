@@ -176,7 +176,11 @@ async fn commits_kept(outputs: &BTreeMap<PortId, FlowValue>) -> bool {
         }
         let object = format!("{sha}^{{commit}}");
         let hex = sha.chars().all(|c| c.is_ascii_hexdigit());
-        if !hex || git_text(&snap.repo_root, &["cat-file", "-e", &object]).await.is_err() {
+        if !hex
+            || git_text(&snap.repo_root, &["cat-file", "-e", &object])
+                .await
+                .is_err()
+        {
             return false;
         }
     }
@@ -285,25 +289,30 @@ impl WorkspaceDb {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        num::NonZeroU32,
+        process::{Command, Stdio},
+    };
 
-    use flow_contracts::{FlowValue, PortId, SessionCard, SessionId, TurnId};
-    use flow_engine::session_engine::integration::integration_card;
+    use flow_contracts::{
+        FlowConfigFile, FlowEngineBackend, FlowValue, GitSnapshot, NodeExecutionSnapshot,
+        NodeRunStatus, PortId, QuotaStatus, RunId, RunKeyScope, RunStatus, SessionCard, SessionId,
+        TokenUsage, TurnId, WorkspacePaths,
+    };
+    use flow_engine::{TurnRoundFlowEngine, session_engine::integration::integration_card};
+    use tempfile::TempDir;
 
     use super::*;
 
-    #[test]
-    fn the_card_is_asked_as_its_code_title_brief_criteria_and_dependencies() {
-        let mut card = integration_card(SessionId::new("ses_1"), 1, "C-2".into(), vec![], 1, 0);
-        card.title = "Login".to_owned();
-        card.brief = "Add the form".to_owned();
-        card.acceptance_criteria = Some("It logs in".to_owned());
-        card.depends_on_codes = vec!["C-1".to_owned()];
-        let ctx = |card: &SessionCard| SessionRunContext {
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn make_ctx(card: Option<SessionCard>, key_scope: Option<RunKeyScope>) -> SessionRunContext {
+        SessionRunContext {
             session_id: SessionId::new("ses_1"),
             turn_id: TurnId::new("trn_1"),
             brief: "Goal".to_owned(),
-            card: Some(card.clone()),
+            card,
             repair: None,
             feedback: None,
             no_send_back: BTreeSet::new(),
@@ -314,12 +323,25 @@ mod tests {
             appetite: None,
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
-            key_scope: None,
-        };
+            key_scope,
+        }
+    }
+
+    #[test]
+    fn the_card_is_asked_as_its_code_title_brief_criteria_and_dependencies() {
+        let mut card = integration_card(SessionId::new("ses_1"), 1, "C-2".into(), vec![], 1, 0);
+        card.title = "Login".to_owned();
+        card.brief = "Add the form".to_owned();
+        card.acceptance_criteria = Some("It logs in".to_owned());
+        card.depends_on_codes = vec!["C-1".to_owned()];
+        let ctx = |card: &SessionCard| make_ctx(Some(card.clone()), None);
         let [.., words, base] = asked_with(&ctx(&card), Some("c0ffee"));
         assert_eq!(
             (words.as_str(), base.as_str()),
-            (r#"["C-2","Login","Add the form","It logs in",["C-1"]]"#, "c0ffee")
+            (
+                r#"["C-2","Login","Add the form","It logs in",["C-1"]]"#,
+                "c0ffee"
+            )
         );
 
         let unwritten = SessionCard {
@@ -341,5 +363,323 @@ mod tests {
             ..card.clone()
         };
         assert_ne!(hash(&card), hash(&moved));
+    }
+
+    fn compile(spec: serde_json::Value) -> TestResult<FlowGraph> {
+        let cfg: FlowConfigFile = serde_json::from_value(spec)?;
+        Ok(TurnRoundFlowEngine.compile_config_to_graph(&cfg)?)
+    }
+
+    async fn record(
+        db: &WorkspaceDb,
+        run_id: &RunId,
+        scope: &RunKeyScope,
+        node: &str,
+        handed: &BTreeMap<PortId, FlowValue>,
+        words: &[&str],
+        outputs: BTreeMap<PortId, FlowValue>,
+    ) -> TestResult {
+        let node_id = NodeId::from(node);
+        let key = scope.node_key(&node_id, 1);
+        db.record_run_key(run_id, &node_id, 1, &key, &handoff_hash(handed, words))
+            .await?;
+        let snap = NodeExecutionSnapshot {
+            node_id,
+            status: NodeRunStatus::Succeeded,
+            iteration: 1,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::default(),
+            break_reason: None,
+            outputs,
+            log_asset: None,
+            error: None,
+            composed_prompt: None,
+        };
+        db.upsert_node_run(run_id, &snap).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plan_after_failure_stops_at_reviews_waits_loops_and_stale_records() -> TestResult {
+        let ws = TempDir::new()?;
+        let db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(ws.path())
+                .args(args)
+                .stdin(Stdio::null())
+                .status()?;
+            assert!(status.success());
+        }
+        let head = git_text(ws.path(), &["rev-parse", "HEAD"]).await?;
+        let snap = |sha: &str| {
+            FlowValue::Workspace(GitSnapshot {
+                repo_root: ws.path().to_path_buf(),
+                commit_sha: sha.to_owned(),
+                hidden_ref: "refs/flows/r/a/iter_1".to_owned(),
+                diff_asset: None,
+            })
+        };
+        let map = |pairs: &[(&str, FlowValue)]| -> BTreeMap<PortId, FlowValue> {
+            pairs
+                .iter()
+                .map(|(k, v)| (PortId::from(*k), v.clone()))
+                .collect()
+        };
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        let link = |id: &str, from: (&str, &str), to: (&str, &str), kind: &str| {
+            json!({"id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0,
+                "to_port": to.1, "kind": kind, "interaction": "OutputHandoff"})
+        };
+        let chain_flow = |wait_for_me: bool| {
+            compile(json!({
+                "schema_version": 1, "flow_id": "flw_t", "name": "t", "description": "",
+                "is_template": false, "engine_class": "TurnRoundFlowEngine",
+                "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+                "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+                "turns": [{"id": "work", "order_index": 1, "title": "work", "description": "",
+                    "wait_for_me": wait_for_me}],
+                "inputs": [], "loops": [],
+                "agents": [
+                    {"node_id": "a", "label": "a", "agent_id": "agt", "turn_id": "work", "position": {"x": 1, "y": 0}},
+                    {"node_id": "b", "label": "b", "agent_id": "agt", "turn_id": "work", "position": {"x": 2, "y": 0}},
+                    {"node_id": "r", "label": "r", "agent_id": "agt", "turn_id": "work", "gate_role": "HumanReview", "position": {"x": 3, "y": 0}},
+                    {"node_id": "c", "label": "c", "agent_id": "agt", "turn_id": "work", "position": {"x": 4, "y": 0}},
+                ],
+                "connections": [
+                    link("e1", ("start", "out"), ("a", "prompt"), "Forward"),
+                    link("e2", ("a", "text"), ("b", "prompt"), "Forward"),
+                    link("e2w", ("a", "workspace"), ("b", "workspace"), "Forward"),
+                    link("e3", ("b", "text"), ("r", "prompt"), "Forward"),
+                    link("e4", ("r", "text"), ("c", "prompt"), "Forward"),
+                ],
+            }))
+        };
+        let flow = chain_flow(false)?;
+        let scope = |rev: u32| -> TestResult<RunKeyScope> {
+            Ok(RunKeyScope {
+                session_id: SessionId::new("ses_1"),
+                round: 1,
+                turn_id: TurnId::new("trn_1"),
+                card_id: None,
+                revision: NonZeroU32::new(rev).ok_or("rev 0")?,
+            })
+        };
+        let mut card = integration_card(SessionId::new("ses_1"), 1, "C-1".into(), vec![], 1, 0);
+        card.title = "Card".to_owned();
+        let s1 = scope(1)?;
+        let ctx = make_ctx(Some(card.clone()), Some(s1.clone()));
+        let words = asked_with(&ctx, Some(&head));
+        let w5 = words.each_ref().map(String::as_str);
+        let r1 = RunId::new("run_1");
+        db.insert_run(&r1, &flow, RunStatus::Failed, 1).await?;
+        record(
+            &db,
+            &r1,
+            &s1,
+            "a",
+            &map(&[("prompt", text("start"))]),
+            &w5,
+            map(&[("text", text("a1")), ("workspace", snap(&head))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r1,
+            &s1,
+            "b",
+            &map(&[("prompt", text("a1")), ("workspace", snap(&head))]),
+            &w5,
+            map(&[("text", text("b1"))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r1,
+            &s1,
+            "r",
+            &map(&[("prompt", text("b1"))]),
+            &w5,
+            map(&[("text", text("r1"))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r1,
+            &s1,
+            "c",
+            &map(&[("prompt", text("r1"))]),
+            &w5,
+            map(&[("text", text("c1"))]),
+        )
+        .await?;
+
+        async fn kept(k: Option<Arc<RunKeying>>, g: &FlowGraph) -> TestResult<Vec<String>> {
+            let plan = k.ok_or("no keying")?.plan_after_failure(g).await;
+            Ok(plan.map_or_else(Vec::new, |(_, ids)| ids.into_iter().map(|i| i.0).collect()))
+        }
+        // a -> b -> r(review) -> c keeps [a, b], never the review node or c.
+        assert_eq!(
+            kept(RunKeying::of(&db, &ctx, Some(&head)), &flow).await?,
+            ["a", "b"]
+        );
+        // A wait-for-me step keeps nothing.
+        let wait_flow = chain_flow(true)?;
+        assert!(
+            kept(RunKeying::of(&db, &ctx, Some(&head)), &wait_flow)
+                .await?
+                .is_empty()
+        );
+        // Changed card text or another base commit keeps nothing.
+        let mut edited = card.clone();
+        edited.brief = "Other".to_owned();
+        let edited_ctx = make_ctx(Some(edited), Some(s1.clone()));
+        assert!(
+            kept(RunKeying::of(&db, &edited_ctx, Some(&head)), &flow)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            kept(RunKeying::of(&db, &ctx, Some("1111111")), &flow)
+                .await?
+                .is_empty()
+        );
+        // A lost newest commit drops the key whole (run_1's intact commit must not answer).
+        let r2 = RunId::new("run_2");
+        db.insert_run(&r2, &flow, RunStatus::Failed, 2).await?;
+        let dead = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+        record(
+            &db,
+            &r2,
+            &s1,
+            "a",
+            &map(&[("prompt", text("start"))]),
+            &w5,
+            map(&[("text", text("a1")), ("workspace", snap(dead))]),
+        )
+        .await?;
+        assert!(
+            kept(RunKeying::of(&db, &ctx, Some(&head)), &flow)
+                .await?
+                .is_empty()
+        );
+
+        // A 4-word row (recorded before base was added) hashes apart even when base is empty.
+        let s2 = scope(2)?;
+        let ctx2 = make_ctx(None, Some(s2.clone()));
+        let words2 = asked_with(&ctx2, None);
+        let w4 = [&words2[0][..], &words2[1], &words2[2], &words2[3]];
+        let r3 = RunId::new("run_3");
+        db.insert_run(&r3, &flow, RunStatus::Failed, 3).await?;
+        record(
+            &db,
+            &r3,
+            &s2,
+            "a",
+            &map(&[("prompt", text("start"))]),
+            &w4,
+            map(&[("text", text("a1")), ("workspace", snap(""))]),
+        )
+        .await?;
+        assert!(
+            kept(RunKeying::of(&db, &ctx2, None), &flow)
+                .await?
+                .is_empty()
+        );
+
+        // A node before a loop is kept; the loop and what follows it are not.
+        let loop_flow = compile(json!({
+            "schema_version": 1, "flow_id": "flw_l", "name": "l", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "work", "order_index": 1, "title": "work", "description": ""}],
+            "inputs": [],
+            "loops": [{"node_id": "l", "label": "l", "turn_id": "work", "member_node_ids": ["m"],
+                "policy": {"max_iterations": 2, "break_on_quota_warning": false, "until_data": []},
+                "position": {"x": 2, "y": 0}}],
+            "agents": [
+                {"node_id": "a", "label": "a", "agent_id": "agt", "turn_id": "work", "position": {"x": 1, "y": 0}},
+                {"node_id": "m", "label": "m", "agent_id": "agt", "turn_id": "work", "parent_loop_id": "l", "position": {"x": 3, "y": 0}},
+                {"node_id": "w", "label": "w", "agent_id": "agt", "turn_id": "work", "position": {"x": 4, "y": 0}},
+                {"node_id": "z", "label": "z", "agent_id": "agt", "turn_id": "work", "position": {"x": 5, "y": 0}},
+            ],
+            "connections": [
+                link("e1", ("start", "out"), ("a", "prompt"), "Forward"),
+                link("e2", ("a", "text"), ("l", "in"), "Forward"),
+                link("e3", ("a", "text"), ("m", "prompt"), "Forward"),
+                link("e4", ("l", "continue"), ("m", "feedback"), "Forward"),
+                link("e5", ("m", "text"), ("l", "feedback"), "LoopBack"),
+                link("e6", ("l", "exit"), ("w", "feedback"), "Forward"),
+                link("e7", ("w", "text"), ("z", "prompt"), "Forward"),
+            ],
+        }))?;
+        let s3 = scope(3)?;
+        let ctx3 = make_ctx(None, Some(s3.clone()));
+        let words3 = asked_with(&ctx3, None);
+        let w3 = words3.each_ref().map(String::as_str);
+        let r4 = RunId::new("run_4");
+        db.insert_run(&r4, &loop_flow, RunStatus::Failed, 4).await?;
+        record(
+            &db,
+            &r4,
+            &s3,
+            "a",
+            &map(&[("prompt", text("start"))]),
+            &w3,
+            map(&[("text", text("a1"))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r4,
+            &s3,
+            "m",
+            &map(&[("prompt", text("a1"))]),
+            &w3,
+            map(&[("text", text("m1"))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r4,
+            &s3,
+            "w",
+            &map(&[("feedback", text("m1"))]),
+            &w3,
+            map(&[("text", text("w1"))]),
+        )
+        .await?;
+        record(
+            &db,
+            &r4,
+            &s3,
+            "z",
+            &map(&[("prompt", text("w1"))]),
+            &w3,
+            map(&[("text", text("z1"))]),
+        )
+        .await?;
+        assert_eq!(
+            kept(RunKeying::of(&db, &ctx3, None), &loop_flow).await?,
+            ["a"]
+        );
+        Ok(())
     }
 }
