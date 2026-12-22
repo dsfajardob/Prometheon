@@ -112,6 +112,10 @@ pub fn compile_turn_slice(
     let member = |id: &NodeId| by_id.get(id).is_some_and(|n| in_step(n));
     let mut edges = Vec::new();
     let mut missing = BTreeMap::new();
+    // What the step takes is read from the graph's own copy of it, when the graph has one: a
+    // session's run graph carries an entry of a node that is off to its stand-ins.
+    let takes = (graph.ui_meta.iter().flat_map(|m| &m.turns)).find(|t| t.id == step.id);
+    let takes = takes.unwrap_or(step);
     for edge in &graph.edges {
         if !member(&edge.target_node) {
             continue;
@@ -130,7 +134,7 @@ pub fn compile_turn_slice(
                 let mut own = (*source).clone();
                 if let NodeKind::Input { value } = &mut own.kind {
                     let out = (&source.id, &PortId::from(ports::INPUT_OUT));
-                    *value = narrow(step, out, value, &mut missing);
+                    *value = narrow(takes, out, value, &mut missing);
                 }
                 nodes.push(own);
             }
@@ -152,7 +156,7 @@ pub fn compile_turn_slice(
         };
         let entry_id = NodeId::from(format!("entry__{}__{}", key.0, key.1));
         if !nodes.iter().any(|n| n.id == entry_id) {
-            let taken = narrow(step, (&key.0, &key.1), value, &mut missing);
+            let taken = narrow(takes, (&key.0, &key.1), value, &mut missing);
             nodes.push(entry_node(entry_id.clone(), source, value, taken));
         }
         edges.push(FlowEdge {
@@ -712,6 +716,17 @@ mod tests {
             let port = result.and_then(|n| n.outputs.first()).map(|p| p.data_type);
             assert_eq!(port, Some(PortDataType::Json), "{inputs}");
         }
+        // A skipped value stays skipped under "Nothing": the node that did not run still shows.
+        let mut skipped = entry.clone();
+        skipped.insert(at("build_b", "result"), FlowValue::Skip);
+        let mut def = step("s_review", None)?;
+        def.inputs = serde_json::from_value(json!([none("build_b")]))?;
+        let Ok(slice) = compile_turn_slice(&graph, &def, &[], &skipped, None) else {
+            panic!("a skipped value compiles");
+        };
+        let result = (slice.graph.nodes.iter()).find(|n| n.id.as_str() == "entry__build_b__result");
+        let value = FlowValue::Skip;
+        assert_eq!(result.map(|n| &n.kind), Some(&NodeKind::Input { value }));
         // An entry for a later step's node, or for no node, changes nothing.
         let later = json!([none("review"), none("ghost")]);
         assert_eq!(compile("s_build", later)?, compile("s_build", json!(null))?);

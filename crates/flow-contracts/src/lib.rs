@@ -806,8 +806,10 @@ pub struct FlowTurnDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<StepGateDef>,
     /// "Wait for me": the session waits before this step starts, in every round, until the
-    /// person says Continue or Stop here. Nothing decides it for them, YOLO included. `None`
-    /// means no. Read it through [`FlowTurnDef::waits_for_me`].
+    /// person says Continue or Stop here. Nothing decides it for them, YOLO included. Continue
+    /// lets the step run for that round, reruns included (a repair, a review's re-entry, a card
+    /// sent back, a resume after a cut): none asks again; a new round always asks. `None` means
+    /// no. Read it through [`FlowTurnDef::waits_for_me`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_me: Option<bool>,
     /// How much this step takes of each value in its reach. `None` means all of each.

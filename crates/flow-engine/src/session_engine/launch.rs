@@ -188,7 +188,7 @@ pub fn build_turns_from_flow(
                     expected_kind: step.output_kind,
                     description: step.description.clone(),
                 },
-                // A gate after, or "wait for me" in either spelling.
+                // A gate after counts too; `waits_for_me` reads both spellings of the one before.
                 human_gate: step.gate.is_some() || step.waits_for_me(),
                 loop_label: None,
                 status,

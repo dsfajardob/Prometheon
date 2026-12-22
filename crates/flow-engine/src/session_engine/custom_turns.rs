@@ -8,19 +8,32 @@ use std::borrow::Cow;
 use flow_contracts::{FLOW_INPUT_SOURCE, FlowTurnDef, FlowValue, StepInputDef};
 use serde_json::{Map, Value};
 
-/// The entry of `step` that narrows `source`: the first, as the validator refuses a second.
-/// An entry that names no value in the step's reach is never asked for, so it changes nothing.
+/// The entry of `step` that narrows `source`: of two, the stricter (an entry of a node that is
+/// off goes to its stand-ins). An entry that names no value in the step's reach is never asked
+/// for, so it changes nothing.
 #[must_use]
 pub fn step_input<'a>(step: &'a FlowTurnDef, source: &str) -> Option<&'a StepInputDef> {
-    step.inputs.iter().flatten().find(|i| i.source() == source)
+    let rank = |i: &&StepInputDef| match i {
+        StepInputDef::None { .. } => 0,
+        StepInputDef::SelectedFields { .. } => 1,
+        StepInputDef::Whole { .. } => 2,
+    };
+    (step.inputs.iter().flatten())
+        .filter(|i| i.source() == source)
+        .min_by_key(rank)
 }
 
 /// What a step takes of `value` under `entry`: no entry or `whole`, the value; `none`, empty
 /// text; `selected_fields`, only the named top-level fields of a JSON object (of text that
 /// parses as one too, kept as text), a field it does not have left out, and empty text for a
-/// value that is not structured (plain text, an array, an asset, a workspace).
+/// value that is not structured (plain text, an array, an asset, a workspace). A skipped value
+/// stays skipped. "Nothing" keeps the value off the step's port, so off its prompt; it does not
+/// hide the earlier steps' code, the card's text or talk lines from its agents.
 #[must_use]
 pub fn take_input(entry: Option<&StepInputDef>, value: &FlowValue) -> FlowValue {
+    if value.is_skip() {
+        return FlowValue::Skip;
+    }
     let fields = match entry {
         None | Some(StepInputDef::Whole { .. }) => return value.clone(),
         Some(StepInputDef::None { .. }) => return FlowValue::Text(String::new()),
@@ -30,7 +43,7 @@ pub fn take_input(entry: Option<&StepInputDef>, value: &FlowValue) -> FlowValue 
         return FlowValue::Text(String::new());
     };
     let picked: Map<String, Value> = (object.iter())
-        .filter(|(key, _)| fields.contains(key))
+        .filter(|(key, _)| fields.iter().any(|f| f.trim() == key.as_str()))
         .map(|(key, field)| (key.clone(), field.clone()))
         .collect();
     if matches!(value, FlowValue::Text(_)) {
@@ -44,11 +57,12 @@ pub fn take_input(entry: Option<&StepInputDef>, value: &FlowValue) -> FlowValue 
 /// structured): left out by [`take_input`] while the step still runs; for the person to see.
 #[must_use]
 pub fn missing_fields(entry: Option<&StepInputDef>, value: &FlowValue) -> Vec<String> {
-    let Some(StepInputDef::SelectedFields { fields, .. }) = entry else {
+    let (Some(StepInputDef::SelectedFields { fields, .. }), false) = (entry, value.is_skip())
+    else {
         return Vec::new();
     };
     let object = structured(value);
-    let has = |field: &String| object.as_ref().is_some_and(|o| o.contains_key(field));
+    let has = |f: &String| object.as_ref().is_some_and(|o| o.contains_key(f.trim()));
     fields.iter().filter(|f| !has(f)).cloned().collect()
 }
 
@@ -101,27 +115,45 @@ mod tests {
         let whole = entry(json!({ "mode": "whole", "source": "plan" }))?;
         let none = entry(json!({ "mode": "none", "source": "plan" }))?;
         let some = entry(json!({ "mode": "selected_fields", "source": "plan",
-            "fields": ["keep", "gone"] }))?;
+            "fields": ["keep", " gone "] }))?;
+        let trimmed = entry(json!({ "mode": "selected_fields", "source": "plan",
+            "fields": [" keep "] }))?;
+        let workspace = FlowValue::Workspace(serde_json::from_value(json!({ "repo_root": "/r",
+            "commit_sha": "c", "hidden_ref": "h", "diff_asset": null }))?);
+        let asset = FlowValue::Asset(serde_json::from_value(
+            json!({ "hash": "h", "kind": "Image",
+            "mime": "image/png", "size_bytes": 1, "filename": "a.png", "producer_node": "n" }),
+        )?);
         let kept = json!({ "keep": 1 });
         // (entry, value, taken, missing fields)
         for (entry, value, want, missing) in [
             (None, &json, json.clone(), &[][..]),
             (Some(&whole), &plain, plain.clone(), &[]),
             (Some(&none), &json, empty.clone(), &[]),
-            (Some(&none), &FlowValue::Skip, empty.clone(), &[]),
-            (Some(&some), &json, FlowValue::Json(kept.clone()), &["gone"]),
+            (Some(&none), &FlowValue::Skip, FlowValue::Skip, &[]),
+            (Some(&some), &FlowValue::Skip, FlowValue::Skip, &[]),
+            (Some(&none), &workspace, empty.clone(), &[]),
+            (Some(&some), &asset, empty.clone(), &["keep", " gone "]),
+            (Some(&some), &workspace, empty.clone(), &["keep", " gone "]),
+            (Some(&trimmed), &json, FlowValue::Json(kept.clone()), &[]),
+            (
+                Some(&some),
+                &json,
+                FlowValue::Json(kept.clone()),
+                &[" gone "],
+            ),
             (
                 Some(&some),
                 &text,
                 FlowValue::Text(kept.to_string()),
-                &["gone"],
+                &[" gone "],
             ),
-            (Some(&some), &plain, empty.clone(), &["keep", "gone"]),
+            (Some(&some), &plain, empty.clone(), &["keep", " gone "]),
             (
                 Some(&some),
                 &FlowValue::Json(json!([1])),
                 empty,
-                &["keep", "gone"],
+                &["keep", " gone "],
             ),
         ] {
             let got = take_input(entry, value);
