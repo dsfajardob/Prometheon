@@ -44,11 +44,13 @@ const EMPTY = { items: NO_ROWS, notices: NO_ROWS, activity: NO_ACTIVITY, loaded:
 export function createAttentionStore(): UseBoundStore<StoreApi<AttentionStoreState>> {
   return create<AttentionStoreState>((set, get) => {
     // Outside the state: one subscription for every watcher; a mark that each frame and each drop
-    // moves, so a read that started before them never overwrites what they left; and the number of
-    // drops, so a release from before a reset releases nothing.
+    // moves, so a read that started before them never overwrites what they left; the number of
+    // reads started, so only the latest one's answer is kept; and the number of drops, so a
+    // release from before a reset releases nothing.
     let watchers = 0;
     let unsubscribe: (() => void) | null = null;
     let mark = 0;
+    let reads = 0;
     let drops = 0;
     const take = (lists: AttentionLists): void => {
       set({ items: lists.items, notices: lists.notices, activity: lists.activity, loaded: true });
@@ -64,9 +66,11 @@ export function createAttentionStore(): UseBoundStore<StoreApi<AttentionStoreSta
     };
     const read = async (client: AttentionReader): Promise<boolean> => {
       const started = mark;
+      const readNo = ++reads;
       try {
         const lists = await client.listAttention();
-        if (mark === started) take(lists);
+        // A read that lost to a newer frame or a later read still answered: it did not fail.
+        if (mark === started && readNo === reads) take(lists);
         return true;
       } catch {
         // The last snapshot stays; the next open of the socket reads again.

@@ -69,6 +69,17 @@ describe('useAttentionStore', () => {
     expect(ids(store.getState().items)).toEqual(['new']);
   });
 
+  it('of two reads that overlap, the one started last wins, whichever answers first', async () => {
+    const store = createAttentionStore();
+    const route = heldRoute();
+    const first = store.getState().read(route.reader);
+    const second = store.getState().read(route.reader);
+    route.answer(1, lists([row('newer')]));
+    route.answer(0, lists([row('older')]));
+    expect([await first, await second]).toEqual([true, true]);
+    expect(ids(store.getState().items)).toEqual(['newer']);
+  });
+
   it('reads once again after every reconnect', async () => {
     const store = createAttentionStore();
     const { stream, state } = fakeStream();
