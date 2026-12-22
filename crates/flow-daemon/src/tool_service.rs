@@ -167,7 +167,8 @@ pub(crate) fn coordinator_tool_name(name: &str) -> String {
 const SECRET_MARK: &str = "[withheld: it looked like a secret]";
 
 fn is_hidden_char(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
         || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
 }
@@ -257,6 +258,17 @@ fn scrub_value_in_place(value: &mut Value) {
     }
 }
 
+fn value_has_line_marker(value: &Value) -> bool {
+    match value {
+        Value::String(s) => flow_engine::has_secret_line_marker(s),
+        Value::Array(items) => items.iter().any(value_has_line_marker),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| flow_engine::has_secret_line_marker(k) || value_has_line_marker(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
 fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
     if !has_hidden_char(value) && crate::secret_scan::ensure_no_secret(value).is_ok() {
         let raw = serde_json::to_string(value).unwrap_or_default();
@@ -266,6 +278,10 @@ fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
     }
     let mut clean = value.clone();
     strip_hidden_chars(&mut clean);
+    let pre_raw = serde_json::to_string(&clean).unwrap_or_default();
+    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&pre_raw) {
+        return std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
+    }
     scrub_value_in_place(&mut clean);
     let raw = serde_json::to_string(&clean).unwrap_or_default();
     if crate::secret_scan::ensure_no_secret(&clean).is_err()
@@ -435,11 +451,33 @@ pub fn tool_to_str(tool: AgentToolName) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SeqEntry {
+    last_seq: u32,
+    active_refs: usize,
+}
+
+fn retain_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
+    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    let e = m.entry(inv_id.to_owned()).or_default();
+    e.active_refs = e.active_refs.saturating_add(1);
+}
+
+fn release_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
+    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(e) = m.get_mut(inv_id) {
+        e.active_refs = e.active_refs.saturating_sub(1);
+        if e.active_refs == 0 {
+            m.remove(inv_id);
+        }
+    }
+}
+
 /// In-memory ticket store and dispatcher for agent tool calls.
 #[derive(Clone, Default)]
 pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
-    call_seqs: Arc<Mutex<HashMap<String, u32>>>,
+    call_seqs: Arc<Mutex<HashMap<String, SeqEntry>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
     /// The host modules, and the module tools offered to each live node.
@@ -487,11 +525,14 @@ impl AgentToolService {
         let (a, b) = (uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let ticket = RunTicket::new(format!("ptk_{a}{b}"));
         let now = Instant::now();
+        let inv_id = ctx.invocation_id.clone();
+        let mut expired = Vec::new();
         let mut tickets = self.lock();
         tickets.retain(|_, entry| {
             let live = entry.expires_at > now;
             if !live {
                 entry.cancel.cancel();
+                expired.push(entry.ctx.invocation_id.clone());
             }
             live
         });
@@ -507,6 +548,11 @@ impl AgentToolService {
                 coordinator,
             },
         );
+        drop(tickets);
+        retain_seq(&self.call_seqs, &inv_id);
+        for old_inv in expired {
+            release_seq(&self.call_seqs, &old_inv);
+        }
         ticket
     }
 
@@ -514,10 +560,7 @@ impl AgentToolService {
     /// it and returns the output it last handed in through an accepted `submit_output`.
     pub fn revoke(&self, ticket: &RunTicket) -> Option<SubmitOutputPayload> {
         let entry = self.lock().remove(&digest(ticket.expose()))?;
-        self.call_seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&entry.ctx.invocation_id);
+        release_seq(&self.call_seqs, &entry.ctx.invocation_id);
         entry.cancel.cancel();
         entry.submitted
     }
@@ -556,10 +599,7 @@ impl AgentToolService {
             entry.cancel.cancel();
             tickets.remove(&key);
             drop(tickets);
-            self.call_seqs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&inv_id);
+            release_seq(&self.call_seqs, &inv_id);
             return None;
         }
         let calls = Arc::clone(&entry.plugin_calls);
@@ -578,7 +618,13 @@ impl AgentToolService {
         let ctx = self
             .context(raw_ticket)
             .ok_or(ToolCallError::Unauthorized)?;
-        if !ctx.grants.tools.contains(&tool) {
+        if matches!(
+            tool,
+            AgentToolName::HostModuleTool
+                | AgentToolName::PluginTool
+                | AgentToolName::CoordinatorCommand
+        ) || !ctx.grants.tools.contains(&tool)
+        {
             return Err(ToolCallError::Forbidden(tool));
         }
         let store = workspaces
@@ -774,9 +820,10 @@ impl AgentToolService {
                 .call_seqs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let e = m.entry(c.invocation_id.clone()).or_insert(db_max);
-            *e = (*e).max(db_max).saturating_add(1);
-            *e
+            let e = m.entry(c.invocation_id.clone()).or_default();
+            e.active_refs = e.active_refs.saturating_add(1);
+            e.last_seq = e.last_seq.max(db_max).saturating_add(1);
+            e.last_seq
         };
         let call_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
         let ev = flow_contracts::SessionEvent::ToolCalled {
@@ -795,6 +842,8 @@ impl AgentToolService {
             clock,
             raw_args,
             args_json,
+            invocation_id: c.invocation_id.clone(),
+            call_seqs: Arc::clone(&self.call_seqs),
         }
     }
 
@@ -1120,6 +1169,14 @@ pub(crate) struct CallSpan {
     clock: Instant,
     raw_args: Option<String>,
     args_json: String,
+    invocation_id: String,
+    call_seqs: Arc<Mutex<HashMap<String, SeqEntry>>>,
+}
+
+impl Drop for CallSpan {
+    fn drop(&mut self) {
+        release_seq(&self.call_seqs, &self.invocation_id);
+    }
 }
 
 impl CallSpan {
@@ -1152,7 +1209,7 @@ impl CallSpan {
             .await?;
         let ev = flow_contracts::SessionEvent::ToolReturned {
             invocation_id: c.invocation_id.clone(),
-            call_id: self.call_id,
+            call_id: self.call_id.clone(),
             seq: self.seq,
             tool: self.tool,
             result_preview: crate::event_store::preview_240(result_text),
@@ -1583,5 +1640,135 @@ mod tests {
         }
         let ticket = service.issue_coordinator(ctx(Some("ses_a")), scope(), ttl);
         assert!(ticket.is_some_and(|t| service.coordinator_context(t.expose()).is_some()));
+    }
+
+    #[test]
+    fn scrub_tool_json_withholds_split_pem_and_control_obfuscated_keys() {
+        let split_pem = serde_json::json!({
+            "title": "Split PEM",
+            "acceptance_criteria": [
+                "-----BEGIN\u{0007} OPENSSH PRIVATE KEY-----",
+                "MIIEpAIBAAKCAQEA7splitPemBodyLine999",
+                "-----END OPENSSH PRIVATE KEY-----"
+            ]
+        });
+        let scrubbed_pem = serde_json::to_string(&*scrub_tool_json(&split_pem)).unwrap_or_default();
+        assert!(!scrubbed_pem.contains("MIIEpAIBAAKCAQEA7splitPemBodyLine999"));
+        assert!(!scrubbed_pem.contains("PRIVATE KEY"));
+
+        let c0_c1 = serde_json::json!({
+            "a": "sk-\u{0007}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+            "b": "sk-\u{0085}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
+        });
+        let scrubbed_keys = serde_json::to_string(&*scrub_tool_json(&c0_c1)).unwrap_or_default();
+        assert!(!scrubbed_keys.contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[tokio::test]
+    async fn call_seqs_survive_ticket_revocation_while_an_in_flight_span_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let stores = WorkspaceStores::default();
+        let store = stores.open(tmp.path()).await?;
+        let ctx = ToolContext {
+            invocation_id: "inv_shared".to_owned(),
+            run_id: RunId::new("run_1"),
+            node_id: NodeId::from("n"),
+            kind: InvocationKind::Consult,
+            session_id: Some(SessionId::new("ses_a")),
+            turn_id: None,
+            card_id: None,
+            workspace_root: tmp.path().to_path_buf(),
+            grants: ToolGrantSet {
+                tools: vec![
+                    AgentToolName::HostModuleTool,
+                    AgentToolName::PluginTool,
+                    AgentToolName::CoordinatorCommand,
+                ],
+                ..ToolGrantSet::default()
+            },
+            output_contract: OutputContract::Any,
+        };
+        let service = AgentToolService::default();
+        let ttl = Duration::from_secs(60);
+
+        // Log-only tool variants are forbidden on `/mcp` even if present in `ctx.grants.tools`.
+        let worker = service.issue(ctx.clone(), ttl);
+        for log_only in [
+            AgentToolName::HostModuleTool,
+            AgentToolName::PluginTool,
+            AgentToolName::CoordinatorCommand,
+        ] {
+            let err = service
+                .call(&stores, worker.expose(), log_only, serde_json::json!({}))
+                .await;
+            assert!(matches!(err, Err(ToolCallError::Forbidden(t)) if t == log_only));
+        }
+        service.revoke(&worker);
+
+        let scope = || CoordinatorScope::new(SessionId::new("ses_a"), None, Vec::new(), 0);
+        let t1 = service
+            .issue_coordinator(ctx.clone(), scope(), ttl)
+            .ok_or("t1")?;
+        let span1 = service
+            .begin_call(
+                &store,
+                &ctx,
+                AgentToolName::CoordinatorCommand,
+                &serde_json::json!({}),
+                "",
+            )
+            .await;
+        assert_eq!(span1.seq, 1);
+
+        // Attempt 1's ticket is revoked while `span1` has not written row 1 to SQLite yet.
+        service.revoke(&t1);
+        let t2 = service
+            .issue_coordinator(ctx.clone(), scope(), ttl)
+            .ok_or("t2")?;
+        let span2 = service
+            .begin_call(
+                &store,
+                &ctx,
+                AgentToolName::CoordinatorCommand,
+                &serde_json::json!({}),
+                "",
+            )
+            .await;
+        assert_eq!(span2.seq, 2);
+
+        let ok = reply(&serde_json::json!({"ok": true}), false);
+        span2
+            .record(
+                &store,
+                &ctx,
+                "coordinator_command:session_state",
+                ok.clone(),
+                "",
+                None,
+            )
+            .await?;
+        span1
+            .record(
+                &store,
+                &ctx,
+                "coordinator_command:session_state",
+                ok,
+                "",
+                None,
+            )
+            .await?;
+        service.revoke(&t2);
+
+        let rows = store.db().list_tool_calls("inv_shared").await?;
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(
+            service
+                .call_seqs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        Ok(())
     }
 }

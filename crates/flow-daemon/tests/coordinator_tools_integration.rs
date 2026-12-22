@@ -588,7 +588,9 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
         "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
         "a1a1a1a1a1a1a1a1a1a1",
     );
+    let ctrl_key = "sk-\u{0007}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
     let pem_body = "b3BlbnNzaC1rZXktdjEAAAAAQyNTUxOQAAACD";
+    let split_pem_body = "MIIEpAIBAAKCAQEA7splitPemBodyLine999";
     let pem = format!(
         "-----BEGIN OPENSSH PRIVATE KEY-----\n{pem_body}\n-----END OPENSSH PRIVATE KEY-----"
     );
@@ -618,7 +620,19 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
         ("resume_session", json!({}), true),
         (
             "create_card",
-            json!({ "title": "Leak", "brief": format!("token {secret_key}") }),
+            json!({ "title": "Leak", "brief": format!("token {secret_key} {ctrl_key}") }),
+            true,
+        ),
+        (
+            "create_card",
+            json!({
+                "title": "Split PEM",
+                "acceptance_criteria": [
+                    "-----BEGIN OPENSSH PRIVATE KEY-----",
+                    split_pem_body,
+                    "-----END OPENSSH PRIVATE KEY-----",
+                ],
+            }),
             true,
         ),
         (
@@ -656,8 +670,9 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
             "Resume, in the session's controls",
         ),
         (8, "create_card", true, "zero-credential policy"),
-        (9, "return_card_to_backlog", true, "has no card C-99"),
-        (10, "rm", true, "Unknown tool 'rm'"),
+        (9, "create_card", true, "zero-credential policy"),
+        (10, "return_card_to_backlog", true, "has no card C-99"),
+        (11, "rm", true, "Unknown tool 'rm'"),
     ];
     assert_eq!(calls.len(), expected.len());
     for (rec, (seq, cmd, is_err, snippet)) in calls.iter().zip(expected) {
@@ -749,7 +764,7 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
             saw_pause = true;
         }
     }
-    assert_eq!(called, (1..=10).collect::<Vec<_>>());
+    assert_eq!(called, (1..=11).collect::<Vec<_>>());
     assert_eq!(
         returned,
         expected
@@ -764,18 +779,22 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
         serde_json::to_string(&calls)?,
         serde_json::to_string(&events)?
     );
-    for secret in [secret_key, secret_var, pem_body, "PRIVATE KEY"] {
+    for secret in [
+        secret_key,
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+        secret_var,
+        pem_body,
+        split_pem_body,
+        "PRIVATE KEY",
+    ] {
         assert!(!dump.contains(secret), "leaked '{secret}'");
     }
-    assert!(
-        calls[7]
-            .args_json
-            .contains("[withheld: it looked like a secret]")
-    );
-    assert!(
-        calls[8]
-            .args_json
-            .contains("[withheld: it looked like a secret]")
-    );
+    for idx in [7, 8, 9] {
+        assert!(
+            calls[idx]
+                .args_json
+                .contains("[withheld: it looked like a secret]")
+        );
+    }
     Ok(())
 }
