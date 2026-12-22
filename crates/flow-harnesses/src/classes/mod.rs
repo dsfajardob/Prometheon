@@ -235,6 +235,7 @@ pub fn preview_invocation(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     }
 }
 
@@ -575,7 +576,7 @@ mod tests {
                     "--system-prompt",
                     "You are a disciplined Rust engineer.\n",
                     "--tools",
-                    "Task",
+                    "",
                 ],
                 expected_minimal_args: &[
                     "--print",
@@ -589,7 +590,7 @@ mod tests {
                     "--permission-mode",
                     "bypassPermissions",
                     "--tools",
-                    "Task",
+                    "",
                 ],
                 expected_stdin: Some("Generate a concise summary deliverable."),
                 expected_env_keys: &[],

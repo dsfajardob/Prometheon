@@ -296,31 +296,111 @@ mod claude {
         assert_eq!(tokens(&lines), one.map(|n| n * 3));
     }
 
-    #[test]
-    fn the_sub_agent_tool_is_listed_unless_the_agent_turns_it_off() {
-        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
-        inv.permissions = ToolPermissions {
-            read: true,
-            edit: false,
-            shell: true,
-            web: false,
+    fn perms(read: bool, edit: bool, shell: bool, web: bool) -> ToolPermissions {
+        ToolPermissions {
+            read,
+            edit,
+            shell,
+            web,
             library_item_ids: Vec::new(),
-        };
-        for (setting, want) in [
-            (Some(true), "Read,Glob,Grep,Bash,Task"),
-            (None, "Read,Glob,Grep,Bash,Task"),
-            (Some(false), "Read,Glob,Grep,Bash"),
-        ] {
-            assert_eq!(ClaudeCodeHarness.tool_names(&inv, setting).join(","), want);
         }
+    }
+
+    /// The `--tools` value of a run with these permissions and this switch.
+    fn tools_arg(permissions: ToolPermissions, setting: Option<bool>) -> String {
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = permissions;
+        inv.sub_agents = setting;
         let args = ClaudeCodeHarness.build_invocation(&inv).args;
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["--tools", "Read,Glob,Grep,Bash,Task"])
-        );
-        assert!(line(FIRST, 1).contains("\"tools\":[\"Task\","));
+        let at = args.iter().position(|a| a == "--tools");
+        at.and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_sub_agent_tool_is_listed_beside_any_other_tool_unless_the_agent_turns_it_off() {
+        let full = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch";
+        for (permissions, listed) in [
+            (perms(false, false, false, false), ""),
+            (perms(true, false, false, false), "Read,Glob,Grep"),
+            (
+                perms(true, false, false, true),
+                "Read,Glob,Grep,WebFetch,WebSearch",
+            ),
+            (perms(true, true, true, true), full),
+        ] {
+            let with = if listed.is_empty() {
+                String::new()
+            } else {
+                format!("{listed},Task")
+            };
+            for setting in [None, Some(true)] {
+                assert_eq!(tools_arg(permissions.clone(), setting), with, "{setting:?}");
+            }
+            assert_eq!(tools_arg(permissions, Some(false)), listed);
+        }
+        // A read-only folder the rules cannot hold takes the edit tools away, and with them the
+        // last tool the sub-agent could use.
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = perms(false, true, false, false);
+        inv.read_only_dirs = Some(vec![std::path::PathBuf::from("/a*b")]);
+        assert!(ClaudeCodeHarness.tool_names(&inv).is_empty());
         assert!(ClaudeCodeHarness.reports_sub_agents());
         assert!(ClaudeCodeHarness.harness_capabilities().sub_agents);
+    }
+
+    const LIMITS: &str =
+        include_str!("../../../tests/fixtures/subagents/claude-limits.stdout.jsonl");
+
+    /// The recording that the sub-agent tool rests on: a run with read and edit, no shell, and a
+    /// read-only folder; its sub-agent was asked to run a command and to write in both folders.
+    #[test]
+    fn a_sub_agent_keeps_its_runs_tools_and_read_only_folders() {
+        let init: serde_json::Value = serde_json::from_str(line(LIMITS, 1)).unwrap_or_default();
+        let mut listed: Vec<&str> = (init["tools"].as_array().into_iter().flatten())
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = perms(true, true, false, false);
+        let mut asked = ClaudeCodeHarness.tool_names(&inv);
+        listed.sort_unstable();
+        asked.sort_unstable();
+        assert_eq!(listed, asked);
+        assert!(asked.contains(&"Task") && !asked.contains(&"Bash"));
+        // Lines 8 and 11: the write into the read-only folder is refused, the other one is not.
+        let result_of = |n: usize| match &sub_events(line(LIMITS, n))[..] {
+            [
+                SubAgentStreamEvent::Activity {
+                    event: HarnessStreamEvent::ToolResult { ok, call_id, .. },
+                    ..
+                },
+            ] => Some((*ok, call_id.clone())),
+            _ => None,
+        };
+        let protected = Some("toolu_01GFMuNDiQxXvFrG6hBsL2DQ".to_owned());
+        let open = Some("toolu_01A9sfm2tb9uRmTuZPZ1WbBU".to_owned());
+        assert_eq!(result_of(8), Some((false, protected)));
+        assert_eq!(result_of(11), Some((true, open)));
+        assert!(line(LIMITS, 7).contains("/protected/sub-wrote.txt"));
+        assert!(line(LIMITS, 10).contains("/open/sub-wrote.txt"));
+        // No line of the recording is a shell call, the run's own or the sub-agent's.
+        let calls: Vec<String> = LIMITS
+            .lines()
+            .flat_map(|l| {
+                let own = run_events(l);
+                let sub = sub_events(l).into_iter().filter_map(|ev| match ev {
+                    SubAgentStreamEvent::Activity { event, .. } => Some(event),
+                    SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Ended(_) => None,
+                });
+                own.into_iter().chain(sub).collect::<Vec<_>>()
+            })
+            .filter_map(|e| match e {
+                HarnessStreamEvent::ToolCall { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, ["Agent", "Write", "Write"]);
     }
 
     #[test]

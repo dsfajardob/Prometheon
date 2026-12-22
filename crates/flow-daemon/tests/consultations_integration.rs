@@ -261,6 +261,7 @@ fn asker(
                 prompt,
                 consult_system_parts: None,
                 grants: ToolGrantSet::default(),
+                sub_agents: None,
             },
         );
     }
@@ -571,6 +572,7 @@ async fn submitted_decisions_are_kept_in_output_json() -> TestResult {
                 fork_session: None,
                 stdin_prompt: None,
                 workspace_root: None,
+                sub_agents: None,
             },
             agent_snapshot: snapshot,
             prompt: ComposedPromptBundle::default(),

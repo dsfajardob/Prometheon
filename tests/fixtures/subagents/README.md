@@ -10,6 +10,7 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 |---|---|---|
 | `claude-first.stdout.jsonl` | claude 2.1.352 | `claude --print --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode bypassPermissions --model sonnet --tools default -- <prompt>` |
 | `claude-resumed.stdout.jsonl` | claude 2.1.352 | the same with `--resume <session id>` |
+| `claude-limits.stdout.jsonl` | claude 2.1.352 | `claude --print --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode bypassPermissions --model sonnet --tools Read,Glob,Grep,Edit,Write,Task --add-dir=<protected> --disallowedTools=Edit(/<protected>/**) --disallowedTools=Write(/<protected>/**) -- <prompt>`; the prompt asked one sub-agent to list its tools, run a shell command, write a file in the protected folder and write one in an open folder |
 | `codex-first.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec --json --sandbox workspace-write -- <prompt>` |
 | `codex-resumed.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec resume --json <thread id> -c 'sandbox_mode="workspace-write"' -- <prompt>` |
 | `codex-session-record-*.jsonl` | codex-cli 0.179.0 | the session records Codex wrote under its own sessions folder: the run's and one per sub-agent |
@@ -49,3 +50,11 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
   type `subagent`. `result.usage` is one total. The class asks for `json` today, which was not recorded.
 - **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
+
+## What it shows: `claude-limits.stdout.jsonl` (2026-12-21)
+Line 1 (init) lists exactly `Task, Edit, Glob, Grep, Read, Write`: the name `Task` is accepted in
+`--tools`, and no shell tool is there. The sub-agent reports the same tools as its run and no shell
+tool, and no shell command was run (no `shell-wrote.txt` on disk afterwards). Lines 7 and 8: its
+`Write` into the protected folder is refused ("File is in a directory that is denied by your
+permission settings."), so the deny rules bind a sub-agent. Lines 10 and 11: its `Write` into the
+open folder works. The file holds no account name, host or key.

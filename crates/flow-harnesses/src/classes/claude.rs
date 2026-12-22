@@ -116,9 +116,8 @@ impl_cli_harness_backend! {
                 Some("--system-prompt"),
             );
 
-            // `AgentInvocation` does not carry the agent's `sub_agents` setting yet: none is set.
             args.push("--tools".to_owned());
-            args.push(self.tool_names(invocation, None).join(","));
+            args.push(self.tool_names(invocation).join(","));
             args.extend(read_only.unwrap_or_default());
 
             let is_fork = invocation.fork_session == Some(true)
@@ -212,13 +211,9 @@ impl_cli_harness_backend! {
 
 impl ClaudeCodeHarness {
     /// The `--tools` list of a run: the tools its permissions allow, and the sub-agent tool as
-    /// the agent's resolved `sub_agents` setting says (`None`: no layer set it).
+    /// [`lists_sub_agent_tool`] decides from the agent's switch (`AgentInvocation::sub_agents`).
     #[must_use]
-    pub fn tool_names(
-        &self,
-        invocation: &AgentInvocation,
-        sub_agents: Option<bool>,
-    ) -> Vec<&'static str> {
+    pub fn tool_names(&self, invocation: &AgentInvocation) -> Vec<&'static str> {
         let p = &invocation.permissions;
         let mut tools = Vec::new();
         if p.read {
@@ -233,19 +228,21 @@ impl ClaudeCodeHarness {
         if p.web {
             tools.extend(["WebFetch", "WebSearch"]);
         }
-        if lists_sub_agent_tool(sub_agents) {
+        if lists_sub_agent_tool(invocation.sub_agents, tools.len()) {
             tools.push(CLAUDE_SUB_AGENT_TOOL);
         }
         tools
     }
 }
 
-/// Whether a run may start sub-agents. Nothing set allows it (the user's ruling, 2026-12-21).
-const fn lists_sub_agent_tool(setting: Option<bool>) -> bool {
-    match setting {
-        Some(on) => on,
-        None => true,
-    }
+/// Whether a run lists the sub-agent tool beside its `other_tools`. A sub-agent keeps its run's
+/// `--tools` list and deny rules, as recorded at the checked version only
+/// (`tests/fixtures/subagents/claude-limits.stdout.jsonl`; record it again before a version is
+/// added to `checked_versions`), so it can do nothing its run may not, and in a run without tools
+/// it could do nothing at all. Only the switch turned off removes it: nothing set allows it (the
+/// user's ruling, 2026-12-21).
+const fn lists_sub_agent_tool(setting: Option<bool>, other_tools: usize) -> bool {
+    !matches!(setting, Some(false)) && other_tools > 0
 }
 
 /// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
@@ -740,7 +737,7 @@ mod tests {
             mcp_servers: Vec::new(),
             ..inv
         });
-        assert!(no_tools.args.windows(2).any(|w| w == ["--tools", "Task"]));
+        assert!(no_tools.args.windows(2).any(|w| w == ["--tools", ""]));
         assert!(
             no_tools
                 .args
@@ -815,10 +812,7 @@ mod tests {
                 "{dir:?} must be refused by name, got {err:?}"
             );
             let cmd = ClaudeCodeHarness.build_invocation(&inv);
-            assert!(
-                cmd.args.windows(2).any(|w| w == ["--tools", "Task"]),
-                "{dir:?}"
-            );
+            assert!(cmd.args.windows(2).any(|w| w == ["--tools", ""]), "{dir:?}");
             assert!(
                 !cmd.args.iter().any(|a| a.starts_with("--add-dir")),
                 "{dir:?}"

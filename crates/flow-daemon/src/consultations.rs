@@ -394,6 +394,7 @@ async fn consult(
             fork_session: fork,
             stdin_prompt: None,
             workspace_root: Some(ctx.workspace_root.clone()),
+            sub_agents: peer.sub_agents,
         },
         budgets,
         // No run tools: no MCP server, so no sub-agents either.

@@ -203,6 +203,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
@@ -337,6 +338,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     assert!(
         codex_cmd
@@ -370,6 +372,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     assert!(consult_cmd.scratch_files.is_empty());
     assert!(!consult_cmd.args.iter().any(|a| a == "--mcp-config"));

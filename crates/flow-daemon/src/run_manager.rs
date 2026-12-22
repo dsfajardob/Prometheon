@@ -3640,6 +3640,10 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            sub_agents: flow_engine::invocation_sub_agents(
+                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                caps.sub_agents,
+            ),
         };
         // A granted node reaches the tool service the way every invocation does: the tool MCP
         // server beside its library ones when its CLI takes MCP (else the runner's PATH helper).
