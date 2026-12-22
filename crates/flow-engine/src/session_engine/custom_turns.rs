@@ -13,14 +13,18 @@ use serde_json::{Map, Value};
 /// for, so it changes nothing.
 #[must_use]
 pub fn step_input<'a>(step: &'a FlowTurnDef, source: &str) -> Option<&'a StepInputDef> {
-    let rank = |i: &&StepInputDef| match i {
+    (step.inputs.iter().flatten())
+        .filter(|i| i.source() == source)
+        .min_by_key(|i| strictness(i))
+}
+
+/// How much an entry leaves out: `none` most, then `selected_fields`, then `whole`.
+pub(super) fn strictness(entry: &StepInputDef) -> u8 {
+    match entry {
         StepInputDef::None { .. } => 0,
         StepInputDef::SelectedFields { .. } => 1,
         StepInputDef::Whole { .. } => 2,
-    };
-    (step.inputs.iter().flatten())
-        .filter(|i| i.source() == source)
-        .min_by_key(rank)
+    }
 }
 
 /// What a step takes of `value` under `entry`: no entry or `whole`, the value; `none`, empty
