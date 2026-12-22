@@ -2,8 +2,8 @@
 //! state, human gates and decisions, pause and resume, recovery after a restart, the YOLO
 //! rules that decide gates without the user, delivery timing and tidy-up, and the first usable
 //! version and unfinished-card deletion guard, step checks with their document lock, card and
-//! session estimates, the plan's card waves, owner routing along the flow's router edges, and
-//! the graph a session runs (HC7, zero I/O).
+//! session estimates, the plan's card waves, owner routing along the flow's router edges, what a
+//! step takes of the values in its reach, and the graph a session runs (HC7, zero I/O).
 
 pub mod advice;
 pub mod appetite;
@@ -11,6 +11,7 @@ pub mod appetite_plan;
 pub mod breakpoints;
 pub mod card_loop;
 pub mod cards;
+pub mod custom_turns;
 pub mod decide;
 pub mod delivery;
 pub mod estimates;
