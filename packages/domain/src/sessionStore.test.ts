@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
   ApiErrorEnvelope,
   BrowseDirectoryResponse,
+  InvocationRecord,
   Session,
   SessionCard,
 } from '@prometheon/contracts';
@@ -17,6 +21,7 @@ import { createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClie
 import type { SessionEventHandlers } from './spec003ApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
+  COORDINATOR_NODE_ID,
   computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
@@ -464,6 +469,44 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(endSnap.completedSpans.length).toBe(active.timeline.length);
 
     expect(recomputeSessionStatus(active.turns, active.cards)).toBe('NeedsYou');
+  });
+
+  it('counts the chat replies for the agent that answered, in one row, and leaves a session without them as it was', () => {
+    // The daemon's constant: another value would drop every reply without a word.
+    const contract = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'crates', 'flow-contracts', 'src', 'coordinator.rs');
+    expect(/pub const COORDINATOR_NODE_ID: &str = "([^"]*)";/.exec(readFileSync(contract, 'utf8'))?.[1]).toBe(COORDINATOR_NODE_ID);
+    expect(COORDINATOR_NODE_ID).toBe('_coordinator');
+
+    const reply = (id: string, extra: Partial<InvocationRecord> = {}): InvocationRecord => ({
+      id, run_id: `run_${id}`, node_id: COORDINATOR_NODE_ID, agent_id: 'agt_chat', iteration: 0, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 3_000, input_tokens: 100, output_tokens: 20, incomplete_metrics: false,
+      kind: 'consult', session_id: 'ses_chat', ...extra,
+    });
+    const priced = reply('inv_1', { usage: [{ model: 'fast-1', usage: { input_tokens: 100, output_tokens: 20 }, cached_input_tokens: 100, cache_write_tokens: 0, reasoning_tokens: 0 }] });
+    const moved = reply('inv_2', { succeeded: false, moved: { meant_harness_id: 'fake_cli', meant_model: 'fast-1', harness_id: 'other_cli', model: 'slow-1', reason: 'timeout' } });
+    const work = reply('inv_work', { node_id: 'agent-dev', agent_id: 'agt_dev' });
+    const session = makeSession({
+      id: 'ses_chat',
+      turns: [makeTurn({ agents: [makeExec({ agent_name: 'Developer', duration_ms: 10_000, tokens: { input_tokens: 1_000, output_tokens: 200 } })] })],
+    });
+    const starter = createStarterAgents(1)[0];
+    if (starter === undefined) throw new Error('a starter agent ships');
+    const roster: AgentProfile[] = [{ ...starter, id: 'agt_chat', name: 'Planner' }];
+    const before = computeSessionUsage(session);
+    expect(computeSessionUsage(session, undefined, [work], roster)).toEqual(before);
+
+    const usage = computeSessionUsage(session, undefined, [priced, moved, work], roster);
+    expect(usage.agents.map((a) => a.agentName)).toEqual(['Developer', 'Planner']);
+    expect(usage.agents[1]).toMatchObject({
+      workCount: 0, answersCount: 2, inputTokens: 200, outputTokens: 40, cachedTokens: 100, durationMs: 6_000, avgDurationMs: 3_000,
+      turnsCount: 0, validOutputPercent: null, errorsCount: 1, limitHits: 1, apiEquivalentUsd: null,
+    });
+    expect([usage.inputTokens, usage.outputTokens, usage.cachedTokens, usage.wallTimeMs]).toEqual([1_200, 240, 100, before.wallTimeMs]);
+    // Priced model by model; an agent no longer in the roster is named by its id.
+    const priceOf = (run: { readonly model_label: string }) => (run.model_label === 'fast-1' || run.model_label === 'test-model' ? { input: 3, output: 15 } : undefined);
+    const pricedUsage = computeSessionUsage(session, priceOf, [priced]);
+    expect(pricedUsage.agents[1]).toMatchObject({ agentName: 'agt_chat', apiEquivalentUsd: 0.0009 });
+    expect(pricedUsage.apiEquivalentUsd).toBeCloseTo(0.0069, 6);
   });
 });
 
