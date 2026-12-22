@@ -98,10 +98,11 @@ ALTER TABLE invocations ADD COLUMN final_text TEXT; \
 ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
 const MIGRATION_EPC011_SESSION_CHATS: &str = include_str!("../migrations/epc011_session_chats.sql");
+const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_questions.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 38;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 39;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1307,6 +1308,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
     // A session's chat threads and messages (EPC-011 FTR-CHAT).
     apply_additive_migration(pool, MIGRATION_EPC011_SESSION_CHATS).await?;
+    // The questions agents ask the person and their answers (EPC-011 FTR-QUESTIONS, step 39).
+    apply_additive_migration(pool, MIGRATION_EPC011_QUESTIONS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2732,7 +2735,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (38, 38));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2780,6 +2783,49 @@ mod tests {
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
+        Ok(())
+    }
+
+    /// A store at 38 gets `user_questions` (unique per session and dedup key, two indexes) and
+    /// no table of decisions; a second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_38_upgrades_with_user_questions() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE user_questions; PRAGMA user_version = 38")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
+             ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected = [
+            "idx_user_questions_session_answered",
+            "idx_user_questions_session_card",
+            "sqlite_autoindex_user_questions_1",
+            "sqlite_autoindex_user_questions_2",
+            "user_questions",
+        ];
+        assert_eq!(names, expected);
+        let unique: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_index_info('sqlite_autoindex_user_questions_2') ORDER BY seqno",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(unique, ["session_id", "dedup_key"]);
         Ok(())
     }
 
