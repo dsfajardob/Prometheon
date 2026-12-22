@@ -1050,6 +1050,37 @@ fn root_path_validation_error(code: &str, message: String) -> StartRunError {
     ))
 }
 
+/// Why a plain run of a flow (outside a session) does not start: it asks no one and narrows
+/// nothing, so a flow with a step that waits for the person, or a step that takes less than
+/// all of a value, runs only as a session. `None` for a session's run and any other flow.
+fn plain_run_refusal(launch: &RunLaunch) -> Option<String> {
+    let steps = match launch {
+        RunLaunch::Graph {
+            flow,
+            session: None,
+            ..
+        } => flow
+            .ui_meta
+            .as_ref()
+            .map_or(&[][..], |m| m.turns.as_slice()),
+        RunLaunch::Config { config, .. } => config.turns.as_slice(),
+        RunLaunch::Graph { .. } | RunLaunch::Trial { .. } => &[],
+    };
+    if steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
+        return Some("This flow has a step that waits for you. Start it as a session.".to_owned());
+    }
+    let narrows = |s: &&flow_contracts::FlowTurnDef| {
+        let mut entries = s.inputs.iter().flatten();
+        entries.any(|i| !matches!(i, flow_contracts::StepInputDef::Whole { .. }))
+    };
+    steps.iter().find(narrows).map(|s| {
+        format!(
+            "Step '{}' takes only part of what it is handed. Start this flow as a session.",
+            s.title
+        )
+    })
+}
+
 fn is_legacy_unauthored_only_code(code: &str) -> bool {
     matches!(
         code,
@@ -1449,6 +1480,9 @@ impl RunManager {
         crate::disclaimer::require_accepted_in(data_dir)
             .await
             .map_err(StartRunError::Spec002)?;
+        if let Some(why) = plain_run_refusal(&launch) {
+            return Err(DaemonError::Unprocessable(why).into());
+        }
         let workspace = match &launch {
             RunLaunch::Config { workspace_root, .. } => {
                 validate_run_workspace(workspace_root, data_dir).await?
