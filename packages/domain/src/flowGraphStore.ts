@@ -5,6 +5,10 @@ import {
   createDefaultPortsForKind,
   getFlowNodeAgentId,
   isPortCompatible,
+  nodeInStep,
+  stepLastNodes,
+  stepNameRefusal,
+  trimStepText,
 } from '@prometheon/contracts';
 import type {
   AgentId,
@@ -30,6 +34,7 @@ import type {
   PortId,
   StepGateDef,
   StepId,
+  StepInputDef,
   StepMode,
   TalkDirection,
   TalkLineStepOverride,
@@ -96,6 +101,15 @@ export interface FlowStepPatch {
   readonly conversations_allowed?: boolean | null | undefined;
   readonly gate?: StepGateDef | null | undefined;
   readonly step_mode?: StepMode | null | undefined;
+  /** "Wait for me"; turning it off also drops an old `pre_turn_wait_for_me` gate of the step. */
+  readonly wait_for_me?: boolean | null | undefined;
+  /** How much the step takes of each value in its reach; empty or `null` means all of each. */
+  readonly inputs?: readonly StepInputDef[] | null | undefined;
+}
+
+/** The steps in their order (`order_index`, then as listed). */
+function orderedSteps(turns: readonly FlowTurnDef[]): FlowTurnDef[] {
+  return [...turns].sort((a, b) => a.order_index - b.order_index);
 }
 
 function sameStepGate(
@@ -177,9 +191,14 @@ export interface FlowGraphStoreState {
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
+  /** Adds a step at the end; a name the rule refuses or another step has gives the next free "n Step n". */
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
-  readonly renameFlowTurn: (turnId: string, title: string) => void;
+  /** Renames a step, never its id; a refused name changes nothing and its sentence is returned. */
+  readonly renameFlowTurn: (turnId: string, title: string) => string | null;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
+  /** Moves a step to the 0-based place `toIndex` of the step order and renumbers `order_index` 1..n. */
+  readonly moveFlowTurn: (turnId: string, toIndex: number) => void;
+  /** Deletes a step with the nodes only it holds, their edges and the other steps' entries for them; undoable. */
   readonly removeFlowTurn: (turnId: string) => void;
   readonly updateTalkLine: (fromNode: NodeId, toNode: NodeId, patch: TalkLinePatch) => void;
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
@@ -800,9 +819,11 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         candidateId = `turn_${String(nextOrder)}_${String(suffix)}`;
         suffix += 1;
       }
-      const trimmedTitle = title.trim();
-      const resolvedTitle =
-        trimmedTitle.length > 0 ? trimmedTitle : `${String(nextOrder)} Step ${String(nextOrder)}`;
+      const otherTitles = existingTurns.map((turn) => turn.title);
+      let resolvedTitle = trimStepText(title);
+      for (let n = nextOrder; stepNameRefusal(resolvedTitle, otherTitles) !== null; n += 1) {
+        resolvedTitle = `${String(n)} Step ${String(n)}`;
+      }
       const newTurn: FlowTurnDef = {
         id: candidateId,
         order_index: nextOrder,
@@ -837,33 +858,50 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       return newTurn;
     },
 
-    renameFlowTurn(turnId: string, title: string): void {
-      const trimmedTitle = title.trim();
-      if (trimmedTitle.length === 0) {
+    renameFlowTurn(turnId: string, title: string): string | null {
+      const state = get();
+      const meta = state.flowUiMeta;
+      const existingTurn = meta?.turns.find((turn) => turn.id === turnId);
+      if (meta === null || existingTurn === undefined) {
+        return null;
+      }
+      const others = meta.turns.filter((turn) => turn.id !== turnId).map((turn) => turn.title);
+      const refusal = stepNameRefusal(title, others);
+      const trimmedTitle = trimStepText(title);
+      if (refusal !== null || existingTurn.title === trimmedTitle) {
+        return refusal;
+      }
+      set({
+        flowUiMeta: {
+          ...meta,
+          turns: meta.turns.map((turn) =>
+            turn.id === turnId ? { ...turn, title: trimmedTitle } : turn,
+          ),
+        },
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
+        redoStack: [],
+      });
+      return null;
+    },
+
+    moveFlowTurn(turnId: string, toIndex: number): void {
+      const state = get();
+      const steps = orderedSteps(state.flowUiMeta?.turns ?? []);
+      const from = steps.findIndex((turn) => turn.id === turnId);
+      const [moving] = from >= 0 ? steps.splice(from, 1) : [];
+      if (state.flowUiMeta === null || moving === undefined || !Number.isInteger(toIndex) || toIndex < 0 || toIndex > steps.length || toIndex === from) {
         return;
       }
-      set((state) => {
-        if (state.flowUiMeta === null) {
-          return state;
-        }
-        const existingTurn = state.flowUiMeta.turns.find(
-          (turn) => turn.id === turnId,
-        );
-        if (existingTurn === undefined || existingTurn.title === trimmedTitle) {
-          return state;
-        }
-        const snapshot = buildFlowGraph(state);
-        return {
-          flowUiMeta: {
-            ...state.flowUiMeta,
-            turns: state.flowUiMeta.turns.map((turn) =>
-              turn.id === turnId ? { ...turn, title: trimmedTitle } : turn,
-            ),
-          },
-          isDirty: true,
-          undoStack: [...state.undoStack.slice(-14), snapshot],
-          redoStack: [],
-        };
+      steps.splice(toIndex, 0, moving);
+      set({
+        flowUiMeta: {
+          ...state.flowUiMeta,
+          turns: steps.map((turn, i) => (turn.order_index === i + 1 ? turn : { ...turn, order_index: i + 1 })),
+        },
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
+        redoStack: [],
       });
     },
 
@@ -879,9 +917,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           return state;
         }
 
+        const otherTitles = state.flowUiMeta.turns.filter((turn) => turn.id !== stepId).map((turn) => turn.title);
         const nextTitle =
-          patch.title !== undefined && patch.title.trim().length > 0
-            ? patch.title.trim()
+          patch.title !== undefined && stepNameRefusal(patch.title, otherTitles) === null
+            ? trimStepText(patch.title)
             : existing.title;
         const nextDescription =
           patch.description !== undefined
@@ -908,18 +947,23 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
               ? Math.floor(patch.conversation_turns)
               : null
             : (existing.conversation_turns ?? null);
+        const nextWait = patch.wait_for_me !== undefined ? (patch.wait_for_me === true ? true : null) : (existing.wait_for_me ?? null);
+        const dropsOldWait = patch.gate === undefined && nextWait === null && existing.gate?.kind === 'pre_turn_wait_for_me' && patch.wait_for_me !== undefined;
+        const nextInputs = patch.inputs !== undefined ? (patch.inputs !== null && patch.inputs.length > 0 ? [...patch.inputs] : null) : (existing.inputs ?? null);
         const nextGate =
           patch.gate !== undefined
             ? patch.gate !== null
               ? { ...patch.gate }
               : null
-            : (existing.gate ?? null);
+            : dropsOldWait ? null : (existing.gate ?? null);
         const nextStepMode =
           patch.step_mode !== undefined
             ? patch.step_mode
             : (existing.step_mode ?? null);
 
         if (
+          nextWait === (existing.wait_for_me ?? null) &&
+          JSON.stringify(nextInputs) === JSON.stringify(existing.inputs ?? null) &&
           nextTitle === existing.title &&
           nextDescription === existing.description &&
           nextOutputName === (existing.output_name ?? null) &&
@@ -948,7 +992,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   ...(patch.conversations_allowed !== undefined
                     ? { conversations_allowed: patch.conversations_allowed }
                     : {}),
-                  ...(patch.gate !== undefined ? { gate: nextGate } : {}),
+                  ...(patch.gate !== undefined || dropsOldWait ? { gate: nextGate } : {}),
+                  ...(patch.wait_for_me !== undefined ? { wait_for_me: nextWait } : {}),
+                  ...(patch.inputs !== undefined ? { inputs: nextInputs } : {}),
                   ...(patch.step_mode !== undefined
                     ? { step_mode: nextStepMode }
                     : {}),
@@ -1012,32 +1058,36 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       set((state) => {
         const hadTurn =
           state.flowUiMeta?.turns.some((turn) => turn.id === turnId) ?? false;
-        let nodesChanged = false;
-        const nextNodes = state.nodes.map((node) => {
-          if (node.ui_meta?.turn_id === turnId) {
-            nodesChanged = true;
-            return {
-              ...node,
-              ui_meta: {
-                ...node.ui_meta,
-                turn_id: null,
-              },
-            };
-          }
-          return node;
-        });
-
-        if (!hadTurn && !nodesChanged) {
+        const members = state.nodes.filter((node) => nodeInStep(node, turnId));
+        if (!hadTurn && members.length === 0) {
           return state;
         }
+        // A node goes with the step unless another step holds it too; then it only leaves this one.
+        const elsewhere = (node: FlowNode): boolean =>
+          [node.ui_meta?.turn_id, ...(node.ui_meta?.turn_tasks ?? []).map((task) => task.turn_id)].some((id) => id != null && id !== turnId);
+        const gone = new Set(members.filter((node) => !elsewhere(node) && !('Start' in node.kind) && !('End' in node.kind)).map((node) => node.id));
+        const nextNodes = state.nodes.filter((node) => !gone.has(node.id)).map((node) => (!nodeInStep(node, turnId) ? node : {
+          ...node,
+          ui_meta: {
+            ...node.ui_meta,
+            turn_id: node.ui_meta?.turn_id === turnId ? null : (node.ui_meta?.turn_id ?? null),
+            turn_tasks: node.ui_meta?.turn_tasks?.filter((task) => task.turn_id !== turnId) ?? null,
+          },
+        }));
+        const nextEdges = state.edges.filter((edge) => !gone.has(edge.source_node) && !gone.has(edge.target_node));
+        const keepInputs = (turn: FlowTurnDef): FlowTurnDef => {
+          const kept = turn.inputs?.filter((input) => !gone.has(input.source));
+          return kept === undefined || kept.length === turn.inputs?.length ? turn : { ...turn, inputs: kept.length > 0 ? kept : null };
+        };
 
         const nextMeta: FlowGraphUiMeta | null =
           state.flowUiMeta !== null
             ? {
                 ...state.flowUiMeta,
-                turns: state.flowUiMeta.turns.filter(
-                  (turn) => turn.id !== turnId,
-                ),
+                turns: state.flowUiMeta.turns.filter((turn) => turn.id !== turnId).map(keepInputs),
+                ...(state.flowUiMeta.talk_lines != null
+                  ? { talk_lines: state.flowUiMeta.talk_lines.filter((t) => t.turn_id !== turnId && !gone.has(t.from_node) && !gone.has(t.to_node)) }
+                  : {}),
                 rounds:
                   state.flowUiMeta.rounds !== undefined &&
                   state.flowUiMeta.rounds !== null
@@ -1055,15 +1105,19 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             name: state.name,
             description: state.description,
             flowUiMeta: nextMeta,
-            nodes: nodesChanged ? nextNodes : state.nodes,
-            edges: state.edges,
+            nodes: nextNodes,
+            edges: nextEdges,
           }),
         );
         return {
           flowUiMeta: nextMeta,
           nodes: [...cleanedGraph.nodes],
+          edges: nextEdges,
+          ...(state.selectedNodeId !== null && gone.has(state.selectedNodeId) ? { selectedNodeId: null } : {}),
           validationErrors: validateFlowGraph(cleanedGraph),
           isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
+          redoStack: [],
         };
       });
     },
@@ -1406,6 +1460,21 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         state.flowUiMeta?.active_round_id ?? null,
       );
 
+      // The first node of a step takes, by default, the output of the step before.
+      const steps = orderedSteps(state.flowUiMeta?.turns ?? []);
+      const at = steps.findIndex((turn) => turn.id === turnId);
+      const before = at > 0 && turnId != null && !state.nodes.some((node) => nodeInStep(node, turnId)) ? steps[at - 1] : undefined;
+      const sources = before === undefined ? [] : stepLastNodes(state, before.id, isFlowNodeDisabled)
+        .filter((node) => node.outputs.some((port) => port.id === CANONICAL_PORTS.HARNESS_OUT_TEXT));
+      const nextEdges = sources.reduce<FlowEdge[]>((edges, source) => {
+        const params: ConnectEdgeParams = {
+          sourceNode: source.id, sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+          targetNode: newNode.id, targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward',
+        };
+        const id = generateEdgeId(edges, params);
+        return [...edges, { id, source_node: source.id, source_port: params.sourcePort, target_node: newNode.id, target_port: params.targetPort, kind: 'Forward', interaction: 'OutputHandoff' }];
+      }, [...state.edges]);
+
       const nextNodes = [...state.nodes, newNode];
       const nextGraph = buildFlowGraph({
         flowId: state.flowId,
@@ -1413,11 +1482,12 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         description: state.description,
         flowUiMeta: state.flowUiMeta,
         nodes: nextNodes,
-        edges: state.edges,
+        edges: nextEdges,
       });
 
       set({
         nodes: nextNodes,
+        ...(sources.length > 0 ? { edges: nextEdges } : {}),
         selectedNodeId: newNode.id,
         validationErrors: validateFlowGraph(nextGraph),
         isDirty: true,
