@@ -594,8 +594,18 @@ impl AppState {
         make.map(|make| make(self))
     }
 
-    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody).
-    /// A hook that holds this state goes through [`Self::set_chat_dispatch_maker`].
+    /// Whether a chat responder is registered: reads the slot, builds nothing.
+    #[must_use]
+    pub fn has_chat_dispatch(&self) -> bool {
+        let slot = self.chat_dispatch.read();
+        slot.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody); for
+    /// tests only. The hook must not hold this state: the maker built here keeps it, which
+    /// would bring back a state that holds itself. A hook that needs the state goes through
+    /// [`Self::set_chat_dispatch_maker`].
     pub fn set_chat_dispatch(&self, hook: Option<Arc<dyn flow_contracts::ChatDispatchHook>>) {
         self.set_chat_dispatch_maker(
             hook.map(|hook| -> ChatDispatchMaker { Arc::new(move |_| Arc::clone(&hook)) }),
