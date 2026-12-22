@@ -326,6 +326,12 @@ describe('Session chat drawer (1440x900)', () => {
     expect((await screen.findByTestId('chat-reply-state')).textContent).toBe('No one is set to reply in this session yet.');
     expect(screen.queryByText('Waiting for a reply…')).toBeNull();
 
+    // The status line steps aside while a notice lies over its place: the two never overlap.
+    expect(screen.getByTestId('chat-reply-state').className).not.toContain('invisible');
+    fireEvent.keyDown(type('a'.repeat(41)), { key: 'Enter' });
+    expect(screen.getByTestId('chat-composer-notice').textContent).toBe('A message can hold at most 40 characters.');
+    expect(screen.getByTestId('chat-reply-state').className).toContain('invisible');
+
     route = { kind: 'unknown_mention', available_names: ['Developer', 'Designer', 'Tester'] };
     fireEvent.keyDown(type('@Ana hi'), { key: 'Enter' });
     await screen.findByTestId('chat-message-cmg_note');

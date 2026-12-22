@@ -499,7 +499,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           {messages.map((message) => (
             <MessageItem key={message.id} message={message} label={roleLabel(message, targets)} fileNames={fileNames} artifacts={artifacts} />
           ))}
-          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className="px-1 text-[11px] text-muted-foreground">{footer}</p>}
+          {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}
+          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className={`px-1 text-[11px] text-muted-foreground${notice === null ? '' : ' invisible'}`}>{footer}</p>}
         </div>
 
         <div className="relative mt-3 flex flex-col gap-2">
