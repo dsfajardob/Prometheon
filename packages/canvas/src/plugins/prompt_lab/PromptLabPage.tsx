@@ -11,7 +11,7 @@ import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
 import { RubricEditor } from './RubricEditor';
 import { ScoreSummary } from './ScoreSummary';
 import { PromptHistoryPanel } from './PromptHistoryPanel';
-import { ProposalsPanel, proposalsOf } from './ProposalsPanel';
+import { ExperimentReviewSection, ProposalsPanel, proposalsOf } from './ProposalsPanel';
 import type { ProposalsClient } from './ProposalsPanel';
 
 /** One prompt the lab may vary, with its current saved text. */
@@ -22,6 +22,7 @@ export interface PromptLabTarget {
   readonly agentName: string;
   readonly target: PromptTarget;
   readonly current: string;
+  readonly defaultReviewer?: boolean | undefined;
 }
 
 /** What the workbench asks of the daemon; injected through `pluginUiRegistry.ts` (PLUGUI-04). With the proposal routes, the page shows the inbox. */
@@ -117,6 +118,8 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [limitsDraft, setLimitsDraft] = useState({ maxRuns: '12', maxTokens: '400000' });
   const scoreSeqRef = useRef(0);
   const [historyKey, setHistoryKey] = useState(0);
+  const [inboxTick, setInboxTick] = useState(0);
+  const bumpInbox = useCallback((): void => { setInboxTick((n) => n + 1); }, []);
   const proposals = useMemo(() => proposalsOf(client), [client]);
 
   const attempt = (work: () => Promise<void>): void => {
@@ -201,6 +204,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const current = exp === null ? undefined : targets.find((t) => sameTarget(t.target, exp.target));
   const judges = targets.filter((t) => t.target.kind === 'agent_system_prompt');
   const busy = running || pending !== null;
+  const experimentFinished = !running && (view?.cells.some((c) => c.status.kind === 'succeeded' || c.status.kind === 'failed') ?? false);
 
   const create = (): void => attempt(async () => {
     const target = targets.find((t) => t.key === form.target);
@@ -268,7 +272,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     <div className="space-y-6" data-testid="prompt-lab">
       <PageHeader title="Prompt Lab" description="Try drafts of one prompt on a set of cases, beside its current version." />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="lab-error" />
-      {proposals === null ? null : <ProposalsPanel {...props} client={proposals} />}
+      {proposals === null ? null : <ProposalsPanel {...props} client={proposals} reloadKey={inboxTick} onSettled={reread} />}
       <div className="grid grid-cols-[1fr_auto] items-end gap-3">
         <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment" disabled={running}
           options={experiments.map((e) => ({ value: e.experiment_id, label: `${e.name}${e.running ? ' (running)' : ''}` }))}
@@ -407,6 +411,17 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
               setView((v) => v && { ...v, marks: [...v.marks.filter((m) => !sameRef(m.cell, cell)), saved] });
               loadScores(id);
             })} />
+          {proposals !== null && experimentFinished ? (
+            <ExperimentReviewSection
+              key={`review:${exp.experiment_id}`}
+              client={proposals}
+              experimentId={exp.experiment_id}
+              reviewers={judges}
+              disabled={busy}
+              refreshTick={host.refreshTick}
+              onReviewFinished={bumpInbox}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
