@@ -2,7 +2,10 @@
 //! when a text is too long for a brief. Pure (HC7): the daemon reads the rows and writes the
 //! files. Reuse of a finished loop is a later row: a loop and everything after it run again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use flow_contracts::{
     Blake3Hash, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeExecutionSnapshot, NodeId,
@@ -273,17 +276,88 @@ fn source_snapshot(node: &FlowNode, port: &str, value: &FlowValue) -> NodeExecut
 }
 
 /// A text of at most [`HANDOFF_INLINE_MAX_CHARS`] characters stays inline; a longer one becomes
-/// the file `<port>.md` with the whole text. A port id that is not a safe file name (empty, over
-/// 64 characters, a character but a lowercase ASCII letter, digit, `_`, `-` or `.`, a first one
-/// but a letter or digit, a `..`, a last `.`, a name Windows reserves such as `con`) becomes
-/// `_<its first 48 characters, all but letters and digits as _>_<8 hex of its BLAKE3 hash>`: no
-/// path separator, `..`, leading `-` or control character reaches the name, ids that differ only
-/// in case never share a file, and it never equals a safe id's name.
+/// the file `<port>.md` with the whole text, a port id that is not a safe file name renamed by
+/// `input_name`.
 #[must_use]
 pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
     if text.chars().nth(HANDOFF_INLINE_MAX_CHARS).is_none() {
         return HandoffPayload::Inline(text.to_owned());
     }
+    let (file_name, text) = (format!("{}.md", input_name(port)), text.to_owned());
+    HandoffPayload::File { file_name, text }
+}
+
+/// A long text handed to an agent as a file: its port, the file and the whole text it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandedFile {
+    pub port: PortId,
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// The inputs as an agent's brief shows them, and the files to write before it starts. Each
+/// text [`prepare_handoff_payload`] calls long is replaced by a note naming its file
+/// `<scratch_dir>/.flow-inputs/<name>/<name>.md`, the folder where an asset input is put too;
+/// every other value stays. The path ends the note with no stop, so no `.` is taken as part of
+/// it. Pure: the executor writes the files, a held breakpoint only shows the note. Two ports
+/// whose folders would be one (also when they differ only in case) are refused, with the port
+/// named and never the text.
+pub fn hand_long_texts_as_files(
+    inputs: &Outputs,
+    scratch_dir: &Path,
+) -> Result<(Outputs, Vec<HandedFile>), String> {
+    let (mut shown, mut files, mut folders) = (inputs.clone(), Vec::new(), BTreeSet::new());
+    for (port, value) in &mut shown {
+        let long = match value {
+            FlowValue::Text(text) => match prepare_handoff_payload(port, text) {
+                HandoffPayload::File { file_name, text } => Some((file_name, text)),
+                HandoffPayload::Inline(_) => continue,
+            },
+            FlowValue::Asset(_) => None,
+            FlowValue::Json(_) | FlowValue::Workspace(_) | FlowValue::Skip => continue,
+        };
+        let folder = input_folder(scratch_dir, port);
+        if !folders.insert(folder.to_string_lossy().to_lowercase()) {
+            return Err(format!(
+                "the input port '{port}' has the folder {} of another port",
+                folder.display()
+            ));
+        }
+        if let Some((file_name, text)) = long {
+            let path = folder.join(file_name);
+            let n = text.chars().count();
+            let note = format!(
+                "This value is long ({n} characters). Read it from the file {}",
+                path.display()
+            );
+            *value = FlowValue::Text(note);
+            files.push(HandedFile {
+                port: port.clone(),
+                path,
+                text,
+            });
+        }
+    }
+    Ok((shown, files))
+}
+
+/// `.flow-inputs` in a node's run scratch folder, where the files it is handed are put.
+pub(crate) fn inputs_dir(scratch_dir: &Path) -> PathBuf {
+    scratch_dir.join(".flow-inputs")
+}
+
+/// The folder of a port's input files: `.flow-inputs/<input_name>`.
+pub(crate) fn input_folder(scratch_dir: &Path, port: &PortId) -> PathBuf {
+    inputs_dir(scratch_dir).join(input_name(port))
+}
+
+/// A port's name as a folder or a file name. A port id that is not a safe file name (empty, over
+/// 64 characters, a character but a lowercase ASCII letter, digit, `_`, `-` or `.`, a first one
+/// but a letter or digit, a `..`, a last `.`, a name Windows reserves such as `con`) becomes
+/// `_<its first 48 characters, all but letters and digits as _>_<8 hex of its BLAKE3 hash>`: no
+/// path separator, `..`, leading `-` or control character reaches the name, ids that differ only
+/// in case never share a file, and it never equals a safe id's name.
+fn input_name(port: &PortId) -> String {
     let id = port.as_str();
     let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
     let digit = |c: char| c.is_ascii_digit();
@@ -294,24 +368,19 @@ pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
     let plain = |c: char| first(c) || matches!(c, '_' | '-' | '.');
     let dots = id.contains("..") || id.ends_with('.');
     let safe = id.len() <= 64 && id.starts_with(first) && id.chars().all(plain) && !dots;
-    let name = if safe && !reserved {
+    if safe && !reserved {
         id.to_owned()
     } else {
         let underscore = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
         let kept: String = id.chars().take(48).map(underscore).collect();
         let hash = blake3::hash(id.as_bytes()).to_hex();
         format!("_{kept}_{}", hash.get(..8).unwrap_or_default())
-    };
-    let (file_name, text) = (format!("{name}.md"), text.to_owned());
-    HandoffPayload::File { file_name, text }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        num::NonZeroU32,
-        path::{Path, PathBuf},
-    };
+    use std::num::NonZeroU32;
 
     use flow_contracts::{
         AgentId, AssetHandle, AssetKind, BreakReason, FlowId, FlowNodeUiMeta, GitSnapshot,
@@ -822,6 +891,23 @@ mod tests {
                 node.kind
             );
         }
+    }
+
+    #[test]
+    fn a_text_handed_as_a_file_is_hashed_whole_so_a_retry_takes_its_node_again()
+    -> Result<(), String> {
+        let long = "x".repeat(HANDOFF_INLINE_MAX_CHARS + 1);
+        let nodes = vec![input("spec", &long), agent("a"), agent("b")];
+        let slice = graph(nodes, &[("spec", "out", "a"), ("a", "out", "b")]);
+        let handed = map(&[("spec", text(&long))]);
+        assert_eq!(
+            taken(&slice, &[row("a", &handed, out("a1"))]),
+            ["a", "spec"]
+        );
+        // The note names the file of one try's run: a hash over it would miss on every retry.
+        let (shown, _) = hand_long_texts_as_files(&handed, Path::new("/ws/runs/run_1/scratch/a"))?;
+        assert!(taken(&slice, &[row("a", &shown, out("a1"))]).is_empty());
+        Ok(())
     }
 
     #[test]

@@ -83,6 +83,7 @@ pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod recovery;
+pub mod replay_db;
 pub mod round_outputs;
 pub mod routes;
 pub mod run_manager;

@@ -451,7 +451,7 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
   const found: ValidationDiagnostic[] = [];
   const contracts = nodeContracts(graph, agents, disabled);
   for (const step of graph.ui_meta?.turns ?? []) {
-    const name = trimStepText(step.title);
+    const name = quotedName(trimStepText(step.title));
     for (const input of step.inputs ?? []) {
       const contract = contracts.get(input.source);
       // What the session was asked and a source of any output may hand fields; nothing to check.
@@ -489,14 +489,15 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
   for (const n of graph.nodes) {
     if (disabled(n)) continue;
     if ('Code' in n.kind && n.kind.Code.data_fields != null) {
-      const label = n.label.trim() || n.id;
+      const label = quotedName(n.label.trim() || n.id);
       if (n.kind.Code.output_kind !== 'Data') found.push({ severity: 'error', code: 'code_fields_without_data', message: `The code node '${label}' lists fields but does not return data`, node_id: n.id });
       else for (const why of Object.values(validateDataFields(n.kind.Code.data_fields))) found.push({ severity: 'error', code: 'code_fields_invalid', message: `Code node '${label}': ${why}`, node_id: n.id });
     }
     const agent = 'Agent' in n.kind && n.kind.Agent.agent_id != null ? agents.get(n.kind.Agent.agent_id) : undefined;
     const own = agent?.output_contract;
     if (agent !== undefined && own?.kind === 'data' && own.fields != null) {
-      for (const why of Object.values(validateDataFields(own.fields))) found.push({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agent.name}': ${why}`, node_id: n.id });
+      const agentName = quotedName(agent.name);
+      for (const why of Object.values(validateDataFields(own.fields))) found.push({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agentName}': ${why}`, node_id: n.id });
     }
     if (contracts.has(n.id) && CONTEXT_ROOTS.includes(n.id)) found.push({ severity: 'warning', code: 'context_name_shadowed', message: `The node id '${n.id}' is also a reserved name, so nothing can read its output by name`, node_id: n.id });
   }
