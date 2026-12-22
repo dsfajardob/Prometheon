@@ -505,11 +505,11 @@ async fn narrowed(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(
         body.to_string()
-            .contains("Step 'C' takes only part of what it is handed."),
+            .contains("Step 'C' takes only part of what it is handed. Start it as a session."),
         "{body}"
     );
     // An enabled HumanReview node refuses a plain run, runs in a session, and allows a plain
-    // run once disabled.
+    // run once disabled (without executing the disabled node).
     let hr_flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_hr", "name": "flw_hr", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
@@ -530,7 +530,30 @@ async fn narrowed(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult
     ok(d, Method::POST, "/api/flows", hr_graph).await?;
     let (status, body) = send(d, Method::POST, "/api/flows/flw_hr/runs", run.clone()).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.to_string().contains("Start it as a session"), "{body}");
+    assert!(
+        body.to_string().contains("Start it as a session."),
+        "{body}"
+    );
+    let pid = project.as_str().ok_or("no project id")?;
+    ok(
+        d,
+        Method::PUT,
+        &format!("/api/projects/{pid}/flows/flw_hr"),
+        json!({"slot_assignments": {"n_work": "agt_b_step"}}),
+    )
+    .await?;
+    let (status, body) = send(
+        d,
+        Method::POST,
+        &format!("/api/projects/{pid}/flows/flw_hr/runs"),
+        json!({"brief": "Ship it"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.to_string().contains("Start it as a session."),
+        "{body}"
+    );
     let sid = launch(d, project, "flw_hr", 1, json!({})).await?;
     wait_for(d, root, &sid, |s| s.s.status == SessionStatus::NeedsYou).await?;
     let hr_gate = store_of(d, root)
@@ -553,21 +576,72 @@ async fn narrowed(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult
         node_id: NodeId::new("n_rev"),
     }]);
     std::fs::write(&sf, serde_json::to_vec(&ps)?)?;
-    let started = ok(d, Method::POST, "/api/flows/flw_hr/runs", run).await?;
-    let rid = started["run_id"].as_str().ok_or("no run_id")?;
-    let mut plain_ok = false;
-    for _ in 0..200 {
-        let got = ok(d, Method::GET, &format!("/api/runs/{rid}"), Value::Null).await?;
-        if got["summary"]["status"] == "Succeeded" {
-            plain_ok = true;
-            break;
+    let _ = std::fs::remove_file(root.join("C_STEP.log"));
+    for (uri, payload) in [
+        ("/api/flows/flw_hr/runs".to_owned(), run),
+        (
+            format!("/api/projects/{pid}/flows/flw_hr/runs"),
+            json!({"brief": "Ship it"}),
+        ),
+    ] {
+        let started = ok(d, Method::POST, &uri, payload).await?;
+        let rid = started["run_id"].as_str().ok_or("no run_id")?;
+        let mut plain_ok = false;
+        for _ in 0..200 {
+            let got = ok(d, Method::GET, &format!("/api/runs/{rid}"), Value::Null).await?;
+            if got["summary"]["status"] == "Succeeded" {
+                plain_ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(plain_ok, "{uri} with disabled HumanReview did not finish");
+        assert!(
+            log(root, "C_STEP").is_empty(),
+            "disabled n_rev ran on {uri}"
+        );
     }
+    // AC #5: 'Fetch & sum' warns (`step_name_invalid`) without blocking session launch/run,
+    // while two steps sharing one name refuse session launch with 422 and `step_name_taken`.
+    save_flow(
+        d,
+        "flw_warn",
+        json!([{"id": "s_warn", "order_index": 1, "title": "Fetch & sum", "description": ""}]),
+        &[("n_warn", "B_STEP", "s_warn")],
+        &[("start", "n_warn", "prompt")],
+    )
+    .await?;
+    let val = ok(d, Method::POST, "/api/flows/flw_warn/validate", json!({})).await?;
     assert!(
-        plain_ok,
-        "plain run with disabled HumanReview node did not finish"
+        val["warnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|d| d["code"] == "step_name_invalid")),
+        "{val}"
     );
+    let sid = launch(d, project, "flw_warn", 1, json!({})).await?;
+    let seen = wait_for(d, root, &sid, |s| s.s.status == SessionStatus::Completed).await?;
+    assert_eq!(turn_status(&seen, "Fetch & sum"), Some(TurnStatus::Done));
+    save_flow(
+        d,
+        "flw_dup_step",
+        json!([
+            {"id": "s_d1", "order_index": 1, "title": "Same", "description": ""},
+            {"id": "s_d2", "order_index": 2, "title": "Same", "description": ""},
+        ]),
+        &[("n_d1", "B_STEP", "s_d1"), ("n_d2", "C_STEP", "s_d2")],
+        &[("start", "n_d1", "prompt"), ("n_d1", "n_d2", "prompt")],
+    )
+    .await?;
+    let (status, body) = send(
+        d,
+        Method::POST,
+        "/api/sessions",
+        json!({"project_id": project, "flow_id": "flw_dup_step", "title": "dup", "brief": "Ship it",
+            "yolo_enabled": true, "yolo": yolo_all(), "turns": [], "max_rounds": 1, "delivery_policy": "Manual"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("step_name_taken"), "{body}");
     Ok(())
 }
 
