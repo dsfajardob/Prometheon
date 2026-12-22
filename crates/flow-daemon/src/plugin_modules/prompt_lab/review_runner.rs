@@ -1,8 +1,10 @@
 //! The coach and the improver (FTR-COACH): a review is one read-only run of one agent, started
 //! only by `POST /reviews` with the hash of the preflight the user saw (D-088). Its input is the
 //! reviewed workspace's digest; it runs in an empty scratch repository under that workspace's
-//! `.prometheon/`; a change to the project or to a definition it read discards its reply; its
-//! proposals are kept pending. No digest, prompt or proposal text is logged.
+//! `.prometheon/`; a change to the project or to a definition it read while it ran is said in its
+//! `detail` (each proposal is checked against the value then held when it is accepted); its
+//! proposals are kept pending; the plugin turned off for the project stops it, and nothing is
+//! written after. No digest, prompt or proposal text is logged.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -22,7 +24,7 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentProfile, FlowGraph, FlowId, HarnessId, LabCoachSettings, LabExperimentId,
     LabProposalId, LabProposalsResponse, LabReview, LabReviewId, LabReviewRequest, LabReviewSource,
-    LabReviewStatus, NodeKind, PromptTarget, Proposal, ProposalEvidence, ProposalStatus,
+    LabReviewStatus, NodeKind, PluginId, PromptTarget, Proposal, ProposalEvidence, ProposalStatus,
     ProposalView, RunId, RunStatus, SessionId, SessionStatus, TrialRunView, WorkspacePaths,
     generate_prefixed_ulid, now_utc_ms,
     session_runtime::{EventFilter, NewEvent, SessionEvent},
@@ -31,7 +33,7 @@ use flow_contracts::{
 use flow_engine::{
     ProposalDraft, ProposalRefusal, ReviewDigest, ReviewSnapshot, build_experiment_digest,
     build_review_digest, collect_secret_pattern_hits, compute_review_preflight,
-    parse_and_validate_proposals, prepare_review_prompt,
+    parse_and_validate_proposals, prepare_review_prompt, render_proposal_diff,
 };
 use serde::Deserialize;
 
@@ -61,9 +63,10 @@ const TICK: Duration = Duration::from_millis(200);
 /// The most events of the reviewed session its digest reads.
 const MAX_EVENTS: u32 = 100_000;
 const LIMIT: &str = "The agent's CLI reached its limit, so the review did not finish: ask for it again once the limit clears.";
-const CHANGED: &str = "The project or a definition it reviews changed while the review ran (another session working in this project counts too), so its reply was thrown away.";
+const FILES_CHANGED: &str = "Files in this project changed while the review ran (another session working here counts too): read each proposal with that in mind.";
+const DEFS_CHANGED: &str = "An agent or a flow it reviews changed while the review ran: a proposal for a setting changed since is refused when you accept it.";
 const UNREAD: &str = "This project's files could not be read, so a review could not be checked for changes: nothing was started.";
-const UNREAD_AFTER: &str = "The project or a definition it reviews could not be read after the review, so its reply could not be checked and was thrown away.";
+const UNREAD_AFTER: &str = "The project or a definition it reviews could not be read after the review, so changes made while it ran are not known.";
 
 /// The reviews this daemon runs (workspace, id, source). A review write copies the ids under
 /// `writes`, and a start checks, launches and keeps its review under it: two clicks, one run.
@@ -247,10 +250,10 @@ async fn review_agent(
     Err(field_err("agent_id", code, msg))
 }
 
-/// What a run could change: the definitions the review read and the project's files
-/// (`.prometheon/` left out); `None` when they cannot be read (no commit yet: an empty head).
-async fn fingerprint(root: &Path, defs: &(Vec<AgentProfile>, Vec<FlowGraph>)) -> Option<String> {
-    let mut out = serde_json::to_string(defs).ok()?;
+/// What another program could change while a review runs: the project's files (`.prometheon/`
+/// left out); `None` when they cannot be read (no commit yet: an empty head).
+async fn fingerprint(root: &Path) -> Option<String> {
+    let mut out = String::new();
     if tokio::fs::try_exists(root.join(".git")).await.ok()? {
         // The commit checked out and every changed or new file with its size and time, so a
         // second write to a file already changed counts too.
@@ -358,7 +361,7 @@ async fn request(
         return Err(conflict("agent_id", "cli_held", msg));
     }
     let hold = routes::hold(&st, &scope).await?;
-    let Some(before) = fingerprint(&root, &found.defs).await else {
+    let Some(before) = fingerprint(&root).await else {
         return Err(conflict("source", "project_unreadable", UNREAD));
     };
     let id = LabReviewId::new(generate_prefixed_ulid("rev"));
@@ -388,6 +391,7 @@ async fn request(
         st,
         reviews,
         store,
+        plugin_id: scope.plugin_id.clone(),
         root,
         harness: preflight.harness_id,
         review,
@@ -405,6 +409,7 @@ struct Job {
     st: AppState,
     reviews: Arc<Reviews>,
     store: LabStore,
+    plugin_id: PluginId,
     root: PathBuf,
     harness: HarnessId,
     review: LabReview,
@@ -451,10 +456,23 @@ impl Job {
         Ok(review)
     }
 
-    /// Waits for the run (the plugin held, the review live), removes its scratch folder.
+    /// Whether the plugin is still on for the reviewed project.
+    async fn plugin_on(&self) -> bool {
+        let on = PluginScope::Project(&self.root);
+        (effective_for(&self.st.data_dir, on, self.plugin_id.as_str()).await).is_some()
+    }
+
+    /// Waits for the run (the plugin held, the review live), removes its scratch folder. Off means
+    /// off: once the plugin is turned off for the project the run is stopped and nothing is kept.
     async fn follow(self, run: RunId, _kept: (PluginHold, Registered)) {
         let manager = &self.st.run_manager;
+        let (mut ticks, mut off) = (0_u32, false);
         while manager.runs_outside_sessions().await.contains(&run) {
+            ticks = ticks.wrapping_add(1);
+            if !off && ticks.is_multiple_of(5) && !self.plugin_on().await {
+                off = true;
+                drop(manager.cancel_run(&run).await);
+            }
             tokio::time::sleep(TICK).await;
         }
         let view = manager.get_trial_run_view(&run).await.ok().flatten();
@@ -462,11 +480,14 @@ impl Job {
         if let Some(dir) = scratch.as_deref().and_then(Path::parent) {
             drop(tokio::fs::remove_dir_all(dir).await);
         }
+        if off || !self.plugin_on().await {
+            return;
+        }
         let outcome = self.outcome(view.as_ref()).await;
         self.finish(outcome).await;
     }
 
-    /// The run's end, then whether anything it must not touch changed, then its reply.
+    /// The run's end, then its reply, with what changed meanwhile said first.
     async fn outcome(&self, view: Option<&TrialRunView>) -> Outcome {
         use LabReviewStatus as S;
         let cut = runner::quota_cut(view);
@@ -480,20 +501,23 @@ impl Job {
             }
             return said(S::Failed, "The review's run did not succeed.");
         };
-        let Ok(defs) = definitions(&self.st, &self.found.ids).await else {
-            return said(S::Discarded, UNREAD_AFTER);
-        };
-        let Some(after) = fingerprint(&self.root, &defs).await else {
-            return said(S::Discarded, UNREAD_AFTER);
-        };
-        if after != self.before {
-            return said(S::Discarded, CHANGED);
-        }
+        let json = |d: &(Vec<AgentProfile>, Vec<FlowGraph>)| serde_json::to_string(d).ok();
+        let defs = definitions(&self.st, &self.found.ids).await.ok();
+        let same_defs = defs.map(|d| json(&d) == json(&self.found.defs));
+        let same_files = fingerprint(&self.root).await.map(|f| f == self.before);
+        let notes = [
+            (same_files == Some(false)).then_some(FILES_CHANGED),
+            (same_defs == Some(false)).then_some(DEFS_CHANGED),
+            (same_defs.is_none() || same_files.is_none()).then_some(UNREAD_AFTER),
+        ];
         let reply = runner::text_of(view);
         let runs = &self.found.digest.run_ids;
         let (drafts, refused) = parse_and_validate_proposals(&reply, &self.found.snapshot(), runs);
         // Each refusal is a sentence that quotes no text of the reply.
-        let words: Vec<String> = refused.iter().map(ToString::to_string).collect();
+        let notes = notes.into_iter().flatten().map(str::to_owned);
+        let words: Vec<String> = notes
+            .chain(refused.iter().map(ToString::to_string))
+            .collect();
         let words = (!words.is_empty()).then(|| words.join(" "));
         use ProposalRefusal::{ReplyNotReadable, ReplyTooLarge};
         if (refused.iter()).any(|r| matches!(r, ReplyTooLarge | ReplyNotReadable)) {
@@ -600,7 +624,7 @@ async fn list(
         (None, None) => None,
     };
     let store = routes::lab_store(&scope).await?;
-    let (all, kept) = {
+    let (all, mut kept) = {
         // No review write between reading the live set and the file.
         let _writes = reviews.writes.lock().await;
         let live = reviews.ids(root);
@@ -611,6 +635,13 @@ async fn list(
         }
         (all, proposals::proposals(&store, source.as_ref()).await?)
     };
+    // The diff drawn again from the values, so a card never shows one that differs from them.
+    for p in &mut kept {
+        p.diff = render_proposal_diff(
+            p.before.as_deref(),
+            p.applied.as_ref().unwrap_or(&p.proposed),
+        );
+    }
     let impacts = proposal_routes::impacts(&st, root, &store, &kept).await;
     let views =
         (kept.into_iter().zip(impacts)).map(|(proposal, impact)| ProposalView { proposal, impact });

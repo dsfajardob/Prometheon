@@ -281,13 +281,14 @@ pub struct ProposalImpact {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum LabReviewStatus {
-    /// Its one run is going, or waits for its CLI's limit hold to clear.
+    /// Its one run is going.
     Running,
     /// The run ended and its proposals, possibly none, are stored as pending.
     Succeeded,
     /// The run failed, or its reply held nothing readable.
     Failed,
-    /// A project or definition file changed while it ran: its reply was thrown away.
+    /// Its reply was thrown away. No longer written: a change to the project or a definition
+    /// while it ran is now said in a succeeded review's `detail`; kept for reviews stored before.
     Discarded,
     /// The user or Emergency Stop ended the run.
     Cancelled,

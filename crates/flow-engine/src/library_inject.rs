@@ -205,12 +205,24 @@ fn is_format_char(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
-/// Whether `after` adds a hidden character to `before`: a format character or a line or paragraph
-/// separator that `before` does not already hold, so a comparison of the two cannot show it. Text
-/// that already uses the joiners of its script keeps them; text without one cannot gain one unseen.
+/// Whether `after` adds a hidden character to `before`: a format character, a line or paragraph
+/// separator, a variation selector, a blank filler or the grapheme joiner that `before` does not
+/// already hold, so a comparison of the two cannot show it. Text that already uses the joiners or
+/// selectors of its script or emoji keeps them; text without one cannot gain one unseen.
 #[must_use]
 pub fn adds_hidden_char(before: &str, after: &str) -> bool {
-    let hidden = |c: char| is_format_char(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    let hidden = |c: char| {
+        is_format_char(c)
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{034f}' | '\u{fe00}'..='\u{fe0f}'
+            )
+            || matches!(
+                c,
+                '\u{e0100}'..='\u{e01ef}' | '\u{115f}' | '\u{1160}' | '\u{3164}'
+            )
+            || matches!(c, '\u{ffa0}' | '\u{2800}')
+    };
     after.chars().any(|c| hidden(c) && !before.contains(c))
 }
 

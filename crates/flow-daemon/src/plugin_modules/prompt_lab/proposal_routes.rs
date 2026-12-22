@@ -196,8 +196,21 @@ async fn undone(st: &AppState, p: Proposal, now: i64) -> ApiResult<Proposal> {
         return Err(refused("status", ProposalRefusal::NotAccepted));
     }
     let def = definition(st, &p.target).await?;
-    let patched = revert_proposal(&p, &def.snapshot()).map_err(|r| refused("applied", r))?;
-    let rev = def.write(st, patched, VersionOrigin::Restore).await?;
+    let snapshot = def.snapshot();
+    let rev = match revert_proposal(&p, &snapshot) {
+        Ok(patched) => def.write(st, patched, VersionOrigin::Restore).await?,
+        // Written but not recorded (the daemon stopped between the two): complete the record.
+        Err(ProposalRefusal::Changed(t)) => {
+            let held = target_value(&p.target, &snapshot).ok().flatten();
+            match def.latest(st) {
+                Some(v) if held == p.before && v.origin == Some(VersionOrigin::Restore) => {
+                    v.revision
+                }
+                _ => return Err(refused("applied", ProposalRefusal::Changed(t))),
+            }
+        }
+        Err(r) => return Err(refused("applied", r)),
+    };
     Ok(Proposal {
         status: S::Undone,
         undo_revision: (rev > 0).then_some(rev),
@@ -285,6 +298,8 @@ fn refused(field: &str, r: ProposalRefusal) -> Spec002ApiError {
         R::UnsafeId(_) => "unsafe_id",
         R::Secret { .. } => "forbidden_secret",
         R::HiddenCharacter(_) => return field_err(field, "hidden_character", HIDDEN),
+        R::ControlCharacter(_) => "control_characters",
+        R::ProgramLimit(_) => "not_saved_here",
         R::ReplyTooLarge
         | R::ReplyNotReadable
         | R::TooManyProposals { .. }

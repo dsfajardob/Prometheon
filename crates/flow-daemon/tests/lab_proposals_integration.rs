@@ -652,7 +652,7 @@ async fn of_two_accepts_one_wins_the_list_changes_nothing_and_the_plugin_off_clo
 }
 
 #[tokio::test]
-async fn a_record_that_cannot_be_written_changes_nothing_and_a_retry_completes_only_the_text_written()
+async fn a_record_that_cannot_be_written_changes_nothing_and_a_retry_completes_only_what_was_written()
 -> TestResult {
     let tmp = TempDir::new()?;
     let b = boot(tmp.path()).await?;
@@ -701,5 +701,33 @@ async fn a_record_that_cannot_be_written_changes_nothing_and_a_retry_completes_o
         (file, revisions),
         "no second write"
     );
+
+    // An undo written but not recorded completes from the restore, with no second write.
+    assert_eq!(b.act("prp_main", "undo", json!({})).await?.0, 200);
+    let (file, revisions) = (b.file(a)?, b.versions(a).await?.len());
+    on_lab(
+        &b,
+        "UPDATE proposals SET json = json_set(json, '$.status', 'accepted') WHERE k = 'prp_main'",
+    )
+    .await?;
+    let (s, p) = b.act("prp_main", "undo", json!({})).await?;
+    assert_eq!((s, p["status"].as_str()), (200, Some("undone")), "{p}");
+    assert_eq!((b.file(a)?, b.versions(a).await?.len()), (file, revisions));
+
+    // The list draws each diff again from the values, never the one stored.
+    on_lab(
+        &b,
+        "UPDATE proposals SET json = json_set(json, '$.diff', 'forged') WHERE k = 'prp_sys'",
+    )
+    .await?;
+    let list = b.list().await?;
+    let all = list["proposals"].as_array().cloned().unwrap_or_default();
+    let sys = all
+        .iter()
+        .find(|v| v["proposal"]["proposal_id"] == "prp_sys");
+    let diff = sys.ok_or("listed")?["proposal"]["diff"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(diff.contains("+Be brief."), "{diff}");
     Ok(())
 }

@@ -1320,7 +1320,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
     // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
-    // The Prompt Lab review a trial ran for (`TrialRunSummary::review`).
+    // The Prompt Lab review a trial ran for (`TrialRunSummary::review`) (step 38).
     apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN review_id TEXT").await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(

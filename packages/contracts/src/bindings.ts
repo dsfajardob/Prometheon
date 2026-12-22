@@ -3765,13 +3765,16 @@ export type LabReviewSource =
 
 /**  Where a review is. */
 export type LabReviewStatus = 
-/**  Its one run is going, or waits for its CLI's limit hold to clear. */
+/**  Its one run is going. */
 "running" | 
 /**  The run ended and its proposals, possibly none, are stored as pending. */
 "succeeded" | 
 /**  The run failed, or its reply held nothing readable. */
 "failed" | 
-/**  A project or definition file changed while it ran: its reply was thrown away. */
+/**
+ *  Its reply was thrown away. No longer written: a change to the project or a definition
+ *  while it ran is now said in a succeeded review's `detail`; kept for reviews stored before.
+ */
 "discarded" | 
 /**  The user or Emergency Stop ended the run. */
 "cancelled";

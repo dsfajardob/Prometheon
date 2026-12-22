@@ -8,9 +8,10 @@
 //! The coach's review run over a fake `claude`, never a real CLI: a review is one run, started
 //! only by the request that confirms the current preflight hash; it runs read-only on the digest
 //! of the reviewed workspace's own records, its proposals are kept as pending and no definition
-//! changes; a write in the project during the run, a reply that does not parse and a run cancel
-//! keep nothing; the GET the panel polls starts nothing. A Coach on a CLI that cannot be held to
-//! reading, a project whose state cannot be read and a held CLI start nothing.
+//! changes; a write in the project or a definition during the run is said beside the kept
+//! proposals; a reply that does not parse, a run cancel and the plugin turned off keep nothing;
+//! the GET the panel polls starts nothing. A Coach on a CLI that cannot be held to reading, a
+//! project whose state cannot be read and a held CLI start nothing.
 
 mod support;
 
@@ -27,7 +28,8 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    AgentId, CliProviderDetector, HarnessDetection, HarnessId, LoginState, Session, now_utc_ms,
+    AgentId, CliProviderDetector, HarnessDetection, HarnessId, LoginState, RunId, RunStatus,
+    Session, now_utc_ms,
     session_runtime::{EventFilter, EventPayload, SessionEvent},
     traits::EventStore,
 };
@@ -479,8 +481,8 @@ async fn a_confirmed_review_runs_once_read_only_and_keeps_pending_proposals() ->
 }
 
 #[tokio::test]
-async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_nothing() -> TestResult
-{
+async fn a_write_during_the_run_is_said_and_a_reply_that_does_not_parse_or_a_cancel_keep_nothing()
+-> TestResult {
     let tmp = TempDir::new()?;
     let b = boot(tmp.path()).await?;
     set_coach(&b, &b.coach).await?;
@@ -488,14 +490,17 @@ async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_no
         "proposed": "Fix it, then run the tests.", "reason": "The run failed.", "run_ids": []}]});
     answer(tmp.path(), &reply.to_string())?;
 
-    // A file written in the project while the review runs throws its reply away.
+    // A file written in the project while the review runs is said; the paid reply is kept.
     b.start("ses_done").await?;
     prompt_read(tmp.path()).await?;
     std::fs::write(b.ws.join("new.txt"), "changed meanwhile")?;
     std::fs::write(tmp.path().join("go"), "")?;
     let done = b.settled("ses_done").await?;
-    assert_eq!(done["reviews"][0]["status"], "discarded", "{done}");
-    assert!(done["proposals"].as_array().is_some_and(Vec::is_empty));
+    let review = &done["reviews"][0];
+    assert_eq!(review["status"], "succeeded", "{done}");
+    let said = review["detail"].as_str().unwrap_or_default();
+    assert!(said.starts_with("Files in this project changed"), "{said}");
+    assert_eq!(done["proposals"].as_array().map(Vec::len), Some(1));
 
     // A reply that is not the one JSON object fails the review with a sentence and keeps nothing.
     next(tmp.path());
@@ -511,7 +516,8 @@ async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_no
         !said.contains("no JSON at all"),
         "the reply's text is never shown"
     );
-    assert!(done["proposals"].as_array().is_some_and(Vec::is_empty));
+    // Only the first review's proposal is listed.
+    assert_eq!(done["proposals"].as_array().map(Vec::len), Some(1));
 
     // A run cancel stops it.
     next(tmp.path());
@@ -525,7 +531,8 @@ async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_no
     assert!(s < 300, "{r}");
     let done = b.settled("ses_done").await?;
     assert_eq!(done["reviews"][0]["status"], "cancelled", "{done}");
-    assert!(done["proposals"].as_array().is_some_and(Vec::is_empty));
+    // Only the first review's proposal is listed.
+    assert_eq!(done["proposals"].as_array().map(Vec::len), Some(1));
     Ok(())
 }
 
@@ -559,7 +566,7 @@ async fn only_a_run_that_is_held_to_reading_and_can_be_checked_starts() -> TestR
     assert_eq!(starts(tmp.path()), 0);
     set_coach(&b, &b.coach).await?;
 
-    // A definition the review read, changed while it runs, throws its reply away.
+    // A definition the review read, changed while it runs, is said.
     b.start("ses_done").await?;
     prompt_read(tmp.path()).await?;
     let uri = format!("/api/agents/{}", b.fixer);
@@ -568,21 +575,20 @@ async fn only_a_run_that_is_held_to_reading_and_can_be_checked_starts() -> TestR
     let (s, r) = call(&b.d, Method::PUT, &uri, fixer).await?;
     assert_eq!(s, 200, "{r}");
     std::fs::write(tmp.path().join("go"), "")?;
-    assert_eq!(
-        b.settled("ses_done").await?["reviews"][0]["status"],
-        "discarded"
+    let done = b.settled("ses_done").await?;
+    let said = done["reviews"][0]["detail"].as_str().unwrap_or_default();
+    assert_eq!(done["reviews"][0]["status"], "succeeded", "{done}");
+    assert!(
+        said.starts_with("An agent or a flow it reviews changed"),
+        "{said}"
     );
 
     // A repository with no commit yet reviews normally; so does a folder without Git, where the
-    // walk sees a write during the run.
+    // walk sees a write during the run and says it.
     std::fs::remove_dir_all(b.ws.join(".git"))?;
     git(&b.ws, &["init", "-q"])?;
-    let cases = [
-        (true, false, "succeeded"),
-        (false, false, "succeeded"),
-        (false, true, "discarded"),
-    ];
-    for (with_git, change, status) in cases {
+    let cases = [(true, false), (false, false), (false, true)];
+    for (with_git, change) in cases {
         if !with_git {
             drop(std::fs::remove_dir_all(b.ws.join(".git")));
         }
@@ -594,7 +600,8 @@ async fn only_a_run_that_is_held_to_reading_and_can_be_checked_starts() -> TestR
         }
         std::fs::write(tmp.path().join("go"), "")?;
         let done = b.settled("ses_done").await?;
-        assert_eq!(done["reviews"][0]["status"], status, "{done}");
+        assert_eq!(done["reviews"][0]["status"], "succeeded", "{done}");
+        assert_eq!(done["reviews"][0]["detail"].is_string(), change, "{done}");
     }
 
     // A project whose state cannot be read starts nothing.
@@ -636,5 +643,56 @@ async fn only_a_run_that_is_held_to_reading_and_can_be_checked_starts() -> TestR
     let held = b.review(confirm).await?;
     assert_eq!((held.0, code(&held.1)), (409, "cli_held"), "{}", held.1);
     assert_eq!(starts(tmp.path()), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_is_stopped_when_its_plugin_is_turned_off_and_nothing_is_kept_after() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let b = boot(tmp.path()).await?;
+    set_coach(&b, &b.coach).await?;
+    let reply = json!({"proposals": [{"target": {"kind": "agent_main_prompt", "agent_id": b.fixer},
+        "proposed": "Fix it, then run the tests.", "reason": "The run failed.", "run_ids": []}]});
+    answer(tmp.path(), &reply.to_string())?;
+    let started = b.start("ses_done").await?;
+    prompt_read(tmp.path()).await?;
+    let lab = files(&b.ws.join(".prometheon/plugins"))?;
+
+    let off = json!({"scope": {"kind": "project", "workspace": b.ws}, "enabled": false});
+    let (s, r) = call(&b.d, Method::PUT, "/api/plugins/prompt-lab/enablement", off).await?;
+    assert_eq!(s, 204, "{r}");
+    // Its run is stopped, never waited for, and its scratch folder goes.
+    let run = RunId::new(started["run_id"].as_str().ok_or("run id")?);
+    let scratch = b.ws.join(".prometheon/trials").join(run.as_str());
+    let manager = &b.d.state().run_manager;
+    let until = Instant::now() + Duration::from_secs(30);
+    while manager.runs_outside_sessions().await.contains(&run) || scratch.exists() {
+        assert!(Instant::now() < until, "the review's run was not stopped");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let view = manager.get_trial_run_view(&run).await?.ok_or("run")?;
+    assert_eq!(view.run.summary.status, RunStatus::Cancelled);
+    std::fs::write(tmp.path().join("go"), "")?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Nothing written to the lab's file, no proposal logged in the session.
+    assert_eq!(files(&b.ws.join(".prometheon/plugins"))?, lab);
+    let store = b.d.state().workspaces.open(&b.ws).await?;
+    let filter = EventFilter {
+        session_id: Some(flow_contracts::SessionId::new("ses_done")),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 100).await?;
+    let made = (events.iter()).any(|e| {
+        matches!(
+            &e.payload,
+            EventPayload::Session(SessionEvent::ProposalMade { .. })
+        )
+    });
+    assert!(
+        !made,
+        "a proposal was logged after the plugin was turned off"
+    );
     Ok(())
 }

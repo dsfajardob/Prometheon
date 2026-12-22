@@ -94,6 +94,10 @@ pub enum ProposalRefusal {
     },
     #[error("The proposal for {} holds a hidden character that the comparison does not show.", label(.0))]
     HiddenCharacter(ProposalTarget),
+    #[error("The proposal for {} holds a control character, which is not written into a definition.", label(.0))]
+    ControlCharacter(ProposalTarget),
+    #[error("The proposal for {} was left out: the limits of a program agent shared by every project are not changed here.", label(.0))]
+    ProgramLimit(ProposalTarget),
     #[error("The change to {} was not undone: the setting was changed since it was accepted.", label(.0))]
     Changed(ProposalTarget),
     #[error("This proposal was not accepted, so there is nothing to undo.")]
@@ -109,14 +113,37 @@ struct ReplyWire {
 #[derive(Deserialize)]
 struct ProposalWire {
     target: ProposalTarget,
-    proposed: String,
+    proposed: Proposed,
     reason: String,
     #[serde(default)]
     run_ids: Vec<RunId>,
 }
 
-/// Reads a review agent's reply: exactly one JSON object `{"proposals": [...]}` (whitespace
-/// around it allowed; prose or a code fence is no reply). Each proposal becomes a draft or a
+/// A proposed value as text, or a limit sent as a JSON number (read as its digits).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Proposed {
+    Text(String),
+    Number(serde_json::Number),
+}
+
+/// The reply inside one code fence around all of it (with or without `json`), else as it is.
+fn unfenced(reply: &str) -> &str {
+    let inner = reply
+        .strip_prefix("```")
+        .and_then(|r| r.strip_suffix("```"));
+    let Some((tag, body)) = inner.and_then(|i| i.split_once('\n')) else {
+        return reply;
+    };
+    if matches!(tag.trim(), "" | "json") && !body.contains("```") {
+        body
+    } else {
+        reply
+    }
+}
+
+/// Reads a review agent's reply: exactly one JSON object `{"proposals": [...]}` (whitespace and
+/// one code fence around all of it allowed; prose is no reply). Each proposal becomes a draft or a
 /// refusal on its own; a reply too large or of another shape gives no draft and one refusal.
 /// Cited runs that are not in `digest_runs` are dropped.
 #[must_use]
@@ -128,7 +155,7 @@ pub fn parse_and_validate_proposals(
     if reply.len() > MAX_REPLY_BYTES {
         return (Vec::new(), vec![ProposalRefusal::ReplyTooLarge]);
     }
-    let Ok(wire) = serde_json::from_str::<ReplyWire>(reply.trim()) else {
+    let Ok(wire) = serde_json::from_str::<ReplyWire>(unfenced(reply.trim())) else {
         return (Vec::new(), vec![ProposalRefusal::ReplyNotReadable]);
     };
     let (mut drafts, mut refusals) = (Vec::new(), Vec::new());
@@ -159,11 +186,19 @@ fn draft(
         return Err(Malformed(index));
     }
     let target = wire.target;
+    let proposed = match wire.proposed {
+        Proposed::Text(text) => text,
+        Proposed::Number(n) if matches!(target, ProposalTarget::Limit { .. }) => n.to_string(),
+        Proposed::Number(_) => return Err(Malformed(index)),
+    };
     let before = target_value(&target, snapshot)?;
     if taken.iter().any(|d| d.target == target) {
         return Err(ProposalRefusal::DuplicateTarget(target));
     }
-    patch(&target, Some(&wire.proposed), snapshot, true)?;
+    if program_limit(&target, snapshot) {
+        return Err(ProposalRefusal::ProgramLimit(target));
+    }
+    patch(&target, Some(&proposed), snapshot, true)?;
     if adds_hidden_char("", &reason) {
         return Err(ProposalRefusal::HiddenCharacter(target));
     }
@@ -173,12 +208,24 @@ fn draft(
     let cited = digest_runs.iter().filter(|id| wire.run_ids.contains(id));
     Ok(ProposalDraft {
         run_ids: cited.cloned().collect(),
-        diff: render_proposal_diff(before.as_deref(), &wire.proposed),
+        diff: render_proposal_diff(before.as_deref(), &proposed),
         target,
         before,
-        proposed: wire.proposed,
+        proposed,
         reason,
     })
+}
+
+/// A limit of a program agent shared by every project, which the agent save refuses.
+fn program_limit(target: &ProposalTarget, snapshot: &ReviewSnapshot<'_>) -> bool {
+    let (field, Place::Agent(id)) = parts(target) else {
+        return false;
+    };
+    let program = |a: &AgentProfile| matches!(a.runtime, AgentRuntimeConfig::CustomProgram { .. });
+    matches!(
+        field,
+        Field::TIMEOUT | Field::MAX_TURNS | Field::MAX_CONSULTS
+    ) && (snapshot.agents.iter()).any(|a| &a.id == id && a.project_id.is_none() && program(a))
 }
 
 /// The value `target` holds in the snapshot; `Ok(None)` when the setting is not set (an empty
@@ -249,6 +296,12 @@ fn patch(
         }
         if adds_hidden_char(held.as_deref().unwrap_or(""), value) {
             return Err(ProposalRefusal::HiddenCharacter(target));
+        }
+        if value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(ProposalRefusal::ControlCharacter(target));
         }
         if let Some(pattern) = collect_secret_pattern_hits(value).into_iter().next() {
             return Err(ProposalRefusal::Secret { target, pattern });
@@ -754,6 +807,8 @@ mod tests {
             ProposalRefusal::Malformed(_) => "malformed".to_owned(),
             ProposalRefusal::DuplicateTarget(_) => "duplicate".to_owned(),
             ProposalRefusal::HiddenCharacter(_) => "hidden".to_owned(),
+            ProposalRefusal::ControlCharacter(_) => "control".to_owned(),
+            ProposalRefusal::ProgramLimit(_) => "program".to_owned(),
             ProposalRefusal::ReplyTooLarge
             | ProposalRefusal::ReplyNotReadable
             | ProposalRefusal::TooManyProposals { .. }
@@ -782,7 +837,19 @@ mod tests {
         let refusal = ProposalRefusal::HiddenCharacter(sys.clone());
         let hidden = Err(refusal.clone());
         let parts = parts();
-        for c in ['\u{200b}', '\u{e0041}', '\u{feff}', '\u{2028}'] {
+        // Also a variation selector, a blank filler and the grapheme joiner.
+        let more = [
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{3164}',
+            '\u{2800}',
+            '\u{034f}',
+            '\u{115f}',
+        ];
+        for c in ['\u{200b}', '\u{e0041}', '\u{feff}', '\u{2028}']
+            .into_iter()
+            .chain(more)
+        {
             let value = format!("Be{c} careful.");
             assert_eq!(
                 apply_proposal(&sys, Some(&value), &snap(&parts)),
@@ -792,11 +859,16 @@ mod tests {
         }
         let mut joined = parts.clone();
         let mut held = serde_json::to_value(&joined.0[0]).unwrap();
-        held["runtime"]["system_prompt"] = json!("Ask the 👩\u{200d}💻.");
+        held["runtime"]["system_prompt"] = json!("Ask the 👩\u{200d}💻 ❤\u{fe0f}.");
         joined.0[0] = serde_json::from_value(held).unwrap();
-        let kept = apply_proposal(&sys, Some("Ask the 👩\u{200d}💻 twice."), &snap(&joined));
+        let twice = "Ask the 👩\u{200d}💻 ❤\u{fe0f} twice.";
+        let kept = apply_proposal(&sys, Some(twice), &snap(&joined));
         assert!(kept.is_ok());
-        let added = apply_proposal(&sys, Some("Ask the \u{200c}👩\u{200d}💻."), &snap(&joined));
+        let added = apply_proposal(
+            &sys,
+            Some("Ask the \u{200c}👩\u{200d}💻 ❤\u{fe0f}."),
+            &snap(&joined),
+        );
         assert_eq!(added, hidden);
         // Creation: a proposed value that adds one, and a reason holding any, are not kept.
         let entry = |proposed: &str, reason: &str| json!({"target": sys, "proposed": proposed, "reason": reason});
@@ -806,6 +878,34 @@ mod tests {
             parse_and_validate_proposals(&reply.to_string(), &snap(&parts), &[]);
         assert!(drafts.is_empty());
         assert_eq!(refusals, [refusal.clone(), refusal]);
+    }
+
+    #[test]
+    fn a_number_limit_reads_as_digits_and_what_could_never_be_saved_is_left_out() {
+        let parts = parts();
+        let limit = |kind: &str, agent: &str| json!({"kind": "limit", "limit": {"kind": kind, "agent_id": agent}});
+        let main = json!({"kind": "agent_main_prompt", "agent_id": "agt_1"});
+        let entry = |target: &Value, proposed: Value| json!({"target": target, "proposed": proposed, "reason": "Two runs failed."});
+        let reply = json!({"proposals": [
+            entry(&limit("agent_timeout_secs", "agt_1"), json!(120)),
+            entry(&limit("agent_max_turns", "agt_1"), json!(2.5)),
+            entry(&main, json!(5)),
+            entry(&limit("agent_timeout_secs", "agt_prog"), json!("120")),
+            entry(&main, json!("Do it.\u{7}"))]});
+        let (drafts, refusals) =
+            parse_and_validate_proposals(&reply.to_string(), &snap(&parts), &[]);
+        let kept: Vec<_> = drafts.iter().map(|d| d.proposed.as_str()).collect();
+        assert_eq!(kept, ["120"]);
+        let target = |v: &Value| serde_json::from_value::<ProposalTarget>(v.clone()).unwrap();
+        assert!(matches!(&refusals[0], ProposalRefusal::OutOfRange { .. }));
+        assert_eq!(
+            refusals[1..],
+            [
+                ProposalRefusal::Malformed(2),
+                ProposalRefusal::ProgramLimit(target(&limit("agent_timeout_secs", "agt_prog"))),
+                ProposalRefusal::ControlCharacter(target(&main)),
+            ]
+        );
     }
 
     #[test]
@@ -819,9 +919,15 @@ mod tests {
         let prose = format!("Here it is: {one}");
         let fenced = format!("```json\n{one}\n```");
         let deep = "[".repeat(100_000);
+        // One fence around the whole reply is taken off; prose around it, or two, are not.
+        for reply in [fenced.clone(), format!("```\n{one}\n```\n")] {
+            assert_eq!(read(&reply).0.len(), 1, "{reply}");
+        }
         for reply in [
             &prose,
-            &fenced,
+            &format!("Here it is:\n{fenced}"),
+            &format!("{fenced}\n{fenced}"),
+            &format!("```js\n{one}\n```"),
             &format!("{one}{one}"),
             "[]",
             r#"{"proposals": 3}"#,
