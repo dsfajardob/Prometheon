@@ -404,15 +404,18 @@ impl HeldBreakpoints {
     /// The holds of `sid` the person decides at: a hold that took a decision just before a
     /// pause is no longer theirs to decide.
     fn of_session(&self, sid: &SessionId) -> Vec<HeldBreakpoint> {
-        let mut held = self.undecided();
-        held.retain(|h| &h.held.session_id == sid);
-        held
+        self.undecided_of(|state| &state.session_id == sid)
     }
 
     /// The holds of every session the person decides at (as [`Self::of_session`]).
     pub fn undecided(&self) -> Vec<HeldBreakpoint> {
+        self.undecided_of(|_| true)
+    }
+
+    /// The undecided holds `keep` takes, each copied only once it is taken.
+    fn undecided_of(&self, keep: impl Fn(&HeldBreakpointState) -> bool) -> Vec<HeldBreakpoint> {
         let held = self.lock();
-        let open = (held.iter()).filter(|(_, h)| h.decided.is_none());
+        let open = (held.iter()).filter(|(_, h)| h.decided.is_none() && keep(&h.state));
         open.map(|(id, h)| HeldBreakpoint {
             breakpoint_id: id.clone(),
             run_id: h.run_id.clone(),

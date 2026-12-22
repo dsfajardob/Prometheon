@@ -512,6 +512,10 @@ fn apply_session_folder_bindings(
     }
 }
 
+/// The sessions that have not ended: a failed one keeps its failed turn and is kept.
+const NOT_ENDED: &str =
+    "WHERE status NOT IN ('Completed', 'Stopped', 'StoppedAtLimit', 'Cancelled')";
+
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
     /// binding names one already, and returns the name the binding holds. The binding keeps
@@ -680,8 +684,7 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        let live = "WHERE status NOT IN ('Completed', 'Stopped', 'StoppedAtLimit', 'Cancelled')";
-        self.read_sessions(project_override, live).await
+        self.read_sessions(project_override, NOT_ENDED).await
     }
 
     /// The sessions `filter` (a constant `WHERE` clause, or empty) keeps, with their folders.
@@ -1343,13 +1346,15 @@ impl WorkspaceDb {
             .collect()
     }
 
-    /// The gates of every session whose row is still open, oldest first; a closed one is never
-    /// read. One may no longer hold its session: see [`gate_closed_by`].
+    /// The gates whose row is still open of every session that has not ended, oldest first; a
+    /// closed one is never read. One may no longer hold its session: see [`gate_closed_by`].
     pub async fn list_open_gates(&self) -> Result<Vec<OpenGate>, DaemonError> {
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT gate_json FROM session_gates WHERE is_open = 1 ORDER BY rowid")
-                .fetch_all(self.pool())
-                .await?;
+        let rows: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT gate_json FROM session_gates WHERE is_open = 1
+             AND session_id IN (SELECT id FROM sessions {NOT_ENDED}) ORDER BY rowid"
+        )))
+        .fetch_all(self.pool())
+        .await?;
         rows.iter()
             .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
             .collect()

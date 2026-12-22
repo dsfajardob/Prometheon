@@ -1,7 +1,8 @@
 //! `GET /api/attention` (ATTENTION-02): one snapshot of what waits for the person, derived by
 //! the engine from the facts the daemon reads. Every fact here is written straight into the
 //! stores (no CLI, no flow runs); the read is checked for its rows, its one order across
-//! workspaces, a broken workspace left out, and for leaving every workspace folder as it was.
+//! workspaces, only the unreadable part of a project left out, a hanging workspace left out in
+//! time, a 503 when the app's own list is unreadable, and for leaving every folder as it was.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -17,13 +18,13 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     AttentionKind, AttentionSnapshot, BoardColumn, CardId, CliProviderDetector, GateId, GateKind,
@@ -33,6 +34,9 @@ use flow_contracts::{
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceStore,
+    attention_routes::{
+        AttentionRead, LeftOutReason, WORKSPACE_READ_BOUND, read_attention, read_attention_within,
+    },
     breakpoints_routes::{HoldUnit, SessionBreakpoints},
     start_daemon_with_detector,
 };
@@ -80,7 +84,12 @@ async fn boot(data: &Path) -> TestResult<RunningDaemon> {
     Ok(start_daemon_with_detector(support::accepted(config), Arc::new(Nowhere)).await?)
 }
 
-async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestResult<Value> {
+async fn call(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -95,7 +104,14 @@ async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> Test
     let response = d.router().oneshot(request).await?;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024).await?;
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let (status, value) = call(d, method, uri, body).await?;
     if !status.is_success() {
         return Err(format!("{uri}: {status} {value}").into());
     }
@@ -189,11 +205,12 @@ fn files(root: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
     Ok(out)
 }
 
-/// Two workspaces with each kind of fact the route reads, and a third whose store cannot be
-/// read. After a restart (no store open), one read lists exactly what waits, in one order, the
-/// same at every read, and leaves every workspace folder byte for byte as it was.
+/// Two workspaces with each kind of fact the route reads, the first also with a trigger it
+/// cannot parse, and a third with a session row it cannot read. After a restart one read lists
+/// exactly what waits, in one order, the same at every read; it leaves out only the part it
+/// cannot read, and leaves every workspace folder byte for byte as it was.
 #[tokio::test]
-async fn one_read_lists_every_workspace_in_one_order_skips_a_broken_one_and_writes_nothing()
+async fn one_read_lists_every_workspace_in_one_order_leaves_out_only_an_unreadable_part_and_writes_nothing()
 -> TestResult {
     let tmp = TempDir::new()?;
     let data = tmp.path().join("data");
@@ -218,6 +235,13 @@ async fn one_read_lists_every_workspace_in_one_order_skips_a_broken_one_and_writ
     support::set_card_column(&a.1, &gated.id, &card_id, BoardColumn::HumanReview).await?;
     let review = gate("gat_review", &gated, GateKind::ApproveCard, Some(card_id))?;
     a.1.db().open_gate(&review).await?;
+    // A trigger this build cannot parse: Alpha loses its trigger rows only.
+    sqlx::query(
+        "INSERT INTO triggers VALUES ('trg_bad', ?1, 'Bad', 1, 'local_call', 5, '{', 1, 1)",
+    )
+    .bind(&a.0)
+    .execute(a.1.db().pool())
+    .await?;
 
     // Beta: a failed session whose gate no longer holds it, a stopped one, and a trigger
     // whose newest firing failed after a check held it (and after a start that cleared an
@@ -285,15 +309,13 @@ async fn one_read_lists_every_workspace_in_one_order_skips_a_broken_one_and_writ
     let d = boot(&data).await?;
     let claude = (d.state().harness_registry).descriptor(&HarnessId::new("ClaudeCode"));
     let cli = claude.ok_or("no descriptor")?.display_name;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The first read opens each store read-only, and SQLite makes its two side files then
+    // (`get_readonly_integration` checks a read with no store open); the second changes nothing.
+    let first = attention(&d).await?;
     let before: Vec<_> = roots.iter().map(|r| files(r)).collect::<TestResult<_>>()?;
     let snapshot = attention(&d).await?;
-    assert_eq!(
-        attention(&d).await?,
-        snapshot,
-        "the same facts give the same snapshot"
-    );
     let after: Vec<_> = roots.iter().map(|r| files(r)).collect::<TestResult<_>>()?;
+    assert_eq!(first, snapshot, "the same facts give the same snapshot");
     for ((root, was), now) in roots.iter().zip(&before).zip(&after) {
         let changed: Vec<_> = (was.keys().chain(now.keys()).collect::<BTreeSet<_>>())
             .into_iter()
@@ -306,7 +328,21 @@ async fn one_read_lists_every_workspace_in_one_order_skips_a_broken_one_and_writ
             .join(flow_daemon::LOCK_OWNER_FILE_NAME);
         assert!(!owner.exists(), "{}", owner.display());
     }
+    let read = read_attention(d.state()).await.map_err(|e| e.0.detail)?;
     d.shutdown().await;
+    let mut left: Vec<_> = (read.left_out.iter())
+        .map(|l| (l.project_name.as_str(), l.why))
+        .collect();
+    left.sort_unstable_by_key(|(name, _)| *name);
+    let failed_part = LeftOutReason::ReadFailed;
+    let want = [
+        ("Alpha", failed_part("triggers")),
+        ("Gamma", failed_part("sessions")),
+    ];
+    assert_eq!(
+        (left.as_slice(), &read.snapshot),
+        (want.as_slice(), &snapshot)
+    );
 
     let turn = |s: &Session| {
         s.turns
@@ -444,6 +480,72 @@ async fn a_node_held_at_a_breakpoint_is_listed_while_it_waits() -> TestResult {
     assert_eq!(
         row.sentence,
         "'Held turn' waits at a breakpoint before it runs"
+    );
+    Ok(())
+}
+
+/// A workspace whose read hangs (every connection of its store is held) is left out once the
+/// bound passes; the others are listed without waiting for it, and it shows again once freed.
+#[tokio::test]
+async fn a_workspace_whose_read_hangs_is_left_out_in_time_and_the_others_still_show() -> TestResult
+{
+    let (data, roots) = (TempDir::new()?, [TempDir::new()?, TempDir::new()?]);
+    let d = boot(data.path()).await?;
+    let a = project(&d, "Alpha", roots[0].path()).await?;
+    let b = project(&d, "Beta", roots[1].path()).await?;
+    let waiting = || turns_to(TurnStatus::WaitingForYou, SessionStatus::NeedsYou);
+    let (shows, hangs) = (
+        session(&d, &a, "Shows", waiting()).await?,
+        session(&d, &b, "Hangs", waiting()).await?,
+    );
+    let pool = b.1.db().pool();
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    // Long enough for a healthy read on a loaded machine, far below the real bound.
+    let started = Instant::now();
+    let read = read_attention_within(d.state(), Duration::from_millis(250)).await;
+    let (took, read) = (started.elapsed(), read.map_err(|e| e.0.detail)?);
+    let shown = |read: &AttentionRead| -> Vec<String> {
+        let mut ids: Vec<_> = (read.snapshot.items.iter())
+            .map(|i| i.session_id.0.clone())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(shown(&read), [shows.id.0.as_str()], "{:#?}", read.snapshot);
+    let left: Vec<_> = (read.left_out.iter())
+        .map(|l| (l.project_name.as_str(), l.why))
+        .collect();
+    assert_eq!(left, [("Beta", LeftOutReason::TimedOut)]);
+    assert!(took < WORKSPACE_READ_BOUND, "the read took {took:?}");
+    drop(held);
+    let read = read_attention(d.state()).await.map_err(|e| e.0.detail)?;
+    d.shutdown().await;
+    let mut want = [shows.id.0.as_str(), hangs.id.0.as_str()];
+    want.sort_unstable();
+    assert_eq!(shown(&read), want, "freed, it shows again");
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+    Ok(())
+}
+
+/// The app's own list of workspaces unreadable answers 503 with one code and a plain sentence:
+/// an empty snapshot would tell the page that nothing waits.
+#[tokio::test]
+async fn an_unreadable_list_of_workspaces_answers_503_not_an_empty_snapshot() -> TestResult {
+    let data = TempDir::new()?;
+    let d = boot(data.path()).await?;
+    sqlx::query("DROP TABLE workspaces")
+        .execute(d.state().db.pool())
+        .await?;
+    let (status, body) = call(&d, Method::GET, "/api/attention", Value::Null).await?;
+    d.shutdown().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["fields"][0]["code"], "attention_unavailable", "{body}");
+    assert!(
+        !body.to_string().contains("workspaces"),
+        "no raw error: {body}"
     );
     Ok(())
 }
