@@ -23,9 +23,10 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AnswerQuestionsRequest, AnswerQuestionsResponse, CardId, FieldValidationError,
-    QuestionAnswerMode, QuestionAnsweredBy, Session, SessionDecisionsResponse, SessionId,
-    SessionQuestionsResponse, UserQuestion, now_utc_ms,
+    AnswerQuestionsRequest, AnswerQuestionsResponse, CardExecutionState, CardId,
+    FieldValidationError, NodeId, QuestionAnswerMode, QuestionAnsweredBy, Session,
+    SessionCheckpoint, SessionCommand, SessionDecisionsResponse, SessionId,
+    SessionQuestionsResponse, TurnId, UserQuestion, now_utc_ms,
 };
 use flow_engine::{
     QuestionInputError, session_engine::lifecycle::is_ended, validate_question_answer,
@@ -38,7 +39,7 @@ use crate::{
     questions_db::record_answers,
     routes::AppState,
     secret_scan::ensure_no_secret,
-    sessions_routes::{find_session_store_for_write, wake_driver},
+    sessions_routes::find_session_store_for_write,
 };
 
 pub fn questions_router() -> Router<AppState> {
@@ -243,13 +244,110 @@ async fn answer_questions(
             err.into()
         }
     })?;
-    let pending = store.db().list_pending_questions(Some(&sid)).await?.len();
-    // A paused session starts nothing on an answer: its driver is woken when it resumes.
-    if session.pause_reason.is_none() {
-        wake_driver(&state, &store, &sid).await;
+    let remaining = store.db().list_pending_questions(Some(&sid)).await?;
+    let pending = remaining.len();
+    let mut ready_units: Vec<(TurnId, Option<CardId>, NodeId)> = Vec::new();
+    for q in &answered {
+        let unit_still_pending = remaining
+            .iter()
+            .any(|p| p.turn_id == q.turn_id && p.card_id == q.card_id);
+        if unit_still_pending {
+            continue;
+        }
+        if let Some(existing) = ready_units
+            .iter_mut()
+            .find(|(t, c, _)| *t == q.turn_id && *c == q.card_id)
+        {
+            existing.2 = q.node_id.clone();
+        } else {
+            ready_units.push((q.turn_id.clone(), q.card_id.clone(), q.node_id.clone()));
+        }
+    }
+    if !ready_units.is_empty() {
+        // A paused session starts nothing on an answer: its next attempt waits on disk until
+        // resumed, and only an already-draining (`Pausing`) live driver is notified.
+        if session.pause_reason.is_some() {
+            ensure_pending_resume_checkpoints(store.db(), &sid, &ready_units).await?;
+            if session.launch_snapshot.is_some() && state.session_drivers.driving(&sid) {
+                let commands = ready_units
+                    .into_iter()
+                    .map(
+                        |(turn_id, card_id, node_id)| SessionCommand::ResumeAfterQuestions {
+                            turn_id,
+                            card_id,
+                            node_id,
+                        },
+                    )
+                    .collect();
+                let _ = state
+                    .session_drivers
+                    .ask(
+                        std::sync::Arc::clone(&store),
+                        std::sync::Arc::clone(&state.run_manager),
+                        sid,
+                        commands,
+                    )
+                    .await?;
+            }
+        } else if session.launch_snapshot.is_some() {
+            let commands = ready_units
+                .into_iter()
+                .map(
+                    |(turn_id, card_id, node_id)| SessionCommand::ResumeAfterQuestions {
+                        turn_id,
+                        card_id,
+                        node_id,
+                    },
+                )
+                .collect();
+            let _ = state
+                .session_drivers
+                .ask(
+                    std::sync::Arc::clone(&store),
+                    std::sync::Arc::clone(&state.run_manager),
+                    sid,
+                    commands,
+                )
+                .await?;
+        }
     }
     Ok(Json(AnswerQuestionsResponse {
         answered,
         pending: u32::try_from(pending).unwrap_or(u32::MAX),
     }))
+}
+
+async fn ensure_pending_resume_checkpoints(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    ready_units: &[(TurnId, Option<CardId>, NodeId)],
+) -> Result<(), DaemonError> {
+    let mut latest = std::collections::BTreeMap::new();
+    for cp in db.list_checkpoints(sid).await? {
+        latest.insert((cp.turn_id.clone(), cp.card_id.clone()), cp);
+    }
+    let now = now_utc_ms();
+    for (turn_id, card_id, _) in ready_units {
+        let Some(cp) = latest.get(&(turn_id.clone(), card_id.clone())) else {
+            continue;
+        };
+        if cp.state != CardExecutionState::Pending {
+            db.save_checkpoint(&SessionCheckpoint {
+                session_id: sid.clone(),
+                turn_id: turn_id.clone(),
+                card_id: card_id.clone(),
+                attempt: cp.attempt.saturating_add(1),
+                state: CardExecutionState::Pending,
+                run_id: None,
+                output_validation: Vec::new(),
+                error: None,
+                verdict_approved: None,
+                ended_by: None,
+                round: cp.round,
+                updated_at_utc_ms: now,
+            })
+            .await?;
+        }
+    }
+    Ok(())
 }

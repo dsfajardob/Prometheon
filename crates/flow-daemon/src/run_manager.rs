@@ -61,7 +61,7 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
-        apply_session_context_with_peers, apply_talk_roster, grant_question_asking,
+        apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
         grant_talk_lines, plan_answer_only_peers, plan_nodes, refresh_main_parts,
         set_system_prompts, talk_lines,
     },
@@ -477,6 +477,30 @@ impl DaemonEventSink {
 
     async fn total_tokens(&self) -> TokenUsage {
         self.projection.lock().await.total_tokens
+    }
+
+    /// Records token usage spent by a node invocation that ended cleanly as `Cancelled` (such as an
+    /// `ask_user` round) before the coordinator skipped normal `NodeExecutionResult` telemetry.
+    pub async fn record_cancelled_node_tokens(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        iteration: u32,
+        token_usage: TokenUsage,
+    ) {
+        if token_usage.total() == 0 {
+            return;
+        }
+        let run_tokens = self.total_tokens().await.saturating_add(&token_usage);
+        self.emit(RunEvent::NodeTelemetry {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            iteration,
+            token_usage,
+            run_tokens,
+            quota_status: QuotaStatus::Healthy,
+        })
+        .await;
     }
 
     /// Flushes any buffered log chunks immediately.
@@ -1804,7 +1828,7 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
-        let answer_only_peers = if is_trial {
+        let mut answer_only_peers = if is_trial {
             BTreeMap::new()
         } else {
             plan_answer_only_peers(
@@ -1822,7 +1846,23 @@ impl RunManager {
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
         let question_parts = Box::new(match authored_session_flow.take() {
-            Some(authored) => grant_question_asking(&authored, &mut planned),
+            Some(authored) => {
+                let flow_policy = authored.ui_meta.as_ref().and_then(|m| m.question_policy);
+                let peer_part = flow_engine::question_instructions(
+                    flow_engine::effective_question_policy(flow_policy, None),
+                    false,
+                );
+                for peer in answer_only_peers.values_mut() {
+                    peer.prompt.system_parts.push(peer_part.clone());
+                    if peer.snapshot.system_prompt.trim().is_empty() {
+                        peer.snapshot.system_prompt.clone_from(&peer_part.content);
+                    } else {
+                        peer.snapshot.system_prompt =
+                            format!("{}\n\n{}", peer.snapshot.system_prompt, peer_part.content);
+                    }
+                }
+                grant_question_asking(&authored, &mut planned)
+            }
             None => BTreeMap::new(),
         });
         let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds) =
@@ -2039,15 +2079,32 @@ impl RunManager {
             None => BTreeMap::new(),
         };
         let session = match session.zip(project) {
-            Some((ctx, project)) => Some(apply_session_context_with_peers(
-                &mut flow,
-                &mut planned,
-                &answer_only_peers,
-                &ctx,
-                project,
-                &talk,
-                &pinned,
-            )),
+            Some((ctx, project)) => {
+                let scope = match ctx.card.as_ref() {
+                    Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
+                    None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
+                };
+                let mut answered = BTreeMap::new();
+                for node_id in planned.keys() {
+                    let rows = db
+                        .questions_of_scope(&ctx.session_id, &scope, node_id)
+                        .await
+                        .unwrap_or_default();
+                    if rows.iter().any(|q| q.answered_by.is_some()) {
+                        answered.insert(node_id.clone(), rows);
+                    }
+                }
+                Some(apply_session_context_with_answers(
+                    &mut flow,
+                    &mut planned,
+                    &answer_only_peers,
+                    &ctx,
+                    project,
+                    &talk,
+                    &pinned,
+                    &answered,
+                ))
+            }
             None => {
                 apply_talk_roster(&mut flow, &mut planned, &answer_only_peers, &talk);
                 None
@@ -2083,7 +2140,8 @@ impl RunManager {
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
                 .with_submit_commits(is_git_workspace)
-                .with_plugin_servers(plugin_servers),
+                .with_plugin_servers(plugin_servers)
+                .with_event_sink(Arc::clone(&sink)),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
