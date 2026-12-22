@@ -569,6 +569,8 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
+    /// The one watch over "Needs you" that keeps every open tab current, in memory only.
+    pub attention: Arc<crate::attention_watch::AttentionWatch>,
     /// Whoever answers session chat messages, set once when it registers. Until then a message
     /// is stored and nobody is asked (`dispatched: false`).
     pub chat_dispatch: Arc<std::sync::OnceLock<Arc<dyn flow_contracts::ChatDispatchHook>>>,
@@ -612,6 +614,7 @@ pub fn build_router(
         .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
+        .merge(crate::attention_routes::attention_router())
         .merge(crate::dashboard_routes::dashboard_router())
         .merge(crate::estimate_routes::estimate_router())
         .merge(settings_router())
@@ -639,6 +642,7 @@ pub fn build_router(
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
         .merge(crate::chat_routes::chat_router())
+        .merge(crate::questions_routes::questions_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())
@@ -649,6 +653,11 @@ pub fn build_router(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,
+        ))
+        // Every API route, the plugins' module routes too, by what it answered.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::attention_watch::poke_after_write,
         ))
         .fallback(api_not_found)
         .with_state(state.clone());

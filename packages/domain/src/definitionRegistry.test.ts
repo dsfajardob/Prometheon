@@ -269,6 +269,56 @@ describe('definitionRegistry step check fields', () => {
   });
 });
 
+describe('definitionRegistry question fields', () => {
+  it('carries question_policy and max_questions_per_asking and refuses a bad name or a cap outside 1 to 8', () => {
+    const shipped = checkedFlow();
+    const withFields = (fields: object, stepFields: object): string => {
+      const flow: unknown = JSON.parse(shipped.rawJson);
+      if (typeof flow !== 'object' || flow === null || !('turns' in flow) || !Array.isArray(flow.turns)) {
+        throw new Error('shipped flow has no turns');
+      }
+      const [first, ...rest]: unknown[] = flow.turns;
+      if (typeof first !== 'object' || first === null) throw new Error('shipped flow has no first step');
+      return JSON.stringify({ ...flow, ...fields, turns: [{ ...first, ...stepFields }, ...rest] });
+    };
+    const capRefused = 'Flow max_questions_per_asking must be an integer from 1 to 8.';
+    // (flow fields, first step fields, the refusal; `null` is accepted).
+    const cases: readonly (readonly [object, object, string | null])[] = [
+      [{}, {}, null],
+      [{ question_policy: 'when_unclear', max_questions_per_asking: 1 }, { question_policy: 'never' }, null],
+      [{ question_policy: 'always', max_questions_per_asking: 8 }, { question_policy: 'when_unclear' }, null],
+      [{ max_questions_per_asking: 0 }, {}, capRefused],
+      [{ max_questions_per_asking: 9 }, {}, capRefused],
+      [{ max_questions_per_asking: 2.5 }, {}, capRefused],
+      [{ question_policy: 'sometimes' }, {}, 'FlowConfigFile.question_policy'],
+      [{}, { question_policy: 'ask' }, 'FlowConfigFile.turns[0].question_policy'],
+    ];
+    for (const [fields, stepFields, expected] of cases) {
+      const label = JSON.stringify([fields, stepFields]);
+      const result = parseAndValidateFlowConfigJson(withFields(fields, stepFields), { knownAgents: shipped.agents });
+      if (expected !== null) {
+        expect(result.ok ? '' : result.errors.join(' '), label).toContain(expected);
+        continue;
+      }
+      expect(result.ok, label).toBe(true);
+      if (!result.ok) continue;
+      expect(result.config, label).toMatchObject({ ...fields, turns: [stepFields] });
+      expect(result.graph.ui_meta, label).toMatchObject({ ...fields, turns: [stepFields] });
+      if (!('question_policy' in fields)) {
+        expect(result.config, label).not.toHaveProperty('question_policy');
+        expect(result.config.turns[0], label).not.toHaveProperty('question_policy');
+      }
+    }
+  });
+
+  it('lets the agents of the shipped team and verification templates ask when unclear, at flow level only', () => {
+    const configs = loadBuiltInFlowConfigDefinitions();
+    const asking = configs.filter((c) => c.question_policy === 'when_unclear').map((c) => c.flow_id);
+    expect(asking.sort()).toEqual(['tpl_code_qa_loop', 'tpl_software_factory']);
+    expect(configs.flatMap((c) => c.turns).filter((t) => t.question_policy !== undefined)).toEqual([]);
+  });
+});
+
 describe('definitionRegistry harness estimate defaults', () => {
   it('reads estimate_defaults strictly and names the field that breaks a rule', () => {
     const size = { duration_secs: { min: 60, max: 600 }, tokens: { min: 1000, max: 9000 } };
@@ -418,6 +468,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     brain_write: true,
     loop_guard: loopGuardOff,
     plugins: { plg_notes: pluginOverride },
+    coordinator_commands: ['session_state', 'create_card'],
   } satisfies CliProfileAgentFile;
 
   it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index', () => {
@@ -429,6 +480,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     expect(imported.profile.ui_meta).toMatchObject({
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
+      coordinator_commands: ['session_state', 'create_card'],
       brain_write: true,
       context_mode: 'resume',
       env_names: ['HOME', 'OPENAI_API_KEY'],
@@ -452,12 +504,25 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     if (reimported.ok) expect(reimported.profile).toEqual(imported.profile);
   });
 
+  it('refuses coordinator_commands on a custom program agent and accepts repeats on a CLI agent', () => {
+    const custom = { ...fullCliAgent, runtime_kind: 'custom_program', source_path: 'agent.py' };
+    for (const [label, input, refused] of [
+      ['custom program with commands', custom, true],
+      ['custom program without commands', { ...custom, coordinator_commands: [] }, false],
+      ['repeated commands', { ...fullCliAgent, coordinator_commands: ['create_card', 'create_card'] }, false],
+    ] as const) {
+      const result = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors.some((e) => e.includes('coordinator_commands')), label).toBe(refused);
+    }
+  });
+
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, ...minimal
+      env_names: _en, sort_index: _si, brain_write: _bw, coordinator_commands: _cc, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'coordinator_commands'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [

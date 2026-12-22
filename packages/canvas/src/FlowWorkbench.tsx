@@ -40,8 +40,10 @@ import {
   formatValidationError,
   instantiateFlowFromTemplate,
   selectActiveProjectRecord,
+  selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAttentionStore,
   useCatalogStore,
   useDisclaimerStore,
   useFlowGraphStore,
@@ -53,6 +55,7 @@ import {
 import type {
   CatalogApiClient,
   ArtifactsApiClient,
+  AttentionStoreState,
   DisclaimerApiClient,
   InvocationsApiClient,
   LimitsApiClient,
@@ -403,6 +406,22 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       }
     };
   }, [resolvedSpec003Client, resolvedArtifactsClient]);
+
+  // What waits for the person, kept current for the app's whole life on its one global socket.
+  useEffect(
+    () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
+    [resolvedSpec003Client, resolvedApiClient],
+  );
+  // The tab counts it as the sidebar does, without rendering the app again.
+  useEffect(() => {
+    const showCount = (state: AttentionStoreState): void => {
+      const count = selectAttentionCount(state);
+      document.title = count > 0 ? `(${String(count)}) Prometheon` : 'Prometheon';
+    };
+    showCount(useAttentionStore.getState());
+    const stop = useAttentionStore.subscribe(showCount);
+    return (): void => { stop(); document.title = 'Prometheon'; };
+  }, []);
 
   useEffect(() => {
     let projectsBootError: string | null = null;

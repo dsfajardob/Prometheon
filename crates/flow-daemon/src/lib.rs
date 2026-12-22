@@ -15,6 +15,8 @@ pub mod appetite_overrun;
 pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
+pub mod attention_routes;
+pub mod attention_watch;
 pub mod avatar;
 pub mod backup;
 pub mod backup_routes;
@@ -84,6 +86,8 @@ pub mod preferences_routes;
 pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;
+pub mod questions_db;
+pub mod questions_routes;
 pub mod recovery;
 pub mod routes;
 pub mod run_manager;
@@ -197,6 +201,8 @@ pub struct RunningDaemon {
     /// Opt-in daily workspace backup scheduler task and its cancellation token.
     daily_backup_task: JoinHandle<()>,
     daily_backup_stop: CancellationToken,
+    /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
+    attention_task: JoinHandle<()>,
     db_lock: StateDbLock,
 }
 
@@ -260,6 +266,9 @@ impl RunningDaemon {
             Err(join_err) => {
                 tracing::warn!(error = %join_err, "axum server task panicked or was aborted");
             }
+        }
+        if let Err(err) = self.attention_task.await {
+            tracing::warn!(error = %err, "the Needs you watch panicked or was aborted");
         }
 
         self.state.workspaces.close_all().await;
@@ -401,6 +410,7 @@ async fn start_daemon_inner(
         .and_then(|exe| exe.parent().map(PathBuf::from));
     // Made before the probe, which registers its CLI with the emergency stop.
     let emergency_stop: Arc<emergency_stop::EmergencyStopCoordinator> = Arc::default();
+    let attention: Arc<attention_watch::AttentionWatch> = Arc::default();
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
@@ -409,7 +419,8 @@ async fn start_daemon_inner(
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe))
-            .held_by(Arc::clone(&emergency_stop));
+            .held_by(Arc::clone(&emergency_stop))
+            .with_attention(Arc::clone(&attention));
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),
         detection: Some(detection_cache.clone()),
@@ -497,6 +508,7 @@ async fn start_daemon_inner(
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
+        attention,
         chat_dispatch: Arc::default(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
@@ -535,6 +547,7 @@ async fn start_daemon_inner(
     }
     let trigger_stop = CancellationToken::new();
     let trigger_ticks = triggers_service::spawn(state.clone(), trigger_stop.clone());
+    let attention_task = attention_watch::spawn(state.clone(), shutdown_token.clone());
     let server_handle = tokio::spawn(async move {
         // The peer address lets the trigger run routes answer only this computer.
         let service = serve_router.into_make_service_with_connect_info::<SocketAddr>();
@@ -582,6 +595,7 @@ async fn start_daemon_inner(
         orphan_reaper_stop,
         daily_backup_task,
         daily_backup_stop,
+        attention_task,
         db_lock,
     })
 }

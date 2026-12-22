@@ -53,7 +53,7 @@ pub fn resolve_default_cli(
 /// Ready when the descriptor lists the chosen model, or lists none to check against (a
 /// missing model becomes its default); otherwise the harness's default model runs. The chosen
 /// effort is kept only if the model that runs accepts it.
-fn resolve_model(
+pub(crate) fn resolve_model(
     choice: &DefaultCli,
     descriptor: &HarnessDescriptor,
 ) -> (DefaultCliStatus, Option<DefaultCli>) {

@@ -23,23 +23,22 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
-    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
-    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, RouteTarget, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session,
-    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet,
-    TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AvailableRoutesResponse,
+    Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
+    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
+    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
+    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouteTarget,
+    SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
+    SessionPlanResponse, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument, StepId,
+    StepMode, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -53,7 +52,9 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
+        progress::{
+            active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
+        },
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -96,10 +97,9 @@ use crate::{
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
-        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
-        build_session_turn, check_answer_gate, compute_session_status, derive_attention_items,
-        find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
-        next_card_code,
+        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
+        check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
+        keeps_ended_status, make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -119,8 +119,8 @@ struct RoutesQuery {
     folder: Option<String>,
 }
 
-/// Builds the sub-router for SPEC-003 sessions, personalized turns, board cards, and home
-/// attention items (nested under `/api`).
+/// Builds the sub-router for SPEC-003 sessions, personalized turns and board cards (nested
+/// under `/api`).
 pub fn sessions_router() -> Router<AppState> {
     Router::new()
         .route("/session-templates", get(list_session_templates))
@@ -206,7 +206,6 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/resume", post(resume_session))
         .route("/sessions/{id}/cancel", post(cancel_session))
         .route("/sessions/{id}/finish", post(finish_session))
-        .route("/attention", get(list_attention_items))
         .merge(crate::gates_routes::gates_router())
         .merge(crate::breakpoints_routes::breakpoints_router())
 }
@@ -1985,7 +1984,8 @@ async fn fill_card_work(
     if !card_runs.is_empty() {
         let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
         let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
-        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let work = graph.into_iter().filter(|n| works_on_cards(&n.kind));
+        let flow_nodes: BTreeSet<NodeId> = work.map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
         node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
         let active = active_nodes(&card_runs, &node_runs);
@@ -5084,56 +5084,6 @@ async fn export_session_template(
     Err(Spec002ApiError::not_found(format!(
         "Session template '{id}' not found"
     )))
-}
-
-// ─── HOME ATTENTION ─────────────────────────────────────────────────────────
-
-async fn list_attention_items(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
-    // One unreadable workspace is skipped: the others still show in "Needs you".
-    let (mut sessions, mut gates) = (Vec::new(), Vec::new());
-    for entry in state.db.list_workspaces().await? {
-        let read = async {
-            let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
-            else {
-                return Ok::<_, DaemonError>((Vec::new(), Vec::new()));
-            };
-            let db = store.db();
-            let listed = db.list_sessions(Some((&entry.id, &entry.name))).await?;
-            let open = db.list_gates(None).await?.into_iter();
-            let open = open.filter_map(|(gate, is_open)| is_open.then_some(gate));
-            Ok((listed, open.collect()))
-        };
-        match read.await {
-            Ok((listed, open)) => {
-                sessions.extend(listed);
-                gates.extend(open);
-            }
-            Err(err) => {
-                tracing::warn!(workspace = %entry.root_path.display(), error = %err, "workspace unreadable; skipped in Needs you");
-            }
-        }
-    }
-    sessions.sort_by(|a, b| {
-        b.updated_at_utc_ms
-            .cmp(&a.updated_at_utc_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let mut items = derive_attention_items(&sessions);
-    attach_open_gates(&mut items, &sessions, gates);
-    let held = &state.session_drivers.held;
-    items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
-    items.extend(crate::appetite_overrun::appetite_attention_items(&sessions));
-    items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
-    // A broken catalog.json must not hide the rest of "Needs you".
-    match crate::catalog_routes::removed_model_attention_items(&state).await {
-        Ok(removed) => items.extend(removed),
-        Err(err) => {
-            tracing::warn!(error = ?err, "catalog unreadable; skipping removed-model items");
-        }
-    }
-    Ok(Json(items))
 }
 
 // ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────

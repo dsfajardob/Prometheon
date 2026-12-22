@@ -143,6 +143,8 @@ async fn list_chats(
         mention_targets,
         default_responder_agent_id,
         limits: chat_limits(),
+        // Who answers is resolved by ORCHESTRATOR-04; absent until then.
+        responder: None,
     }))
 }
 

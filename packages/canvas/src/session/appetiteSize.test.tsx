@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AttentionItem, CardEstimate, FlowAppetitePolicy, FlowGraph, OpenGate, Project, Session, SessionPlanResponse, SessionViewProps,
 } from '@prometheon/contracts';
-import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, useAttentionStore, useSessionStore } from '@prometheon/domain';
 import type { EstimateApiClient } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
@@ -195,17 +195,17 @@ describe('the appetite notice (1440x900)', () => {
     expect(screen.getByText('Started Build').className).not.toContain('text-status-warning');
   });
 
-  it('lists it on Home with the warning dot and a link to its session, uncounted and with no action', () => {
+  it('lists it on Home with the idle dot and a link to its session, uncounted and with no action', () => {
     const notice: AttentionItem = {
       id: 'att_appetite_ses_n', kind: 'AppetiteExceeded', session_id: 'ses_n', session_title: 'Sized', project_id: null, project_name: 'demo',
       turn_id: 'trn_a', card_code: null, sentence: 'The work has taken more than its Small appetite of 20 min; it goes on.', action_label: 'Open session', waiting_since_utc_ms: 10,
     };
-    useSessionStore.setState({ daemonNotices: [notice] });
+    useAttentionStore.setState({ notices: [notice], loaded: true });
     const onOpenSession = vi.fn();
     const { container } = render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={onOpenSession} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
     const row = screen.getByTestId('attention-item-att_appetite_ses_n');
     expect(row.textContent).toContain('Small appetite of 20 min');
-    expect(row.querySelector('.bg-status-warning')).not.toBeNull();
+    expect(row.querySelector('.bg-status-idle')).not.toBeNull();
     expect(screen.queryByTestId('home-needs-you-count')).toBeNull();
     expect(screen.queryByTestId('attention-resolve-att_appetite_ses_n')).toBeNull();
     fireEvent.click(screen.getByTestId('attention-open-session-att_appetite_ses_n'));

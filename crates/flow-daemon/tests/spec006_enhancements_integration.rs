@@ -347,6 +347,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         definition_version: None,
         extra: Default::default(),
         plugins: None,
+        coordinator_commands: None,
         schema_version: 1,
         agent_id: flow_contracts::AgentId::new(agent_id),
         name: name.to_owned(),

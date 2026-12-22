@@ -21,7 +21,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentCategory, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope,
-    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
+    AttentionKind, AttentionSnapshot, BoardColumn, BrowseDirectoryResponse, CardSize,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
@@ -386,6 +386,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         avatar_file: None,
         plugins: None,
         source_plugin_id: None,
+        coordinator_commands: None,
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -459,6 +460,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         avatar_file: None,
         plugins: None,
         source_plugin_id: None,
+        coordinator_commands: None,
     };
 
     let update_req = UpdateAgentProfileRequest {
@@ -737,9 +739,10 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     .await?;
     assert_eq!(s_t2_wait.status, SessionStatus::NeedsYou);
 
-    let (att_status, attention_items): (_, Vec<AttentionItem>) =
+    let (att_status, attention): (_, AttentionSnapshot) =
         send_json(&daemon, Method::GET, "/api/attention", None).await?;
     assert_eq!(att_status, StatusCode::OK);
+    let attention_items = attention.items;
     assert_eq!(attention_items.len(), 1);
     assert_eq!(attention_items[0].kind, AttentionKind::HumanReviewGate);
     assert_eq!(attention_items[0].action_label, "Review");
@@ -835,11 +838,12 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         send_json(&daemon, Method::PATCH, &card_uri, Some(json!({}))).await?;
     assert_eq!(s_with_card.status, SessionStatus::NeedsYou);
 
-    let (_, attention_card): (_, Vec<AttentionItem>) =
+    let (_, attention_card): (_, AttentionSnapshot) =
         send_json(&daemon, Method::GET, "/api/attention", None).await?;
+    let attention_card = attention_card.items;
     assert_eq!(attention_card.len(), 1);
     assert_eq!(attention_card[0].kind, AttentionKind::BlockedCard);
-    assert_eq!(attention_card[0].action_label, "Inspect");
+    assert_eq!(attention_card[0].action_label, "Look");
     assert_eq!(attention_card[0].card_code.as_deref(), Some("C-1"));
 
     // Return the card to the Backlog (a session with no flow: only the board changes) ->
@@ -855,9 +859,9 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     assert_eq!(s_resolved.cards[0].column, BoardColumn::Backlog);
     assert_eq!(s_resolved.status, SessionStatus::Completed);
 
-    let (_, attention_cleared): (_, Vec<AttentionItem>) =
+    let (_, attention_cleared): (_, AttentionSnapshot) =
         send_json(&daemon, Method::GET, "/api/attention", None).await?;
-    assert!(attention_cleared.is_empty());
+    assert!(attention_cleared.items.is_empty());
 
     // 6. Append and delete a turn, verify re-indexing, and update session metadata.
     let (add_turn_status, s_added_turn): (_, Session) = send_json(
@@ -999,8 +1003,9 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
 
     let (s_st, merged_s): (_, Vec<Session>) =
         send_json(&daemon, Method::GET, "/api/sessions", None).await?;
-    let (a_st, merged_a): (_, Vec<AttentionItem>) =
+    let (a_st, merged_a): (_, AttentionSnapshot) =
         send_json(&daemon, Method::GET, "/api/attention", None).await?;
+    let merged_a = merged_a.items;
     assert_eq!((s_st, a_st), (StatusCode::OK, StatusCode::OK));
     assert_eq!(
         merged_s.iter().map(|s| &s.id).collect::<Vec<_>>(),
@@ -1034,8 +1039,9 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     );
     let (s_st, part_s): (_, Vec<Session>) =
         send_json(&restarted, Method::GET, "/api/sessions", None).await?;
-    let (a_st, part_a): (_, Vec<AttentionItem>) =
+    let (a_st, part_a): (_, AttentionSnapshot) =
         send_json(&restarted, Method::GET, "/api/attention", None).await?;
+    let part_a = part_a.items;
     assert_eq!((s_st, a_st), (StatusCode::OK, StatusCode::OK));
     assert_eq!(
         part_s.iter().map(|s| &s.id).collect::<Vec<_>>(),
@@ -1061,9 +1067,9 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     }
     let (_, rebuilt_s): (_, Vec<Session>) =
         send_json(&fresh, Method::GET, "/api/sessions", None).await?;
-    let (_, rebuilt_a): (_, Vec<AttentionItem>) =
+    let (_, rebuilt_a): (_, AttentionSnapshot) =
         send_json(&fresh, Method::GET, "/api/attention", None).await?;
-    assert_eq!((rebuilt_s.len(), rebuilt_a.len()), (2, 2));
+    assert_eq!((rebuilt_s.len(), rebuilt_a.items.len()), (2, 2));
     fresh.shutdown().await;
     Ok(())
 }

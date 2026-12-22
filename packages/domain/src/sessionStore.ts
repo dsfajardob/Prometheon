@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  AttentionItem,
   GitIdentitySource,
   BreakpointActionRequest,
   BreakpointTarget,
@@ -46,15 +45,16 @@ import {
   getUnmetCardDependencies,
   synchronizeSessionTurnCards,
 } from './kanbanRules';
-import {
-  computeAttentionItems,
-  recomputeSessionStatus,
-} from './sessionRules';
+import { recomputeSessionStatus } from './sessionRules';
+import type { AttentionRow } from './attentionApiClient';
+import { useAttentionStore } from './attentionStore';
+import type { AttentionReader } from './attentionStore';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import type { DurableEventFrame, EventStreamClient } from './eventStreamClient';
 import { GateConflictError } from './spec003ApiClient';
 import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
+import { isRecord } from './wireHelpers';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
 import { parseBackToBacklogRefusal, parseTakeBackRefusal, refusalText } from './gitDeliveryApiClient';
@@ -68,18 +68,8 @@ interface SessionStoreData {
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
   readonly eventStreamClient: EventStreamClient | null;
-  /** The open gates the daemon reported with its attention items; null until first read. */
+  /** The open gates of the daemon's attention items (`useAttentionStore`); null until first read. */
   readonly gates: readonly OpenGate[] | null;
-  /**
-   * Triggers whose latest firing was held back and sessions held at a breakpoint: the attention
-   * items only the daemon knows, from the same read as the gates.
-   */
-  readonly daemonAttention: readonly AttentionItem[];
-  /**
-   * Sessions whose work went past their appetite: information from the same read, not a task,
-   * so they are kept apart from `daemonAttention` and never counted with what needs the user.
-   */
-  readonly daemonNotices: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -88,6 +78,8 @@ interface SessionStoreData {
   readonly lastGateError: string | null;
   /** The conflict reason when the last gate decision answered 409; null otherwise. */
   readonly lastGateConflictReason: GateConflictReason | null;
+  /** True when the last `controlSession` failed with HTTP 409 (excluding the disclaimer prompt). */
+  readonly lastControlConflict: boolean;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
   /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
@@ -440,8 +432,9 @@ export interface SessionStoreState extends SessionStoreData {
   readonly watchGlobalSessions: () => () => void;
   /** Follows an invocation's ephemeral stream on its session WebSocket (ref-counted); call disposer to unfollow. */
   readonly followInvocation: (sessionId: SessionId, invocationId: string) => () => void;
+  /** Acts on the item it is given (one of `useAttentionStore`'s), as its kind and its open gate say. */
   readonly resolveAttentionItem: (
-    itemId: string,
+    item: AttentionRow,
     decision: AttentionResolutionDecision,
     client?: Spec003ApiClient,
   ) => Promise<void>;
@@ -507,23 +500,33 @@ export interface SessionStoreState extends SessionStoreData {
 
 /** The open gate an attention item of Home waits on: its turn's gate, or its card's. */
 export function findGateForAttention(
-  item: AttentionItem,
+  item: AttentionRow,
   gates: readonly OpenGate[],
   sessions: readonly Session[],
 ): OpenGate | null {
   if (item.gate !== undefined && item.gate !== null) return item.gate;
   const turnId = item.turn_id ?? null;
-  const cardId = item.card_code === null || item.card_code === undefined
+  const cardId = item.card_id ?? (item.card_code === null || item.card_code === undefined
     ? null
-    : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null;
+    : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null);
   return gates.find((g) => g.session_id === item.session_id && (cardId !== null
     ? g.card_id === cardId
     : turnId !== null && g.turn_id === turnId && (g.card_id ?? null) === null)) ?? null;
 }
 
-/** The session events after which the open gates are read again. */
-// The events that change what the daemon's attention read reports (gates and held breakpoints).
-const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished', 'appetite_exceeded']);
+function isGateOpenConflict(err: Spec002ApiError): boolean {
+  try {
+    const parsed: unknown = JSON.parse(err.detail);
+    return isRecord(parsed) && parsed['reason'] === 'gate_open';
+  } catch {
+    return false;
+  }
+}
+
+/** The gates still open among what waits for the person. */
+function openGatesOf(items: readonly AttentionRow[]): OpenGate[] {
+  return items.flatMap((item) => item.gate !== undefined && item.gate !== null && (item.gate.closed_note ?? null) === null ? [item.gate] : []);
+}
 
 let localIdCounter = 0;
 
@@ -628,12 +631,11 @@ function createInitialData(): SessionStoreData {
     artifactsClient: null,
     eventStreamClient: null,
     gates: null,
-    daemonAttention: [],
-    daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
     lastGateError: null,
     lastGateConflictReason: null,
+    lastControlConflict: false,
     recoveryBanner: null,
     emergencyStopReport: null,
     yoloFlips: {},
@@ -1628,99 +1630,169 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     async resolveAttentionItem(
-      itemId: string,
+      item: AttentionRow,
       decision: AttentionResolutionDecision,
       client?: Spec003ApiClient,
     ): Promise<void> {
-      const items = computeAttentionItems(get().sessions);
-      const item = items.find((entry) => entry.id === itemId);
-      if (item === undefined) {
+      if (item.session_id.length === 0) {
         return;
       }
-
-      const session = get().sessions.find((s) => s.id === item.session_id);
-      if (session === undefined) {
-        return;
-      }
-      let gate = findGateForAttention(item, get().gates ?? [], get().sessions);
-      const gateClient = client ?? get().client ?? undefined;
-      if (gate === null && gateClient?.decideGate !== undefined) {
-        // The daemon may have opened a gate since the last read: read again before choosing a
-        // path, and never mark the turn done while a gate for it may be open.
-        if (!(await get().loadGates(gateClient))) {
-          set({ errorMessage: 'Could not read the open decisions from the daemon. Try again.' });
-          return;
-        }
-        gate = findGateForAttention(item, get().gates ?? [], get().sessions);
-      }
-      // Cards are chosen on the Board: an approve here would let every card go on unchosen.
-      if (gate?.kind === 'select_items') return;
-      if (gate !== null && (decision === 'approve' || decision === 'continue')) {
-        await get().decideGate(gate, { decision: 'approve' }, client);
-        return;
-      }
-
       switch (item.kind) {
         case 'HumanReviewGate':
-        case 'TurnWaitingForYou': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            if (decision === 'approve' || decision === 'continue') {
-              await get().executeOrAdvanceTurn(
-                session.id,
-                item.turn_id,
-                null,
-                client,
-              );
-            }
-            return;
-          }
-          // A card is approved only at its gate, handled above; with none open nothing waits on it.
-          if (item.card_code !== null && item.card_code !== undefined) set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
-          return;
-        }
-        case 'FailedTurn': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            if (decision === 'retry' || decision === 'continue') {
-              await get().retryTurn(session.id, item.turn_id, client);
-            }
-          }
-          return;
-        }
-        case 'AgentQuestion': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            await get().updateTurn(
-              session.id,
-              item.turn_id,
-              {
-                add_conversation: {
-                  id: createLocalId('conv'),
-                  speaker: 'You',
-                  role: 'Operator',
-                  text:
-                    decision === 'approve'
-                      ? 'Approved — proceed.'
-                      : 'Continue with recommended defaults.',
-                  timestamp_utc_ms: Date.now(),
-                },
-                add_activity: 'Operator answered agent question',
-              },
-              client,
-            );
-          }
-          return;
-        }
-        // A blocked card is answered on the Board, which knows why it is blocked.
+        case 'TurnWaitingForYou':
+        case 'FailedTurn':
+          break;
+        // Questions are answered in their session; a blocked card on the Board, which knows why.
+        // A kind this build does not know (null) is done where the daemon's button leads.
+        case 'AgentQuestion':
         case 'BlockedCard':
         case 'QuotaWarning':
         case 'ModelRemoved':
         case 'BreakpointReached':
         case 'BlockedTrigger':
         case 'AppetiteExceeded':
+        case 'SessionPaused':
+        case 'DeliveryWaiting':
+        case 'QuotaExhausted':
+        case 'UnreadProgram':
+        case 'UnreadCodeNode':
+        case null:
           return;
         default: {
           const unreachable: never = item.kind;
           return unreachable;
         }
+      }
+
+      const activeClient = client ?? get().client ?? undefined;
+      let gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      if (gate === null && (decision === 'approve' || decision === 'continue') && activeClient?.decideGate !== undefined) {
+        // The daemon may have opened a gate since the last read: read again before choosing a
+        // path, and never mark the turn done while a gate for it may be open.
+        if (!(await get().loadGates(activeClient))) {
+          const msg = 'Could not read the open decisions from the daemon. Try again.';
+          set({ errorMessage: msg });
+          throw new Error(msg);
+        }
+        gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      }
+      // Cards are chosen on the Board: an approve here would let every card go on unchosen.
+      if (gate?.kind === 'select_items') return;
+      if (gate !== null && (decision === 'approve' || decision === 'continue')) {
+        const ok = await get().decideGate(gate, { decision: 'approve' }, client);
+        if (ok) {
+          useAttentionStore.getState().dropItem(item.id);
+          return;
+        }
+        const reason = get().lastGateConflictReason;
+        if (reason === 'closed') {
+          set({ errorMessage: null, lastGateError: null });
+          useAttentionStore.getState().dropItem(item.id);
+          return;
+        }
+        if (reason === 'stale') {
+          return;
+        }
+        throw new Error(get().lastGateError ?? get().errorMessage ?? 'That did not work. Try again.');
+      }
+
+      if (item.kind === 'FailedTurn') {
+        const turnId = item.turn_id ?? null;
+        if (turnId === null || (decision !== 'retry' && decision !== 'continue')) {
+          return;
+        }
+        if (activeClient?.retrySessionTurn === undefined) {
+          const msg = 'Retrying a turn needs the Prometheon daemon.';
+          set({ errorMessage: msg });
+          throw new Error(msg);
+        }
+        set({ errorMessage: null });
+        try {
+          await activeClient.retrySessionTurn(item.session_id, turnId);
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError && err.status === 409) {
+            set({ errorMessage: null });
+            useAttentionStore.getState().dropItem(item.id);
+            const fresh = await activeClient.getSession(item.session_id).catch(() => null);
+            if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+            return;
+          }
+          const msg = extractErrorMessage(err);
+          set({ errorMessage: msg });
+          throw new Error(msg, { cause: err });
+        }
+        useAttentionStore.getState().dropItem(item.id);
+        const fresh = await activeClient.getSession(item.session_id).catch(() => null);
+        if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+        return;
+      }
+
+      const turnId = item.turn_id ?? null;
+      if (turnId !== null) {
+        if (decision !== 'approve' && decision !== 'continue') {
+          return;
+        }
+        let targetSession = get().sessions.find((s) => s.id === item.session_id);
+        if (targetSession === undefined && activeClient !== undefined) {
+          try {
+            const loaded = await activeClient.getSession(item.session_id);
+            set((state) => ({ sessions: putSessionRead(state.sessions, loaded) }));
+            targetSession = loaded;
+          } catch (err: unknown) {
+            if (err instanceof Spec002ApiError && err.status === 409) {
+              set({ errorMessage: null });
+              useAttentionStore.getState().dropItem(item.id);
+              return;
+            }
+            const msg = extractErrorMessage(err);
+            set({ errorMessage: msg });
+            throw new Error(msg, { cause: err });
+          }
+        }
+        if (targetSession === undefined) {
+          return;
+        }
+        if (activeClient !== undefined) {
+          const targetTurn = targetSession.turns.find((t) => t.id === turnId);
+          if (targetTurn === undefined) {
+            return;
+          }
+          set({ errorMessage: null });
+          try {
+            const updated = await activeClient.updateSessionTurn(targetSession.id, turnId, {
+              status: 'Done',
+              add_output: null,
+              add_activity: `Completed ${targetTurn.title}`,
+            });
+            set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+            useAttentionStore.getState().dropItem(item.id);
+            return;
+          } catch (err: unknown) {
+            if (err instanceof Spec002ApiError && err.status === 409) {
+              set({ errorMessage: null });
+              useAttentionStore.getState().dropItem(item.id);
+              if (isGateOpenConflict(err) && activeClient.decideGate !== undefined) {
+                await get().loadGates(activeClient);
+              }
+              const fresh = await activeClient.getSession(targetSession.id).catch(() => null);
+              if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+              return;
+            }
+            const msg = extractErrorMessage(err);
+            set({ errorMessage: msg });
+            throw new Error(msg, { cause: err });
+          }
+        }
+        const updated = await get().executeOrAdvanceTurn(targetSession.id, turnId, null);
+        if (updated !== null) {
+          useAttentionStore.getState().dropItem(item.id);
+        }
+        return;
+      }
+
+      // A card is approved only at its gate, handled above; with none open nothing waits on it.
+      if (item.card_code !== null && item.card_code !== undefined) {
+        set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
       }
     },
 
@@ -1774,7 +1846,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
-      set({ errorMessage: null });
+      set({ errorMessage: null, lastControlConflict: false });
       if (activeClient?.controlSession !== undefined) {
         try {
           const fresh = await activeClient.controlSession(sessionId, action);
@@ -1787,7 +1859,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }));
           return true;
         } catch (err: unknown) {
-          if (!useDisclaimerStore.getState().promptIfRequired(err)) set({ errorMessage: extractErrorMessage(err) });
+          if (useDisclaimerStore.getState().promptIfRequired(err)) {
+            return false;
+          }
+          const lastControlConflict = err instanceof Spec002ApiError && err.status === 409;
+          set({ errorMessage: extractErrorMessage(err), lastControlConflict });
           return false;
         }
       }
@@ -1887,7 +1963,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           if (frame.type === 'node_queue_updated') return;
           queueRefresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
-          if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
           if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
         },
       });
@@ -1930,7 +2005,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           queueGlobalRefresh();
         },
       });
-      globalSessionWatch = { count: 1, stop };
+      // What waits for the person rides on the same socket (D2); the open gates follow its lists.
+      const attentionReader: AttentionReader = {
+        listAttention: () => get().client?.listAttention() ?? Promise.reject(new Error('No daemon client.')),
+      };
+      const stopAttention = useAttentionStore.getState().watch(attentionReader, streamClient);
+      const stopGates = useAttentionStore.subscribe((next, prev) => {
+        if (next.loaded && next.items !== prev.items) set({ gates: openGatesOf(next.items) });
+      });
+      globalSessionWatch = { count: 1, stop: (): void => { stopGates(); stopAttention(); stop(); } };
       return release;
     },
 
@@ -1955,25 +2038,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async loadGates(client?: Spec003ApiClient): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient === undefined) return false;
-      try {
-        const items = await activeClient.listAttention();
-        const gates = items.flatMap((item) =>
-          item.gate !== undefined && item.gate !== null && (item.gate.closed_note ?? null) === null ? [item.gate] : [],
-        );
-        // A notice about a gate that is no longer open has nothing left to explain.
-        set((state) => ({
-          gates,
-          daemonAttention: items.filter((item) => item.kind === 'BlockedTrigger' || item.kind === 'BreakpointReached'),
-          daemonNotices: items.filter((item) => item.kind === 'AppetiteExceeded'),
-          gatesReadFailed: false,
-          gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
-        }));
-        return true;
-      } catch {
+      // One read of what waits for the person: Home lists the same answer, unless a newer frame came first.
+      if (!(await useAttentionStore.getState().read(activeClient))) {
         // A failed read keeps the gates shown; a decision on a moved gate answers 409 and reloads.
         set({ gatesReadFailed: true });
         return false;
       }
+      const gates = openGatesOf(useAttentionStore.getState().items);
+      // A notice about a gate that is no longer open has nothing left to explain.
+      set((state) => ({
+        gates,
+        gatesReadFailed: false,
+        gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
+      }));
+      return true;
     },
 
     async decideGate(
@@ -2137,7 +2215,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     clearError(): void {
-      set({ errorMessage: null, ownerRouteRefusal: null });
+      set({ errorMessage: null, ownerRouteRefusal: null, lastControlConflict: false });
     },
 
     async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
@@ -2290,6 +2368,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         globalSessionWatch.stop();
         globalSessionWatch = null;
       }
+      useAttentionStore.getState().reset();
       invocationFollowCounts.clear();
       deliveryReads.clear();
       planReads.clear();

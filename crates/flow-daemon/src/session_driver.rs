@@ -1183,7 +1183,9 @@ impl Driver {
         self.store.db().save_checkpoint(&cp).await?;
         self.state
             .units
-            .insert(slot, checkpoint_unit(&cp, unit.seq));
+            // `false`: only a unit that waits for no answer is given its next attempt here; one
+            // that waits would start again at once.
+            .insert(slot, checkpoint_unit(&cp, unit.seq, false));
         Ok(())
     }
 
@@ -1903,7 +1905,9 @@ impl Driver {
                     }
                 }
             }
-            let unit = checkpoint_unit(&cp, seq);
+            // `false`: no question is stored yet, so no unit waits. QUESTIONS-04B passes the
+            // unit's pending-question flag here on every wake.
+            let unit = checkpoint_unit(&cp, seq, false);
             let slot = (cp.turn_id.clone(), cp.card_id.clone());
             state.units.insert(slot.clone(), unit);
             if let Some(before) = latest.insert(slot.clone(), cp) {
@@ -2420,6 +2424,8 @@ impl Driver {
                 }
                 return Ok(false);
             }
+            // No agent answers for the person here yet: the questions wait for the person.
+            EngineCommand::DispatchAutoAnswer { .. } => return Ok(false),
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
@@ -2459,6 +2465,9 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    // Before the session reads as completed: whoever sees "Completed" also
+                    // finds the last round's dashboard points.
+                    self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
@@ -2473,7 +2482,6 @@ impl Driver {
                         }
                     })
                     .await?;
-                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = round_integrated_trigger(&self.state);
@@ -6119,6 +6127,18 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
+            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
+            // Every card may wait at once (a card that asked holds no place): name the first five.
+            HoldReason::Answers(codes) => {
+                const SHOWN: usize = 5;
+                let more = codes.len().saturating_sub(SHOWN);
+                let more = (more > 0).then(|| format!(" and {more} more"));
+                let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
+                format!(
+                    "waiting for your answer on {shown}{}",
+                    more.unwrap_or_default()
+                )
+            }
         }
     }
 
@@ -8226,7 +8246,8 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::MoveCard { .. }
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -8242,7 +8263,8 @@ const fn settles(command: &EngineCommand) -> bool {
         | EngineCommand::OpenGate { .. }
         | EngineCommand::FinishSession
         | EngineCommand::EndSession { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 

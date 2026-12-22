@@ -28,6 +28,7 @@ import type {
   OutputKind,
   PluginRegistry,
   PortId,
+  QuestionAskingPolicy,
   StepGateDef,
   StepId,
   StepMode,
@@ -96,6 +97,59 @@ export interface FlowStepPatch {
   readonly conversations_allowed?: boolean | null | undefined;
   readonly gate?: StepGateDef | null | undefined;
   readonly step_mode?: StepMode | null | undefined;
+  /** This step's own say on whether its agents may ask the person; `null` removes the key (the flow's applies). */
+  readonly question_policy?: QuestionAskingPolicy | null | undefined;
+}
+
+/** What one Save of the flow's session defaults changes: a field left out keeps its value, `null` removes its key. */
+export interface FlowSessionDefaultsPatch {
+  readonly default_pins?: readonly FlowDefaultPinDef[] | null | undefined;
+  readonly default_responder_agent_id?: AgentId | null | undefined;
+  readonly question_policy?: QuestionAskingPolicy | null | undefined;
+  readonly max_questions_per_asking?: number | null | undefined;
+}
+
+function normalizeDefaultPins(pins: readonly FlowDefaultPinDef[]): FlowDefaultPinDef[] {
+  return pins.map((pin) => ({
+    name: pin.name.trim(),
+    ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
+    source:
+      pin.source.kind === 'kpi'
+        ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
+        : pin.source.kind === 'step_output'
+          ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
+          : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
+    ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
+    ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
+  }));
+}
+
+/** The flow's meta with the patch applied; `null` when the patch changes nothing. */
+function applySessionDefaults(uiMeta: FlowGraphUiMeta | null, patch: FlowSessionDefaultsPatch): FlowGraphUiMeta | null {
+  const { default_pins: pins, default_responder_agent_id: responder, question_policy: policy, max_questions_per_asking: cap } = patch;
+  if (pins === undefined && responder === undefined && policy === undefined && cap === undefined) return null;
+  const next = editableFlowUiMeta(uiMeta);
+  if (pins !== undefined) {
+    if (pins !== null && pins.length > 0) next.default_pins = normalizeDefaultPins(pins); else delete next.default_pins;
+  }
+  if (responder !== undefined) {
+    if (responder !== null) next.default_responder_agent_id = responder; else delete next.default_responder_agent_id;
+  }
+  if (policy !== undefined) {
+    if (policy !== null) next.question_policy = policy; else delete next.question_policy;
+  }
+  if (cap !== undefined) {
+    if (cap !== null) next.max_questions_per_asking = cap; else delete next.max_questions_per_asking;
+  }
+  return next;
+}
+
+/** The step with its own `question_policy` set, or its key removed for `null`; unchanged for `undefined`. */
+function withStepQuestionPolicy(step: FlowTurnDef, policy: QuestionAskingPolicy | null | undefined): FlowTurnDef {
+  if (policy === undefined) return step;
+  const next = { ...step };
+  if (policy !== null) next.question_policy = policy; else delete next.question_policy;
+  return next;
 }
 
 function sameStepGate(
@@ -177,6 +231,10 @@ export interface FlowGraphStoreState {
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
+  /** Who answers a session chat message that mentions nobody; `null` removes the key (the app's orchestrator answers). */
+  readonly setDefaultResponder: (agentId: AgentId | null) => void;
+  /** Applies one Save of the flow's session defaults as one undo step; a patch that names nothing changes nothing. */
+  readonly setSessionDefaults: (patch: FlowSessionDefaultsPatch) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
@@ -541,6 +599,10 @@ function cloneFlowUiMeta(
   };
 }
 
+function editableFlowUiMeta(uiMeta: FlowGraphUiMeta | null): FlowGraphUiMeta {
+  return cloneFlowUiMeta(uiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null };
+}
+
 function buildFlowGraph(fields: {
   readonly flowId: FlowId;
   readonly name: string;
@@ -759,28 +821,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     },
 
     setDefaultPins(pins: readonly FlowDefaultPinDef[] | null): void {
+      get().setSessionDefaults({ default_pins: pins });
+    },
+
+    setDefaultResponder(agentId: AgentId | null): void {
+      get().setSessionDefaults({ default_responder_agent_id: agentId });
+    },
+
+    setSessionDefaults(patch: FlowSessionDefaultsPatch): void {
       const state = get();
-      const snapshot = buildFlowGraph(state);
-      const nextMeta: FlowGraphUiMeta = {
-        ...(cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null }),
-      };
-      if (pins !== null && pins.length > 0) {
-        nextMeta.default_pins = pins.map((pin) => ({
-          name: pin.name.trim(),
-          ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
-          source:
-            pin.source.kind === 'kpi'
-              ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
-              : pin.source.kind === 'step_output'
-                ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
-                : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
-          ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
-          ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
-        }));
-      } else {
-        delete nextMeta.default_pins;
-      }
-      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+      const nextMeta = applySessionDefaults(state.flowUiMeta, patch);
+      if (nextMeta === null) return;
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)], redoStack: [] });
     },
 
     addFlowTurn(title: string, description?: string): FlowTurnDef {
@@ -928,7 +980,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           (patch.conversations_allowed === undefined ||
             patch.conversations_allowed === (existing.conversations_allowed ?? null)) &&
           sameStepGate(nextGate, existing.gate) &&
-          nextStepMode === (existing.step_mode ?? null)
+          nextStepMode === (existing.step_mode ?? null) &&
+          (patch.question_policy === undefined || patch.question_policy === (existing.question_policy ?? null))
         ) {
           return state;
         }
@@ -938,7 +991,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           ...state.flowUiMeta,
           turns: state.flowUiMeta.turns.map((turn) =>
             turn.id === stepId
-              ? {
+              ? withStepQuestionPolicy({
                   ...turn,
                   title: nextTitle,
                   description: nextDescription,
@@ -952,7 +1005,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   ...(patch.step_mode !== undefined
                     ? { step_mode: nextStepMode }
                     : {}),
-                }
+                }, patch.question_policy)
               : turn,
           ),
         };

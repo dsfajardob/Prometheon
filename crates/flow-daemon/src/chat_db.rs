@@ -72,6 +72,8 @@ fn row_to_message(row: &SqliteRow) -> Result<ChatMessage, DaemonError> {
             .try_get::<Option<String>, _>("in_reply_to")?
             .map(ChatMessageId),
         invocation_id: row.try_get("invocation_id")?,
+        // Filled from `attribution_json` by ORCHESTRATOR-04; nothing writes that column before it.
+        attribution: None,
         created_at_utc_ms: row.try_get("created_at_utc_ms")?,
         seq: Some(row.try_get("seq")?),
     })
@@ -294,6 +296,7 @@ pub async fn post_chat_message(
         attachment_ids: blobs.iter().map(|(id, _)| id.clone()).collect(),
         in_reply_to: new.in_reply_to,
         invocation_id: new.invocation_id,
+        attribution: None,
         created_at_utc_ms: now_utc_ms(),
         seq: None,
     };

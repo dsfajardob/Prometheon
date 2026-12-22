@@ -1,22 +1,22 @@
-import type { AgentProfile, NotificationKind, NotificationPreferences, Session, SessionStatus } from '@prometheon/contracts';
-import { computeAttentionItems } from './sessionRules';
-import { useSessionStore } from './sessionStore';
-import { useAgentRosterStore } from './agentRosterStore';
+import type { NotificationKind, NotificationPreferences } from '@prometheon/contracts';
+import type { AttentionLists } from './attentionApiClient';
+import { useAttentionStore } from './attentionStore';
+import type { AttentionStoreState } from './attentionStore';
 import { useAppSettingsStore } from './settingsStore';
 import { useNavigationStore } from './navigationStore';
 
-/** What the app knows at one moment; null before the sessions were first read. */
-export interface NotificationSnapshot {
-  readonly sessions: readonly Session[];
-  readonly agents: readonly AgentProfile[];
-}
+/** The two lists of the daemon's snapshot a notification can come from (never the notices). */
+export type NotificationSnapshot = Pick<AttentionLists, 'items' | 'activity'>;
 
-/** One notification to show: a title and the session's name, never prompt text or file contents. */
+/** One notification to show: the item's own sentence, never prompt text or file contents. */
 export interface PlannedNotification {
-  readonly kind: NotificationKind;
+  /** `more` is the one notification that stands for the rest of a burst. */
+  readonly kind: NotificationKind | 'more';
+  /** The item's id, so two open tabs show one notification for it. */
+  readonly tag: string;
   readonly title: string;
   readonly body: string;
-  /** The session a click opens; null for a quota warning. */
+  /** The session a click opens; null opens Home. */
   readonly sessionId: string | null;
 }
 
@@ -28,13 +28,18 @@ export interface ResolvedNotificationPreferences {
 
 export const NOTIFICATION_KINDS: readonly NotificationKind[] = ['needs_you', 'session_ended', 'quota_exhausted'];
 
+/** A snapshot that brings more news than this shows this many and one that counts the rest. */
+export const NOTIFICATION_BURST_CAP = 3;
+/** The tag of the notification that counts the rest of a burst: a later one replaces it. */
+export const NOTIFICATION_MORE_TAG = 'prometheon-more';
+/** Set once the person answered the question whether to turn notifications on. */
+export const NOTIFICATION_ASKED_KEY = 'prometheon.notifications.asked.v1';
+
 const KIND_TITLES: Readonly<Record<NotificationKind, string>> = {
   needs_you: 'Needs you',
-  session_ended: 'Session ended',
-  quota_exhausted: 'Quota almost used up',
+  session_ended: 'A session ended',
+  quota_exhausted: 'Needs you',
 };
-
-const ENDED_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled']);
 
 /** Off until the user turns them on; every kind and the sound on by default (D-090). */
 export function resolveNotificationPreferences(prefs: NotificationPreferences | null | undefined): ResolvedNotificationPreferences {
@@ -42,9 +47,10 @@ export function resolveNotificationPreferences(prefs: NotificationPreferences | 
 }
 
 /**
- * The notifications that the change from `previous` to `next` calls for: one per newly waiting
- * item of a session already known, one per session that left Running for an end, one per new
- * quota warning. Nothing on the first load, for a kind that is off, or while turned off.
+ * The notifications that the change from `previous` to `next` calls for, by id alone: one per
+ * new id of `items` (`quota_exhausted` for a held CLI, else `needs_you`, an unknown kind too) and
+ * one per new `session_ended` row of `activity`. Nothing for the first snapshot (`previous` is
+ * null), for a kind that is off or while turned off; past the cap, one notification counts the rest.
  */
 export function planNotifications(
   previous: NotificationSnapshot | null,
@@ -53,33 +59,38 @@ export function planNotifications(
 ): readonly PlannedNotification[] {
   const prefs = resolveNotificationPreferences(preferences);
   if (previous === null || !prefs.enabled) return [];
+  const waited = new Set(previous.items.map((item) => item.id));
+  const happened = new Set(previous.activity.map((row) => row.id));
   const plans: PlannedNotification[] = [];
-  const known = new Map(previous.sessions.map((s) => [s.id, s.status]));
-  const seen = new Set(computeAttentionItems(previous.sessions, previous.agents).map((item) => item.id));
-  for (const item of computeAttentionItems(next.sessions, next.agents)) {
-    if (seen.has(item.id)) continue;
-    if (item.kind === 'QuotaWarning') {
-      // A quota item of agents read for the first time is not new.
-      if (previous.agents.length > 0) plans.push({ kind: 'quota_exhausted', title: KIND_TITLES.quota_exhausted, body: item.session_title, sessionId: null });
-    } else if (known.has(item.session_id)) {
-      plans.push({ kind: 'needs_you', title: KIND_TITLES.needs_you, body: item.session_title, sessionId: item.session_id });
+  const add = (kind: NotificationKind, tag: string, body: string, sessionId: string | null | undefined): void => {
+    if (prefs.kinds.includes(kind)) {
+      plans.push({ kind, tag, title: KIND_TITLES[kind], body, sessionId: sessionId == null || sessionId === '' ? null : sessionId });
     }
+  };
+  for (const item of next.items) {
+    if (!waited.has(item.id)) add(item.kind === 'QuotaExhausted' ? 'quota_exhausted' : 'needs_you', item.id, item.sentence, item.session_id);
   }
-  for (const session of next.sessions) {
-    if (known.get(session.id) === 'Running' && ENDED_STATUSES.has(session.status)) {
-      plans.push({ kind: 'session_ended', title: KIND_TITLES.session_ended, body: session.title, sessionId: session.id });
-    }
+  for (const row of next.activity) {
+    if (row.kind === 'session_ended' && !happened.has(row.id)) add('session_ended', row.id, row.sentence, row.session_id);
   }
-  return plans.filter((plan) => prefs.kinds.includes(plan.kind));
+  if (plans.length <= NOTIFICATION_BURST_CAP) return plans;
+  const rest = plans.length - NOTIFICATION_BURST_CAP;
+  return [
+    ...plans.slice(0, NOTIFICATION_BURST_CAP),
+    { kind: 'more', tag: NOTIFICATION_MORE_TAG, title: 'Prometheon', body: `${String(rest)} more on Home.`, sessionId: null },
+  ];
 }
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
+
+/** What the browser shows: a title, the item's sentence and the tag that keeps it one across tabs. */
+export type ShownNotification = Pick<PlannedNotification, 'title' | 'body' | 'tag'>;
 
 /** The browser's side: the Notification API, the window and a short sound. */
 export interface NotificationPort {
   readonly permission: () => NotificationPermissionState;
   readonly requestPermission: () => Promise<NotificationPermissionState>;
-  readonly show: (title: string, body: string, onClick: () => void) => void;
+  readonly show: (notification: ShownNotification, onClick: () => void) => void;
   readonly hasFocus: () => boolean;
   readonly focusWindow: () => void;
   readonly playSound: () => void;
@@ -88,7 +99,8 @@ export interface NotificationPort {
 export interface DeliveryContext {
   readonly activeSessionId: string | null;
   readonly sound: boolean;
-  readonly openSession: (sessionId: string) => void;
+  /** Goes to the item's place: its session, or Home for null. */
+  readonly open: (sessionId: string | null) => void;
 }
 
 export interface DesktopNotifier {
@@ -109,10 +121,9 @@ export function createDesktopNotifier(port: NotificationPort): DesktopNotifier {
       if (permission() !== 'granted') return 0;
       const shown = plans.filter((plan) => !(plan.sessionId !== null && plan.sessionId === context.activeSessionId && port.hasFocus()));
       for (const plan of shown) {
-        const { sessionId } = plan;
-        port.show(plan.title, plan.body, () => {
+        port.show(plan, () => {
           port.focusWindow();
-          if (sessionId !== null) context.openSession(sessionId);
+          context.open(plan.sessionId);
         });
       }
       if (shown.length > 0 && context.sound) port.playSound();
@@ -120,7 +131,7 @@ export function createDesktopNotifier(port: NotificationPort): DesktopNotifier {
     },
     sendTest: (sound) => {
       if (permission() !== 'granted') return;
-      port.show('Prometheon', 'Notifications are on.', () => { port.focusWindow(); });
+      port.show({ title: 'Prometheon', body: 'Notifications are on.', tag: 'prometheon-test' }, () => { port.focusWindow(); });
       if (sound) port.playSound();
     },
   };
@@ -156,20 +167,23 @@ function playChime(): void {
   }
 }
 
-/** The browser Notification API; where it is missing every call does nothing. */
+/**
+ * The browser Notification API; where it is missing (an older browser, the desktop shell's web
+ * view) the permission is `unsupported` and every call does nothing.
+ */
 export function browserNotificationPort(): NotificationPort {
   const supported = (): boolean => typeof window !== 'undefined' && 'Notification' in window;
   return {
     permission: () => (supported() ? permissionOf(Notification.permission) : 'unsupported'),
     requestPermission: async () => (supported() ? permissionOf(await Notification.requestPermission()) : 'unsupported'),
-    show: (title, body, onClick) => {
+    show: ({ title, body, tag }, onClick) => {
       if (!supported()) return;
       // Some browsers throw here (no service worker, a revoked permission): the notification is skipped.
       try {
-        const notification = new Notification(title, { body });
+        const notification = new Notification(title, { body, tag });
         notification.onclick = (): void => { onClick(); notification.close(); };
       } catch {
-        // Nothing shown; the session store that triggered it never sees the error.
+        // Nothing shown; the attention store that triggered it never sees the error.
       }
     },
     hasFocus: () => document.hasFocus(),
@@ -178,28 +192,32 @@ export function browserNotificationPort(): NotificationPort {
   };
 }
 
-/** Connects the notifier to the session, agent and settings stores; returns the stop function. */
+/**
+ * Connects the notifier to the attention store; returns the stop function. It remembers the
+ * last snapshot only: a list that is not loaded (before the first read, after a drop) is no
+ * baseline, so the first snapshot after it announces nothing.
+ */
 export function startDesktopNotifications(notifier: DesktopNotifier = createDesktopNotifier(browserNotificationPort())): () => void {
   let previous: NotificationSnapshot | null = null;
-  let sawLoad = false;
-  const update = (): void => {
-    const { sessions, loading } = useSessionStore.getState();
-    if (loading) { sawLoad = true; return; }
-    // The empty list before the first read is no baseline: the first read would notify everything.
-    if (!sawLoad && sessions.length === 0) return;
-    const next: NotificationSnapshot = { sessions, agents: useAgentRosterStore.getState().agents };
+  const update = (state: AttentionStoreState): void => {
+    if (!state.loaded) { previous = null; return; }
+    if (previous !== null && previous.items === state.items && previous.activity === state.activity) return;
     const prefs = useAppSettingsStore.getState().settings.notifications;
-    const plans = planNotifications(previous, next, prefs);
-    previous = next;
+    const plans = planNotifications(previous, state, prefs);
+    previous = { items: state.items, activity: state.activity };
     if (plans.length === 0) return;
     const navigation = useNavigationStore.getState();
     notifier.deliver(plans, {
       activeSessionId: navigation.activePage === 'home' ? navigation.activeSessionId : null,
       sound: resolveNotificationPreferences(prefs).sound,
-      openSession: (id) => { useNavigationStore.getState().openSession(id); },
+      open: (sessionId) => {
+        const nav = useNavigationStore.getState();
+        if (sessionId === null) nav.setActivePage('home');
+        else nav.openSession(sessionId);
+      },
     });
   };
-  const stops = [useSessionStore.subscribe(update), useAgentRosterStore.subscribe(update)];
-  update();
-  return () => { stops.forEach((stop) => { stop(); }); };
+  const stop = useAttentionStore.subscribe(update);
+  update(useAttentionStore.getState());
+  return stop;
 }

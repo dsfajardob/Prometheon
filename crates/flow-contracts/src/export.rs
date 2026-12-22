@@ -265,6 +265,11 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionPreflightResponse>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
+        // ATTENTION-01: the snapshot of "Needs you" and "What happened", and its stream frame
+        .register::<crate::attention::ActivityKind>()
+        .register::<crate::attention::ActivityFeedItem>()
+        .register::<crate::attention::AttentionSnapshot>()
+        .register::<crate::attention::AttentionChangedFrame>()
         .register::<CreateSessionTurnInput>()
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
@@ -777,6 +782,27 @@ pub fn collect_types() -> Types {
         .register::<crate::chat::PostChatMessageRequest>()
         .register::<crate::chat::PostChatMessageResponse>()
         .register::<crate::chat::ChatMessagesResponse>()
+        // ORCHESTRATOR-01: coordinator commands, settings and attribution
+        .register::<crate::coordinator::CoordinatorCommandKind>()
+        .register::<crate::coordinator::CoordinatorForbiddenAction>()
+        .register::<crate::coordinator::CoordinatorCommand>()
+        .register::<crate::coordinator::AgentAttribution>()
+        .register::<crate::coordinator::CoordinatorSettings>()
+        .register::<crate::coordinator::CoordinatorUnavailable>()
+        .register::<crate::coordinator::CoordinatorSettingsResponse>()
+        // QUESTIONS-01: questions an agent asks the person, their answers and route bodies
+        .register::<crate::questions::QuestionAskingPolicy>()
+        .register::<crate::questions::QuestionAnswerMode>()
+        .register::<crate::questions::QuestionAnsweredBy>()
+        .register::<crate::questions::UserQuestion>()
+        .register::<crate::questions::AskUserQuestionInput>()
+        .register::<crate::questions::AskUserToolInput>()
+        .register::<crate::questions::AgentDecisionRecord>()
+        .register::<crate::questions::SessionQuestionsResponse>()
+        .register::<crate::questions::SessionDecisionsResponse>()
+        .register::<crate::questions::QuestionAnswerInput>()
+        .register::<crate::questions::AnswerQuestionsRequest>()
+        .register::<crate::questions::AnswerQuestionsResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

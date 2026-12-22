@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, Session, SessionCard, SessionTurn } from '@prometheon/contracts';
-import { computeAttentionItems, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, useAttentionStore, useSessionStore } from '@prometheon/domain';
+import type { AttentionRow } from '@prometheon/domain';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
@@ -35,6 +36,21 @@ function gate(kind: OpenGate['kind'], version: number): OpenGate {
 }
 
 let openGates: OpenGate[] = [];
+// What the daemon lists: a row per open gate, else the waiting turn's own row.
+const TURN_ROW = {
+  id: 'att_turn_trn_build', kind: 'HumanReviewGate' as const, session_id: 'ses_g', session_title: 'Gates', project_name: 'demo',
+  turn_id: 'trn_build', sentence: "Turn 'Build' requires human review", action_label: 'Review', waiting_since_utc_ms: 2,
+};
+// The same turn as a plain wait: Home goes on with it in place (a review without a gate opens the turn).
+const WAIT_ROW: AttentionRow = { ...TURN_ROW, kind: 'TurnWaitingForYou', sentence: "Turn 'Build' is waiting for your input", action_label: 'Continue' };
+let turnRow: AttentionRow = TURN_ROW;
+const attention = (): unknown => ({
+  items: openGates.length === 0 ? [turnRow] : openGates.map((g) => ({
+    id: `att_gate_${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Gates', project_name: 'demo',
+    turn_id: g.turn_id, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
+  })),
+  notices: [], activity: [],
+});
 let attentionFails = false;
 let decideReply: { status: number; body: unknown } = { status: 202, body: {} };
 const posts: { url: string; body: unknown }[] = [];
@@ -46,6 +62,7 @@ function json(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   openGates = [];
+  turnRow = TURN_ROW;
   attentionFails = false;
   decideReply = { status: 202, body: {} };
   posts.length = 0;
@@ -53,10 +70,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/attention')) {
       if (attentionFails) return json({ error: 'A workspace store is locked' }, 500);
-      return json(openGates.map((g) => ({
-        id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Gates', project_name: 'demo',
-        turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
-      })));
+      return json(attention());
     }
     if (init?.method === 'PATCH') {
       patches.push(url);
@@ -159,8 +173,8 @@ describe('human gates in the session views', () => {
   it('Home resolve with gates not yet read decides the gate and never marks the turn done', async () => {
     openGates = [gate('approve_output', 1)];
     expect(useSessionStore.getState().gates).toBeNull();
-    const [item] = computeAttentionItems([SESSION]);
-    await useSessionStore.getState().resolveAttentionItem(item?.id ?? '', 'approve');
+    // The row Home showed before the gate opened: the turn's own.
+    await useSessionStore.getState().resolveAttentionItem(TURN_ROW, 'approve');
     expect(patches).toEqual([]);
     expect(posts).toEqual([{
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
@@ -169,40 +183,41 @@ describe('human gates in the session views', () => {
   });
 
   it('Home never decides a select-cards gate it finds on the re-read: it opens the Board', async () => {
+    turnRow = WAIT_ROW;
     const onOpenSession = vi.fn();
     render(
       <HomeOverviewPage
         sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={onOpenSession}
-        onResolveAttention={(id, decision) => useSessionStore.getState().resolveAttentionItem(id, decision)}
+        onResolveAttention={(item, decision) => useSessionStore.getState().resolveAttentionItem(item, decision)}
         onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn().mockResolvedValue(true)}
       />,
     );
     await waitFor(() => { expect(useSessionStore.getState().gates).toEqual([]); });
     openGates = [gate('select_items', 1)];
-    const [item] = computeAttentionItems([SESSION]);
-    fireEvent.click(screen.getByTestId(`attention-resolve-${item?.id ?? ''}`));
+    fireEvent.click(screen.getByTestId(`attention-resolve-${TURN_ROW.id}`));
     await waitFor(() => { expect(onOpenSession).toHaveBeenCalledWith('ses_g', 'board'); });
     expect(posts).toEqual([]);
     expect(patches).toEqual([]);
-    expect(screen.queryByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeNull();
+    expect(screen.queryByTestId(`attention-resolve-${TURN_ROW.id}`)).toBeNull();
   });
 
   it('Home mounted before the daemon client arrives reads the gates when it does (a cold start)', async () => {
     openGates = [gate('select_items', 1)];
     useSessionStore.setState({ client: null });
+    // The list an earlier read left, before the gate opened.
+    useAttentionStore.setState({ items: [WAIT_ROW], loaded: true });
     render(
       <HomeOverviewPage
         sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={vi.fn()}
-        onResolveAttention={(id, decision) => useSessionStore.getState().resolveAttentionItem(id, decision)}
+        onResolveAttention={(item, decision) => useSessionStore.getState().resolveAttentionItem(item, decision)}
         onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn().mockResolvedValue(true)}
       />,
     );
-    const [item] = computeAttentionItems([SESSION]);
     // With no gates read the row offers the turn's own action.
-    expect(screen.getByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeTruthy();
+    expect(screen.getByTestId(`attention-resolve-${TURN_ROW.id}`)).toBeTruthy();
     act(() => { useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon')); });
     // A select-cards gate is never decided from Home: once it is read the action is gone.
-    await waitFor(() => { expect(screen.queryByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeNull(); });
+    await waitFor(() => { expect(screen.queryByTestId(`attention-resolve-${TURN_ROW.id}`)).toBeNull(); });
   });
 
   it('a failed gate read says so with Try again, and the last good list keeps the turn usable', async () => {

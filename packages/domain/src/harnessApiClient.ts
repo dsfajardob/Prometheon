@@ -63,6 +63,7 @@ import {
   parseNodePosition,
   parseNullableFlowGateRole,
   parsePluginOverrides,
+  parseQuestionAskingPolicy,
   parseRouterBranchRule,
   parseYoloConfig,
 } from './apiClient';
@@ -71,6 +72,7 @@ import {
   parseAgentCategory,
   parseAgentProfile,
   parseContextMode,
+  parseCoordinatorCommands,
   parseHarnessId,
   parseInvocationBudgets,
   parseLoopGuard,
@@ -534,6 +536,7 @@ export function parseAgentConfigFile(
       : {}),
     ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
+    ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
   };
 }
 
@@ -1018,6 +1021,12 @@ export function parseFlowConfigFile(
       : {}),
     ...(rec['default_responder_agent_id'] !== undefined
       ? { default_responder_agent_id: expectNullableString(rec['default_responder_agent_id'], `${field}.default_responder_agent_id`) }
+      : {}),
+    ...(rec['question_policy'] !== undefined
+      ? { question_policy: parseQuestionAskingPolicy(rec['question_policy'], `${field}.question_policy`) }
+      : {}),
+    ...(rec['max_questions_per_asking'] !== undefined
+      ? { max_questions_per_asking: expectNullableNumber(rec['max_questions_per_asking'], `${field}.max_questions_per_asking`) }
       : {}),
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined

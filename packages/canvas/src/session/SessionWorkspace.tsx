@@ -41,8 +41,31 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { ChatApiClient, EstimateApiClient, EventStreamClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import {
+  createQuestionApiClient,
+  parseInvocationRecord,
+  selectFirstPendingQuestion,
+  selectPendingTotal,
+  sessionYoloSwitches,
+  useAttentionStore,
+  useDisclaimerStore,
+  useFlowGraphStore,
+  useNavigationStore,
+  useProjectStore,
+  useQuestionStore,
+  useSessionStore,
+  withYoloFlips,
+} from '@prometheon/domain';
+import type {
+  ChatApiClient,
+  EstimateApiClient,
+  EventStreamClient,
+  GitDeliveryApiClient,
+  QuestionApiClient,
+  SessionControlAction,
+  Spec002ApiClient,
+  Spec003ApiClient,
+} from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
@@ -55,6 +78,7 @@ import {
   Copy,
   FileText,
   GitBranch,
+  MessageCircleQuestionMark,
   Pause,
   Pencil,
   Plus,
@@ -77,6 +101,7 @@ import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
+import { AnswerContext, type AnswerContextValue } from './AnswerGatePanel';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -151,8 +176,10 @@ export interface SessionWorkspaceProps {
   readonly estimateClient?: EstimateApiClient | undefined;
   /** The session chat routes; without one the session has no chat. */
   readonly chatClient?: ChatApiClient | undefined;
-  /** The stream the chat's live messages arrive on; without one, the session store's. */
+  /** The stream the chat's live messages (without one, the session store's) and the agents' questions arrive on. */
   readonly eventStreamClient?: EventStreamClient | null | undefined;
+  /** The question routes; without one, the daemon's at the API base URL. */
+  readonly questionClient?: QuestionApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -270,6 +297,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     estimateClient,
     chatClient,
     eventStreamClient,
+    questionClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -426,6 +454,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     setChatOpen(true);
     setChatFocusKey((key) => key + 1);
   }, [inspectedInvocationId]);
+  // One watcher for the screen: the store opens the session's stream and lists its questions.
+  const questionStream = eventStreamClient ?? null;
+  const resolvedQuestionClient = useMemo(() => questionClient ?? createQuestionApiClient(resolvedApiBaseUrl), [questionClient, resolvedApiBaseUrl]);
+  useEffect(
+    () => (questionStream === null ? undefined : useQuestionStore.getState().watchSession(resolvedQuestionClient, questionStream, session.id)),
+    [resolvedQuestionClient, questionStream, session.id],
+  );
+  const pendingQuestions = useQuestionStore(selectPendingTotal(session.id));
+  const firstQuestion = useQuestionStore(selectFirstPendingQuestion(session.id));
+  const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
+  const answerContext = useMemo<AnswerContextValue>(
+    () => ({ client: resolvedQuestionClient, focusQuestionId, focusQuestion: setFocusQuestionId }),
+    [resolvedQuestionClient, focusQuestionId],
+  );
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -458,12 +500,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, counted by the same function.
-  const attentionGates = useSessionStore((state) => state.gates);
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-  const waitingItemsCount =
-    computeAttentionItems([session], [], attentionGates ?? []).length +
-    daemonAttention.filter((item) => item.session_id === session.id).length;
+  // The rows Home's "Needs you" lists for this session, as the daemon listed them.
+  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).length);
 
   const progressSummaryText =
     session.cards.length > 0
@@ -578,6 +616,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     },
     [visibleViewIds, onChangeTab],
   );
+
+  // A card's question opens the Board with that card's panel, a turn's the Turn view on its turn.
+  const goToFirstQuestion = (): void => {
+    if (firstQuestion === null) return;
+    setFocusQuestionId(firstQuestion.id);
+    if (firstQuestion.card_id != null) {
+      handleOpenView('board');
+      useSessionStore.getState().openCardDiff(session.id, firstQuestion.card_id);
+      return;
+    }
+    useSessionStore.getState().closeCardDiff();
+    setSelectedTurnId(firstQuestion.turn_id);
+    handleOpenView('turn');
+  };
 
   const viewProps: SessionViewProps = {
     session,
@@ -917,6 +969,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           runControl('resume');
         }}
       />
+      {pendingQuestions > 0 ? (
+        <div role="status" data-testid="session-questions-banner" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <span className="flex min-w-0 items-center gap-2">
+            <MessageCircleQuestionMark className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+            <span><span className="tabular-nums">{String(pendingQuestions)}</span>{pendingQuestions === 1 ? ' question waits for your answer' : ' questions wait for your answer'}</span>
+          </span>
+          <Button variant="ghost" size="sm" testId="session-questions-go-first" onClick={goToFirstQuestion} className="h-6 shrink-0">Go to the first</Button>
+        </div>
+      ) : null}
       {controlError !== null ? (
         <p role="alert" data-testid="session-control-error" title={controlError} className="mx-4 mt-1 truncate text-xs text-status-error">
           {controlError}
@@ -981,6 +1042,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
       <div className="flex min-h-0 flex-1">
+      <AnswerContext value={answerContext}>
       <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}>
@@ -1000,6 +1062,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>
+      </AnswerContext>
       {chatOpen && chatClient !== undefined ? (
         // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
         // takes the focus of a click inside on no control, so a `c` typed next is no shortcut.

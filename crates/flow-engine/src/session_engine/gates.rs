@@ -387,7 +387,7 @@ mod tests {
             }
             let mut rebuilt = rebuilt;
             for (seq, cp) in (0u64..).zip(&cps) {
-                let unit = checkpoint_unit(cp, seq);
+                let unit = checkpoint_unit(cp, seq, false);
                 rebuilt
                     .units
                     .insert((cp.turn_id.clone(), cp.card_id.clone()), unit);

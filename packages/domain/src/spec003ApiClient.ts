@@ -129,6 +129,8 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseAttentionSnapshot } from './attentionApiClient';
+import type { AttentionLists, AttentionRow } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
@@ -327,7 +329,8 @@ export interface Spec003ApiClient {
   importSessionTemplate(
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
-  listAttention(): Promise<AttentionItem[]>;
+  /** `GET /api/attention`: what waits for the person and what happened, as the daemon derived it. */
+  listAttention(): Promise<AttentionLists>;
   /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
   deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
   /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
@@ -887,7 +890,8 @@ function parseAssetKind(value: unknown, field: string): AssetKind {
   }
 }
 
-function parseAttentionKind(value: unknown, field: string): AttentionKind {
+/** An item's kind, or null for a word this build does not know (a newer daemon): the item is kept. */
+function parseAttentionKind(value: unknown): AttentionKind | null {
   switch (value) {
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
@@ -899,9 +903,14 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return value;
     default:
-      throw new Error(`Invalid AttentionKind for ${field}`);
+      return null;
   }
 }
 
@@ -1952,35 +1961,37 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
   };
 }
 
+const ATTENTION_OPTIONAL_TEXT = [
+  'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+] as const satisfies readonly (keyof AttentionItem)[];
+
+/** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
 export function parseAttentionItem(
   value: unknown,
   field: string = 'AttentionItem',
-): AttentionItem {
+): AttentionRow {
   const rec = expectRecord(value, field);
-  return {
+  const item: AttentionRow = {
     id: expectString(rec['id'], `${field}.id`),
-    kind: parseAttentionKind(rec['kind'], `${field}.kind`),
+    kind: parseAttentionKind(rec['kind']),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
     session_title: expectString(
       rec['session_title'],
       `${field}.session_title`,
     ),
-    project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
     project_name: expectString(rec['project_name'], `${field}.project_name`),
-    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
-    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
     sentence: expectString(rec['sentence'], `${field}.sentence`),
     action_label: expectString(rec['action_label'], `${field}.action_label`),
     waiting_since_utc_ms: expectNumber(
       rec['waiting_since_utc_ms'],
       `${field}.waiting_since_utc_ms`,
     ),
-    ...(rec['gate'] !== undefined && rec['gate'] !== null
-      ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
-      : {}),
-    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
-    ...(typeof rec['breakpoint_id'] === 'string' ? { breakpoint_id: rec['breakpoint_id'] } : {}),
   };
+  for (const key of ATTENTION_OPTIONAL_TEXT) {
+    if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
+  }
+  if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  return item;
 }
 
 const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];
@@ -2367,15 +2378,8 @@ export function createSpec003ApiClient(
       );
     },
 
-    listAttention(): Promise<AttentionItem[]> {
-      return fetchJson(
-        `${normalizedBase}/api/attention`,
-        { method: 'GET' },
-        (raw) =>
-          expectArray(raw, 'AttentionItem[]').map((item, idx) =>
-            parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
-          ),
-      );
+    listAttention(): Promise<AttentionLists> {
+      return fetchJson(`${normalizedBase}/api/attention`, { method: 'GET' }, (raw) => parseAttentionSnapshot(raw));
     },
 
     deliverSession(sessionId: SessionId): Promise<DeliverResponse> {

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentProfile,
   ApiErrorEnvelope,
   BrowseDirectoryResponse,
   Session,
@@ -13,11 +12,12 @@ import {
 import { parseFlowTurnDef } from './apiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClient';
+import { GateConflictError, createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClient';
 import type { SessionEventHandlers } from './spec003ApiClient';
+import { useAttentionStore } from './attentionStore';
+import type { AttentionRow } from './attentionApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
-  computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   computePlanWaves,
@@ -197,7 +197,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(customNoColor.ui_meta?.quota_windows).toEqual([]);
     expect(customNoColor.ui_meta?.icon_color).toBeNull();
 
-    expect(computeAttentionItems([], builtInAgents)).toEqual([]);
     expect(computeContinueSessions([])).toEqual([]);
 
     const emptyOverview = computeLast30DaysOverview([], now);
@@ -242,100 +241,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
       ],
     });
     expect(timelineOnlyUsage.agents[0]?.validOutputPercent).toBeNull();
-  });
-
-  it('computes attention items across waiting gates, blocked/review cards, failed turns, unanswered questions, and quota warnings', () => {
-    const now = 1_700_000_500_000;
-    const sampleSession = makeSampleSessionFixture(now);
-
-    const failedSession = makeSession({
-      id: 'ses_failed',
-      title: 'failed build session',
-      cards: [
-        makeCard({
-          code: 'C-99',
-          column: 'Blocked',
-          session_id: 'ses_failed',
-          updated_at_utc_ms: now - 1000,
-        }),
-      ],
-      turns: [
-        makeTurn({
-          id: 'trn_fail',
-          session_id: 'ses_failed',
-          title: 'Build Check',
-          status: 'Failed',
-          ended_at_utc_ms: now - 500,
-          conversation: [
-            {
-              id: 'q1',
-              speaker: 'Backend Dev',
-              role: 'Dev',
-              text: 'Should I fall back to SQLite?',
-              timestamp_utc_ms: now - 400,
-            },
-          ],
-        }),
-        makeTurn({
-          id: 'trn_answered',
-          session_id: 'ses_failed',
-          title: 'Answered Check',
-          status: 'Running',
-          conversation: [
-            {
-              id: 'q2',
-              speaker: 'Frontend Dev',
-              role: 'Dev',
-              text: 'Already resolved?',
-              timestamp_utc_ms: now - 300,
-            },
-            {
-              id: 'a2',
-              speaker: 'You',
-              role: 'Operator',
-              text: 'Yes.',
-              timestamp_utc_ms: now - 200,
-            },
-          ],
-        }),
-      ],
-    });
-
-    const agents = createStarterAgents(now);
-    const hotAgent: AgentProfile = {
-      ...agents[0]!,
-      id: 'agt_hot',
-      name: 'Hot Agent',
-      ui_meta: {
-        ...agents[0]!.ui_meta!,
-        quota_windows: [
-          {
-            label: '5h rolling',
-            used_percent: 96,
-            reset_note: 'Resets in 20m',
-          },
-        ],
-      },
-      updated_at_utc_ms: now,
-    };
-
-    const items = computeAttentionItems(
-      [sampleSession, failedSession],
-      [...agents, hotAgent],
-    );
-
-    const kinds = new Set(items.map((item) => item.kind));
-    expect(kinds.has('HumanReviewGate')).toBe(true);
-    expect(kinds.has('BlockedCard')).toBe(true);
-    expect(kinds.has('FailedTurn')).toBe(true);
-    expect(kinds.has('AgentQuestion')).toBe(true);
-    expect(kinds.has('QuotaWarning')).toBe(true);
-
-    const questions = items.filter((item) => item.kind === 'AgentQuestion');
-    expect(questions.some((q) => q.sentence.includes('SQLite'))).toBe(true);
-    expect(questions.some((q) => q.sentence.includes('Already resolved'))).toBe(
-      false,
-    );
   });
 
   it('computes topological plan waves, longest chain, linked groups, and handles cycles safely', () => {
@@ -639,23 +544,111 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       ],
     };
     useSessionStore.getState().setSessions([fixtureWithPendingFollowup]);
-    const initialAttention = computeAttentionItems([fixtureWithPendingFollowup]);
-    const cardReviewItem = initialAttention.find(
-      (item) => item.card_code === 'C-3',
-    );
-    expect(cardReviewItem).toBeDefined();
-
-    if (cardReviewItem !== undefined) {
-      await useSessionStore
-        .getState()
-        .resolveAttentionItem(cardReviewItem.id, 'approve');
-    }
+    // The row as the daemon lists a card in Human review that no gate holds.
+    await useSessionStore.getState().resolveAttentionItem({
+      id: 'att_card_review_crd_C-3', kind: 'HumanReviewGate', session_id: fixture.id, session_title: fixture.title,
+      project_name: fixture.project_name, card_code: 'C-3', sentence: 'Card C-3 is ready for human review',
+      action_label: 'Review', waiting_since_utc_ms: 1,
+    }, 'approve');
 
     const updated = useSessionStore
       .getState()
       .sessions.find((s) => s.id === fixtureWithPendingFollowup.id);
     expect(updated?.cards.find((c) => c.code === 'C-3')?.column).toBe('HumanReview');
     expect(useSessionStore.getState().errorMessage).toBe('Nothing waits for your approval on C-3 now.');
+  });
+
+  it('resolves cross-workspace unloaded sessions, drops 409 answered rows without error, and throws on real failures', async () => {
+    const unloaded = makeSession({
+      id: 'ses_other_ws',
+      project_name: 'other',
+      status: 'NeedsYou',
+      turns: [makeTurn({ id: 'trn_wait', session_id: 'ses_other_ws', title: '1 Spec', status: 'WaitingForYou' })],
+    });
+    const attentionRow = (id: string, over: Partial<AttentionRow>): AttentionRow => ({
+      id,
+      kind: 'TurnWaitingForYou',
+      session_id: unloaded.id,
+      session_title: unloaded.title,
+      project_name: unloaded.project_name,
+      turn_id: 'trn_wait',
+      sentence: id,
+      action_label: 'Continue',
+      waiting_since_utc_ms: 1,
+      ...over,
+    });
+
+    // 1. Unloaded session waiting turn: loads session via getSession, advances turn, drops row.
+    const doneSession: Session = {
+      ...unloaded,
+      status: 'Completed',
+      turns: unloaded.turns.map((t) => ({ ...t, status: 'Done' as const })),
+    };
+    const getSession = vi.fn<() => Promise<Session>>().mockResolvedValue(unloaded);
+    const updateSessionTurn = vi.fn<() => Promise<Session>>().mockResolvedValue(doneSession);
+    const listAttention = vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] }));
+    const baseClient = createSpec003ApiClient('http://127.0.0.1:4321');
+    const waitRow = attentionRow('att_turn_wait', {});
+    useAttentionStore.setState({ items: [waitRow], loaded: true });
+    expect(useSessionStore.getState().sessions).toEqual([]);
+    await useSessionStore.getState().resolveAttentionItem(waitRow, 'continue', {
+      ...baseClient,
+      getSession,
+      updateSessionTurn,
+      listAttention,
+    });
+    expect(getSession).toHaveBeenCalledWith('ses_other_ws');
+    expect(updateSessionTurn).toHaveBeenCalledWith('ses_other_ws', 'trn_wait', {
+      status: 'Done',
+      add_output: null,
+      add_activity: 'Completed 1 Spec',
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().sessions[0]?.id).toBe('ses_other_ws');
+
+    // 2. Closed gate 409 conflict: drops row cleanly with no error.
+    const gate = {
+      gate_id: 'gat_closed',
+      session_id: 'ses_other_ws',
+      kind: 'approve_output' as const,
+      version: 1,
+      prompt: 'Approve spec',
+      turn_id: 'trn_wait',
+      opened_at_utc_ms: 1,
+    };
+    const gateRow = attentionRow('att_gate_closed', { kind: 'HumanReviewGate', gate, action_label: 'Approve' });
+    useSessionStore.getState().reset();
+    useAttentionStore.setState({ items: [gateRow], loaded: true });
+    await useSessionStore.getState().resolveAttentionItem(gateRow, 'approve', {
+      ...baseClient,
+      decideGate: vi.fn().mockRejectedValue(new GateConflictError({ error: 'Already decided', reason: 'closed', current_version: 2 })),
+      getSession,
+      listAttention,
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+    expect(useSessionStore.getState().lastGateError).toBeNull();
+
+    // 3. Turn retry on unloaded session + 409 already-retried conflict drops row, while 500 throws and keeps row.
+    const failRow = attentionRow('att_turn_fail', { kind: 'FailedTurn', action_label: 'Retry' });
+    useSessionStore.getState().reset();
+    useAttentionStore.setState({ items: [failRow], loaded: true });
+    await expect(
+      useSessionStore.getState().resolveAttentionItem(failRow, 'retry', {
+        ...baseClient,
+        retrySessionTurn: vi.fn().mockRejectedValue(new Spec002ApiError(500, 'Disk full')),
+        getSession,
+      }),
+    ).rejects.toThrow('Disk full');
+    expect(useAttentionStore.getState().items.map((r) => r.id)).toEqual(['att_turn_fail']);
+
+    await useSessionStore.getState().resolveAttentionItem(failRow, 'retry', {
+      ...baseClient,
+      retrySessionTurn: vi.fn().mockRejectedValue(new Spec002ApiError(409, 'The turn has no failed attempt to retry')),
+      getSession,
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
   });
 
   it('uses the stored client fallback when addCard is called without a client argument', async () => {
@@ -858,7 +851,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
         },
       ],
     };
-    const attention = computeAttentionItems([session]);
+    const attention = { items: [], notices: [], activity: [] };
     const envelope: ApiErrorEnvelope = {
       status: 422,
       detail: 'Path is not writable',
@@ -1044,7 +1037,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     expect((await client.deleteSessionCard(session.id, 'crd_C-1')).id).toBe(
       session.id,
     );
-    expect(await client.listAttention()).toHaveLength(attention.length);
+    expect(await client.listAttention()).toEqual(attention);
     await client.deleteSession(session.id);
   });
 

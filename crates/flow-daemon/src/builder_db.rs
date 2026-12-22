@@ -724,6 +724,7 @@ mod tests {
             definition_version: None,
             extra: Default::default(),
             plugins: None,
+            coordinator_commands: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),
