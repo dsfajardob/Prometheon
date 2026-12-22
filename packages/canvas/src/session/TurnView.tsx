@@ -254,7 +254,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
-  const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null;
+  const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null && (g.closed_note ?? null) === null) ?? null;
   const reviewQueue = useMemo(() => {
     const items: { readonly gate: OpenGate; readonly card: SessionCard }[] = [];
     for (const g of allGates ?? []) {
@@ -305,6 +305,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     );
 
   const isTerminal = turn.status === 'Done' || turn.status === 'Skipped';
+  const shownStatus: SessionTurn['status'] = gate !== null || reviewQueue.length > 0 ? 'WaitingForYou' : turn.status;
   // While a gate or its spec check (failed, or could not run) waits on the turn, only its answer moves the turn on.
   const checkFailed = specCheckWaits(turn);
   const canComplete = !isTerminal && gate === null && !checkFailed;
@@ -451,10 +452,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               {turn.title}
             </h2>
             <span
-              className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${getStatusPillClass(turn.status)}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${getStatusPillClass(shownStatus)}`}
             >
               <span className="size-1.5 rounded-full bg-current" />
-              {formatTurnStatusLabel(turn.status)}
+              {formatTurnStatusLabel(shownStatus)}
             </span>
           </div>
 
@@ -531,7 +532,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 }}
               >
                 <RotateCcw />
-                Retry
+                Retry turn
               </Button>
             ) : null}
           </div>
@@ -862,7 +863,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <SectionHeading title="Agents" count={turn.agents.length} />
         {turn.agents.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            {turn.human_gate
+            {shownStatus === 'WaitingForYou'
               ? 'No agent runs in this turn: waiting for you.'
               : 'No agent runs recorded for this turn.'}
           </p>

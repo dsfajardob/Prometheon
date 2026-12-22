@@ -31,12 +31,13 @@ pub trait GateHook: Send + Sync {
     async fn wait_for_decision(&self, request: FlowGateRequest) -> ContractResult<GateDecision>;
 }
 
-/// The steps of `graph` whose declared gate is "wait for me".
+/// The steps of `graph` that wait for the person before they start ("wait for me", in either
+/// spelling: [`flow_contracts::FlowTurnDef::waits_for_me`]).
 #[must_use]
 pub fn wait_for_me_steps(graph: &FlowGraph) -> BTreeSet<StepId> {
     let turns = graph.ui_meta.iter().flat_map(|m| &m.turns);
     turns
-        .filter(|t| t.gate.as_ref().map(|g| g.kind) == Some(GateKind::PreTurnWaitForMe))
+        .filter(|t| t.waits_for_me())
         .map(|t| t.id.clone())
         .collect()
 }
@@ -187,6 +188,41 @@ mod tests {
             cancel,
             None,
         )
+    }
+
+    /// The field and the old gate spelling are one "wait for me"; an approval after is not.
+    #[test]
+    fn wait_for_me_steps_reads_both_spellings() -> TestResult {
+        let step = |id: &str, extra: serde_json::Value| {
+            let mut def = json!({ "id": id, "order_index": 1, "title": id, "description": "" });
+            if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
+                d.extend(e.clone());
+            }
+            def
+        };
+        let (after, old) = (
+            json!({ "kind": "approve_output" }),
+            json!({ "kind": "pre_turn_wait_for_me" }),
+        );
+        let turns = serde_json::from_value(json!([
+            step("field", json!({ "wait_for_me": true })),
+            step("old", json!({ "gate": old })),
+            step("both", json!({ "wait_for_me": true, "gate": after })),
+            step("after", json!({ "gate": after })),
+            step("off", json!({ "wait_for_me": false })),
+        ]))?;
+        let ui_meta = Some(FlowGraphUiMeta {
+            turns,
+            ..FlowGraphUiMeta::default()
+        });
+        let bare = json!({ "id": "f", "name": "f", "description": "", "nodes": [], "edges": [] });
+        let graph = FlowGraph {
+            ui_meta,
+            ..serde_json::from_value(bare)?
+        };
+        let want: BTreeSet<StepId> = ["both", "field", "old"].map(StepId::new).into();
+        assert_eq!(wait_for_me_steps(&graph), want);
+        Ok(())
     }
 
     #[tokio::test]
