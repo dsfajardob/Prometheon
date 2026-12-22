@@ -26,7 +26,8 @@ export interface TurnGroupContainerProps {
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly addAgentDisabled?: boolean | undefined;
-  readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
+  /** Renames the step and hands back the store's refusal, or `null` once the store keeps the name. */
+  readonly onRenameTurn?: ((turnId: string, nextTitle: string) => string | null) | undefined;
 }
 
 interface ToneStyles {
@@ -149,6 +150,7 @@ export function TurnGroupContainer(
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const skipNextBlurCommitRef = useRef<boolean>(false);
 
   const toneStyles = getToneStyles(tone);
@@ -189,24 +191,31 @@ export function TurnGroupContainer(
     }
     skipNextBlurCommitRef.current = false;
     setTitleDraft(turn.title);
+    setRenameError(null);
     setIsEditing(true);
   }
 
-  function commitRename(): void {
+  /** Enter keeps the field and shows the refusal; leaving it gives back the old name. */
+  function commitRename(keepOnRefusal: boolean): void {
     if (skipNextBlurCommitRef.current) {
       skipNextBlurCommitRef.current = false;
       return;
     }
-    const trimmed = titleDraft.trim();
-    setIsEditing(false);
-    if (trimmed.length > 0 && onRenameTurn !== undefined) {
-      onRenameTurn(turn.id, trimmed);
+    const refusal = onRenameTurn?.(turn.id, titleDraft) ?? null;
+    if (refusal !== null && keepOnRefusal) {
+      setRenameError(refusal);
+      return;
     }
+    // After Enter the field closes: its blur must not commit a second time.
+    skipNextBlurCommitRef.current = keepOnRefusal;
+    setRenameError(null);
+    setIsEditing(false);
   }
 
   function cancelRename(): void {
     skipNextBlurCommitRef.current = true;
     setTitleDraft(turn.title);
+    setRenameError(null);
     setIsEditing(false);
   }
 
@@ -261,10 +270,13 @@ export function TurnGroupContainer(
               type="text"
               autoFocus
               data-testid={`turn-group-rename-input-${turn.id}`}
-              aria-label={`Turn title for ${turn.title}`}
+              aria-label={`Step name for ${turn.title}`}
+              aria-invalid={renameError !== null}
+              aria-describedby={renameError !== null ? `turn-group-rename-error-${turn.id}` : undefined}
               value={titleDraft}
               onChange={(event) => {
                 setTitleDraft(event.target.value);
+                setRenameError(null);
               }}
               onMouseDown={(event) => {
                 event.stopPropagation();
@@ -272,12 +284,14 @@ export function TurnGroupContainer(
               onClick={(event) => {
                 event.stopPropagation();
               }}
-              onBlur={commitRename}
+              onBlur={() => {
+                commitRename(false);
+              }}
               onKeyDown={(event) => {
                 event.stopPropagation();
                 if (event.key === 'Enter') {
                   event.preventDefault();
-                  commitRename();
+                  commitRename(true);
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   cancelRename();
@@ -375,6 +389,11 @@ export function TurnGroupContainer(
           </button>
         ) : null}
       </div>
+      {isEditing && renameError !== null ? (
+        <p id={`turn-group-rename-error-${turn.id}`} role="alert" data-testid={`turn-group-rename-error-${turn.id}`} className="pointer-events-none mt-1 text-[11px] leading-4 text-status-error">
+          {renameError}
+        </p>
+      ) : null}
 
       {/* Empty-Turn Body */}
       {memberCount === 0 ? (

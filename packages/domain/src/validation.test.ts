@@ -13,6 +13,7 @@ import type {
   NodeKind,
   OutputContract,
   ValidateFlowResponse,
+  ValidationDiagnostic,
 } from '@prometheon/contracts';
 import { createFlowApiClient } from './apiClient';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -627,5 +628,90 @@ describe('validateFlowDiagnostics semantic checks', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+// The step rules say what `crates/flow-engine/src/custom_turns.rs::step_problems` says, word for word.
+describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problems)', () => {
+  const STEP_CODES = new Set(['step_name_invalid', 'step_name_taken', 'step_id_invalid', 'turn_missing_active_node', 'step_input_duplicate', 'step_input_no_fields', 'step_input_unused']);
+  const agentIn = (id: string, step: string): FlowNode => makeAgentNode(id, 'writer', step, id);
+  const forward = (from: string, to: string, kind: FlowEdge['kind'] = 'Forward'): FlowEdge => ({
+    id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind,
+  });
+  const flow = (turns: FlowTurnDef[], nodes: FlowNode[], edges: FlowEdge[] = []): FlowGraph => ({
+    id: 'f', name: 'F', description: '', nodes: [makeNode('start', 'Start', { Start: {} }), ...nodes], edges, ui_meta: { is_template: false, turns },
+  });
+  const steps = (pairs: ReadonlyArray<readonly [string, string]>): FlowTurnDef[] => pairs.map(([id, title], i) => makeTurn(id, i + 1, { title }));
+  const found = (graph: FlowGraph, disabledNodes: ReadonlySet<NodeId> = new Set()): { errors: string[][]; warnings: string[][] } => {
+    const res = validateFlowDiagnostics(graph, { disabledNodes });
+    const pick = (list: readonly ValidationDiagnostic[]): string[][] => list.filter((d) => STEP_CODES.has(d.code)).map((d) => [d.code, d.turn_id ?? '', d.message]);
+    return { errors: pick(res.errors), warnings: pick(res.warnings) };
+  };
+
+  it('gives each of the seven codes with the sentence and the severity of the engine', () => {
+    const turns = [
+      ...steps([['turn_1', 'A & B'], ['turn_2', 'a & b'], ['end', 'Finish'], ['1st', 'First']]),
+      makeTurn('turn_5', 5, { title: 'Narrow', inputs: [{ mode: 'selected_fields', source: 'a', fields: [] }, { mode: 'whole', source: 'a' }, { mode: 'whole', source: 'elsewhere' }] }),
+    ];
+    const graph = flow(turns, [agentIn('a', 'turn_1'), agentIn('b', 'turn_2'), agentIn('c', 'end'), agentIn('d', 'turn_5')], [forward('a', 'd')]);
+    expect(found(graph)).toEqual({
+      errors: [
+        ['step_name_taken', 'turn_2', "Two steps are named 'a & b'"],
+        ['step_id_invalid', 'end', "Step 'Finish': 'end' is a reserved name, not a step id"],
+        ['step_id_invalid', '1st', "Step 'First': its id '1st' must start with a letter"],
+        ['turn_missing_active_node', '1st', "Step 'First' has no enabled agent that returns something"],
+        ['step_input_no_fields', 'turn_5', "Step 'Narrow' takes some fields of 'a': name them"],
+        ['step_input_duplicate', 'turn_5', "Step 'Narrow' narrows 'a' twice"],
+      ],
+      warnings: [
+        ['step_name_invalid', 'turn_1', "A step name uses letters, digits, spaces, _ and - only, not '&' (step 'A & B')"],
+        ['step_name_invalid', 'turn_2', "A step name uses letters, digits, spaces, _ and - only, not '&' (step 'a & b')"],
+        ['step_input_unused', 'turn_5', "Step 'Narrow' narrows 'elsewhere', which nothing hands to it"],
+      ],
+    });
+  });
+
+  it('keeps a flow whose step name breaks the rule valid, with a warning', () => {
+    const graph = flow(steps([['turn_2_impl', '2 Implement & Verify']]), [agentIn('dev', 'turn_2_impl')]);
+    const res = validateFlowDiagnostics(graph);
+    expect(res.errors).toEqual([]);
+    expect(res.valid).toBe(true);
+    expect(res.warnings.map((w) => w.code)).toEqual(['step_name_invalid']);
+  });
+
+  it('keeps an id through a rename and never lets two steps share a name', () => {
+    const named = (first: string): FlowGraph => flow(steps([['turn_1', first], ['turn_2', 'Report']]), [agentIn('a', 'turn_1'), agentIn('b', 'turn_2')]);
+    expect(found(named('Research'))).toEqual({ errors: [], warnings: [] });
+    expect(found(named('Ingest market'))).toEqual({ errors: [], warnings: [] });
+    expect(found(named(' report ')).errors).toEqual([['step_name_taken', 'turn_2', "Two steps are named 'Report'"]]);
+    const bad = found(flow(steps([['end', 'A & B']]), [agentIn('a', 'end')]));
+    expect([...bad.warnings, ...bad.errors].map(([code]) => code)).toEqual(['step_name_invalid', 'step_id_invalid']);
+    expect(found(flow(steps([['turn_1', '   ']]), [agentIn('a', 'turn_1')])).warnings).toEqual([['step_name_invalid', 'turn_1', "A step needs a name (step 'turn_1')"]]);
+  });
+
+  it('wants a node that returns something in every step, declared output or not', () => {
+    const missing = (graph: FlowGraph, off?: ReadonlySet<NodeId>): string[] => found(graph, off).errors.filter(([code]) => code === 'turn_missing_active_node').map(([, id]) => id ?? '');
+    const s = steps([['s', 'S']]);
+    expect(missing(flow(s, []))).toEqual(['s']);
+    const routerOnly = makeNode('r', 'Router', { Router: { routes: [] } });
+    routerOnly.ui_meta = { turn_id: 's' };
+    expect(missing(flow(s, [routerOnly]))).toEqual(['s']);
+    const looped = flow(s, [agentIn('dev', 's'), agentIn('qa', 's')], [forward('dev', 'qa'), forward('qa', 'dev', 'LoopBack')]);
+    expect(missing(looped)).toEqual([]);
+    expect(missing(looped, new Set(['dev', 'qa']))).toEqual(['s']);
+    const code = makeNode('c', 'Code', { Code: { language: 'Python', script: 'print(1)', output_kind: 'Text' } });
+    code.ui_meta = { turn_id: 's' };
+    expect(missing(flow(s, [code]))).toEqual([]);
+  });
+
+  it('narrows only what a step names once and has in its reach', () => {
+    const narrowed = (inputs: NonNullable<FlowTurnDef['inputs']>): string[] => {
+      const turns = [makeTurn('one', 1, { title: 'One' }), makeTurn('two', 2, { title: 'Two', inputs })];
+      const res = found(flow(turns, [agentIn('a', 'one'), agentIn('b', 'two')], [forward('a', 'b')]));
+      return [...res.errors, ...res.warnings].map(([code]) => code ?? '');
+    };
+    expect(narrowed([{ mode: 'none', source: 'input' }, { mode: 'selected_fields', source: 'a', fields: ['price'] }])).toEqual([]);
+    expect(narrowed([{ mode: 'selected_fields', source: 'a', fields: [' '] }])).toEqual(['step_input_no_fields']);
+    expect(narrowed([{ mode: 'whole', source: 'b' }])).toEqual(['step_input_unused']);
   });
 });

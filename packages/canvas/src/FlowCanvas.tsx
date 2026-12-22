@@ -235,7 +235,7 @@ export type PrometheonTurnGroupNodeData = {
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly addAgentDisabled?: boolean | undefined;
   readonly onRenameTurn?:
-    | ((turnId: string, nextTitle: string) => void)
+    | ((turnId: string, nextTitle: string) => string | null)
     | undefined;
 };
 
@@ -2330,7 +2330,7 @@ export interface FlowCanvasTopologyInput {
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly onRenameTurn?:
-    | ((turnId: string, nextTitle: string) => void)
+    | ((turnId: string, nextTitle: string) => string | null)
     | undefined;
   readonly onStepOutputPopoverOpenChange?:
     | ((turnId: string, open: boolean) => void)
@@ -5067,12 +5067,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 
   const handleRenameTurn = useCallback(
-    (turnId: string, nextTitle: string): void => {
-      if (isLiveMode) {
-        return;
-      }
-      useFlowGraphStore.getState().renameFlowTurn(turnId, nextTitle);
-    },
+    (turnId: string, nextTitle: string): string | null =>
+      // The store decides; its refusal goes back to the frame's name field.
+      isLiveMode ? null : useFlowGraphStore.getState().renameFlowTurn(turnId, nextTitle),
     [isLiveMode],
   );
 
