@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentProfile,
   ApiErrorEnvelope,
   BrowseDirectoryResponse,
   Session,
@@ -17,7 +16,6 @@ import { createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClie
 import type { SessionEventHandlers } from './spec003ApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
-  computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   computePlanWaves,
@@ -197,7 +195,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(customNoColor.ui_meta?.quota_windows).toEqual([]);
     expect(customNoColor.ui_meta?.icon_color).toBeNull();
 
-    expect(computeAttentionItems([], builtInAgents)).toEqual([]);
     expect(computeContinueSessions([])).toEqual([]);
 
     const emptyOverview = computeLast30DaysOverview([], now);
@@ -242,100 +239,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
       ],
     });
     expect(timelineOnlyUsage.agents[0]?.validOutputPercent).toBeNull();
-  });
-
-  it('computes attention items across waiting gates, blocked/review cards, failed turns, unanswered questions, and quota warnings', () => {
-    const now = 1_700_000_500_000;
-    const sampleSession = makeSampleSessionFixture(now);
-
-    const failedSession = makeSession({
-      id: 'ses_failed',
-      title: 'failed build session',
-      cards: [
-        makeCard({
-          code: 'C-99',
-          column: 'Blocked',
-          session_id: 'ses_failed',
-          updated_at_utc_ms: now - 1000,
-        }),
-      ],
-      turns: [
-        makeTurn({
-          id: 'trn_fail',
-          session_id: 'ses_failed',
-          title: 'Build Check',
-          status: 'Failed',
-          ended_at_utc_ms: now - 500,
-          conversation: [
-            {
-              id: 'q1',
-              speaker: 'Backend Dev',
-              role: 'Dev',
-              text: 'Should I fall back to SQLite?',
-              timestamp_utc_ms: now - 400,
-            },
-          ],
-        }),
-        makeTurn({
-          id: 'trn_answered',
-          session_id: 'ses_failed',
-          title: 'Answered Check',
-          status: 'Running',
-          conversation: [
-            {
-              id: 'q2',
-              speaker: 'Frontend Dev',
-              role: 'Dev',
-              text: 'Already resolved?',
-              timestamp_utc_ms: now - 300,
-            },
-            {
-              id: 'a2',
-              speaker: 'You',
-              role: 'Operator',
-              text: 'Yes.',
-              timestamp_utc_ms: now - 200,
-            },
-          ],
-        }),
-      ],
-    });
-
-    const agents = createStarterAgents(now);
-    const hotAgent: AgentProfile = {
-      ...agents[0]!,
-      id: 'agt_hot',
-      name: 'Hot Agent',
-      ui_meta: {
-        ...agents[0]!.ui_meta!,
-        quota_windows: [
-          {
-            label: '5h rolling',
-            used_percent: 96,
-            reset_note: 'Resets in 20m',
-          },
-        ],
-      },
-      updated_at_utc_ms: now,
-    };
-
-    const items = computeAttentionItems(
-      [sampleSession, failedSession],
-      [...agents, hotAgent],
-    );
-
-    const kinds = new Set(items.map((item) => item.kind));
-    expect(kinds.has('HumanReviewGate')).toBe(true);
-    expect(kinds.has('BlockedCard')).toBe(true);
-    expect(kinds.has('FailedTurn')).toBe(true);
-    expect(kinds.has('AgentQuestion')).toBe(true);
-    expect(kinds.has('QuotaWarning')).toBe(true);
-
-    const questions = items.filter((item) => item.kind === 'AgentQuestion');
-    expect(questions.some((q) => q.sentence.includes('SQLite'))).toBe(true);
-    expect(questions.some((q) => q.sentence.includes('Already resolved'))).toBe(
-      false,
-    );
   });
 
   it('computes topological plan waves, longest chain, linked groups, and handles cycles safely', () => {
@@ -639,17 +542,12 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       ],
     };
     useSessionStore.getState().setSessions([fixtureWithPendingFollowup]);
-    const initialAttention = computeAttentionItems([fixtureWithPendingFollowup]);
-    const cardReviewItem = initialAttention.find(
-      (item) => item.card_code === 'C-3',
-    );
-    expect(cardReviewItem).toBeDefined();
-
-    if (cardReviewItem !== undefined) {
-      await useSessionStore
-        .getState()
-        .resolveAttentionItem(cardReviewItem.id, 'approve');
-    }
+    // The row as the daemon lists a card in Human review that no gate holds.
+    await useSessionStore.getState().resolveAttentionItem({
+      id: 'att_card_review_crd_C-3', kind: 'HumanReviewGate', session_id: fixture.id, session_title: fixture.title,
+      project_name: fixture.project_name, card_code: 'C-3', sentence: 'Card C-3 is ready for human review',
+      action_label: 'Review', waiting_since_utc_ms: 1,
+    }, 'approve');
 
     const updated = useSessionStore
       .getState()
@@ -858,7 +756,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
         },
       ],
     };
-    const attention = computeAttentionItems([session]);
+    const attention = { items: [], notices: [], activity: [] };
     const envelope: ApiErrorEnvelope = {
       status: 422,
       detail: 'Path is not writable',
@@ -1044,7 +942,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     expect((await client.deleteSessionCard(session.id, 'crd_C-1')).id).toBe(
       session.id,
     );
-    expect(await client.listAttention()).toHaveLength(attention.length);
+    expect(await client.listAttention()).toEqual(attention);
     await client.deleteSession(session.id);
   });
 

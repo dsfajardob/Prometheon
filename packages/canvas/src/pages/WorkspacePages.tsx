@@ -53,6 +53,7 @@ import { resolveApiBaseUrl } from '../origin';
 import type {
   AppPage,
   AttentionResolutionDecision,
+  AttentionRow,
   CatalogApiClient,
   EstimateApiClient,
   FlowApiClient,
@@ -429,12 +430,12 @@ function HomePage(props: {
   }
 
   const handleResolveAttention = (
-    itemId: string,
+    item: AttentionRow,
     decision: AttentionResolutionDecision,
   ): Promise<void> =>
     useSessionStore
       .getState()
-      .resolveAttentionItem(itemId, decision, spec003Client);
+      .resolveAttentionItem(item, decision, spec003Client);
 
   return (
     <div

@@ -13,7 +13,6 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  AttentionItem,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
   CancelRunResponse,
@@ -81,6 +80,7 @@ import {
   makeMockAgentConfigDocument,
 } from '@prometheon/domain/testing';
 import type {
+  AttentionLists,
   FlowApiClient,
   HarnessConfigApiClient,
   RunEventHandlers,
@@ -643,7 +643,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
       sessionTemplates.push(parsed.document);
       return parsed.document;
     },
-    listAttention: async (): Promise<AttentionItem[]> => [],
+    listAttention: async (): Promise<AttentionLists> => ({ items: [], notices: [], activity: [] }),
   };
 
   const importAgentConfigSpy = vi
