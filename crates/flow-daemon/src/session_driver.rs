@@ -98,7 +98,7 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
-    run_manager::{RunLaunch, RunManager},
+    run_manager::{PickUp, RunLaunch, RunManager},
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
@@ -1090,6 +1090,11 @@ impl Driver {
         let Some(run_id) = self.run_ids.get(key) else {
             return Ok(None);
         };
+        self.sent_back_at(run_id).await
+    }
+
+    /// The review node gate that sent the run `run_id` back, if any, with the person's note.
+    async fn sent_back_at(&self, run_id: &RunId) -> Result<Option<(OpenGate, String)>, DaemonError> {
         let db = self.store.db();
         let decisions = db.list_gate_decisions(&self.sid).await?;
         let gates = db.list_gates(Some(&self.sid)).await?;
@@ -1107,6 +1112,46 @@ impl Driver {
             Some((g, note))
         });
         Ok(found)
+    }
+
+    /// Whether the attempt `of` (as [`Self::attempt_record`] gives it) is asked again after a
+    /// plain failure, so its run goes on from the recorded nodes whose answer still holds: the
+    /// attempt before it failed in this round without being cut (a cut one picks up from its
+    /// whole checkpoint), and no try of its revision was sent back at a review node. A send-back
+    /// there keeps the revision, and an empty note hashes like none: work recorded before it
+    /// would be taken again, so every later try of that revision runs whole.
+    async fn after_plain_failure(
+        &self,
+        of: &SessionCheckpoint,
+        checkpoints: &[SessionCheckpoint],
+    ) -> Result<bool, DaemonError> {
+        let mut tries: Vec<_> = (checkpoints.iter())
+            .filter(|c| c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round)
+            .filter(|c| c.attempt < of.attempt)
+            .collect();
+        tries.sort_by_key(|c| c.attempt);
+        let Some(before) = tries.last() else {
+            return Ok(false);
+        };
+        let legacy = (before.error.as_deref())
+            .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        if before.attempt.saturating_add(1) != of.attempt
+            || before.round != Some(self.state.round)
+            || before.state != Cp::Failed
+            || before.ended_by.is_some()
+            || legacy
+        {
+            return Ok(false);
+        }
+        let revision = (tries.iter().rev())
+            .take_while(|c| !matches!(c.state, Cp::Succeeded | Cp::Skipped))
+            .filter_map(|c| c.run_id.as_ref());
+        for run_id in revision {
+            if self.sent_back_at(run_id).await?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// An attempt whose run was sent back at a review node: the steps that feed the review run
@@ -4249,14 +4294,17 @@ impl Driver {
                         }
                     }
                 }
-                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
+                let cut = self.picks_up.remove(&slot);
+                let plain = cut.is_none() && self.after_plain_failure(&attempt, &checkpoints).await?;
+                let (pick_up, fresh) = match cut {
                     Some(from) => {
                         let db = self.store.db();
                         let (checkpoint, fresh) =
                             recovery::run_checkpoint(db, &self.sid, &from).await?;
-                        (Some(checkpoint), fresh)
+                        (PickUp::Cut(checkpoint), fresh)
                     }
-                    None => (None, Vec::new()),
+                    None if plain => (PickUp::AfterFailure, Vec::new()),
+                    None => (PickUp::Start, Vec::new()),
                 };
                 for node in fresh {
                     let text = format!(
@@ -4268,7 +4316,7 @@ impl Driver {
                     })
                     .await?;
                 }
-                if let Some(checkpoint) = &checkpoint {
+                if let PickUp::Cut(checkpoint) = &pick_up {
                     // A step cut inside a loop the earlier run had not finished starts that
                     // loop again from round 1: say so, since it spends the rounds again.
                     for node in continuations_restarting_with_loop(&slice.graph, checkpoint) {
@@ -4328,7 +4376,7 @@ impl Driver {
                 let base = branch.as_ref().map(|b| b.base.clone());
                 let started = (self
                     .runs
-                    .start_run_from(launch, checkpoint, base, external_talk)
+                    .start_run_picking_up(launch, pick_up, base, external_talk)
                     .await)
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
@@ -4338,8 +4386,8 @@ impl Driver {
             }
             Err(reason) => Err(reason),
         };
-        let run_id = match started {
-            Ok(started) => started.run_id,
+        let (run_id, kept) = match started {
+            Ok((started, kept)) => (started.run_id, kept),
             Err(reason) => {
                 self.running.spawn(async move { (key, Err(reason)) });
                 return Ok(());
@@ -4351,6 +4399,22 @@ impl Driver {
         };
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
+        if !kept.is_empty() {
+            // Names only, never what they answered.
+            let label = |id: &NodeId| {
+                let node = self.graph.nodes.iter().find(|n| &n.id == id);
+                node.map_or_else(|| id.to_string(), |n| n.label.clone())
+            };
+            let names: Vec<String> = kept.iter().map(label).collect();
+            let text = format!(
+                "Kept the finished work of {}. Only what was left runs again.",
+                names.join(", ")
+            );
+            self.edit_turn(&key.turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now))
+            })
+            .await?;
+        }
         self.scoped((Some(run_id), None, unit_card_id.as_ref()), event)
             .await
     }
