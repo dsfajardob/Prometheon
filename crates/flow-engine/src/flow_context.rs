@@ -394,12 +394,14 @@ pub fn context_problems(
                     continue;
                 }
                 OutputContract::Data { fields: None, .. } => {
-                    let message = format!("{takes}, which declares no fields: none is checked");
+                    let message =
+                        format!("{takes}, which declares no fields: their names are not checked");
                     report(Warning, "step_input_field_unchecked", message, None, here);
                     continue;
                 }
-                // A verdict, or an output of any kind, may be a structured value.
-                OutputContract::Any | OutputContract::Verdict => continue,
+                // An output of any kind may be a structured value.
+                OutputContract::Any => continue,
+                OutputContract::Verdict => "a verdict",
                 OutputContract::Text { .. } => "text",
                 OutputContract::Code { .. } => "code",
                 OutputContract::Asset { .. } => "an asset",
@@ -412,27 +414,24 @@ pub fn context_problems(
     // A pin keeps its own reading of its path (`resolve_field_path`): only the first field is
     // checked, and only against nodes that all declare their fields.
     for pin in meta.and_then(|m| m.default_pins.as_deref()).unwrap_or(&[]) {
-        let (sources, whom, node, step, path) = match &pin.source {
+        let (sources, node, step, path) = match &pin.source {
             DashboardPinSource::Kpi { .. } => continue,
             DashboardPinSource::NodeOutput {
                 node_id,
                 field_path,
-            } => {
-                let sources: Vec<_> = contracts.get(node_id).into_iter().collect();
-                let whom = format!("'{}' does not declare", shown(node_id.as_str()));
-                (sources, whom, Some(node_id), None, field_path)
-            }
+            } => (
+                contracts.get(node_id).into_iter().collect::<Vec<_>>(),
+                Some(node_id),
+                None,
+                field_path,
+            ),
             DashboardPinSource::StepOutput {
                 step_id,
                 field_path,
             } => {
                 let last = step_last_nodes(graph, step_id, disabled);
                 let sources = last.iter().filter_map(|n| contracts.get(&n.id)).collect();
-                let whom = format!(
-                    "no last node of step '{}' declares",
-                    shown(step_id.as_str())
-                );
-                (sources, whom, None, Some(step_id), field_path)
+                (sources, None, Some(step_id), field_path)
             }
         };
         let field = first_field(path);
@@ -442,7 +441,7 @@ pub fn context_problems(
         };
         if !field.is_empty() && !sources.is_empty() && sources.iter().all(undeclared) {
             let message = format!(
-                "The pin '{}' reads the field '{}', which {whom}",
+                "The pin '{}' reads the field '{}', which no node it reads from declares",
                 shown(&pin.name),
                 shown(field)
             );
@@ -773,6 +772,8 @@ mod tests {
                 agent("pricer", "agt_data", "s1", None),
                 agent("scout", "agt_free", "s1", None),
                 agent("writer", "agt_text", "s1", None),
+                agent("judge", "agt_data", "s1", Some("Verdict")),
+                agent("any_out", "agt_any", "s1", None),
                 agent("round", "agt_text", "s1", None),
                 agent("bad", "agt_bad", "s1", None),
                 off,
@@ -783,8 +784,12 @@ mod tests {
             json!([
                 { "id": "s1", "order_index": 1, "title": "Price", "description": "" },
                 { "id": "s2", "order_index": 2, "title": "Review", "description": "", "inputs": [
-                    take("pricer", json!(["total_eur", "vat"])), take("scout", json!(["any"])),
-                    take("writer", json!(["summary"])), take("input", json!(["x"])),
+                    take("pricer", json!(["total_eur", "vat"])),
+                    take("scout", json!(["any"])),
+                    take("writer", json!(["summary"])),
+                    take("judge", json!(["verdict"])),
+                    take("any_out", json!(["x"])),
+                    take("input", json!(["x"])),
                 ] },
             ]),
             json!([
@@ -850,6 +855,7 @@ mod tests {
             row("step_input_field_unknown", "error", None, Some("s2")),
             row("step_input_field_unchecked", "warning", None, Some("s2")),
             row("step_input_not_data", "warning", None, Some("s2")),
+            row("step_input_not_data", "warning", None, Some("s2")),
             row("pin_field_unknown", "warning", Some("pricer"), None),
             row("pin_field_unknown", "warning", None, Some("s2")),
             row(
@@ -869,15 +875,37 @@ mod tests {
         ];
         want.sort();
         assert_eq!(found, want);
-        let unknown = res
-            .errors
-            .iter()
-            .find(|d| d.code == "step_input_field_unknown");
+        fn messages<'a>(list: &'a [ValidationDiagnostic], code: &str) -> Vec<&'a str> {
+            list.iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.message.as_str())
+                .collect()
+        }
         assert_eq!(
-            unknown.map(|d| d.message.as_str()),
-            Some(
+            messages(&res.errors, "step_input_field_unknown"),
+            vec![
                 "Step 'Review' takes the field 'vat' of 'pricer', which 'pricer' does not declare"
-            )
+            ]
+        );
+        assert_eq!(
+            messages(&res.warnings, "step_input_field_unchecked"),
+            vec![
+                "Step 'Review' takes some fields of 'scout', which declares no fields: their names are not checked"
+            ]
+        );
+        assert_eq!(
+            messages(&res.warnings, "step_input_not_data"),
+            vec![
+                "Step 'Review' takes some fields of 'writer', which returns text: nothing will be handed",
+                "Step 'Review' takes some fields of 'judge', which returns a verdict: nothing will be handed",
+            ]
+        );
+        assert_eq!(
+            messages(&res.warnings, "pin_field_unknown"),
+            vec![
+                "The pin 'vat' reads the field 'vat', which no node it reads from declares",
+                "The pin 'step' reads the field 'vat', which no node it reads from declares",
+            ]
         );
         Ok(())
     }
