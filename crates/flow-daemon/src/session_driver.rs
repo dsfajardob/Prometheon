@@ -18,15 +18,15 @@ use flow_contracts::{
     BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
     CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
     DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
-    OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
-    StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    EventStore, FLOW_INPUT_SOURCE, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
+    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
     TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
     TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
@@ -44,6 +44,7 @@ use flow_engine::{
             round_move, start_move,
         },
         cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
+        custom_turns::{missing_fields, step_brief, step_input},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -52,7 +53,7 @@ use flow_engine::{
             round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
-        gates::cards_under_review,
+        gates::{EngineGate, GateStep, cards_under_review, declared_gates, gate_step},
         integration::{
             FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_blocks_duplicate, follow_up_card,
             follow_ups, integration_card, integration_due, integration_end, integration_step,
@@ -1439,6 +1440,11 @@ impl Driver {
                     continue;
                 };
                 let gate = (self.state.gates.iter()).find(|g| &g.gate.gate_id == gate_id);
+                // Only the person passes a step that waits for them, whatever YOLO allows.
+                if gate.is_some_and(|g| g.gate.kind == GateKind::PreTurnWaitForMe) {
+                    tracing::warn!(session = %self.sid, gate = %gate_id, "YOLO left a Wait for me gate");
+                    continue;
+                }
                 let reviewed = gate.map(|g| cards_under_review(&self.state, &g.gate));
                 let (id, decision) = (gate_id.clone(), decision.clone());
                 let by = Actor::System;
@@ -1613,8 +1619,12 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
-        // Each turn runs the step it was launched for ([`turn_steps`]).
-        let steps = &snap.flow.turns;
+        // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
+        // it: an entry for a node that is off narrows what stands in for it, its checker's too.
+        let steps = graph
+            .ui_meta
+            .as_ref()
+            .map_or(&snap.flow.turns, |m| &m.turns);
         let mut planned = Vec::new();
         for (turn, step) in turn_steps(&session.turns, steps) {
             match step {
@@ -1623,14 +1633,12 @@ impl Driver {
                 }
                 Some(_) if turn.status == TurnStatus::Skipped => {}
                 Some(step) => {
-                    // "Wait for me" on a turn asks the user before it starts, unless its step
-                    // already declares a gate of its own.
+                    // "Wait for me" on a turn asks the person before its step starts in every
+                    // round, unless the step declares a gate of its own (the launch ticks it
+                    // for those). A step that waits in the flow waits whatever the tick says.
                     let mut step = step.clone();
                     if turn.human_gate && step.gate.is_none() {
-                        step.gate = Some(StepGateDef {
-                            kind: GateKind::PreTurnWaitForMe,
-                            prompt: None,
-                        });
+                        step.wait_for_me = Some(true);
                     }
                     planned.push(PlannedTurn {
                         turn_id: turn.id.clone(),
@@ -1794,10 +1802,8 @@ impl Driver {
         for (mut gate, _) in gates.filter(|(g, open)| {
             g.closed_note.is_none() && (!*open || gate_closed_by(&session, g).is_none())
         }) {
-            state.round = opened_in
-                .get(&gate.gate_id)
-                .copied()
-                .unwrap_or(logged.round);
+            // A gate with no logged opening never passes this round's step: round 0.
+            state.round = opened_in.get(&gate.gate_id).copied().unwrap_or(0);
             gate.version = NonZeroU32::MIN;
             let gate_id = gate.gate_id.clone();
             let decided = decisions.iter().filter(|d| d.gate_id == gate_id);
@@ -2315,6 +2321,11 @@ impl Driver {
                 step_id,
                 round,
             } => {
+                if self.waits_unasked(&key.turn_id) {
+                    let (sid, turn) = (&self.sid, &key.turn_id);
+                    tracing::warn!(session = %sid, turn = %turn, "a step that waits for the person was asked to start before its gate passed");
+                    return Ok(false);
+                }
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
@@ -2459,6 +2470,9 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    // Before the session reads as completed: whoever sees "Completed" also
+                    // finds the last round's dashboard points.
+                    self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
@@ -2473,7 +2487,6 @@ impl Driver {
                         }
                     })
                     .await?;
-                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = round_integrated_trigger(&self.state);
@@ -2577,10 +2590,18 @@ impl Driver {
         card_id: Option<CardId>,
     ) -> Result<(), DaemonError> {
         let step = self.step(&turn_id)?;
-        let prompt = step
-            .gate
-            .and_then(|g| g.prompt)
-            .unwrap_or_else(|| format!("Decide on '{}' before the session goes on", step.title));
+        // The gate before a step asks in its own words, never in those of the gate after it.
+        let wait = kind == GateKind::PreTurnWaitForMe;
+        let own = (step.gate).filter(|g| !wait || g.kind == GateKind::PreTurnWaitForMe);
+        let prompt = match own.and_then(|g| g.prompt) {
+            Some(prompt) => prompt,
+            None if wait => format!(
+                "'{}' waits for you before it starts. Continue lets this step run for this \
+                 round, every card and every rerun; Stop here ends the session",
+                step.title
+            ),
+            None => format!("Decide on '{}' before the session goes on", step.title),
+        };
         let gate = OpenGate {
             gate_id: GateId::new(generate_prefixed_ulid("gat")),
             session_id: self.sid.clone(),
@@ -4069,9 +4090,11 @@ impl Driver {
         let step = self.step(&key.turn_id)?;
         self.documents_in(&key.turn_id).await;
         let session = self.store.db().get_session(&self.sid, None).await?;
-        let (brief, cards) = (session.as_ref())
+        let (asked, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
+        // The step takes of what the session was asked only what it asks for.
+        let (brief, asked_missing) = (step_brief(&step, &asked), asked_missing(&step, asked));
         let unit_card_id = self.unit_card_id(&key);
         let card = cards
             .into_iter()
@@ -4227,6 +4250,8 @@ impl Driver {
             });
         let started = match compiled {
             Ok((mut slice, branch)) => {
+                let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
+                self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
@@ -7178,10 +7203,13 @@ impl Driver {
         checker: &NodeId,
         grants: ToolGrantSet,
     ) -> Result<RunId, String> {
+        // It never waits for the person (its step's gate let it in) and takes no more of each
+        // value than its step does.
         let check_step = FlowTurnDef {
             id: StepId::from(format!("{}__check", step.id)),
             requires: None,
             gate: None,
+            wait_for_me: None,
             step_mode: None,
             prerequisite_outputs: None,
             app_tools: Some(grants.tools),
@@ -7198,17 +7226,21 @@ impl Driver {
         node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
         let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
         let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        let session = self.session().await.map_err(said)?;
+        let brief = step_brief(&check_step, &session.brief);
+        let missing = asked_missing(&check_step, session.brief.clone());
+        let lines = missing_lines(&self.graph, missing, &slice.missing_fields);
+        self.say_missing(turn_id, lines).await.map_err(said)?;
         if let Some(meta) = slice.graph.ui_meta.as_mut() {
             meta.turns = vec![check_step];
         }
-        let session = self.session().await.map_err(said)?;
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
         let base = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
-            brief: session.brief,
+            brief,
             card: None,
             repair: None,
             feedback: None,
@@ -7331,15 +7363,43 @@ impl Driver {
         Ok(stored.revision())
     }
 
-    /// Completes the turn: it is done.
+    /// Completes the turn: it is done. A "Wait for me" gate of it still open (no card was left
+    /// to enter its step) is closed here, once, with a note: it leaves the state and never
+    /// counts as Continue, so a later way into the step this round asks again.
     async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
         let is_integration = self.state.integration_turn.as_ref() == Some(turn_id);
+        let left = |g: &EngineGate| {
+            g.decision.is_none()
+                && g.gate.kind == GateKind::PreTurnWaitForMe
+                && g.gate.turn_id.as_ref() == Some(turn_id)
+        };
+        let closing: Vec<GateId> = (self.state.gates.iter())
+            .filter(|g| left(g))
+            .map(|g| g.gate.gate_id.clone())
+            .collect();
+        for gate_id in &closing {
+            sqlx::query(
+                "UPDATE session_gates SET version = version + 1, is_open = 0,
+                    gate_json = json_set(gate_json, '$.closed_note', ?1, '$.version', version + 1),
+                    updated_at_utc_ms = ?2 WHERE gate_id = ?3 AND is_open = 1",
+            )
+            .bind(WAIT_CLOSED)
+            .bind(now_utc_ms())
+            .bind(gate_id.as_str())
+            .execute(self.store.db().pool())
+            .await?;
+        }
+        self.state.gates.retain(|g| !left(g));
         self.apply(EngineEvent::TurnCompleted {
             turn_id: turn_id.clone(),
         })?;
         let status = TurnStatus::Done;
         self.edit_turn(turn_id, |t, now| {
-            apply_turn_status_transition(t, status, now)
+            apply_turn_status_transition(t, status, now);
+            if !closing.is_empty() {
+                t.activity
+                    .push(make_turn_activity_item(WAIT_CLOSED.to_owned(), now));
+            }
         })
         .await?;
         let turn_id = turn_id.clone();
@@ -7350,6 +7410,36 @@ impl Driver {
             Box::pin(self.deliver_when_due(&[round_end])).await;
         }
         Ok(())
+    }
+
+    /// Whether the turn's step waits for the person and may not start now: its gate of this
+    /// round has not passed and no unit of it is in this round ([`decide`]'s own rule, kept here
+    /// so a start never goes past the person even if the engine slips).
+    fn waits_unasked(&self, turn_id: &TurnId) -> bool {
+        let Some(turn) = self.state.turn(turn_id) else {
+            return false;
+        };
+        let round = self.state.round;
+        let in_round =
+            (self.state.units.iter()).any(|((t, _), u)| t == turn_id && u.round == round);
+        let passed =
+            gate_step(&self.state, turn_id, GateKind::PreTurnWaitForMe) == GateStep::Passed;
+        declared_gates(turn).0.is_some() && !in_round && !passed
+    }
+
+    /// Says each of `lines` on the turn once (a line it already holds is not said again).
+    async fn say_missing(&self, turn_id: &TurnId, lines: Vec<String>) -> Result<(), DaemonError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.edit_turn(turn_id, |t, now| {
+            for text in &lines {
+                if !t.activity.iter().any(|a| &a.text == text) {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            }
+        })
+        .await
     }
 
     /// Says `text` on the turn, moving it to `status` when given.
@@ -8916,6 +9006,50 @@ fn asset_kind(mime: &str) -> AssetKind {
         Some("video") => AssetKind::Video,
         _ => AssetKind::Binary,
     }
+}
+
+/// The note on a "Wait for me" gate closed because its step completed without it.
+const WAIT_CLOSED: &str = "Closed: the step had nothing left to run this round";
+
+/// The fields `step` asks for of what the session was asked (`asked`) that it does not have.
+fn asked_missing(step: &FlowTurnDef, asked: String) -> Vec<String> {
+    missing_fields(step_input(step, FLOW_INPUT_SOURCE), &FlowValue::Text(asked))
+}
+
+/// One line per value a step asked fields of and did not get them all from: the field names
+/// only, never a value. `asked` are those of what the session was asked; `handed` are by the
+/// node and port that handed the value on (labelled by `graph`'s node).
+fn missing_lines(
+    graph: &FlowGraph,
+    asked: Vec<String>,
+    handed: &BTreeMap<(NodeId, PortId), Vec<String>>,
+) -> Vec<String> {
+    let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !asked.is_empty() {
+        by_source.insert("what you asked for".to_owned(), asked);
+    }
+    for ((node, _), fields) in handed {
+        let found = graph.nodes.iter().find(|n| &n.id == node);
+        let label = found.map_or(node.as_str(), |n| n.label.as_str());
+        let names = by_source
+            .entry(format!("the output of '{label}'"))
+            .or_default();
+        names.extend(fields.iter().cloned());
+    }
+    (by_source.into_iter())
+        .map(|(source, fields)| {
+            let mut names: Vec<&str> = Vec::new();
+            for name in fields.iter().map(|f| f.trim()) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            format!(
+                "Not found in {source}: {}. The step goes on without them",
+                names.join(", ")
+            )
+        })
+        .collect()
 }
 
 fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
