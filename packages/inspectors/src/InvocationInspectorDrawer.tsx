@@ -6,6 +6,8 @@ import type {
 import { Badge, Button, DrawerShell, ErrorBanner, Panel, TokenChip, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
+import { LiveActivitySection } from './LiveActivitySection';
+import type { LiveActivityView } from './LiveActivitySection';
 
 export interface InvocationInspectorDrawerProps {
   readonly invocationId?: string | null | undefined;
@@ -14,6 +16,8 @@ export interface InvocationInspectorDrawerProps {
   readonly onLoadBlobText?: ((blob: InspectableBlobRef) => Promise<string>) | undefined;
   readonly apiBaseUrl: string;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+  /** The live picture while the invocation runs: it has no record yet, so the detail loads when it ends. */
+  readonly live?: LiveActivityView | null | undefined;
   readonly onClose: () => void;
 }
 
@@ -103,26 +107,33 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, onClose } = props;
+  const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
   const [loaded, setLoaded] = useState<DetailLoadState>({ kind: 'idle' });
+  // A run that just ended has a record now: forget the answer read while it ran and read it again.
+  const [wasRunning, setWasRunning] = useState<boolean>(running);
+  if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
 
   useEffect(() => {
-    if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined) return undefined;
+    if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
     let live = true;
     loadInvocationDetail(targetId).then(
       (detail) => { if (live) setLoaded({ kind: 'ready', forId: targetId, detail }); },
       (err: unknown) => { if (live) setLoaded({ kind: 'error', forId: targetId, message: err instanceof Error ? err.message : String(err) }); },
     );
     return (): void => { live = false; };
-  }, [hasMatchingProp, targetId, loadInvocationDetail]);
+  }, [hasMatchingProp, targetId, loadInvocationDetail, running]);
 
   const detail = hasMatchingProp ? givenDetail : loaded.kind === 'ready' && loaded.forId === targetId ? loaded.detail : null;
   const loadError = !hasMatchingProp && loaded.kind === 'error' && loaded.forId === targetId ? loaded.message : null;
   const isLoading = !hasMatchingProp && detail === null && loadError === null && targetId !== null && loadInvocationDetail !== undefined;
+  // Mirror of `TelemetryReportingState::at_end`: a count is shown only when usage was reported, and it is incomplete when the run was cut.
+  const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? 'Invocation' : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
+  const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
   const subtitle = detail === null ? (targetId ?? undefined) : (snap?.role ? `${snap.role} · ${detail.id}` : detail.id);
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];
@@ -161,11 +172,13 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         <>
           {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">Consult</Badge> : null}
           {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
+          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title="Stopped before the end: the counts are what was collected until then" testId="invocation-incomplete-badge">Incomplete</Badge> : null}
           <Badge tone={detail.succeeded ? 'success' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : 'Failed'}</Badge>
         </>
-      ) : undefined}
+      ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
-      {isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
+      {liveActivity != null ? <LiveActivitySection live={liveActivity} />
+        : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
         : loadError !== null ? <ErrorBanner title="Failed to load invocation" messages={[loadError]} testId="invocation-inspector-error" />
           : detail === null ? <p className="text-xs text-muted-foreground">No invocation selected.</p> : (
             <div className="space-y-4">
@@ -179,7 +192,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{`Iteration ${String(detail.iteration)}`}</Badge>
                     <span data-testid="invocation-duration" className="font-mono tabular-nums text-muted-foreground">{formatDuration(detail.duration_ms)}</span>
-                    <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" />
+                    {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">Tokens not reported</span>}
                     {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{`$${detail.cost_usd.toFixed(4)}`}</span> : null}
                   </div>
                   {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
