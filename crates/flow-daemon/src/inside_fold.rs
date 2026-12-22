@@ -32,7 +32,7 @@ use flow_engine::{
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
     reconcile_sub_agent_usage,
 };
-use flow_harnesses::{inspect_process_identity, is_process_alive, tool_transport::HELPER_NAME};
+use flow_harnesses::{inspect_process_identity, tool_transport::HELPER_NAME};
 
 use crate::{
     WorkspaceDb, event_store::scoped_ev, invocation_runner::guard_signal,
@@ -88,20 +88,18 @@ impl ProcessWatchPolicy for DaemonProcessWatchPolicy {
 }
 
 /// True when `command` is a valid bare program name that [`WorkspaceDb::upsert_run_processes`]
-/// accepts (non-empty, within [`PROCESS_COMMAND_MAX_CHARS`], single-line without NUL, path
-/// separators, or `-` CLI options).
+/// accepts (within [`PROCESS_COMMAND_MAX_CHARS`], single-line without NUL, path separators, or
+/// `" -"` CLI arguments; an empty string is allowed for unnamed processes).
 #[must_use]
 pub fn is_valid_process_command(command: &str) -> bool {
-    !command.trim().is_empty()
-        && command.chars().count() <= PROCESS_COMMAND_MAX_CHARS
+    command.chars().count() <= PROCESS_COMMAND_MAX_CHARS
         && !command.contains(['\0', '\n', '\r', '/', '\\'])
-        && !command.starts_with('-')
         && !command.contains(" -")
 }
 
 /// Confirms a candidate `left_running && ended_by.is_none()` process row is still alive after
-/// run cleanup. When `row.start_token` is present, its current OS identity must match that exact
-/// token so an exited/zombie process or recycled PID never triggers a `ProcessLeftRunning` event.
+/// run cleanup by matching both `row.pid` and `row.start_token` against its current OS identity,
+/// so an exited/zombie process, recycled PID, or tokenless row never triggers `ProcessLeftRunning`.
 #[must_use]
 pub fn is_watched_process_still_alive(row: &RunProcessRecord) -> bool {
     if !row.left_running || row.ended_by.is_some() {
@@ -114,7 +112,7 @@ pub fn is_watched_process_still_alive(row: &RunProcessRecord) -> bool {
                 .as_deref()
                 == Some(expected_token)
         }
-        None => inspect_process_identity(row.pid).is_some() || is_process_alive(row.pid),
+        None => false,
     }
 }
 
@@ -847,8 +845,10 @@ mod tests {
     }
 
     #[test]
-    fn valid_process_command_rejects_empty_paths_options_control_chars_and_overlong_names() {
+    fn valid_process_command_matches_inside_db_rules_allowing_unnamed_and_login_shells() {
         for valid in [
+            "",
+            "-zsh",
             "node",
             "zsh",
             "cargo-nextest",
@@ -858,13 +858,11 @@ mod tests {
             assert!(is_valid_process_command(valid), "{valid}");
         }
         for invalid in [
-            "",
-            "   ",
             "/usr/bin/node",
             "C:\\Tools\\node.exe",
             "node --inspect",
             "node -e",
-            "-zsh",
+            " -e",
             "sh\n",
             "gi\0t",
         ] {

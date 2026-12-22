@@ -2693,13 +2693,15 @@ mod inside_06d {
             commands,
             [
                 "cargo",
+                "",
+                "-zsh",
                 "Code Helper (Renderer)",
                 "group-ended",
                 "already-exited",
                 "recycled-pid",
                 "surviving-daemon",
             ],
-            "invalid commands must be skipped individually without sinking valid rows"
+            "invalid commands must be skipped individually while keeping unnamed and login-shell rows"
         );
         assert!(!serde_json::to_string(&ans)?.contains("bad_marker"));
 
