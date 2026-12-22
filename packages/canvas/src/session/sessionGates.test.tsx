@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, Session, SessionCard, SessionTurn } from '@prometheon/contracts';
 import { createSpec003ApiClient, useAttentionStore, useSessionStore } from '@prometheon/domain';
+import type { AttentionRow } from '@prometheon/domain';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
@@ -40,8 +41,11 @@ const TURN_ROW = {
   id: 'att_turn_trn_build', kind: 'HumanReviewGate' as const, session_id: 'ses_g', session_title: 'Gates', project_name: 'demo',
   turn_id: 'trn_build', sentence: "Turn 'Build' requires human review", action_label: 'Review', waiting_since_utc_ms: 2,
 };
+// The same turn as a plain wait: Home goes on with it in place (a review without a gate opens the turn).
+const WAIT_ROW: AttentionRow = { ...TURN_ROW, kind: 'TurnWaitingForYou', sentence: "Turn 'Build' is waiting for your input", action_label: 'Continue' };
+let turnRow: AttentionRow = TURN_ROW;
 const attention = (): unknown => ({
-  items: openGates.length === 0 ? [TURN_ROW] : openGates.map((g) => ({
+  items: openGates.length === 0 ? [turnRow] : openGates.map((g) => ({
     id: `att_gate_${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Gates', project_name: 'demo',
     turn_id: g.turn_id, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
   })),
@@ -58,6 +62,7 @@ function json(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   openGates = [];
+  turnRow = TURN_ROW;
   attentionFails = false;
   decideReply = { status: 202, body: {} };
   posts.length = 0;
@@ -178,6 +183,7 @@ describe('human gates in the session views', () => {
   });
 
   it('Home never decides a select-cards gate it finds on the re-read: it opens the Board', async () => {
+    turnRow = WAIT_ROW;
     const onOpenSession = vi.fn();
     render(
       <HomeOverviewPage
@@ -199,7 +205,7 @@ describe('human gates in the session views', () => {
     openGates = [gate('select_items', 1)];
     useSessionStore.setState({ client: null });
     // The list an earlier read left, before the gate opened.
-    useAttentionStore.setState({ items: [TURN_ROW], loaded: true });
+    useAttentionStore.setState({ items: [WAIT_ROW], loaded: true });
     render(
       <HomeOverviewPage
         sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={vi.fn()}
