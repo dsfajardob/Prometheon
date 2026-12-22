@@ -1504,9 +1504,16 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
         let mut state = hold.state.lock().await;
         let target = state.plan.hold_target(&req.node)?;
         let merges = req.workspace_inputs.len() > 1;
-        state
-            .plan
-            .held_state(target, &req.node, &req.inputs, req.iteration, merges, now())
+        let scratch = req.workspace.run_scratch_dir(&req.run_id, &req.node.id);
+        state.plan.held_state(
+            target,
+            &req.node,
+            &req.inputs,
+            scratch.as_deref(),
+            req.iteration,
+            merges,
+            now(),
+        )
     };
     let started = clock_now();
     let mut refusal: Option<String> = None;
