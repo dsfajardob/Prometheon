@@ -11,8 +11,8 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
   - **`FTR-COACH` (`01..05` + `06`):** `01..05` on `epic/EPC-014-prompt-lab-plugin` (`97e9bc67`, 10-shot browser check + full gate PASS); `COACH-06` merged (`6fb03a2b`). Only `COACH-07` remains (awaits H4 `holds_tool_limits`).
   - **`FTR-ATTENTION` (`8/8`):** Whole-feature reviews `SHIP`, 6-shot browser check (0 console errors), and full `--rust` gate PASSED; merged into `epic/EPC-011-human-coordination`.
   - **`FTR-KEYS` (`6/6`) & `FTR-CUSTOM` (`7/7`):** `CUSTOM` passed whole-feature reviews `SHIP`, 4-shot browser check (0 console errors), and full `--rust` gate; merged into `epic/EPC-006-custom-and-composite-work` and `feature/EPC-006-CONTEXT`.
-  - **Other merged tasks:** `MASKING-01..06` (`37b5ec08`), `CONTEXT-01, 02, 02B, 03, 03B, 03C`, `ORCHESTRATOR-01..07` (`12/12` plan rows merged at `0e0fa412`), `QUESTIONS-01..03B, 06, 06B, 07, 07B, 08` (`10/13` merged at `fe25ca13`), `INSIDE` (`14/25` merged at `e99c974e`), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
-- **Building / Gating now:** `ORCHESTRATOR` Decisions 1 & 2 (`ORCHESTRATOR-DECISIONS` -> H4), `CONTEXT-02C` (fast gate, review `SHIP`, then `02D`), `INSIDE-03B` (fast gate + review -> H6).
+  - **Other merged tasks:** `MASKING-01..06` (`37b5ec08`), `CONTEXT-01..02C, 03..03C` (`7/8` merged at `43e01405`), `ORCHESTRATOR-01..07` (`12/12` plan rows merged at `0e0fa412`), `QUESTIONS-01..03B, 06, 06B, 07, 07B, 08` (`10/13` merged at `fe25ca13`), `INSIDE` (`14/25` merged at `e99c974e`), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
+- **Building / Gating now:** `ORCHESTRATOR` Decisions 1 & 2 (`ORCHESTRATOR-DECISIONS` -> H4), `CONTEXT-02D` (8/8 of `FTR-CONTEXT`), `INSIDE-03B` (fast gate finishing, review `SHIP` -> H6).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -45,5 +45,5 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-568 of 844 plan rows done (67%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+569 of 844 plan rows done (67%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
