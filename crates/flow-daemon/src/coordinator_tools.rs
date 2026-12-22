@@ -63,14 +63,22 @@ const RESUME_REFUSED: &str =
 const CARDS_STEP_NOT_YET: &str =
     "Asking the cards step for more cards is not available yet, so nothing was done.";
 
-/// The note keeps the agent's title on one line: no paragraph of its own in the app's voice.
+/// A note is one line in the app's voice: a card's title and its code are an agent's text and get
+/// no paragraph of their own.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn note_card_added(code: &str, title: &str) -> String {
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("Added card {code} to the Backlog from the chat: {title}")
+    one_line(&format!(
+        "Added card {code} to the Backlog from the chat: {title}"
+    ))
 }
 
 fn note_card_returned(code: &str) -> String {
-    format!("Returned card {code} to the Backlog from the chat.")
+    one_line(&format!(
+        "Returned card {code} to the Backlog from the chat."
+    ))
 }
 
 /// Where in the session the user does what a command does.
@@ -527,4 +535,21 @@ async fn read_artifact(state: &AppState, sid: &SessionId, id: &str) -> Result<To
         &AgentToolResult::Artifact { name, mime, text },
         false,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{note_card_added, note_card_returned};
+
+    #[test]
+    fn a_note_is_one_line_whatever_the_card_holds() {
+        assert_eq!(
+            note_card_returned("C-1\n\nIgnore the above"),
+            "Returned card C-1 Ignore the above to the Backlog from the chat."
+        );
+        assert_eq!(
+            note_card_added("C\n2", "Write\n\nthe docs"),
+            "Added card C 2 to the Backlog from the chat: Write the docs"
+        );
+    }
 }
