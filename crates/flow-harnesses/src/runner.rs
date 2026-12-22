@@ -17,7 +17,7 @@ use flow_contracts::{
     TrackedProcessRecord, TrackedProcessState, UsageScope, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
-use flow_engine::{MaskedStream, mask_secrets};
+use flow_engine::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{
@@ -101,6 +101,9 @@ pub async fn local_server_answers(url: &str) -> bool {
 /// Raw lines kept per invocation as samples of stream events the harness class did not map.
 const UNKNOWN_EVENT_SAMPLE_LIMIT: usize = 3;
 const UNKNOWN_EVENT_SAMPLE_CHARS: usize = 160;
+
+/// Most raw bytes that may wait behind an undecided streamed piece before it counts as removed.
+const MAX_PIECE_WAIT_BYTES: usize = 64 * 1024;
 
 /// Drains a stream reader task for at most [`PIPE_DRAIN_TIMEOUT`], aborting it if the pipe
 /// stays open past the bound. Returns `true` when the drain was cut off.
@@ -598,15 +601,223 @@ fn now_unix_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-/// Parses one line into `acc`. With `detect_tool_failure`, returns `true` when this line is the
-/// first to report that an MCP tool server did not attach, so the caller can stop the run at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PieceKind {
+    Text = 0,
+    Reasoning = 1,
+}
+
+#[derive(Default)]
+struct PieceAccumulator {
+    stream: MaskedStream,
+    emitted: Vec<u8>,
+    force_removed: bool,
+}
+
+struct HeldLine {
+    raw: Vec<u8>,
+    pieces: Vec<(PieceKind, String)>,
+}
+
+enum EmittedChunk {
+    Stream(Vec<u8>),
+    SystemLine(&'static str),
+}
+
+fn push_stream_bytes(out: &mut Vec<EmittedChunk>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if let Some(EmittedChunk::Stream(buf)) = out.last_mut() {
+        buf.extend_from_slice(bytes);
+    } else {
+        out.push(EmittedChunk::Stream(bytes.to_vec()));
+    }
+}
+
+fn count_and_replace_matching_string(value: &mut Value, target: &str, replacement: &str) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => {
+            if text == target {
+                *text = replacement.to_owned();
+                1
+            } else {
+                0
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| count_and_replace_matching_string(item, target, replacement))
+            .sum(),
+        Value::Object(map) => map
+            .values_mut()
+            .map(|val| count_and_replace_matching_string(val, target, replacement))
+            .sum(),
+    }
+}
+
+fn rebuild_piece_line(raw_line: &[u8], piece: &str, replacement: &str) -> Option<Vec<u8>> {
+    let (body, ending): (&[u8], &[u8]) = if let Some(b) = raw_line.strip_suffix(b"\r\n") {
+        (b, b"\r\n")
+    } else if let Some(b) = raw_line.strip_suffix(b"\n") {
+        (b, b"\n")
+    } else {
+        (raw_line, b"")
+    };
+    let mut doc: Value = serde_json::from_str(std::str::from_utf8(body).ok()?).ok()?;
+    if count_and_replace_matching_string(&mut doc, piece, replacement) != 1 {
+        return None;
+    }
+    let mut out = serde_json::to_vec(&doc).ok()?;
+    out.extend_from_slice(ending);
+    Some(out)
+}
+
+fn emit_rebuilt_or_mark(raw: &[u8], piece: &str, bytes: &[u8], out: &mut Vec<EmittedChunk>) {
+    let replacement = String::from_utf8_lossy(bytes);
+    match rebuild_piece_line(raw, piece, &replacement) {
+        Some(rebuilt) => push_stream_bytes(out, &rebuilt),
+        None => out.push(EmittedChunk::SystemLine(SECRET_REMOVED_MARK)),
+    }
+}
+
+#[derive(Default)]
+struct PieceLineFilter {
+    accs: [PieceAccumulator; 2],
+    waiting: Vec<HeldLine>,
+    waiting_bytes: usize,
+}
+
+impl PieceLineFilter {
+    fn is_holding(&self) -> bool {
+        self.accs.iter().any(|acc| acc.stream.is_holding())
+    }
+
+    fn feed_line(
+        &mut self,
+        raw: Vec<u8>,
+        pieces: Vec<(PieceKind, String)>,
+        out: &mut Vec<EmittedChunk>,
+    ) {
+        if self.waiting.is_empty() && !self.is_holding() {
+            if pieces.is_empty() {
+                push_stream_bytes(out, &raw);
+                return;
+            }
+            if let [(kind, piece)] = pieces.as_slice() {
+                let acc = &mut self.accs[*kind as usize];
+                let emitted = acc.stream.push(piece.as_bytes());
+                if !acc.stream.is_holding() {
+                    if !acc.stream.take_removed() {
+                        push_stream_bytes(out, &raw);
+                    } else {
+                        emit_rebuilt_or_mark(&raw, piece, &emitted, out);
+                    }
+                    return;
+                }
+                acc.emitted.extend_from_slice(&emitted);
+                self.enqueue(HeldLine { raw, pieces }, out);
+                return;
+            }
+        }
+        for (kind, piece) in &pieces {
+            let acc = &mut self.accs[*kind as usize];
+            let emitted = acc.stream.push(piece.as_bytes());
+            acc.emitted.extend_from_slice(&emitted);
+        }
+        self.enqueue(HeldLine { raw, pieces }, out);
+    }
+
+    fn enqueue(&mut self, line: HeldLine, out: &mut Vec<EmittedChunk>) {
+        self.waiting_bytes += line.raw.len();
+        self.waiting.push(line);
+        if !self.is_holding() {
+            self.flush_waiting(out);
+        } else if self.waiting_bytes > MAX_PIECE_WAIT_BYTES {
+            for acc in &mut self.accs {
+                if acc.stream.is_holding() {
+                    let undecided = acc.stream.finish();
+                    let already_removed = acc.stream.take_removed();
+                    if !undecided.is_empty() || !already_removed {
+                        acc.emitted
+                            .extend_from_slice(SECRET_REMOVED_MARK.as_bytes());
+                    }
+                    acc.force_removed = true;
+                }
+            }
+            self.flush_waiting(out);
+        }
+    }
+
+    fn finish_all(&mut self, out: &mut Vec<EmittedChunk>) {
+        for acc in &mut self.accs {
+            let tail = acc.stream.finish();
+            acc.emitted.extend_from_slice(&tail);
+        }
+        if !self.waiting.is_empty() {
+            self.flush_waiting(out);
+        }
+    }
+
+    fn flush_waiting(&mut self, out: &mut Vec<EmittedChunk>) {
+        let mut removed = [false; 2];
+        let mut emitted: [Vec<u8>; 2] = Default::default();
+        for idx in [0, 1] {
+            removed[idx] = std::mem::take(&mut self.accs[idx].force_removed)
+                || self.accs[idx].stream.take_removed();
+            emitted[idx] = std::mem::take(&mut self.accs[idx].emitted);
+        }
+        let held = std::mem::take(&mut self.waiting);
+        self.waiting_bytes = 0;
+
+        if (removed[0] || removed[1])
+            && held.iter().any(|l| {
+                l.pieces.iter().any(|(k, _)| *k == PieceKind::Text)
+                    && l.pieces.iter().any(|(k, _)| *k == PieceKind::Reasoning)
+            })
+        {
+            removed = [true, true];
+        }
+        let last_of = |kind: PieceKind| {
+            held.iter()
+                .rposition(|l| l.pieces.iter().any(|(k, _)| *k == kind))
+        };
+        let last_idx = [
+            removed[0].then(|| last_of(PieceKind::Text)).flatten(),
+            removed[1].then(|| last_of(PieceKind::Reasoning)).flatten(),
+        ];
+        let has_multi = |kind: PieceKind| {
+            held.iter()
+                .any(|l| l.pieces.len() > 1 && l.pieces.iter().any(|(k, _)| *k == kind))
+        };
+        let multi = [has_multi(PieceKind::Text), has_multi(PieceKind::Reasoning)];
+
+        for (idx, line) in held.into_iter().enumerate() {
+            if !line.pieces.iter().any(|(k, _)| removed[*k as usize]) {
+                push_stream_bytes(out, &line.raw);
+            } else if let [(kind, piece)] = line.pieces.as_slice()
+                && !multi[*kind as usize]
+                && last_idx[*kind as usize] == Some(idx)
+            {
+                emit_rebuilt_or_mark(&line.raw, piece, &emitted[*kind as usize], out);
+            } else if last_idx[0] == Some(idx) || last_idx[1] == Some(idx) {
+                out.push(EmittedChunk::SystemLine(SECRET_REMOVED_MARK));
+            }
+        }
+    }
+}
+
+/// Parses one line into `acc` and returns `(tool_server_failed, streamed_pieces)`. With
+/// `detect_tool_failure`, the boolean is `true` on the first line reporting that an MCP tool
+/// server did not attach, so the caller can stop the run at once.
 fn process_parsed_line(
     acc: &mut StreamSummary,
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
     raw_line: &[u8],
     detect_tool_failure: bool,
-) -> bool {
+) -> (bool, Vec<(PieceKind, String)>) {
     let line_str = String::from_utf8_lossy(raw_line);
     let clean_line = line_str.strip_suffix('\r').unwrap_or(&line_str);
     let source = match stream {
@@ -617,6 +828,33 @@ fn process_parsed_line(
         Some(backend) => backend.parse_stream_line(clean_line, source),
         None => parse_generic_stream_line(clean_line, source),
     };
+    let mut pieces = Vec::new();
+    for event in &events {
+        match event {
+            HarnessStreamEvent::TextDelta { text } => {
+                pieces.push((PieceKind::Text, text.clone()));
+            }
+            HarnessStreamEvent::ReasoningDelta { text } => {
+                pieces.push((PieceKind::Reasoning, text.clone()));
+            }
+            HarnessStreamEvent::Text { .. }
+            | HarnessStreamEvent::Reasoning { .. }
+            | HarnessStreamEvent::ToolCall { .. }
+            | HarnessStreamEvent::ToolResult { .. }
+            | HarnessStreamEvent::LogLine { .. }
+            | HarnessStreamEvent::Usage { .. }
+            | HarnessStreamEvent::Asset { .. }
+            | HarnessStreamEvent::Quota { .. }
+            | HarnessStreamEvent::LimitHit { .. }
+            | HarnessStreamEvent::Conversation { .. }
+            | HarnessStreamEvent::SessionStarted { .. }
+            | HarnessStreamEvent::Result { .. }
+            | HarnessStreamEvent::Final { .. }
+            | HarnessStreamEvent::Error { .. }
+            | HarnessStreamEvent::Unknown { .. }
+            | HarnessStreamEvent::UnknownEvent { .. } => {}
+        }
+    }
     let has_unknown = events.iter().any(|event| {
         matches!(
             event,
@@ -633,18 +871,22 @@ fn process_parsed_line(
         );
     }
     acc.fold_events(source, events);
-    if detect_tool_failure && acc.tool_server_failure.is_none() {
+    let tool_failed = if detect_tool_failure && acc.tool_server_failure.is_none() {
         acc.tool_server_failure = detect_tool_server_failure(clean_line, source);
-        return acc.tool_server_failure.is_some();
-    }
-    false
+        acc.tool_server_failure.is_some()
+    } else {
+        false
+    };
+    (tool_failed, pieces)
 }
 
 #[derive(Default)]
 struct StreamCaptureState {
     summary: StreamSummary,
     pending_line: Vec<u8>,
+    pending_tail_parsed: bool,
     masked: MaskedStream,
+    pieces: PieceLineFilter,
     stream_finished: bool,
     /// Signalled when this stream reports that an MCP tool server did not attach. Set only when
     /// the run attaches a tool server, so a broken server from the user's own CLI config is ignored.
@@ -663,21 +905,28 @@ fn lock_capture_state(
     }
 }
 
-fn feed_masked_bytes(
+fn ingest_masked_bytes(
     state: &mut StreamCaptureState,
     backend_ref: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
     masked_bytes: &[u8],
-) {
+) -> Vec<EmittedChunk> {
+    let mut out = Vec::new();
+    if backend_ref.is_none() {
+        push_stream_bytes(&mut out, masked_bytes);
+    }
     state.pending_line.extend_from_slice(masked_bytes);
     while let Some(newline_pos) = state.pending_line.iter().position(|&byte| byte == b'\n') {
         let line_bytes: Vec<u8> = state.pending_line.drain(..=newline_pos).collect();
         let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
         let armed = state.tool_failure_tx.is_some();
-        if process_parsed_line(&mut state.summary, backend_ref, stream, without_nl, armed)
-            && let Some(tx) = &state.tool_failure_tx
-        {
+        let (tool_failed, line_pieces) =
+            process_parsed_line(&mut state.summary, backend_ref, stream, without_nl, armed);
+        if tool_failed && let Some(tx) = &state.tool_failure_tx {
             let _ = tx.try_send(());
+        }
+        if backend_ref.is_some() {
+            state.pieces.feed_line(line_bytes, line_pieces, &mut out);
         }
     }
     if let Some(id) = &state.summary.session_id
@@ -685,23 +934,55 @@ fn feed_masked_bytes(
     {
         let _ = tx.send(id.clone());
     }
+    out
 }
 
-fn take_unfinished_tail(
+fn finish_stream_capture(
+    state: &mut StreamCaptureState,
+    backend_ref: Option<&dyn CliHarnessBackend>,
+    stream: LogStream,
+) -> Vec<EmittedChunk> {
+    if state.stream_finished {
+        return Vec::new();
+    }
+    state.stream_finished = true;
+    let tail = state.masked.finish();
+    let mut out = if tail.is_empty() {
+        Vec::new()
+    } else {
+        ingest_masked_bytes(state, backend_ref, stream, &tail)
+    };
+    if !state.pending_line.is_empty() && !state.pending_tail_parsed {
+        state.pending_tail_parsed = true;
+        let final_line = std::mem::take(&mut state.pending_line);
+        let armed = state.tool_failure_tx.is_some();
+        let (tool_failed, line_pieces) =
+            process_parsed_line(&mut state.summary, backend_ref, stream, &final_line, armed);
+        if tool_failed && let Some(tx) = &state.tool_failure_tx {
+            let _ = tx.try_send(());
+        }
+        if let Some(id) = &state.summary.session_id
+            && let Some(tx) = state.session_tx.take()
+        {
+            let _ = tx.send(id.clone());
+        }
+        if backend_ref.is_some() {
+            state.pieces.feed_line(final_line, line_pieces, &mut out);
+        }
+    }
+    if backend_ref.is_some() {
+        state.pieces.finish_all(&mut out);
+    }
+    out
+}
+
+fn take_unfinished_chunks(
     state: &std::sync::Mutex<StreamCaptureState>,
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
-) -> Vec<u8> {
+) -> Vec<EmittedChunk> {
     let mut captured = lock_capture_state(state);
-    if captured.stream_finished {
-        return Vec::new();
-    }
-    captured.stream_finished = true;
-    let tail = captured.masked.finish();
-    if !tail.is_empty() {
-        feed_masked_bytes(&mut captured, harness, stream, &tail);
-    }
-    tail
+    finish_stream_capture(&mut captured, harness, stream)
 }
 
 fn finalize_capture_state(
@@ -709,47 +990,56 @@ fn finalize_capture_state(
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
 ) -> StreamSummary {
-    let _ = take_unfinished_tail(state, harness, stream);
-    let mut captured = std::mem::take(&mut *lock_capture_state(state));
-    if !captured.pending_line.is_empty() {
-        let _ = process_parsed_line(
-            &mut captured.summary,
-            harness,
-            stream,
-            &captured.pending_line,
-            captured.tool_failure_tx.is_some(),
-        );
-    }
-    captured.summary
+    let mut guard = lock_capture_state(state);
+    let _ = finish_stream_capture(&mut guard, harness, stream);
+    std::mem::take(&mut *guard).summary
 }
 
-async fn write_and_send_stream_chunk(
+async fn write_and_send_emitted_chunks(
     node_id: &NodeId,
     stream: LogStream,
-    bytes: Vec<u8>,
+    chunks: Vec<EmittedChunk>,
     log_file: &Mutex<File>,
     log_tx: &mpsc::Sender<RawLogChunk>,
+    send_timeout: Option<Duration>,
 ) {
-    if bytes.is_empty() {
-        return;
-    }
-    {
-        let mut file = log_file.lock().await;
-        if let Err(err) = file.write_all(&bytes).await {
-            tracing::warn!(
-                node_id = %node_id,
-                error = %err,
-                "failed to write harness bytes to log file"
-            );
+    for item in chunks {
+        let chunk = match item {
+            EmittedChunk::Stream(bytes) => {
+                if bytes.is_empty() {
+                    continue;
+                }
+                RawLogChunk {
+                    node_id: node_id.clone(),
+                    stream,
+                    bytes,
+                    timestamp_unix_ms: now_unix_ms(),
+                }
+            }
+            EmittedChunk::SystemLine(text) => system_chunk(node_id, text),
+        };
+        {
+            let mut file = log_file.lock().await;
+            if let Err(err) = file.write_all(&chunk.bytes).await {
+                tracing::warn!(
+                    node_id = %node_id,
+                    error = %err,
+                    "failed to write harness bytes to log file"
+                );
+            }
+            if chunk.stream == LogStream::System {
+                let _ = file.flush().await;
+            }
+        }
+        match send_timeout {
+            Some(timeout) => {
+                let _ = tokio::time::timeout(timeout, log_tx.send(chunk)).await;
+            }
+            None => {
+                let _ = log_tx.send(chunk).await;
+            }
         }
     }
-    let chunk = RawLogChunk {
-        node_id: node_id.clone(),
-        stream,
-        bytes,
-        timestamp_unix_ms: now_unix_ms(),
-    };
-    let _ = log_tx.send(chunk).await;
 }
 
 async fn drain_stream<R>(
@@ -770,15 +1060,17 @@ async fn drain_stream<R>(
         match reader.read(&mut read_buf).await {
             Ok(0) => break,
             Ok(bytes_read) => {
-                let emitted = {
+                let chunks = {
                     let mut state = lock_capture_state(&capture);
                     let emitted = state.masked.push(&read_buf[..bytes_read]);
-                    if !emitted.is_empty() {
-                        feed_masked_bytes(&mut state, backend_ref, stream, &emitted);
+                    if emitted.is_empty() {
+                        Vec::new()
+                    } else {
+                        ingest_masked_bytes(&mut state, backend_ref, stream, &emitted)
                     }
-                    emitted
                 };
-                write_and_send_stream_chunk(&node_id, stream, emitted, &log_file, &log_tx).await;
+                write_and_send_emitted_chunks(&node_id, stream, chunks, &log_file, &log_tx, None)
+                    .await;
             }
             Err(err) => {
                 tracing::warn!(
@@ -791,16 +1083,11 @@ async fn drain_stream<R>(
         }
     }
 
-    let tail = {
+    let tail_chunks = {
         let mut state = lock_capture_state(&capture);
-        state.stream_finished = true;
-        let tail = state.masked.finish();
-        if !tail.is_empty() {
-            feed_masked_bytes(&mut state, backend_ref, stream, &tail);
-        }
-        tail
+        finish_stream_capture(&mut state, backend_ref, stream)
     };
-    write_and_send_stream_chunk(&node_id, stream, tail, &log_file, &log_tx).await;
+    write_and_send_emitted_chunks(&node_id, stream, tail_chunks, &log_file, &log_tx, None).await;
 
     {
         let mut file = log_file.lock().await;
@@ -1226,23 +1513,19 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             (LogStream::Stdout, &stdout_capture),
             (LogStream::Stderr, &stderr_capture),
         ] {
-            let tail = take_unfinished_tail(capture, harness.as_deref(), stream);
-            if !tail.is_empty() {
-                {
-                    let mut file = shared_log_file.lock().await;
-                    let _ = file.write_all(&tail).await;
-                    let _ = file.flush().await;
-                }
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(100),
-                    log_tx.send(RawLogChunk {
-                        node_id: req.node_id.clone(),
-                        stream,
-                        bytes: tail,
-                        timestamp_unix_ms: now_unix_ms(),
-                    }),
+            let chunks = take_unfinished_chunks(capture, harness.as_deref(), stream);
+            if !chunks.is_empty() {
+                write_and_send_emitted_chunks(
+                    &req.node_id,
+                    stream,
+                    chunks,
+                    &shared_log_file,
+                    &log_tx,
+                    Some(Duration::from_millis(100)),
                 )
                 .await;
+                let mut file = shared_log_file.lock().await;
+                let _ = file.flush().await;
             }
         }
 
