@@ -17,11 +17,13 @@ use flow_contracts::{
 };
 use flow_contracts::{
     OutputContract, PluginRunKind, RunTicket, ToolEndpoint, ToolGrantSet,
-    session_runtime::InvocationKind,
+    projects_agents::DataFieldDef, session_runtime::InvocationKind,
 };
 use flow_engine::{
-    code_output::parse_code_output, custom_program::is_valid_env_var_name,
+    code_output::{ParsedCodeOutput, parse_code_output},
+    custom_program::is_valid_env_var_name,
     executors::LeaseTrackingWorktreeDriver,
+    output_checks::data_field_findings,
 };
 use flow_git_cas::IdentityEnv;
 use flow_harnesses::{
@@ -43,6 +45,33 @@ const GIT_ENV: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
 ];
+
+/// Parses a code node's `stdout` for `output_kind` and, when `output_kind` is [`OutputKind::Data`]
+/// with declared `data_fields`, checks the output against [`data_field_findings`].
+pub(crate) fn parse_and_check_code_output(
+    stdout: &str,
+    output_kind: OutputKind,
+    data_fields: Option<&[DataFieldDef]>,
+) -> Result<ParsedCodeOutput, String> {
+    let parsed =
+        parse_code_output(stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))?;
+    if output_kind == OutputKind::Data
+        && let Some(fields) = data_fields.filter(|f| !f.is_empty())
+    {
+        let raw = serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .unwrap_or_else(|_| parsed.json.clone());
+        let findings = data_field_findings(fields, &raw);
+        if !findings.is_empty() {
+            let joined = findings
+                .iter()
+                .map(|f| f.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(format!("invalid output: {joined}"));
+        }
+    }
+    Ok(parsed)
+}
 
 /// [`NodeExecutor`] for deterministic `NodeKind::Code` nodes (`Python` via `uv`, `Shell` via host shell).
 pub struct CodeExecutor {
@@ -207,7 +236,7 @@ impl NodeExecutor for CodeExecutor {
             timeout_secs,
             ref env_names,
             reviewed,
-            data_fields: _,
+            ref data_fields,
         } = req.node.kind
         else {
             return Err(ContractError::InvalidInput(format!(
@@ -339,7 +368,7 @@ impl NodeExecutor for CodeExecutor {
                 code.unwrap_or(-1)
             ))
         } else {
-            parse_code_output(&stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))
+            parse_and_check_code_output(&stdout, output_kind, data_fields.as_deref())
         };
         let parsed = match parsed {
             Ok(p) => p,

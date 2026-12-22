@@ -25,10 +25,9 @@ use axum::{
 use flow_contracts::{
     CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunResponse, FlowId, FlowValue, NodeId,
     NodeKind, OutputKind, PortId, RunId, StepId, VersionedEntityKind, ports,
+    projects_agents::DataFieldDef,
 };
-use flow_engine::{
-    authored_graph, code_output::parse_code_output, custom_program::is_valid_env_var_name,
-};
+use flow_engine::{authored_graph, custom_program::is_valid_env_var_name};
 use flow_harnesses::{
     DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
 };
@@ -40,6 +39,7 @@ use tokio::{
 };
 
 use crate::{
+    code_executor::parse_and_check_code_output,
     definition_history::{
         check_if_match_response, etag_header, flow_history_dir, lock_definition_writes,
         map_path_err,
@@ -73,6 +73,8 @@ struct PartialTestRunRequest {
     env_names: Option<Vec<String>>,
     #[serde(default)]
     inputs: Option<BTreeMap<PortId, FlowValue>>,
+    #[serde(default)]
+    data_fields: Option<Vec<DataFieldDef>>,
 }
 
 struct StoredCodeDefaults {
@@ -82,6 +84,7 @@ struct StoredCodeDefaults {
     writes_code: bool,
     timeout_secs: u32,
     env_names: Vec<String>,
+    data_fields: Option<Vec<DataFieldDef>>,
     step_id: Option<StepId>,
 }
 
@@ -93,6 +96,7 @@ struct ResolvedTestRun {
     timeout_secs: u32,
     env_names: Vec<String>,
     inputs: BTreeMap<PortId, FlowValue>,
+    data_fields: Option<Vec<DataFieldDef>>,
     step_id: Option<StepId>,
 }
 
@@ -251,7 +255,7 @@ async fn test_run_code_node(
                 timeout_secs,
                 env_names,
                 reviewed: _,
-                data_fields: _,
+                data_fields,
             } => Some(StoredCodeDefaults {
                 language: *language,
                 script: script.clone(),
@@ -259,6 +263,7 @@ async fn test_run_code_node(
                 writes_code: *writes_code,
                 timeout_secs: *timeout_secs,
                 env_names: env_names.clone(),
+                data_fields: data_fields.clone(),
                 step_id: node.ui_meta.as_ref().and_then(|m| m.turn_id.clone()),
             }),
             NodeKind::Start {}
@@ -299,7 +304,7 @@ async fn test_run_code_node(
     });
 
     let resolved = resolve_test_run(&flow_id, &node_id, stored, flow_ws_root, override_req)?;
-    ensure_no_secret(&(&resolved.script, &resolved.inputs))?;
+    ensure_no_secret(&(&resolved.script, &resolved.inputs, &resolved.data_fields))?;
     if resolved.timeout_secs == 0 {
         return Err(DaemonError::Unprocessable(
             "timeout_secs must be > 0".to_owned(),
@@ -440,7 +445,11 @@ async fn test_run_code_node(
             )),
         }
     } else {
-        match parse_code_output(&stdout, resolved.output_kind) {
+        match parse_and_check_code_output(
+            &stdout,
+            resolved.output_kind,
+            resolved.data_fields.as_deref(),
+        ) {
             Ok(parsed) => CodeNodeTestRunResponse {
                 ok: true,
                 exit_code: Some(0),
@@ -461,7 +470,7 @@ async fn test_run_code_node(
                 brief: None,
                 stdout,
                 stderr,
-                error: Some(format!("invalid stdout: {err}")),
+                error: Some(err),
             },
         }
     };
@@ -481,27 +490,30 @@ fn resolve_test_run(
             "code node '{node_id}' not found in flow '{flow_id}'"
         ))
     };
-    let (language, script, output_kind, timeout_secs, env_names, step_id) = match stored {
-        Some(s) => {
-            let _ = req.writes_code.unwrap_or(s.writes_code);
-            (
-                req.language.unwrap_or(s.language),
-                req.script.unwrap_or(s.script),
-                req.output_kind.unwrap_or(s.output_kind),
-                req.timeout_secs.unwrap_or(s.timeout_secs),
-                req.env_names.unwrap_or(s.env_names),
-                s.step_id,
-            )
-        }
-        None => (
-            req.language.ok_or_else(missing_node)?,
-            req.script.ok_or_else(missing_node)?,
-            req.output_kind.ok_or_else(missing_node)?,
-            req.timeout_secs.unwrap_or(DEFAULT_CODE_TIMEOUT_SECS),
-            req.env_names.unwrap_or_default(),
-            None,
-        ),
-    };
+    let (language, script, output_kind, timeout_secs, env_names, data_fields, step_id) =
+        match stored {
+            Some(s) => {
+                let _ = req.writes_code.unwrap_or(s.writes_code);
+                (
+                    req.language.unwrap_or(s.language),
+                    req.script.unwrap_or(s.script),
+                    req.output_kind.unwrap_or(s.output_kind),
+                    req.timeout_secs.unwrap_or(s.timeout_secs),
+                    req.env_names.unwrap_or(s.env_names),
+                    req.data_fields.or(s.data_fields),
+                    s.step_id,
+                )
+            }
+            None => (
+                req.language.ok_or_else(missing_node)?,
+                req.script.ok_or_else(missing_node)?,
+                req.output_kind.ok_or_else(missing_node)?,
+                req.timeout_secs.unwrap_or(DEFAULT_CODE_TIMEOUT_SECS),
+                req.env_names.unwrap_or_default(),
+                req.data_fields,
+                None,
+            ),
+        };
     Ok(ResolvedTestRun {
         workspace_root: req.workspace_root.or(flow_ws_root),
         language,
@@ -510,6 +522,7 @@ fn resolve_test_run(
         timeout_secs,
         env_names,
         inputs: req.inputs.unwrap_or_default(),
+        data_fields,
         step_id,
     })
 }
