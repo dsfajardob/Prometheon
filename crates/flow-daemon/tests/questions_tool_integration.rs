@@ -48,7 +48,10 @@ use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext, agent_executor::SessionRunContext,
     run_manager::RunLaunch, start_daemon_with_detector,
 };
-use flow_engine::NO_PROSE_QUESTIONS_RULE;
+use flow_engine::{
+    NO_PROSE_QUESTIONS_RULE,
+    session_engine::slice_compiler::{AnswerOnlyPeer, ExternalTalk},
+};
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -930,7 +933,11 @@ fn anchor_node(id: &str, kind: NodeKind) -> FlowNode {
     }
 }
 
-async fn wait_run(d: &RunningDaemon, run_id: &RunId) -> TestResult<RunDetailsResponse> {
+async fn wait_run_status(
+    d: &RunningDaemon,
+    run_id: &RunId,
+    expected: RunStatus,
+) -> TestResult<RunDetailsResponse> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let details: RunDetailsResponse =
@@ -939,7 +946,7 @@ async fn wait_run(d: &RunningDaemon, run_id: &RunId) -> TestResult<RunDetailsRes
             details.summary.status,
             RunStatus::Queued | RunStatus::Running
         ) {
-            assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+            assert_eq!(details.summary.status, expected, "{details:?}");
             return Ok(details);
         }
         if Instant::now() >= deadline {
@@ -947,6 +954,10 @@ async fn wait_run(d: &RunningDaemon, run_id: &RunId) -> TestResult<RunDetailsRes
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+}
+
+async fn wait_run(d: &RunningDaemon, run_id: &RunId) -> TestResult<RunDetailsResponse> {
+    wait_run_status(d, run_id, RunStatus::Succeeded).await
 }
 
 fn session_ctx(
@@ -1180,13 +1191,24 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
     stp_gate.step_mode = Some(StepMode::PerCardLoop);
     stp_gate.gate = Some(serde_json::from_value(json!({ "kind": "approve_card" }))?);
 
-    let flow = FlowGraph {
+    let talk_line = FlowTalkLineDef {
+        id: "tl_ask_peer".to_owned(),
+        from_node: NodeId::from("worker_ask"),
+        to_node: NodeId::from("peer_consult"),
+        direction: Some(TalkDirection::OneWay),
+        turn_id: Some(StepId::from("stp_when")),
+        enabled: None,
+        max_messages: None,
+        purpose: None,
+        step_overrides: None,
+    };
+
+    let flow_non_asking = FlowGraph {
         id: FlowId::from("flw_questions_matrix"),
         name: "Questions Matrix".to_owned(),
         description: String::new(),
         nodes: vec![
             anchor_node("start", NodeKind::Start {}),
-            agent_node("worker_ask", "stp_when", &claude_text, OutputKind::Text),
             agent_node("peer_consult", "stp_when", &claude_peer, OutputKind::Text),
             agent_node(
                 "checker_node",
@@ -1202,12 +1224,6 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
                 OutputKind::Text,
             ),
             agent_node(
-                "codex_helper",
-                "stp_always",
-                &codex_worker,
-                OutputKind::Text,
-            ),
-            agent_node(
                 "adviser_node",
                 "stp_gate",
                 &claude_verdict,
@@ -1217,54 +1233,117 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
             anchor_node("end", NodeKind::End {}),
         ],
         edges: vec![
-            start_edge("worker_ask"),
             start_edge("peer_consult"),
             start_edge("checker_node"),
             start_edge("worker_never"),
             start_edge("worker_tools_off"),
-            start_edge("codex_helper"),
             start_edge("adviser_node"),
             start_edge("gate_writer"),
         ],
         ui_meta: Some(FlowGraphUiMeta {
-            turns: vec![stp_when, stp_never, stp_tools_off, stp_always, stp_gate],
-            talk_lines: Some(vec![FlowTalkLineDef {
-                id: "tl_ask_peer".to_owned(),
-                from_node: NodeId::from("worker_ask"),
-                to_node: NodeId::from("peer_consult"),
-                direction: Some(TalkDirection::OneWay),
-                turn_id: Some(StepId::from("stp_when")),
-                enabled: None,
-                max_messages: None,
-                purpose: None,
-                step_overrides: None,
-            }]),
+            turns: vec![
+                stp_when.clone(),
+                stp_never,
+                stp_tools_off,
+                stp_always.clone(),
+                stp_gate,
+            ],
             question_policy: Some(QuestionAskingPolicy::WhenUnclear),
             ..FlowGraphUiMeta::default()
         }),
     };
 
-    let started = daemon
+    let started_non_asking = daemon
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: flow_non_asking,
             workspace_root: Some(ws_dir.clone()),
             session: Some(session_ctx(&session.id, &turn_id, Some(card.clone()))),
         })
         .await
-        .map_err(|e| format!("start_run: {e:?}"))?;
-    let details = wait_run(&daemon, &started.run_id).await?;
+        .map_err(|e| format!("start_run non_asking: {e:?}"))?;
+    let mut details = wait_run(&daemon, &started_non_asking.run_id).await?;
 
-    let helper_dir = daemon
+    // Each asking node ends its step run cleanly as `RunStatus::Cancelled` (QUESTIONS-04B AC1).
+    let flow_worker_ask = FlowGraph {
+        id: FlowId::from("flw_questions_worker_ask"),
+        name: "Questions Worker Ask".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            anchor_node("start", NodeKind::Start {}),
+            agent_node("worker_ask", "stp_when", &claude_text, OutputKind::Text),
+            anchor_node("end", NodeKind::End {}),
+        ],
+        edges: vec![start_edge("worker_ask")],
+        ui_meta: Some(FlowGraphUiMeta {
+            turns: vec![stp_when],
+            talk_lines: None,
+            question_policy: Some(QuestionAskingPolicy::WhenUnclear),
+            ..FlowGraphUiMeta::default()
+        }),
+    };
+    let started_worker_ask = daemon
         .state()
         .run_manager
-        .
-        // Check `.rec` files + `composed_prompt` on every node!
-        get_run_details(&started.run_id)
-        .await?
-        .ok_or("run details")?;
-    let _ = helper_dir;
+        .start_run_from(
+            RunLaunch::Graph {
+                flow: flow_worker_ask,
+                workspace_root: Some(ws_dir.clone()),
+                session: Some(session_ctx(&session.id, &turn_id, Some(card.clone()))),
+            },
+            None,
+            None,
+            ExternalTalk {
+                peers: vec![AnswerOnlyPeer {
+                    node_id: NodeId::from("peer_consult"),
+                    agent_id: Some(claude_peer.clone()),
+                    overrides: None,
+                }],
+                lines: vec![talk_line],
+            },
+        )
+        .await
+        .map_err(|e| format!("start_run worker_ask: {e:?}"))?;
+    let details_worker_ask =
+        wait_run_status(&daemon, &started_worker_ask.run_id, RunStatus::Cancelled).await?;
+    details.nodes.extend(details_worker_ask.nodes);
+
+    let flow_codex_ask = FlowGraph {
+        id: FlowId::from("flw_questions_codex_ask"),
+        name: "Questions Codex Ask".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            anchor_node("start", NodeKind::Start {}),
+            agent_node(
+                "codex_helper",
+                "stp_always",
+                &codex_worker,
+                OutputKind::Text,
+            ),
+            anchor_node("end", NodeKind::End {}),
+        ],
+        edges: vec![start_edge("codex_helper")],
+        ui_meta: Some(FlowGraphUiMeta {
+            turns: vec![stp_always],
+            question_policy: Some(QuestionAskingPolicy::WhenUnclear),
+            ..FlowGraphUiMeta::default()
+        }),
+    };
+    let started_codex_ask = daemon
+        .state()
+        .run_manager
+        .start_run(RunLaunch::Graph {
+            flow: flow_codex_ask,
+            workspace_root: Some(ws_dir.clone()),
+            session: Some(session_ctx(&session.id, &turn_id, Some(card.clone()))),
+        })
+        .await
+        .map_err(|e| format!("start_run codex_ask: {e:?}"))?;
+    let details_codex_ask =
+        wait_run_status(&daemon, &started_codex_ask.run_id, RunStatus::Cancelled).await?;
+    details.nodes.extend(details_codex_ask.nodes);
+    let started = started_worker_ask;
 
     let check_node = |id: &str, want_offered: bool, want_phrase: &str| -> TestResult {
         let rec = std::fs::read_to_string(rec_dir.join(format!("{id}.rec")))?;

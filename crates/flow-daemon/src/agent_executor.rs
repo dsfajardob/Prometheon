@@ -520,6 +520,31 @@ pub fn apply_session_context_with_peers(
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     pinned: &BTreeMap<NodeId, PinnedContext>,
 ) -> BridgeSession {
+    apply_session_context_with_answers(
+        flow,
+        planned,
+        answer_only_peers,
+        ctx,
+        project,
+        talk,
+        pinned,
+        &BTreeMap::new(),
+    )
+}
+
+/// [`apply_session_context_with_peers`] with each node's previously answered questions for this
+/// card or turn scope appended as a fenced untrusted `RuntimeFooter` part.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_session_context_with_answers(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
+) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
@@ -594,6 +619,11 @@ pub fn apply_session_context_with_peers(
         );
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
+        extra.extend(
+            answered_questions
+                .get(&node.id)
+                .and_then(|rows| flow_engine::answers_part(rows)),
+        );
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -647,6 +677,8 @@ pub struct InvocationBridge {
     submit_commits: bool,
     /// The plugin MCP server each node's command line carries, checked again at every launch.
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
+    /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
+    event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
 }
 
 impl InvocationBridge {
@@ -666,7 +698,15 @@ impl InvocationBridge {
             read_only: Vec::new(),
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
+            event_sink: None,
         }
+    }
+
+    /// Attaches the run's event sink so cancelled asking invocations emit their token telemetry.
+    #[must_use]
+    pub fn with_event_sink(mut self, sink: Arc<crate::run_manager::DaemonEventSink>) -> Self {
+        self.event_sink = Some(sink);
+        self
     }
 
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
@@ -911,7 +951,39 @@ impl HarnessAdapter for InvocationBridge {
         let result = runner.run(&self.store, request).await;
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
         match (result.error_class, outcome) {
-            (Some(Class::Cancelled), _) => Err(ContractError::Cancelled),
+            (Some(Class::Cancelled), _) => {
+                if crate::invocation_runner::invocation_asked(
+                    self.store.db(),
+                    &result.invocation_id,
+                )
+                .await
+                {
+                    let used = result
+                        .usage
+                        .iter()
+                        .fold(TokenUsage::default(), |acc, u| acc.saturating_add(&u.usage));
+                    if let Some(sink) = &self.event_sink {
+                        sink.record_cancelled_node_tokens(&run_id, &node_id, iteration, used)
+                            .await;
+                    }
+                    if self.submit_commits {
+                        let runs = self.store.paths().worktrees.join("runs");
+                        let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        let driver = self.store.worktree_driver().as_ref();
+                        if let Err(err) =
+                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        {
+                            tracing::warn!(
+                                %run_id,
+                                %node_id,
+                                error = %err,
+                                "pre-ask worktree snapshot not saved"
+                            );
+                        }
+                    }
+                }
+                Err(ContractError::Cancelled)
+            }
             // Its CLI is held for its quota: nothing ran, and the engine takes the quota break
             // (and its rollback) as for a quota signal from the CLI itself.
             (Some(Class::RateLimit), None) => Ok(HarnessOutcome {

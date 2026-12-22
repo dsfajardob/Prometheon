@@ -122,6 +122,8 @@ function parseArgs(argv) {
     askUserTransport: process.env.FAKE_CLI_ASK_USER_TRANSPORT || 'http',
     askUserRepeat: Math.max(1, parseNonNegativeInt(process.env.FAKE_CLI_ASK_USER_REPEAT, 1)),
     askUserResultFile: process.env.FAKE_CLI_ASK_USER_RESULT_FILE ?? null,
+    preAskFile: process.env.FAKE_CLI_PRE_ASK_FILE ?? null,
+    preAskContent: process.env.FAKE_CLI_PRE_ASK_CONTENT ?? null,
   };
 
   let i = 0;
@@ -491,6 +493,12 @@ async function main() {
       body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }),
     });
     process.stderr.write(`tool ${params.name}: HTTP ${res.status}\n`);
+  }
+
+  if (opts.preAskFile) {
+    const prePath = path.resolve(process.cwd(), opts.preAskFile);
+    fs.mkdirSync(path.dirname(prePath), { recursive: true });
+    fs.writeFileSync(prePath, opts.preAskContent ?? 'pre-ask-draft\n', 'utf8');
   }
 
   if (opts.askUserJson !== null) {

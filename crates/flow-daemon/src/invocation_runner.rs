@@ -66,10 +66,13 @@ const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 /// How long the linked folder's check command may run in the final output check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
+/// How long the ticket outlives the time budget, so a late tool call is refused, not lost.
 const TICKET_GRACE: Duration = Duration::from_secs(30);
 /// How often the guard looks at a silent attempt.
 const GUARD_TICK: Duration = Duration::from_secs(10);
+/// How long a CLI that accepted `ask_user` is given to emit its final stream lines and exit on its
+/// own before its attempt is stopped cleanly.
+const ASK_STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// What the caller knows about the node besides the plan.
 #[derive(Clone, Debug)]
@@ -140,6 +143,8 @@ struct Trace {
     coordinator_changes: u32,
     /// Whether the chat was told that the reply runs without its commands.
     commands_unreached: bool,
+    /// Whether the CLI exited cleanly on its own after recording an `ask_user` asking.
+    asked_clean_exit: bool,
     /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
     live: Box<LiveProgress>,
 }
@@ -402,6 +407,9 @@ async fn consume(
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut events_rx = watch.events.subscribe();
+    let mut events_closed = false;
+    let mut asked_stop: Option<Instant> = None;
     trace.live.begin(live_now(), backend.live_usage_reporting());
     watch.progress(&mut trace);
     loop {
@@ -419,6 +427,30 @@ async fn consume(
             Some(input) = watch.live.recv() => {
                 trace.live.input(input);
                 watch.progress(&mut trace);
+                continue;
+            }
+            ev = events_rx.recv(), if !events_closed && asked_stop.is_none() => {
+                match ev {
+                    Ok(stored) => {
+                        if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
+                            && matches!(
+                                stored.payload,
+                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                            )
+                        {
+                            asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        events_closed = true;
+                    }
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(asked_stop.unwrap_or_else(Instant::now)), if asked_stop.is_some() => {
+                asked_stop = None;
+                cancel.cancel();
                 continue;
             }
             () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
@@ -691,10 +723,12 @@ impl InvocationRunner {
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
         // A cut run's usage, and a failed run's that holds an interim count, may fall short.
-        let incomplete = matches!(
-            outcome.error_class(),
-            Some(Class::Timeout | Class::Cancelled | Class::Stuck)
-        ) || (outcome.error_class().is_some() && trace.live.interim_kept());
+        let incomplete = (!trace.asked_clean_exit
+            && matches!(
+                outcome.error_class(),
+                Some(Class::Timeout | Class::Cancelled | Class::Stuck)
+            ))
+            || (outcome.error_class().is_some() && trace.live.interim_kept());
         let stuck = (outcome.error_class() == Some(Class::Stuck))
             .then(|| trace.stuck.clone())
             .flatten()
@@ -762,9 +796,16 @@ impl InvocationRunner {
         let mut repair = None;
         for attempt in [1, 2].into_iter().filter_map(NonZeroU32::new) {
             let fix = repair.take();
-            let submitted = self
-                .attempt(store, req, contract, fix, trace, clock)
-                .await?;
+            let submitted = match self.attempt(store, req, contract, fix, trace, clock).await {
+                Ok(submitted) => submitted,
+                Err(err) => {
+                    if invocation_asked(store.db(), &req.plan.invocation_id).await {
+                        *output = None;
+                        trace.records.clear();
+                    }
+                    return Err(err);
+                }
+            };
             *output = submitted.clone().or(output.take());
             let Some(contract) = contract else { break };
             let record = final_check(req, contract, submitted.as_ref(), attempt).await;
@@ -1083,6 +1124,14 @@ impl InvocationRunner {
             }) => reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
             Ok(_) | Err(_) => None,
         };
+        if invocation_asked(store.db(), &plan.invocation_id).await {
+            trace.asked_clean_exit = matches!(&executed, Ok(HarnessOutcome { exit_code: 0, .. }))
+                && !cancel.is_cancelled();
+            return Err((
+                Class::Cancelled,
+                "Asked the person and stopped for the answers.".to_owned(),
+            ));
+        }
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
@@ -1560,6 +1609,18 @@ fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEv
     crate::event_store::scoped_ev(sid, sc, ev)
         .with_node(p.node_id.clone())
         .with_invocation(&p.invocation_id)
+}
+
+/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+    )
+    .bind(invocation_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap_or(0)
+        != 0
 }
 
 #[cfg(test)]
