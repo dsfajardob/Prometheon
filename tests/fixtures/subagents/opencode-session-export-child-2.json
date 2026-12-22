@@ -23,7 +23,7 @@
   },
   "title": "Read notes.txt",
   "location": {
-   "directory": "/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode"
+   "directory": "/scratch/opencode"
   }
  },
  "messages": [
@@ -108,7 +108,7 @@
       "content": [
        {
         "type": "text",
-        "text": "/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode\n"
+        "text": "/scratch/opencode\n"
        }
       ],
       "metadata": {

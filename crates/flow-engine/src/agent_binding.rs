@@ -39,6 +39,14 @@ fn detected_path(detection: &HarnessDetection) -> Option<PathBuf> {
     (detection.resolved_path.clone()).filter(|path| detection.installed && path.is_absolute())
 }
 
+/// The agent's switch for its CLI's own sub-agents as a run's request carries it
+/// ([`AgentInvocation::sub_agents`]): what its merged override layers say, and off when its CLI
+/// cannot start sub-agents. `None`: no layer set it, so the CLI class's default applies.
+#[must_use]
+pub const fn invocation_sub_agents(layers_say: Option<bool>, cli_can: bool) -> Option<bool> {
+    if cli_can { layers_say } else { Some(false) }
+}
+
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
 /// recording in [`SettingOrigins`] which [`OverrideLayer`] each field came from. Later layers win
 /// field by field.
@@ -470,6 +478,10 @@ pub fn bind_agent_nodes(
                     fork_session: None,
                     stdin_prompt: None,
                     workspace_root: None,
+                    sub_agents: invocation_sub_agents(
+                        overrides.as_ref().and_then(|ov| ov.sub_agents),
+                        harness.harness_capabilities().sub_agents,
+                    ),
                 };
                 let cmd = harness.build_invocation(&invocation);
 
@@ -642,9 +654,9 @@ mod tests {
 
     use flow_contracts::{
         AgentUiMetadata, CliHarnessBackend, EdgeKind, EffortId, EnvChanges, FlowEdge, FlowId,
-        FlowNodeUiMeta, FlowValue, HarnessCommandLine, HarnessDescriptor, InvocationBudgets,
-        LoopPolicy, NodePosition, OutputContract, PortId, ScratchFile, default_ports_for_kind,
-        ports,
+        FlowNodeUiMeta, FlowValue, HarnessCapabilities, HarnessCommandLine, HarnessDescriptor,
+        InvocationBudgets, LoopPolicy, NodePosition, OutputContract, PortId, ScratchFile,
+        default_ports_for_kind, ports,
     };
 
     use super::*;
@@ -757,10 +769,20 @@ mod tests {
             Vec::new()
         }
 
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                sub_agents: true,
+                ..HarnessCapabilities::default()
+            }
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut env = EnvChanges::default();
             env.set
                 .insert("FAKE_MODE".to_owned(), "headless".to_owned());
+            if let Some(on) = invocation.sub_agents {
+                env.set.insert("FAKE_SUB_AGENTS".to_owned(), on.to_string());
+            }
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args: vec![
@@ -1450,6 +1472,58 @@ mod tests {
                 "case {label}"
             );
         }
+    }
+
+    #[test]
+    fn a_sub_agent_switch_turned_off_reaches_the_request_and_an_unset_one_stays_unset() {
+        let profile = base_profile("agt_1", "FakeCli");
+        let agents = BTreeMap::from([(profile.id.clone(), profile)]);
+        let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
+        let binaries = BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/fake"))]);
+        let switch_of = |setting: Option<bool>| {
+            let kind = NodeKind::Agent {
+                agent_id: Some(AgentId::new("agt_1")),
+                overrides: Some(AgentOverride {
+                    sub_agents: setting,
+                    ..AgentOverride::default()
+                }),
+                output_globs: Vec::new(),
+                required_output: None,
+            };
+            let (inputs, outputs) = default_ports_for_kind(&kind);
+            let node = FlowNode {
+                id: NodeId::from("n_agent"),
+                label: "Agent".to_owned(),
+                position: NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            };
+            let graph = FlowGraph {
+                id: FlowId::from("flw_switch"),
+                name: "Switch".to_owned(),
+                description: String::new(),
+                nodes: vec![node],
+                edges: Vec::new(),
+                ui_meta: None,
+            };
+            let vars = BTreeMap::new();
+            let bound = bind_agent_nodes(&graph, &agents, &registry, &binaries, None, &vars);
+            match bound.as_ref().map(|g| g.nodes.first().map(|n| &n.kind)) {
+                Ok(Some(NodeKind::Harness { env, .. })) => env
+                    .as_ref()
+                    .and_then(|e| e.set.get("FAKE_SUB_AGENTS"))
+                    .cloned(),
+                other => panic!("expected one bound node, got {other:?}"),
+            }
+        };
+        assert_eq!(switch_of(Some(false)).as_deref(), Some("false"));
+        assert_eq!(switch_of(Some(true)).as_deref(), Some("true"));
+        assert_eq!(switch_of(None), None);
+        // A CLI that cannot start sub-agents turns the switch off whatever the layers say.
+        assert_eq!(invocation_sub_agents(Some(true), false), Some(false));
+        assert_eq!(invocation_sub_agents(None, false), Some(false));
     }
 
     #[test]

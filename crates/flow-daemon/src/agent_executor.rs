@@ -115,6 +115,8 @@ pub struct PlannedNode {
     pub consult_system_parts: Option<Vec<ComposedPromptPart>>,
     /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
     pub grants: ToolGrantSet,
+    /// The agent's switch for its CLI's own sub-agents (`AgentInvocation::sub_agents`).
+    pub sub_agents: Option<bool>,
 }
 
 fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
@@ -143,9 +145,14 @@ fn plan_one_node(
         .into_iter()
         .collect();
     let resolved = resolve_agent(profile, &layers);
-    if let Some(backend) = registry.get(&resolved.harness_id) {
+    let backend = registry.get(&resolved.harness_id);
+    if let Some(backend) = &backend {
         snapshot.harness_class = backend.class_name().to_owned();
     }
+    let sub_agents = flow_engine::invocation_sub_agents(
+        node_override.and_then(|ov| ov.sub_agents),
+        backend.is_some_and(|b| b.harness_capabilities().sub_agents),
+    );
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -163,6 +170,7 @@ fn plan_one_node(
         prompt,
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        sub_agents,
     })
 }
 
@@ -759,6 +767,7 @@ impl HarnessAdapter for InvocationBridge {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(self.store.paths().workspace_root.clone()),
+            sub_agents: node.sub_agents,
         };
         // A folder the CLI's write-deny form cannot hold fails the node; a CLI without one runs
         // and its log says which folders it cannot protect.
@@ -1049,6 +1058,7 @@ mod tests {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         }
     }
 

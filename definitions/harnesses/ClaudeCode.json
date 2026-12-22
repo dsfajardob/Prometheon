@@ -4,7 +4,8 @@
   "harness_class": "ClaudeCodeHarness",
   "display_name": "Claude Code",
   "binary_name": "claude",
-  "checked_versions": "2.1.345",
+  "checked_versions": "2.1.352",
+  "sub_agent_token_accounting": "included_in_parent",
   "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "estimate_defaults": {

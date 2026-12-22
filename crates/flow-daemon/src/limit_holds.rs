@@ -106,6 +106,8 @@ impl LimitProbe for AdapterProbe {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(paths.workspace_root.clone()),
+            // A probe starts no sub-agent.
+            sub_agents: Some(false),
         };
         let req = HarnessRequest {
             run_id,

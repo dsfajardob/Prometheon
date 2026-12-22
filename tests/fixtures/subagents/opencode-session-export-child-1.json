@@ -23,7 +23,7 @@
   },
   "title": "Count files",
   "location": {
-   "directory": "/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode"
+   "directory": "/scratch/opencode"
   }
  },
  "messages": [
@@ -32,7 +32,7 @@
    "time": {
     "created": 1797898439507
    },
-   "text": "You are a subagent spawned by another session.\nCount the files in the current working directory (/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode), hidden ones left out. Reply with only the number. Nothing else.",
+   "text": "You are a subagent spawned by another session.\nCount the files in the current working directory (/scratch/opencode), hidden ones left out. Reply with only the number. Nothing else.",
    "type": "user"
   },
   {

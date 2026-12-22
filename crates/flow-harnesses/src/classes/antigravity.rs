@@ -400,6 +400,7 @@ mod tests {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         };
         let cmd = AntigravityHarness.build_invocation(&invocation);
         assert_eq!(cmd.program, "agy");

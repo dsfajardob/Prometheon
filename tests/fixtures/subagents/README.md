@@ -10,6 +10,7 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 |---|---|---|
 | `claude-first.stdout.jsonl` | claude 2.1.352 | `claude --print --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode bypassPermissions --model sonnet --tools default -- <prompt>` |
 | `claude-resumed.stdout.jsonl` | claude 2.1.352 | the same with `--resume <session id>` |
+| `claude-limits.stdout.jsonl` | claude 2.1.352 | `claude --print --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode bypassPermissions --model sonnet --tools Read,Glob,Grep,Edit,Write,Task --add-dir=<protected> --disallowedTools=Edit(/<protected>/**) --disallowedTools=Write(/<protected>/**) -- <prompt>`; the prompt asked one sub-agent to list its tools, run a shell command, write a file in the protected folder and write one in an open folder |
 | `codex-first.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec --json --sandbox workspace-write -- <prompt>` |
 | `codex-resumed.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec resume --json <thread id> -c 'sandbox_mode="workspace-write"' -- <prompt>` |
 | `codex-session-record-*.jsonl` | codex-cli 0.179.0 | the session records Codex wrote under its own sessions folder: the run's and one per sub-agent |
@@ -21,18 +22,33 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 
 ## What was changed after recording
 - The user's account name is replaced by `user` wherever it stood (home paths).
-- Claude: in `rate_limit_event.rate_limit_info` every number except the status fields is 0.
+- Claude, all three files: in `rate_limit_event.rate_limit_info` every number except the status
+  fields is 0, and the one key under `usageScopes.others` (an id) reads `scope`; in the `result`
+  line `credential_expires_at` (when the login runs out) is 0.
+- Claude, the scratch folder of this machine: `claude-first` and `claude-resumed` (one folder, the
+  resumed run went on in it) read `/scratch/claude-first`, its key in Claude's folder names
+  `-scratch-claude-first` and Claude's temporary folder `/tmp/claude` (nine lines: `claude-first`
+  lines 1, 5, 9, 12, 15, 16, 20, 24, `claude-resumed` line 1); on line 16 of `claude-first`, where
+  the CLI cut the command inside the path, the new command is cut at the same length.
+  `claude-limits` reads the same way with `/scratch/claude-limits` and `-scratch-claude-limits`.
+- Antigravity, Codex, OpenCode and Pi, the scratch folder of this machine: its path up to the
+  CLI's own folder reads `/scratch/` in every file (so `/scratch/codex`, `/scratch/agy`,
+  `/scratch/opencode`, `/scratch/pi`); nothing else of those lines changed.
 - Codex session records: only the lines a reader of sub-agents and tokens needs are kept (session
   meta, token counts, task and item events, tool calls, the messages between agents). Model
   messages, tool definitions and world state are left out; the keys `base_instructions`,
   `instructions`, `git`, the account ids and the workspace roots are removed; a text over 600
   characters reads `[removed: N characters]`.
-- Nothing else: line order, keys and values are as printed. Stderr was empty where no file is here.
+- Nothing else: line order, the other keys and the other values are as printed. Stderr was empty
+  where no file is here.
 
 ## What the recordings show (2026-12-21)
-- **Claude.** The sub-agent tool is `Task`; the harness class lists its tools by name and does not
-  list `Task`, so a run under Prometheon starts no sub-agent today. A sub-agent's lines carry
-  `parent_tool_use_id` and their own `usage`. `system` lines `task_started`, `task_progress`,
+- **Claude.** The sub-agent tool is `Task` (its calls are named `Agent`). The harness class lists
+  it beside any other tool unless the agent's switch is off (a run without tools lists none), and
+  a run that lists it denies by name every tool family it does not list (shell, edit, web), so no
+  sub-agent type can use one; a consult never lists it. A sub-agent's lines carry
+  `parent_tool_use_id` and their own `usage`, which the class does not read (repeated, partial):
+  a sub-agent's tokens stand only in the run's `result` total. `system` lines `task_started`, `task_progress`,
   `task_updated`, `task_notification` and `background_tasks_changed` follow sub-agents and
   background commands. One assistant message is printed once per content block and every one of
   those lines repeats the message's `usage` (message `…3aNB3X`: three lines, the same counts). A
@@ -50,3 +66,18 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
   type `subagent`. `result.usage` is one total. The class asks for `json` today: that output (a second run, `agy-first-json.stdout.json`) is one object with the same keys as the stream's last `result` line (`conversation_id`, `duration_seconds`, `num_turns`, `response`, `status`, `usage`) and shows no step and no sub-agent.
 - **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
+
+## What it shows: `claude-limits.stdout.jsonl` (2026-12-21)
+Line 1 (init) lists exactly `Task, Edit, Glob, Grep, Read, Write`: the name `Task` is accepted in
+`--tools`, and no shell tool is there. The sub-agent reports the same tools as its run and no shell
+tool, and no shell command was run (no `shell-wrote.txt` on disk afterwards). Lines 7 and 8: its
+`Write` into the protected folder is refused ("File is in a directory that is denied by your
+permission settings."), so the deny rules bind a sub-agent. Lines 10 and 11: its `Write` into the
+open folder works. The file holds no account name, host or key.
+
+## The checked version
+`definitions/harnesses/ClaudeCode.json` lists `2.1.352` only. The orchestrator read `claude --help`
+at 2.1.352 on 2026-12-21: it lists all sixteen flags the class passes (`--print --output-format
+--verbose --setting-sources --strict-mcp-config --disable-slash-commands --permission-mode --model
+--tools --add-dir --disallowedTools --resume --effort --system-prompt --fork-session --mcp-config`).
+The recordings show the first twelve accepted; the last four stand on the help alone.
