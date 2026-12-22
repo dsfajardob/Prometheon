@@ -1211,6 +1211,11 @@ impl RunManager {
         }
     }
 
+    /// The runner every invocation goes through: a session chat reply runs on it too.
+    pub(crate) const fn invocation_runner(&self) -> &InvocationRunner {
+        &self.invocation_runner
+    }
+
     /// The one Git configuration of every identity read and commit of the daemon's Git drivers
     /// (delivery, worktree snapshots, code nodes): the workspaces' (`DaemonConfig::git_config_global`).
     #[must_use]

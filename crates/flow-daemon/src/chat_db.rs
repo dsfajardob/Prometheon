@@ -11,8 +11,9 @@
 //! store. [`post_chat_message`] is the only place a chat message is stored.
 
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, ChatId, ChatMessage, ChatMessageId, ChatRole, ChatThread,
-    NewEvent, NodeId, Session, SessionEvent, SessionId, generate_prefixed_ulid, now_utc_ms,
+    AgentAttribution, AssetHandle, AssetKind, AssetStore, ChatId, ChatMessage, ChatMessageId,
+    ChatRole, ChatThread, NewEvent, NodeId, Session, SessionEvent, SessionId,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{default_chat_id, default_chat_thread, session_of_default_chat};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -25,7 +26,8 @@ use crate::{
 const THREAD_COLUMNS: &str =
     "SELECT id, session_id, title, is_default, created_at_utc_ms FROM chats";
 const MESSAGE_COLUMNS: &str = "SELECT seq, id, chat_id, role, agent_node_id, content, \
-     attachment_ids, in_reply_to, invocation_id, created_at_utc_ms FROM chat_messages";
+     attachment_ids, in_reply_to, invocation_id, attribution_json, created_at_utc_ms \
+     FROM chat_messages";
 const ROLES: [ChatRole; 4] = [
     ChatRole::User,
     ChatRole::Orchestrator,
@@ -72,8 +74,10 @@ fn row_to_message(row: &SqliteRow) -> Result<ChatMessage, DaemonError> {
             .try_get::<Option<String>, _>("in_reply_to")?
             .map(ChatMessageId),
         invocation_id: row.try_get("invocation_id")?,
-        // Filled from `attribution_json` by ORCHESTRATOR-04; nothing writes that column before it.
-        attribution: None,
+        // A stored attribution that no longer parses names nobody.
+        attribution: row
+            .try_get::<Option<String>, _>("attribution_json")?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
         created_at_utc_ms: row.try_get("created_at_utc_ms")?,
         seq: Some(row.try_get("seq")?),
     })
@@ -185,6 +189,8 @@ pub struct NewChatMessage {
     pub in_reply_to: Option<ChatMessageId>,
     /// The CLI run that wrote it.
     pub invocation_id: Option<String>,
+    /// The agent, CLI and model that wrote a coordinator's reply.
+    pub attribution: Option<AgentAttribution>,
     /// Its files, decoded and checked, in the order they were attached.
     pub files: Vec<ChatFile>,
 }
@@ -199,6 +205,7 @@ impl NewChatMessage {
             content,
             in_reply_to: None,
             invocation_id: None,
+            attribution: None,
             files: Vec::new(),
         }
     }
@@ -296,11 +303,13 @@ pub async fn post_chat_message(
         attachment_ids: blobs.iter().map(|(id, _)| id.clone()).collect(),
         in_reply_to: new.in_reply_to,
         invocation_id: new.invocation_id,
-        attribution: None,
+        attribution: new.attribution,
         created_at_utc_ms: now_utc_ms(),
         seq: None,
     };
     let attachment_ids = serde_json::to_string(&message.attachment_ids)?;
+    let attribution = message.attribution.as_ref().map(serde_json::to_string);
+    let attribution = attribution.transpose()?;
 
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;
@@ -315,8 +324,8 @@ pub async fn post_chat_message(
     }
     let inserted = sqlx::query(
         "INSERT INTO chat_messages (id, chat_id, role, agent_node_id, content, attachment_ids,
-            in_reply_to, invocation_id, created_at_utc_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            in_reply_to, invocation_id, attribution_json, created_at_utc_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )
     .bind(message.id.as_str())
     .bind(message.chat_id.as_str())
@@ -326,6 +335,7 @@ pub async fn post_chat_message(
     .bind(&attachment_ids)
     .bind(message.in_reply_to.as_ref().map(ChatMessageId::as_str))
     .bind(message.invocation_id.as_deref())
+    .bind(attribution.as_deref())
     .bind(message.created_at_utc_ms)
     .execute(&mut *tx)
     .await?;

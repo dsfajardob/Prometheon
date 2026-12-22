@@ -572,9 +572,25 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
-    /// Whoever answers session chat messages, set once when it registers. Until then a message
-    /// is stored and nobody is asked (`dispatched: false`).
-    pub chat_dispatch: Arc<std::sync::OnceLock<Arc<dyn flow_contracts::ChatDispatchHook>>>,
+    /// Whoever answers session chat messages: the coordinator's responder, registered at boot.
+    /// With none, a message is stored and nobody is asked (`dispatched: false`).
+    pub chat_dispatch: Arc<std::sync::RwLock<Option<Arc<dyn flow_contracts::ChatDispatchHook>>>>,
+}
+
+impl AppState {
+    /// The registered chat responder, if any.
+    #[must_use]
+    pub fn chat_dispatch_hook(&self) -> Option<Arc<dyn flow_contracts::ChatDispatchHook>> {
+        let hook = self.chat_dispatch.read();
+        hook.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody).
+    pub fn set_chat_dispatch(&self, hook: Option<Arc<dyn flow_contracts::ChatDispatchHook>>) {
+        let slot = self.chat_dispatch.write();
+        *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
 }
 
 #[derive(Serialize)]
@@ -643,6 +659,7 @@ pub fn build_router(
         .merge(crate::artifacts_routes::artifacts_router())
         .merge(crate::chat_routes::chat_router())
         .merge(crate::coordinator_tools::coordinator_tools_router())
+        .merge(crate::coordinator_settings::coordinator_settings_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())

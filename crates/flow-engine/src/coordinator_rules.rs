@@ -12,7 +12,7 @@ use flow_contracts::{
     ChatRole, ComposedPromptBundle, ComposedPromptPart, CoordinatorCommandKind,
     CoordinatorForbiddenAction, CoordinatorSettings, CoordinatorUnavailable, DefaultCli, EffortId,
     FallbackList, FieldValidationError, FlowAgentBindingDef, FlowConfigFile, FlowTurnDef,
-    HarnessDescriptor, HarnessId, OutputKind, OverrideLayer, PromptPartOrigin,
+    HarnessDescriptor, HarnessId, OutputKind, OverrideLayer, PauseReason, PromptPartOrigin,
     ResolvedAgentSettings, SessionStatus,
 };
 
@@ -431,19 +431,23 @@ fn plain_id(id: &str) -> String {
 
 // ─── Guards ─────────────────────────────────────────────────────────────────
 
-/// Whether the coordinator answers in a session of this status. `Err` holds the sentence the
-/// chat shows instead: a paused session stays quiet (no CLI starts) and an ended one is over.
+/// Whether the coordinator answers in a session of this status and pause reason. `Err` holds
+/// the sentence the chat shows instead: a session paused for a reason (the person's, a quota's,
+/// a limit's) stays quiet (no CLI starts) and an ended one is over. `Paused` with no reason is
+/// a session between turns: it is answered.
 ///
 /// # Errors
-/// For `Paused` and every ended status.
+/// For `Paused` with a reason and every ended status.
 pub const fn check_coordinator_session_eligibility(
     status: SessionStatus,
+    pause_reason: Option<&PauseReason>,
 ) -> Result<(), &'static str> {
     match status {
         SessionStatus::Running
         | SessionStatus::NeedsYou
         | SessionStatus::Pausing
         | SessionStatus::BlockedNeedsYou => Ok(()),
+        SessionStatus::Paused if pause_reason.is_none() => Ok(()),
         SessionStatus::Paused => Err(PAUSED),
         SessionStatus::Completed
         | SessionStatus::Failed
@@ -451,6 +455,58 @@ pub const fn check_coordinator_session_eligibility(
         | SessionStatus::StoppedAtLimit
         | SessionStatus::Cancelled => Err(ENDED),
     }
+}
+
+/// What `PATCH /api/settings/orchestrator` refuses, by key: an agent that is no global one
+/// declaring commands, a CLI the registry does not know, an id a CLI would read as an option.
+#[must_use]
+pub fn validate_coordinator_settings(
+    settings: &CoordinatorSettings,
+    agents: &[AgentProfile],
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> Vec<FieldValidationError> {
+    let refuse = |field: &str, code: &str, message: String| FieldValidationError {
+        field: field.to_owned(),
+        code: code.to_owned(),
+        message,
+    };
+    let mut errors = Vec::new();
+    let coordinates = |a: &AgentProfile| a.project_id.is_none() && !declared_commands(a).is_empty();
+    if let Some(id) = &settings.agent_id
+        && !agents.iter().any(|a| &a.id == id && coordinates(a))
+    {
+        let message = format!("No global agent '{id}' declares coordinator_commands");
+        errors.push(refuse("agent_id", "unknown_agent", message));
+    }
+    let entries = settings
+        .fallback_models
+        .iter()
+        .flat_map(FallbackList::entries);
+    let chosen = settings
+        .default_harness_id
+        .iter()
+        .map(|id| ("default_harness_id", id));
+    let clis = chosen.chain(entries.clone().map(|f| ("fallback_models", &f.harness_id)));
+    for (field, id) in clis.filter(|(_, id)| !harnesses.contains_key(*id)) {
+        let message = format!("No CLI named '{id}' is known");
+        errors.push(refuse(field, "unknown_harness", message));
+    }
+    let own_effort = settings.effort_override.as_ref().map(EffortId::as_str);
+    let own = [("model_override", settings.model_override.as_deref())];
+    let own = own.into_iter().chain([("effort_override", own_effort)]);
+    let theirs = entries.flat_map(|f| {
+        [
+            Some(f.model.as_str()),
+            f.effort.as_ref().map(EffortId::as_str),
+        ]
+    });
+    let ids = own.chain(theirs.map(|id| ("fallback_models", id)));
+    let option_like = |id: &str| id.starts_with('-') || id.chars().any(char::is_whitespace);
+    for (field, _) in ids.filter(|(_, id)| id.is_some_and(option_like)) {
+        let message = "An id cannot start with '-' or contain whitespace".to_owned();
+        errors.push(refuse(field, "unsafe_cli_value", message));
+    }
+    errors
 }
 
 /// A flow's step that makes cards and the agent node of it that runs.
@@ -896,13 +952,14 @@ mod tests {
             S::StoppedAtLimit,
             S::Cancelled,
         ];
-        for status in answers {
-            assert_eq!(check_coordinator_session_eligibility(status), Ok(()));
+        for status in answers.into_iter().chain([S::Paused]) {
+            assert_eq!(check_coordinator_session_eligibility(status, None), Ok(()));
         }
-        let paused = check_coordinator_session_eligibility(S::Paused);
+        let held = PauseReason::User;
+        let paused = check_coordinator_session_eligibility(S::Paused, Some(&held));
         assert!(paused.is_err_and(|why| why.contains("paused") && why.contains("Resume")));
         for status in ended {
-            let why = check_coordinator_session_eligibility(status);
+            let why = check_coordinator_session_eligibility(status, None);
             assert!(why.is_err_and(|why| why.contains("ended")), "{status:?}");
         }
     }

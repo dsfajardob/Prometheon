@@ -545,6 +545,36 @@ where
         .map(|_| schedule)
 }
 
+/// The stored coordinator settings without writing anything (none stored: every key unset).
+pub(crate) async fn read_coordinator_settings(
+    data_dir: &Path,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let path = settings_file_path(data_dir);
+    let Some(text) = read_settings_raw(&path).await? else {
+        return Ok(CoordinatorSettings::default());
+    };
+    let file = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(&path, &err))?;
+    Ok(coordinator_in(&file).unwrap_or_default())
+}
+
+/// Stores `settings` whole (a key left out is unset) through the one settings writer, every
+/// other stored key kept as it is.
+pub(crate) async fn update_coordinator_settings(
+    state: &AppState,
+    settings: CoordinatorSettings,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    let value = serde_json::to_value(&settings)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize: {err}")))?;
+    stored.insert(COORDINATOR_KEY.to_owned(), value);
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(|_| settings)
+}
+
 /// The disclaimer acceptance stored in the settings file, `None` when there is none (or it does
 /// not parse). Writes nothing.
 pub(crate) async fn read_disclaimer_acceptance(

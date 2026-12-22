@@ -226,7 +226,7 @@ fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status
     }
 }
 
-async fn load_agents_vec_for_scope(
+pub(crate) async fn load_agents_vec_for_scope(
     state: &AppState,
     project_id: Option<&ProjectId>,
 ) -> Result<Vec<AgentProfile>, Spec002ApiError> {
