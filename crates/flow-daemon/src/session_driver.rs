@@ -5145,6 +5145,33 @@ impl Driver {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
+            if let Some(details) = ok {
+                let unit_round = self
+                    .state
+                    .current_unit(&turn_id, key.card_id.as_ref())
+                    .map_or(self.state.round, |u| u.round);
+                if let Err(note) = Box::pin(crate::round_outputs::record_checked_step_outputs(
+                    crate::round_outputs::StepRoundWrite {
+                        store: &self.store,
+                        runs: &self.runs,
+                        session_id: &self.sid,
+                        turn_id: &turn_id,
+                        round: unit_round,
+                        graph: &self.graph,
+                        step: &step,
+                        known_agents: &contracts,
+                        details,
+                    },
+                ))
+                .await
+                {
+                    let _ = self
+                        .edit_turn(&turn_id, |t, now| {
+                            t.activity.push(make_turn_activity_item(note.clone(), now))
+                        })
+                        .await;
+                }
+            }
             if is_integration {
                 Box::pin(self.end_integration_unit(&key, ok)).await?;
             } else {
