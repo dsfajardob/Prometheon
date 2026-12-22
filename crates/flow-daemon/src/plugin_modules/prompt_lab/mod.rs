@@ -1,12 +1,13 @@
 //! The Prompt Lab host module (FTR-LAB, plugin `prompt-lab`): dormant until a plugin naming
 //! `prompt_lab` is on. It offers no tool and no session hook, and starts nothing by itself: an
-//! experiment runs only when the user confirms its preflight through its routes (D-088), and
+//! experiment or a review runs only when the user confirms its preflight (D-088), and
 //! Emergency Stop ends every running one. A running experiment holds its plugin (no uninstall while
 //! it runs) and stops before its next step once the plugin is off; its Cancel route stays open
 //! for it after that. Its records live in its own file in the plugin's data folder of the chosen
 //! workspace ([`store::LabStore`]).
 
 pub mod proposals;
+pub mod review_runner;
 mod routes;
 pub mod runner;
 pub mod store;
@@ -26,6 +27,7 @@ pub const MODULE_ID: &str = "prompt_lab";
 #[derive(Default)]
 pub struct PromptLabModule {
     labs: Arc<routes::Labs>,
+    reviews: Arc<review_runner::Reviews>,
 }
 
 #[async_trait]
@@ -37,7 +39,8 @@ impl PluginHostModule for PromptLabModule {
     }
 
     fn router(&self) -> Router<AppState> {
-        routes::router(Arc::clone(&self.labs))
+        let reviews = review_runner::router(Arc::clone(&self.labs), Arc::clone(&self.reviews));
+        routes::router(Arc::clone(&self.labs)).merge(reviews)
     }
 
     fn stop_router(&self) -> Option<Router<AppState>> {

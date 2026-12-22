@@ -442,7 +442,7 @@ pub(crate) fn map_trial_bind_errors(errors: Vec<ValidationError>) -> StartRunErr
     DaemonError::Validation(errors).into()
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, DaemonError> {
+pub(crate) async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, DaemonError> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
