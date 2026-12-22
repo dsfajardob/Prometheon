@@ -7,12 +7,14 @@
 #![cfg(unix)]
 
 //! Session data-field validation across single-node and multi-node steps, repair prompts,
-//! extra-field preservation, `Text` node-kind overrides, and immediate `Code` node field checks
-//! (`CONTEXT-02C`).
+//! extra-field preservation, `Text` node-kind overrides, immediate `Code` node field checks
+//! (`CONTEXT-02C`), and checked round output files in `.prometheon/sessions/<id>/rounds/<round>/`
+//! (`CONTEXT-02D`).
 
 mod support;
 
 use std::{
+    num::NonZeroU32,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -26,11 +28,18 @@ use axum::{
 };
 use flow_contracts::{
     AttentionItem, AttentionKind, CardExecutionState, CliProviderDetector, CodeNodeTestRunResponse,
-    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
-    SessionCheckpoint, SessionDashboardResponse, SessionStatus, TurnStatus,
+    FlowConfigFile, FlowEngineBackend, GateKind, HarnessDetection, HarnessId, LoginState, Session,
+    SessionCheckpoint, SessionDashboardResponse, SessionId, SessionStatus, TurnStatus,
+    WorkspacePaths,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
-use flow_engine::TurnRoundFlowEngine;
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup, round_outputs::load_checked_round_samples,
+    start_daemon_with_detector,
+};
+use flow_engine::{
+    TurnRoundFlowEngine,
+    flow_context::{context_snapshot, parse_context_ref, resolve_context_ref},
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -145,6 +154,7 @@ fn install_fake_claude(root: &Path, scripts: &[(&str, &[&str], &str)]) -> TestRe
              printf '%s' \"$p\" > \"$pf\"\n\
              fx='{dir_escaped}/'\"$m\".\"$n\".jsonl\n\
              [ -f \"$fx\" ] || fx='{dir_escaped}/'\"$m\".default.jsonl\n\
+             case \"$m\" in *ASSET_FILE_*) printf 'fake-png-bytes' > banner.png ;; esac\n\
              exec node '{fixture_escaped}' --provider=claude --no-deliverable --stream-fixture=\"$fx\" \"$@\" < \"$pf\"\n\
              ;;\n\
            esac\n\
@@ -1255,4 +1265,617 @@ async fn seeded_or_retried_middle_agent_with_invalid_data_field_is_still_checked
     .await;
     d_retry.shutdown().await;
     retry_outcome
+}
+
+fn yolo_all_gates() -> Value {
+    json!({
+        "auto_resolve_gates": [
+            "approve_output",
+            "select_items",
+            "approve_card",
+            "approve_fix",
+            "confirm_delivery",
+            "limit_decision",
+            "pre_turn_wait_for_me",
+            "node_human_review"
+        ],
+        "auto_answer_questions": true
+    })
+}
+
+#[tokio::test]
+async fn round_files_write_only_after_check_passes_skip_asset_nodes_and_never_recreate_on_get()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let scripts: &[(&str, &[&str], &str)] = &[
+        (
+            "ROUND_DATA_MARKER",
+            &[
+                r#"{"price":"bad-1"}"#,
+                r#"{"price":"bad-2"}"#,
+                r#"{"price":88,"currency":"USD","note":"repaired"}"#,
+            ],
+            r#"{"price":88,"currency":"USD","note":"repaired"}"#,
+        ),
+        (
+            "ROUND_VERDICT_MARKER",
+            &[r#"{"verdict":"approved","findings":[]}"#],
+            r#"{"verdict":"approved","findings":[]}"#,
+        ),
+        (
+            "ROUND_TEXT_MARKER",
+            &["Final markdown summary"],
+            "Final markdown summary",
+        ),
+        (
+            "ASSET_FILE_MARKER",
+            &["Generated banner.png"],
+            "Generated banner.png",
+        ),
+    ];
+    let (d, project_id) = boot_daemon(&root, scripts).await?;
+    let outcome = async {
+        let data_agent = create_agent(
+            &d,
+            "Round Pricer",
+            "ROUND_DATA_MARKER",
+            price_data_contract(),
+        )
+        .await?;
+        let verdict_agent = create_agent(
+            &d,
+            "Round Reviewer",
+            "ROUND_VERDICT_MARKER",
+            json!({"kind": "verdict"}),
+        )
+        .await?;
+        let text_agent = create_agent(
+            &d,
+            "Round Writer",
+            "ROUND_TEXT_MARKER",
+            json!({"kind": "text", "expected_files": []}),
+        )
+        .await?;
+        let asset_agent = create_agent(
+            &d,
+            "Round Artist",
+            "ASSET_FILE_MARKER",
+            json!({"kind": "asset", "accepted_mimes": []}),
+        )
+        .await?;
+
+        let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "flow_id": "flw_round_files_check",
+            "name": "Round Files Check",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 12, "y": 0}},
+            "turns": [
+                {"id": "s_pipe", "order_index": 1, "title": "Pipeline", "description": "", "output_kind": "Text"}
+            ],
+            "inputs": [],
+            "loops": [],
+            "agents": [
+                {"node_id": "n_data", "label": "Pricer", "agent_id": data_agent, "turn_id": "s_pipe", "position": {"x": 2, "y": 0}},
+                {"node_id": "n_verdict", "label": "Reviewer", "agent_id": verdict_agent, "turn_id": "s_pipe", "position": {"x": 5, "y": 1}},
+                {"node_id": "n_asset", "label": "Artist", "agent_id": asset_agent, "output_globs": ["banner.png"], "turn_id": "s_pipe", "position": {"x": 5, "y": 2}},
+                {"node_id": "n_text", "label": "Writer", "agent_id": text_agent, "output_kind": "Text", "turn_id": "s_pipe", "position": {"x": 8, "y": 0}}
+            ],
+            "code_nodes": [
+                {
+                    "node_id": "c_asset",
+                    "label": "Asset Script",
+                    "language": "Shell",
+                    "script": "cat >/dev/null\nprintf '{\"path\":\"banner.png\"}\\n'\n",
+                    "output_kind": "Asset",
+                    "writes_code": false,
+                    "timeout_secs": 10,
+                    "env_names": [],
+                    "reviewed": true,
+                    "turn_id": "s_pipe",
+                    "position": {"x": 5, "y": 3}
+                }
+            ],
+            "connections": [
+                {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_data", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e2", "from_node": "n_data", "from_port": "text", "to_node": "n_verdict", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e3", "from_node": "n_data", "from_port": "text", "to_node": "n_asset", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e4", "from_node": "n_data", "from_port": "text", "to_node": "c_asset", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e5", "from_node": "n_data", "from_port": "text", "to_node": "n_text", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}
+            ]
+        }))?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        let (st, body) = send(
+            &d,
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(&graph)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+
+        let (st, sess) = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": project_id,
+                "flow_id": "flw_round_files_check",
+                "title": "Round Files Session",
+                "brief": "Check round outputs",
+                "yolo_enabled": true,
+                "turns": [],
+                "delivery_policy": "Manual"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{sess}");
+        let sid = sess["id"].as_str().ok_or("no session id")?;
+        let session_id = SessionId::new(sid);
+        let paths = WorkspacePaths::of(&root.join("ws"));
+        let r1 = NonZeroU32::MIN;
+        let r1_dir = paths.session_round_dir(&session_id, r1).ok_or("r1_dir")?;
+
+        // First attempt + first repair both fail `n_data`'s check -> step fails with NO round files!
+        let failed_sess = wait_until(&d, &root, sid, |s, cps| {
+            let turn = s.turns.first()?;
+            (turn.status == TurnStatus::Failed
+                && cps.iter().any(|c| c.state == CardExecutionState::Failed))
+            .then(|| s.clone())
+        })
+        .await?;
+        assert!(
+            !r1_dir.exists(),
+            "failed step check must not write any round files: {r1_dir:?}"
+        );
+        assert!(
+            !root.join("data/sessions").exists(),
+            "nothing may be written under FLOW_DATA_DIR"
+        );
+
+        // Retry succeeds on call 3 (`{"price":88,"currency":"USD","note":"repaired"}`).
+        let turn_id = &failed_sess.turns.first().ok_or("missing turn")?.id;
+        let (rt_st, rt_body) = send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/turns/{turn_id}/retry"),
+            Some(json!({})),
+        )
+        .await?;
+        assert!(rt_st.is_success(), "{rt_st}: {rt_body}");
+
+        let (completed, cps) = wait_until(&d, &root, sid, |s, cps| {
+            (s.status == SessionStatus::Completed).then(|| (s.clone(), cps.to_vec()))
+        })
+        .await?;
+        assert_eq!(completed.status, SessionStatus::Completed);
+
+        // Repaired Data node -> pretty JSON with extra fields; Verdict -> pretty JSON; Text -> .md; Asset -> NO file.
+        let data_raw = std::fs::read_to_string(r1_dir.join("n_data.json"))?;
+        assert!(data_raw.contains("\n  "), "expected pretty JSON: {data_raw}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&data_raw)?,
+            json!({"price": 88, "currency": "USD", "note": "repaired"})
+        );
+        let verdict_raw = std::fs::read_to_string(r1_dir.join("n_verdict.json"))?;
+        assert!(
+            verdict_raw.contains("\n  "),
+            "expected pretty JSON: {verdict_raw}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&verdict_raw)?,
+            json!({"verdict": "approved", "findings": []})
+        );
+        assert_eq!(
+            std::fs::read_to_string(r1_dir.join("n_text.md"))?,
+            "Final markdown summary"
+        );
+        for asset_id in ["n_asset", "c_asset"] {
+            assert!(!r1_dir.join(format!("{asset_id}.json")).exists());
+            assert!(!r1_dir.join(format!("{asset_id}.md")).exists());
+        }
+
+        // AC4: Delete the `rounds` folder and confirm GETting the session, turns/dashboard/events,
+        // and runs never recreates it.
+        let rounds_root = r1_dir.parent().ok_or("rounds parent")?.to_path_buf();
+        std::fs::remove_dir_all(&rounds_root)?;
+        assert!(!rounds_root.exists());
+
+        for uri in [
+            format!("/api/sessions/{sid}"),
+            format!("/api/sessions/{sid}/turns/{turn_id}"),
+            format!("/api/sessions/{sid}/dashboard"),
+        ] {
+            let (g_st, _) = send(&d, Method::GET, &uri, None).await?;
+            assert_eq!(g_st, StatusCode::OK, "{uri}");
+        }
+        for run_id in cps.iter().filter_map(|c| c.run_id.as_ref()) {
+            let (r_st, _) = send(&d, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
+            assert_eq!(r_st, StatusCode::OK);
+        }
+        assert!(
+            !rounds_root.exists(),
+            "GET routes must never write or recreate the rounds folder"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn multi_round_card_session_keeps_round_1_writes_round_2_and_resolves_previous_snapshot()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let scripts: &[(&str, &[&str], &str)] = &[
+        (
+            "MR_PLAN_MARKER",
+            &[
+                r#"[{"code":"K-1","title":"One","brief":"first"},{"code":"K-2","title":"Two","brief":"second"}]"#,
+            ],
+            r#"[{"code":"K-1","title":"One","brief":"first"},{"code":"K-2","title":"Two","brief":"second"}]"#,
+        ),
+        (
+            "MR_BUILD_MARKER",
+            &[
+                r#"{"price":10,"card":"K-1"}"#,
+                r#"{"price":25,"card":"K-2"}"#,
+                r#"{"price":30,"card":"K-1"}"#,
+                r#"{"price":45,"card":"K-2"}"#,
+            ],
+            r#"{"price":45,"card":"K-2"}"#,
+        ),
+        (
+            "MR_REVIEW_MARKER",
+            &[
+                r#"{"verdict":"rejected","findings":["Reprice in round 2"]}"#,
+                r#"{"verdict":"approved","findings":[]}"#,
+            ],
+            r#"{"verdict":"approved","findings":[]}"#,
+        ),
+    ];
+    let (d, project_id) = boot_daemon(&root, scripts).await?;
+    let outcome = async {
+        let plan_agent = create_agent(
+            &d,
+            "Card Planner",
+            "MR_PLAN_MARKER",
+            json!({"kind": "cards", "placeholder_note": null}),
+        )
+        .await?;
+        let build_agent = create_agent(
+            &d,
+            "Card Pricer",
+            "MR_BUILD_MARKER",
+            price_data_contract(),
+        )
+        .await?;
+        let review_agent = create_agent(
+            &d,
+            "Whole Reviewer",
+            "MR_REVIEW_MARKER",
+            json!({"kind": "verdict"}),
+        )
+        .await?;
+
+        let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "flow_id": "flw_multi_round_files",
+            "name": "Multi Round Files",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 12, "y": 0}},
+            "turns": [
+                {"id": "s_plan", "order_index": 1, "title": "Plan", "description": "", "output_kind": "Cards"},
+                {
+                    "id": "s_build",
+                    "order_index": 2,
+                    "title": "Build",
+                    "description": "",
+                    "output_kind": "Data",
+                    "step_mode": "per_card_loop",
+                    "max_parallel_cards": 1,
+                    "inputs": [{"mode": "none", "source": "n_plan"}]
+                },
+                {"id": "s_review", "order_index": 3, "title": "Review", "description": "", "output_kind": "Verdict"}
+            ],
+            "inputs": [],
+            "loops": [],
+            "agents": [
+                {"node_id": "n_plan", "label": "Planner", "agent_id": plan_agent, "turn_id": "s_plan", "position": {"x": 2, "y": 0}},
+                {"node_id": "n_build", "label": "Builder", "agent_id": build_agent, "turn_id": "s_build", "position": {"x": 5, "y": 0}},
+                {"node_id": "n_review", "label": "Reviewer", "agent_id": review_agent, "turn_id": "s_review", "position": {"x": 8, "y": 0}}
+            ],
+            "connections": [
+                {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_plan", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e2", "from_node": "n_plan", "from_port": "text", "to_node": "n_build", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e3", "from_node": "n_build", "from_port": "text", "to_node": "n_review", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}
+            ]
+        }))?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        let (st, body) = send(
+            &d,
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(&graph)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+
+        let (st, sess) = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": project_id,
+                "flow_id": "flw_multi_round_files",
+                "title": "Multi Round Session",
+                "brief": "Price two cards across two rounds",
+                "yolo_enabled": true,
+                "yolo": yolo_all_gates(),
+                "turns": [],
+                "max_rounds": 2,
+                "delivery_policy": "Manual"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{sess}");
+        let sid = sess["id"].as_str().ok_or("no session id")?;
+
+        let completed = wait_until(&d, &root, sid, |s, _| {
+            matches!(s.status, SessionStatus::Completed | SessionStatus::Failed).then(|| s.clone())
+        })
+        .await?;
+        assert_eq!(completed.status, SessionStatus::Completed, "{:?}", completed.turns);
+        assert_eq!(completed.current_round, 2);
+
+        let paths = WorkspacePaths::of(&root.join("ws"));
+        let session_id = SessionId::new(sid);
+        let r1 = NonZeroU32::MIN;
+        let r2 = NonZeroU32::MIN.saturating_add(1);
+        let r1_dir = paths.session_round_dir(&session_id, r1).ok_or("r1_dir")?;
+        let r2_dir = paths.session_round_dir(&session_id, r2).ok_or("r2_dir")?;
+
+        // Round 1 files stayed untouched as they were at the end of Round 1 (holding last card's value).
+        let r1_build_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(r1_dir.join("n_build.json"))?)?;
+        assert_eq!(r1_build_disk, json!({"price": 25, "card": "K-2"}));
+        let r1_plan_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(r1_dir.join("n_plan.json"))?)?;
+        assert_eq!(
+            r1_plan_disk,
+            json!([
+                {"code": "K-1", "title": "One", "brief": "first"},
+                {"code": "K-2", "title": "Two", "brief": "second"}
+            ])
+        );
+        let r1_rev_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(r1_dir.join("n_review.json"))?)?;
+        assert_eq!(
+            r1_rev_disk,
+            json!({"verdict": "rejected", "findings": ["Reprice in round 2"]})
+        );
+
+        // Round 2 files written in rounds/2 (overwriting per card in round 2).
+        let r2_build_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(r2_dir.join("n_build.json"))?)?;
+        assert_eq!(r2_build_disk, json!({"price": 45, "card": "K-2"}));
+        let r2_rev_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(r2_dir.join("n_review.json"))?)?;
+        assert_eq!(r2_rev_disk, json!({"verdict": "approved", "findings": []}));
+
+        // AC2: `context_snapshot` over the two rounds' samples resolves `previous.<node>.<field>`
+        // in round 2 to the value in `rounds/1/<node>.json` and to `None` in round 1.
+        let store = match d.state().workspaces.lookup(&root.join("ws")).await? {
+            WorkspaceLookup::Open(s) => s,
+            WorkspaceLookup::Unavailable(_)
+            | WorkspaceLookup::Uninitialized(_)
+            | WorkspaceLookup::Outdated(_) => return Err("workspace not open".into()),
+        };
+        let r1_samples = load_checked_round_samples(store.db(), &graph, &completed, r1).await?;
+        let r2_samples = load_checked_round_samples(store.db(), &graph, &completed, r2).await?;
+
+        let snap_r1 = context_snapshot(&completed.brief, r1, &r1_samples, &[]);
+        let snap_r2 = context_snapshot(&completed.brief, r2, &r2_samples, &r1_samples);
+
+        let prev_price = parse_context_ref("previous.n_build.price")
+            .map_err(|e| format!("parse previous.n_build.price: {e:?}"))?;
+        let cur_price =
+            parse_context_ref("n_build.price").map_err(|e| format!("parse n_build.price: {e:?}"))?;
+        let prev_card = parse_context_ref("previous.n_build.card")
+            .map_err(|e| format!("parse previous.n_build.card: {e:?}"))?;
+        let prev_verdict = parse_context_ref("previous.n_review.verdict")
+            .map_err(|e| format!("parse previous.n_review.verdict: {e:?}"))?;
+        let cur_verdict = parse_context_ref("n_review.verdict")
+            .map_err(|e| format!("parse n_review.verdict: {e:?}"))?;
+
+        assert_eq!(resolve_context_ref(&prev_price, &snap_r1), None);
+        assert_eq!(
+            resolve_context_ref(&cur_price, &snap_r1),
+            Some(r1_build_disk["price"].clone())
+        );
+        assert_eq!(
+            resolve_context_ref(&prev_price, &snap_r2),
+            Some(r1_build_disk["price"].clone())
+        );
+        assert_eq!(
+            resolve_context_ref(&prev_card, &snap_r2),
+            Some(r1_build_disk["card"].clone())
+        );
+        assert_eq!(
+            resolve_context_ref(&cur_price, &snap_r2),
+            Some(r2_build_disk["price"].clone())
+        );
+        assert_eq!(resolve_context_ref(&prev_verdict, &snap_r2), Some(json!("fail")));
+        assert_eq!(resolve_context_ref(&cur_verdict, &snap_r2), Some(json!("pass")));
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn symlinked_rounds_dir_writes_nothing_succeeds_step_and_records_one_calm_turn_activity_line()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let scripts: &[(&str, &[&str], &str)] = &[(
+        "SYMLINK_QUOTE_MARKER",
+        &[r#"{"price":15}"#],
+        r#"{"price":15}"#,
+    )];
+    let (d, project_id) = boot_daemon(&root, scripts).await?;
+    let outcome = async {
+        let pricer_id = create_agent(
+            &d,
+            "Symlink Pricer",
+            "SYMLINK_QUOTE_MARKER",
+            price_data_contract(),
+        )
+        .await?;
+        let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "flow_id": "flw_symlink_rounds",
+            "name": "Symlink Rounds",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [
+                {
+                    "id": "s_quote",
+                    "order_index": 1,
+                    "title": "Quote",
+                    "description": "",
+                    "output_kind": "Data",
+                    "wait_for_me": true
+                }
+            ],
+            "inputs": [],
+            "loops": [],
+            "agents": [
+                {"node_id": "n_quote", "label": "Pricer", "agent_id": pricer_id, "turn_id": "s_quote", "position": {"x": 2, "y": 0}}
+            ],
+            "connections": [
+                {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_quote", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}
+            ]
+        }))?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        let (st, _) = send(
+            &d,
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(graph)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let (st, sess) = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": project_id,
+                "flow_id": "flw_symlink_rounds",
+                "title": "Symlink Session",
+                "brief": "Guard symlinked rounds folder",
+                "yolo_enabled": false,
+                "turns": [],
+                "delivery_policy": "Manual"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{sess}");
+        let sid = sess["id"].as_str().ok_or("no session id")?;
+        let session_id = SessionId::new(sid);
+
+        // Wait until `PreTurnWaitForMe` gate opens before Step 1 runs.
+        let gate = {
+            let mut found_gate = None;
+            for _ in 0..300 {
+                if let WorkspaceLookup::Open(store) =
+                    d.state().workspaces.lookup(&root.join("ws")).await?
+                {
+                    let gates = store.db().list_gates(Some(&session_id)).await?;
+                    if let Some((g, _)) = gates
+                        .into_iter()
+                        .find(|(g, open)| *open && g.kind == GateKind::PreTurnWaitForMe)
+                    {
+                        found_gate = Some(g);
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            found_gate.ok_or("timed out waiting for PreTurnWaitForMe gate")?
+        };
+
+        // Plant `<ws>/.prometheon/sessions/<sid>/rounds` as a symlink leaving the workspace.
+        let outside_dir = root.join("outside_escape");
+        std::fs::create_dir_all(&outside_dir)?;
+        let paths = WorkspacePaths::of(&root.join("ws"));
+        let r1_dir = paths
+            .session_round_dir(&session_id, NonZeroU32::MIN)
+            .ok_or("r1_dir")?;
+        let rounds_link = r1_dir.parent().ok_or("rounds_link")?;
+        if let Some(session_folder) = rounds_link.parent() {
+            std::fs::create_dir_all(session_folder)?;
+        }
+        std::os::unix::fs::symlink(&outside_dir, rounds_link)?;
+
+        // Approve the gate so Step 1 executes.
+        let (dec_st, dec_body) = send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id),
+            Some(json!({
+                "expected_version": gate.version,
+                "decision": {"decision": "approve"}
+            })),
+        )
+        .await?;
+        assert!(dec_st.is_success(), "{dec_st}: {dec_body}");
+
+        // Step 1 MUST still succeed even though `rounds` was refused!
+        let completed = wait_until(&d, &root, sid, |s, _| {
+            matches!(s.status, SessionStatus::Completed | SessionStatus::Failed).then(|| s.clone())
+        })
+        .await?;
+        assert_eq!(completed.status, SessionStatus::Completed, "{:?}", completed.turns);
+        let quote_turn = completed.turns.first().ok_or("missing Quote turn")?;
+        assert_eq!(quote_turn.status, TurnStatus::Done);
+
+        // Nothing written outside `<workspace>/.prometheon`, and exactly one calm activity line recorded.
+        assert_eq!(
+            std::fs::read_dir(&outside_dir)?.count(),
+            0,
+            "nothing may be written through a symlink leaving the workspace"
+        );
+        let round_notes: Vec<&str> = quote_turn
+            .activity
+            .iter()
+            .map(|a| a.text.as_str())
+            .filter(|t| t.contains("Round 1 output files were not written"))
+            .collect();
+        assert_eq!(round_notes.len(), 1, "{:?}", quote_turn.activity);
+        assert!(
+            round_notes[0].contains("symbolic link"),
+            "{}",
+            round_notes[0]
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
 }
