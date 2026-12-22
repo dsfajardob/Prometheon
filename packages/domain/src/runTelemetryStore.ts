@@ -657,19 +657,23 @@ function openLiveSession(sessionId: SessionId): boolean {
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
     onEphemeral: (event): void => {
-      if (event.payload.type === 'replay_done') entry.replayed = true;
-      else receiveLiveEphemeral(event);
+      if (event.payload.type !== 'replay_done') { receiveLiveEphemeral(event); return; }
+      // Every socket, first or after a restart or a lag, reads what runs now once its replay is
+      // over: the read then covers every start the replay held.
+      entry.replayed = true;
+      seedLiveRunning(sessionId, entry);
     },
     onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
     onStateChange: (state): void => {
+      // A read still asked belongs to a connection that ended: its answer is dropped.
+      if (state !== 'connected') entry.pending = null;
+      // A new socket replays again: a start counts only after its own end of the replay.
+      if (state === 'connecting' || state === 'disconnected') entry.replayed = false;
       // The daemon cannot be reached: nothing is known to run.
-      if (state === 'error') { entry.replayed = false; entry.pending = null; setRunning(sessionId, () => undefined); }
+      if (state === 'error') setRunning(sessionId, () => undefined);
       if (state !== 'connected') return;
-      // Every socket, first or after a restart or a lag, starts from what the daemon says runs now.
-      entry.replayed = false;
       // The new socket's follows bring the text so far again: the text kept would be there twice.
       for (const [id, watch] of liveWatches) if (watch.sessionId === sessionId && watch.pinned > 0) dropLiveText(id);
-      seedLiveRunning(sessionId, entry);
     },
   });
   entry.close = (): void => { handle.close(); };

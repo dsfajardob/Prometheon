@@ -278,8 +278,9 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
     sockets[1]?.open();
     sockets[1]?.emit(started(1, 'inv_a', { turn_id: 'trn_1' }));
-    await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(2); });
+    expect(listRunningInvocations).toHaveBeenCalledTimes(1);
     sockets[1]?.emit(REPLAY_DONE);
+    expect(listRunningInvocations).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => { expect(running()).toEqual([]); });
     sockets[1]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
     expect(running()).toEqual(['inv_c']);
@@ -302,6 +303,42 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     expect(running()).toEqual([]);
     release();
     expect(useRunTelemetryStore.getState().liveRunningBySession).toEqual({});
+  });
+
+  it('reads what runs now once the replay is over: a start stored before the replay mark is in the list, each socket reads once, an answer after the close is dropped', async () => {
+    let stored: LiveRunningInvocation[] = [];
+    const listRunningInvocations = vi.fn(async (): Promise<LiveRunningInvocation[]> => stored);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', reconnectBaseDelayMs: 0,
+      webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
+    }));
+    opened.push(useRunTelemetryStore.getState().watchLiveSession(SESSION));
+    socket().open();
+    // Stored after the socket opened and before the daemon took its replay mark: it is replayed.
+    stored = [runningNow('inv_mid', {})];
+    socket().emit(started(1, 'inv_mid', {}));
+    expect(listRunningInvocations).not.toHaveBeenCalled();
+    socket().emit(REPLAY_DONE);
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_mid']); });
+
+    let answer: (list: LiveRunningInvocation[]) => void = () => {};
+    listRunningInvocations.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    socket().drop(1006);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
+    sockets[1]?.open();
+    sockets[1]?.emit(REPLAY_DONE);
+    expect(listRunningInvocations).toHaveBeenCalledTimes(2);
+    sockets[1]?.drop(1006);
+    answer([]);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(running()).toEqual(['inv_mid']);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
+    stored = [];
+    sockets[2]?.open();
+    sockets[2]?.emit(REPLAY_DONE);
+    expect(listRunningInvocations).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => { expect(running()).toEqual([]); });
   });
 
   it('a session watch that joins an open socket reads what runs now and takes the starts that follow', async () => {
@@ -350,6 +387,7 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
     opened.push(useRunTelemetryStore.getState().watchLiveSession(SESSION));
     sockets.at(-1)?.open();
+    sockets.at(-1)?.emit(REPLAY_DONE);
     await vi.waitFor(() => { expect(running()).toEqual(['inv_w', 'inv_c']); });
     const read = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
     expect(runningInvocationOf(read, { turnId: 'trn_1', agentId: 'agt_1' })).toBe('inv_w');
@@ -369,6 +407,7 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
       const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
       const live = sockets.at(-1);
       live?.open();
+      expect(listRunningInvocations, label).not.toHaveBeenCalled();
       live?.emit(REPLAY_DONE);
       for (const frame of inFlight) live?.emit(frame);
       answerRead(answer.map((id) => runningNow(id, {})));
