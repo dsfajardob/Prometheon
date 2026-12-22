@@ -5,3 +5,4 @@ export * from './projectsAgents';
 export * from './agentProfileRules';
 export * from './gateRules';
 export * from './loopPolicyRules';
+export * from './secretMark';
