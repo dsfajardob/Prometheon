@@ -28,10 +28,12 @@ use flow_engine::{
     agent_binding::with_handed_text_slot,
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
+    effective_question_policy,
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
+    is_ask_user_enabled,
     prompt_composer::node_output_contract,
-    resolve_agent,
+    question_instructions, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
 };
 use tokio::sync::mpsc;
@@ -303,13 +305,50 @@ pub fn grant_talk_lines(
         if ask_agents.is_empty() || !may_consult(&node.snapshot.budgets, 0) {
             return false;
         }
-        node.grants = ToolGrantSet {
-            tools: vec![AgentToolName::AskAgent],
-            ask_agents,
-            writable_paths: Vec::new(),
-        };
+        if !node.grants.tools.contains(&AgentToolName::AskAgent) {
+            node.grants.tools.push(AgentToolName::AskAgent);
+        }
+        node.grants.ask_agents = ask_agents;
         true
     });
+}
+
+/// Grants `ask_user` to each planned work node of `authored_flow` where
+/// [`is_ask_user_enabled`] holds, and returns each node's `(work, consult)` runtime question
+/// prompt parts from that exact same decision so grant and prompt instructions never disagree.
+pub fn grant_question_asking(
+    authored_flow: &FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, (ComposedPromptPart, ComposedPromptPart)> {
+    let ui = authored_flow.ui_meta.as_ref();
+    let flow_policy = ui.and_then(|m| m.question_policy);
+    let steps = ui.map_or(&[][..], |m| m.turns.as_slice());
+    let mut out = BTreeMap::new();
+    for (node_id, plan) in planned.iter_mut() {
+        let node = authored_flow.nodes.iter().find(|n| &n.id == node_id);
+        let step = node
+            .and_then(|n| n.ui_meta.as_ref()?.turn_id.as_ref())
+            .and_then(|id| steps.iter().find(|s| &s.id == id));
+        let (policy, work_offered, consult_offered) = match (node, step) {
+            (Some(node), Some(step)) => (
+                effective_question_policy(flow_policy, step.question_policy),
+                is_ask_user_enabled(authored_flow, step, node, InvocationKind::Work),
+                is_ask_user_enabled(authored_flow, step, node, InvocationKind::Consult),
+            ),
+            _ => (effective_question_policy(flow_policy, None), false, false),
+        };
+        if work_offered && !plan.grants.tools.contains(&AgentToolName::AskUser) {
+            plan.grants.tools.push(AgentToolName::AskUser);
+        }
+        out.insert(
+            node_id.clone(),
+            (
+                question_instructions(policy, work_offered),
+                question_instructions(policy, consult_offered),
+            ),
+        );
+    }
+    out
 }
 
 /// The nodes whose prompt port has an incoming edge.

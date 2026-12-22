@@ -27,9 +27,10 @@ pub const URL_VAR: &str = "PROMETHEON_TOOL_URL";
 pub const HELPER_NAME: &str = "prometheon-tool";
 
 /// The helper subcommand of each tool the helper offers, as the agent types it.
-pub const HELPER_COMMANDS: [(&str, AgentToolName); 4] = [
+pub const HELPER_COMMANDS: [(&str, AgentToolName); 5] = [
     ("submit", AgentToolName::SubmitOutput),
     ("ask", AgentToolName::AskAgent),
+    ("ask-user", AgentToolName::AskUser),
     ("save-artifact", AgentToolName::SaveArtifact),
     ("get-artifact", AgentToolName::GetArtifact),
 ];
@@ -140,4 +141,33 @@ pub fn plan_coordinator_run(
 /// The folder the helper is put in front of `PATH` from.
 fn helper_dir(helper: &Path) -> Vec<PathBuf> {
     helper.parent().map(Path::to_path_buf).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_contracts::HarnessCapabilities;
+
+    #[test]
+    fn helper_commands_include_ask_user_and_emit_path_helper_prompt_note() {
+        assert_eq!(HELPER_COMMANDS.len(), 5);
+        assert!(HELPER_COMMANDS.contains(&("ask-user", AgentToolName::AskUser)));
+        assert_eq!(tool_wire_name(AgentToolName::AskUser), "ask_user");
+
+        let transport = PathHelperToolTransport::new(PathBuf::from("/opt/bin/prometheon-tool"));
+        assert!(transport.supports(&HarnessCapabilities::default()));
+        let endpoint = ToolEndpoint {
+            base_url: "http://127.0.0.1:4000".to_owned(),
+        };
+        let wiring = transport.wiring(&endpoint, &[AgentToolName::AskUser]);
+        let note = wiring
+            .prompt_note
+            .get(&AgentToolName::AskUser)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            note.contains("prometheon-tool ask-user") && note.contains("`ask_user`"),
+            "{note}"
+        );
+    }
 }
