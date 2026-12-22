@@ -754,12 +754,12 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
 }
 
 #[tokio::test]
-async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules()
+async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a_check()
 -> TestResult {
     let login = login();
     if std::env::var_os(probe("TOKEN")).is_none() {
         return run_in_child(
-            "a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules",
+            "a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a_check",
             &[(login.as_str(), OsStr::new("signed-in"))],
         );
     }
@@ -827,21 +827,23 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
 
     let [a, b] = scripts.map(|script| names_of(&script));
     assert!(!a.is_empty() && !b.is_empty(), "a CLI did not run");
-    // The billing variable and the sign-in name reach only the CLI that declares them, the
-    // agent's own name only its agent; the check rules hold back nothing of an agent run.
+    // The ticked billing variable and the sign-in name reach the CLI that declares them; to the
+    // other CLI and the check the billing name is an ordinary one, and this one looks like no
+    // secret. The agent's own name reaches only its agent; the check rules hold back nothing of
+    // an agent run.
     let own = ["FLOW_RUN_ID", "TMPDIR", "PROMETHEON_RUN_TICKET"];
     for ran in &a {
         assert_sees(ran, &["PATH", &billing, &login, &token, &plain], &[], CLI_A);
         assert_sees(ran, &own, &[USER_FLOW], CLI_A);
     }
     for ran in &b {
-        assert_sees(ran, &["PATH", &plain], &[&billing, &login, &token], CLI_B);
+        assert_sees(ran, &["PATH", &plain, &billing], &[&login, &token], CLI_B);
         assert_sees(ran, &own, &[USER_FLOW], CLI_B);
     }
     let checks = runs(&check_file);
     assert!(!checks.is_empty(), "the check command did not run");
     for ran in &checks {
-        assert_sees(ran, &["PATH"], &[&plain, &billing, &token], "the check");
+        assert_sees(ran, &["PATH", &billing], &[&plain, &token], "the check");
     }
 
     let audit_of = async |id: &str| -> TestResult<EnvAuditSummary> {
@@ -858,7 +860,7 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
     let b = audit_of(&format!("inv_{CLI_B}")).await?;
     assert_eq!(a.billing_passed, std::slice::from_ref(&billing));
     assert!(b.billing_passed.is_empty());
-    assert_eq!(held_for(&b, &billing), Some(EnvHeldBackReason::Billing));
+    assert!(b.passed.contains(&billing));
     assert_eq!(held_for(&b, &token), Some(EnvHeldBackReason::SecretName));
     assert!(a.passed.contains(&login));
     assert_eq!(held_for(&b, &login), Some(EnvHeldBackReason::SecretName));
@@ -1086,9 +1088,10 @@ async fn code_nodes_and_their_test_runs_inherit_only_their_basics_and_what_they_
     assert!(done.failure.is_none(), "the code node failed");
     let seen = runs(&node_file);
     let ran = seen.first().ok_or("the code node did not run")?;
-    // A declared name passes, a billing one never does; nothing it did not get before is added.
-    let unseen = [billing.as_str(), "HOME", plain.as_str(), url.as_str()];
-    assert_sees(ran, &["PATH", &token], &unseen, "the code node");
+    // Its declared names pass, a billing one too (no CLI reads it here); nothing it did not get
+    // before is added.
+    let unseen = ["HOME", plain.as_str(), url.as_str()];
+    assert_sees(ran, &["PATH", &token, &billing], &unseen, "the code node");
 
     let daemon = start(&tmp.path().join("data"), At(Vec::new())).await?;
     let mut client = Client {

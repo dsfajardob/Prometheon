@@ -2071,7 +2071,7 @@ export type EnvHeldBackReason =
 export type EnvNameRules = {
 	/**
 	 *  Passed on even where the filter or strict mode would hold it back. Never passes a
-	 *  billing variable: only `ProjectEnvPolicy::billing_opt_in` does.
+	 *  billing variable to a CLI that declares it: only `ProjectEnvPolicy::billing_opt_in` does.
 	 */
 	pass?: string[],
 	/**  Held back even where the filter would pass it on. */
@@ -5042,9 +5042,10 @@ export type ProjectDocumentsSettings = {
  *  default: not strict, no rules, nothing ticked.
  * 
  *  How one variable is decided, first match wins:
- *  1. A billing variable (`HarnessEnvFacts::billing_env_vars` of any harness) is held back
- *     unless its name is in `billing_opt_in` and the process is a run of a harness that lists
- *     it. No `pass` rule passes it.
+ *  1. A billing variable of the harness about to run (its `HarnessEnvFacts::billing_env_vars`)
+ *     is held back unless its name is in `billing_opt_in`, strict or not. No `pass` rule and no
+ *     kept name passes it. For every other process (another harness, a code node, a check) the
+ *     name is an ordinary one and the levels below decide.
  *  2. The agent's own rules (`agents[<id>]`, then the agent definition's `env_names` as `pass`).
  *  3. The rules of the process kind: `check` or `preview` when set, else `pass`/`hold_back`.
  *  4. A login name of the harness about to run (`HarnessEnvFacts::login_env_names`) is passed.
@@ -5070,7 +5071,8 @@ export type ProjectEnvPolicy = {
 	preview?: EnvNameRules | null,
 	/**
 	 *  Exact names of the billing variables the user ticked: each makes its CLI bill another
-	 *  account than the user's plan, and is passed on only to runs of that CLI.
+	 *  account than the user's plan, and without a tick is held back from the runs of a CLI
+	 *  that declares it. A tick changes nothing for any other process.
 	 */
 	billing_opt_in?: string[],
 };

@@ -248,6 +248,8 @@ fn billing_names(facts: &HarnessEnvFacts) -> Vec<String> {
         .collect()
 }
 
+/// The billing names every registered harness declares: what a tick is checked against when
+/// the policy is saved (a run is told its own CLI's names only).
 fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) -> Vec<String> {
     facts.values().flat_map(billing_names).collect()
 }
@@ -363,7 +365,8 @@ pub(crate) struct EnvFor<'a> {
     /// The agent's own names (its definition, or a node's override), also kept unless a
     /// project `agent_overrides` entry sets names: those stand in their place.
     pub own_names: &'a [String],
-    /// The CLI about to run: its sign-in names pass, and its billing names when ticked.
+    /// The CLI about to run: its sign-in names pass, and its billing names only when ticked.
+    /// `None` (no CLI): no name is a billing one, the later levels decide.
     pub harness: Option<&'a HarnessId>,
     /// The only names the process could inherit (a code node or a custom program starts from an
     /// empty environment); `None`: the daemon's whole environment.
@@ -392,15 +395,15 @@ pub(crate) fn process_env(
     if let Some(only) = target.only {
         host.retain(|(name, _)| only.iter().any(|n| same_name(n, name)));
     }
-    let facts = registry.map(harness_facts).unwrap_or_default();
-    let own = target.harness.and_then(|id| facts.get(id));
+    // Only the CLI about to run: a key changes who pays only for the CLI that declares it, and
+    // a process of no CLI (a code node, a custom program, a check) gets no billing rule.
+    let own = (target.harness).and_then(|id| registry.and_then(|r| r.env_facts(id)));
     let request = EnvFilterRequest {
         scope: target.scope,
         agent_id: target.agent_id.cloned(),
         keep_names: target.keep_names.to_vec(),
-        login_env_names: own.map(|f| f.login_env_names.clone()).unwrap_or_default(),
-        harness_billing_names: own.map(billing_names).unwrap_or_default(),
-        all_billing_names: all_billing_names(&facts),
+        login_env_names: (own.as_ref().map(|f| f.login_env_names.clone())).unwrap_or_default(),
+        harness_billing_names: own.as_ref().map(billing_names).unwrap_or_default(),
     };
     filter_process_env(&host, catalog, policy, &request)
 }
@@ -487,7 +490,6 @@ fn start_preview(
     catalog: &EnvCatalogFile,
     policy: &ProjectEnvPolicy,
     asked: &[(HarnessId, HarnessEnvFacts)],
-    all_billing: &[String],
 ) -> EnvStartPreview {
     let mut held = BTreeSet::new();
     let mut cli_read = Vec::new();
@@ -497,7 +499,6 @@ fn start_preview(
             scope: EnvScope::Agent,
             login_env_names: facts.login_env_names.clone(),
             harness_billing_names: billing.clone(),
-            all_billing_names: all_billing.to_vec(),
             ..EnvFilterRequest::default()
         };
         for entry in filter_process_env(host, catalog, policy, &request).held_back {
@@ -557,8 +558,13 @@ pub(crate) async fn get_environment_preview(
         *declared = facts.get(id).cloned().unwrap_or_default();
     }
     let (host, unreadable) = host_environment();
-    let (catalog, all_billing) = (&state.environment.catalog, all_billing_names(&facts));
-    let preview = start_preview(&host, unreadable, catalog, &policy, &asked, &all_billing);
+    let preview = start_preview(
+        &host,
+        unreadable,
+        &state.environment.catalog,
+        &policy,
+        &asked,
+    );
     Ok(Json(preview))
 }
 
@@ -623,21 +629,13 @@ mod tests {
             .map(|name| ((*name).to_owned(), "v".to_owned()))
             .collect();
         let asked = [(HarnessId::new("h1"), facts)];
-        let all = vec!["CLI_BILLING".to_owned()];
         let read = |preview: &EnvStartPreview| -> Vec<(String, EnvHeldBackReason)> {
             (preview.cli_read.iter())
                 .map(|r| (r.name.clone(), r.reason))
                 .collect()
         };
 
-        let plain = start_preview(
-            &host,
-            1,
-            &catalog,
-            &ProjectEnvPolicy::default(),
-            &asked,
-            &all,
-        );
+        let plain = start_preview(&host, 1, &catalog, &ProjectEnvPolicy::default(), &asked);
         assert_eq!(
             plain.held_back_count, 3,
             "GH_TOKEN, CLI_BILLING, one unreadable"
@@ -652,11 +650,39 @@ mod tests {
             billing_opt_in: vec!["CLI_BILLING".to_owned()],
             ..ProjectEnvPolicy::default()
         };
-        let ticked = start_preview(&host, 0, &catalog, &policy, &asked, &all);
+        let ticked = start_preview(&host, 0, &catalog, &policy, &asked);
         assert_eq!(ticked.held_back_count, 2, "GH_TOKEN, CLI_LOGIN_TOKEN");
         assert_eq!(
             read(&ticked),
             [("CLI_LOGIN_TOKEN".to_owned(), EnvHeldBackReason::ProjectRule)]
         );
+    }
+
+    /// A run is told its own CLI's billing names only, but a tick is checked against every
+    /// CLI's when the policy is saved.
+    #[test]
+    fn a_tick_is_refused_only_for_a_name_no_cli_declares() {
+        let declares = |name: &str| HarnessEnvFacts {
+            billing_env_vars: vec![BillingEnvVar {
+                name: name.to_owned(),
+                effect: "Bills another account.".to_owned(),
+            }],
+            ..HarnessEnvFacts::default()
+        };
+        let facts = BTreeMap::from([
+            (HarnessId::new("a"), declares("A_KEY")),
+            (HarnessId::new("b"), declares("B_KEY")),
+        ]);
+        let ticks = ["b_key", "NOBODY_KEY", "A_KEY"].map(str::to_owned).to_vec();
+        let policy = ProjectEnvPolicy {
+            billing_opt_in: ticks,
+            ..ProjectEnvPolicy::default()
+        };
+        let refused: Vec<(String, String)> = policy_errors(&policy, &all_billing_names(&facts))
+            .into_iter()
+            .map(|e| (e.field, e.code))
+            .collect();
+        let expected = [("billing_opt_in[1]", "unknown_billing_name")];
+        assert_eq!(refused, expected.map(|(f, c)| (f.to_owned(), c.to_owned())));
     }
 }

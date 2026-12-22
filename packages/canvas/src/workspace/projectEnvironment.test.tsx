@@ -112,16 +112,35 @@ describe('Project run environment (1440x900)', () => {
     expect(putEnvironment.mock.calls[0]?.[1].pass).toEqual(['GOPATH']);
   });
 
-  it('offers a tick box for a variable that changes who pays only when a CLI declares one', async () => {
-    const { client, putEnvironment } = fakeClient(respond({ hold_back: ['ANTHROPIC_*'] }, BILLING));
+  it('offers a tick only for a key that bills which is set on this machine or already ticked, naming its CLI and the rule', async () => {
+    useAgentRosterStore.setState({ harnesses: [overview('ClaudeCode', 'Claude Code'), overview('Pi', 'Pi')] });
+    const harnesses = {
+      ...BILLING,
+      Pi: { billing_env_vars: [{ name: 'OPENAI_API_KEY', effect: 'Bills that OpenAI account.' }, { name: 'GEMINI_API_KEY', effect: 'Bills that Gemini account.' }] },
+    };
+    const preview: EnvStartPreview = {
+      strict_mode: false, held_back_count: 2,
+      cli_read: [{ harness_id: 'Pi', name: 'OPENAI_API_KEY', reason: 'billing' }, { harness_id: 'ClaudeCode', name: 'CLAUDE_CODE_OAUTH_TOKEN', reason: 'project_rule' }],
+    };
+    const getStartPreview = vi.fn(() => Promise.resolve(preview));
+    const { client, putEnvironment } = fakeClient(respond({ hold_back: ['OPENAI_*'], billing_opt_in: ['GEMINI_API_KEY'] }, harnesses), { getStartPreview });
     render(<ProjectEnvironmentPanel projectId="p1" client={client} />);
-    const box = within(await screen.findByTestId('env-billing'));
-    expect(box.getByText('Bills your API account instead of your plan.')).toBeTruthy();
-    expect(box.getByText(/Claude Code/)).toBeTruthy();
-    fireEvent.click(screen.getByTestId('env-billing-ANTHROPIC_API_KEY'));
+    await screen.findByTestId('env-billing-OPENAI_API_KEY');
+    expect(getStartPreview).toHaveBeenCalledWith('p1', ['ClaudeCode', 'Pi']);
+    const box = within(screen.getByTestId('env-billing'));
+    // Set on this machine, and already ticked; the Claude Code key is neither, so no box.
+    expect(screen.getByTestId('env-billing-GEMINI_API_KEY')).toHaveProperty('checked', true);
+    expect(screen.queryByTestId('env-billing-ANTHROPIC_API_KEY')).toBeNull();
+    expect(box.getByText('Bills that OpenAI account.')).toBeTruthy();
+    expect(box.getAllByText(/· Pi/)).toHaveLength(2);
+    expect(screen.getByTestId('env-billing-rule').textContent).toBe('Held back from Pi unless you tick it here; other agents get it only if their own settings name it or you pass it on above.');
+    fireEvent.click(screen.getByTestId('env-billing-OPENAI_API_KEY'));
     expect(box.getByText(/although a held-back name matches it/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('env-billing-GEMINI_API_KEY'));
+    expect(screen.getByTestId('env-billing-GEMINI_API_KEY')).toHaveProperty('checked', false);
     fireEvent.click(screen.getByTestId('env-save'));
-    await waitFor(() => { expect(putEnvironment.mock.calls[0]?.[1].billing_opt_in).toEqual(['ANTHROPIC_API_KEY']); });
+    await waitFor(() => { expect(putEnvironment.mock.calls[0]?.[1].billing_opt_in).toEqual(['OPENAI_API_KEY']); });
+    expect(document.body.innerHTML).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
   });
 
   it('says in one start line how many variables are held back and which a CLI reads, and nothing when the read fails', async () => {

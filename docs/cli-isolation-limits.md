@@ -25,10 +25,22 @@ a CLI that cannot be found at all fails with a message that says the run has no 
 
 A CLI's definition file can name the variables it reads to find your sign-in (passed on to that
 CLI's runs, in a strict project too) and the variables that make it bill another account than
-your plan (held back from every run unless the project ticks them, and then passed on only to
-the runs of a CLI that declares them). The billing variables are exactly the API key and account
-token variables that the CLI's own `--help` names, read on 2026-12-21. A variable the help shows
-only as an example piped into a command is not one of them.
+your plan. The billing variables are exactly the API key and account token variables that the
+CLI's own `--help` names, read on 2026-12-21. A variable the help shows only as an example piped
+into a command is not one of them.
+
+A key changes who pays only for the CLI that reads it. So a billing variable is held back from
+the runs of a CLI that declares it unless the project ticks it, strict or not: no name an agent
+or the project passes on lets it through there. To every other process (an agent on another CLI,
+a code node, a check command) it is an ordinary name: its name looks like a secret, so the
+default rules hold it back, and an agent's own names or a name the project passes on let it
+through. For example, Pi declares `OPENAI_API_KEY`: a Pi agent gets it only once the project
+ticks it, even if the agent's own definition names it; a Claude Code agent whose own definition
+names `OPENAI_API_KEY` gets it with no tick, and one that does not name it does not get it.
+
+A Builder turn and the short run that checks whether a CLI's usage limit is over follow no
+project's rules, only the defaults: a key that bills for their CLI cannot be ticked for them and
+is always held back from them.
 
 - Claude Code (`claude --help`, 2.1.352): `ANTHROPIC_API_KEY` changes who pays.
   `CLAUDE_CODE_OAUTH_TOKEN` is its sign-in variable; the help does not name it.
@@ -48,8 +60,8 @@ only as an example piped into a command is not one of them.
 
 In a strict project a CLI with no sign-in variable gets none, so a CLI that signs in only through
 a variable it does not declare will not find its sign-in there. A variable no CLI declares is not
-treated as one that changes who pays; one whose name looks like a secret is still held back by
-the default rules.
+treated as one that changes who pays anywhere; one whose name looks like a secret is still held
+back by the default rules.
 
 ## Claude Code (`claude`, read at 2.1.352)
 
