@@ -529,6 +529,8 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         { "agent_id": "__all__", "changes": { "plugins": { ID: { "enabled": false } } } },
         { "agent_id": kept, "changes": on }, { "agent_id": imported, "changes": on }
     ]);
+    // The project holds HOME back: a plugin's server never brings it back as a kept name.
+    ps["environment"] = json!({ "hold_back": ["HOME"] });
     std::fs::write(&settings, ps.to_string())?;
 
     let nodes = [
@@ -559,6 +561,8 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         got[0].contains("server.mjs") && !got[1].contains("server.mjs"),
         "{got:?}"
     );
+    let home = |rec: &String| rec.lines().any(|l| l.starts_with("HOME="));
+    assert!(!got.iter().any(home), "HOME reached a CLI: {got:?}");
     // The agent file's permission setting is kept at its safe value.
     let safe = r#"PROMETHEON_PLUGIN_SETTINGS_JSON={"limit":7,"write":false}"#;
     assert!(got[2].lines().any(|l| l == safe), "{}", got[2]);

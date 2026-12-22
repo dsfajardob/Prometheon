@@ -119,6 +119,7 @@ impl LimitProbe for AdapterProbe {
             scope: EnvScope::Agent,
             agent_id: None,
             keep_names: &[],
+            own_names: &[],
             harness: Some(harness_id),
             only: None,
         };

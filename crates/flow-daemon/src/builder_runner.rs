@@ -421,6 +421,7 @@ pub(crate) async fn run_builder_turn(
         scope: EnvScope::Agent,
         agent_id: None,
         keep_names: &[],
+        own_names: &[],
         harness: Some(&cli.harness_id),
         only: None,
     };

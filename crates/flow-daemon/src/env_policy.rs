@@ -357,9 +357,12 @@ pub(crate) struct EnvFor<'a> {
     pub scope: EnvScope,
     /// The agent whose own rules (`ProjectEnvPolicy::agents`) apply.
     pub agent_id: Option<&'a AgentId>,
-    /// Names the process keeps anyway: the agent's `env_names`, or what a code node or a custom
-    /// program declares.
+    /// Names the process keeps anyway: what a wired MCP server, a code node or a custom program
+    /// declares.
     pub keep_names: &'a [String],
+    /// The agent's own names (its definition, or a node's override), also kept unless a
+    /// project `agent_overrides` entry sets names: those stand in their place.
+    pub own_names: &'a [String],
     /// The CLI about to run: its sign-in names pass, and its billing names when ticked.
     pub harness: Option<&'a HarnessId>,
     /// The only names the process could inherit (a code node or a custom program starts from an
@@ -403,8 +406,8 @@ pub(crate) fn process_env(
 }
 
 /// [`process_env`] under the rules of the workspace at `root`, read now: an edit counts from
-/// the next process on. An agent's process also keeps the names the project says every agent,
-/// or this one, keeps (`env_names`, the `agent_overrides` entries for all agents and for it).
+/// the next process on. An agent's process also keeps the project-wide `env_names`, and the
+/// `agent_overrides` entry for it (else for all agents) replaces its own names.
 /// A settings file that cannot be read stops the process (its rules are never skipped); the
 /// reason names the file, never a value.
 pub(crate) async fn workspace_process_env(
@@ -422,9 +425,15 @@ pub(crate) async fn workspace_process_env(
             keep.extend(settings_key::<Vec<String>>(&mut file, &path, "env_names")?);
             let layers: Vec<ProjectAgentOverride> =
                 settings_key(&mut file, &path, "agent_overrides")?;
-            let own = (layers.into_iter())
-                .filter(|o| o.agent_id == *agent || o.agent_id.as_str() == ALL_AGENTS_SCOPE_KEY);
-            keep.extend(own.flat_map(|o| o.changes.env_names.unwrap_or_default()));
+            // This agent's entry wins over the one for all agents; an empty list keeps none.
+            let set = |id: &str| {
+                (layers.iter().filter(|o| o.agent_id.as_str() == id))
+                    .find_map(|o| o.changes.env_names.as_deref())
+            };
+            let own = set(agent.as_str()).or_else(|| set(ALL_AGENTS_SCOPE_KEY));
+            keep.extend_from_slice(own.unwrap_or(target.own_names));
+        } else {
+            keep.extend_from_slice(target.own_names);
         }
         Ok::<_, DaemonError>((policy, keep))
     };

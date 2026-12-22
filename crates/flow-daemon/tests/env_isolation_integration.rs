@@ -452,7 +452,8 @@ async fn an_agent_run_inherits_what_its_project_rules_pass_read_at_each_start() 
 #[tokio::test]
 async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_runs() -> TestResult
 {
-    let kept = ["PROJECT", "AGENT", "NODE", "MCP"].map(|by| probe(&format!("KEPT_{by}_TOKEN")));
+    let kept =
+        ["PROJECT", "AGENT", "NODE", "MCP", "ALL"].map(|by| probe(&format!("KEPT_{by}_TOKEN")));
     if std::env::var_os(probe("TOKEN")).is_none() {
         let extra: Vec<(&str, &OsStr)> = (kept.iter())
             .map(|name| (name.as_str(), OsStr::new("kept")))
@@ -462,7 +463,7 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
             &extra,
         );
     }
-    let [by_project, by_agent, by_node, by_server] = kept.each_ref().map(String::as_str);
+    let [by_project, by_agent, by_node, by_server, by_all] = kept.each_ref().map(String::as_str);
     let tmp = TempDir::new()?;
     let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
     std::fs::create_dir_all(&bin)?;
@@ -501,10 +502,12 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
         agents.push(made["id"].as_str().ok_or("no agent id")?.to_owned());
     }
     let [wired, plain] = <[String; 2]>::try_from(agents).map_err(|_| "two agents")?;
-    // Every agent of the project keeps one name, the wired agent one more.
+    // Every agent of the project keeps one name; an override entry replaces an agent's own
+    // names, and the wired agent's entry wins over the one for all agents.
     let settings = WorkspacePaths::of(&ws).settings_file;
     std::fs::create_dir_all(settings.parent().ok_or("no .prometheon")?)?;
     let layers = json!({ "env_names": [by_project], "agent_overrides": [
+        { "agent_id": "__all__", "changes": { "env_names": [by_all] } },
         { "agent_id": wired, "changes": { "env_names": [by_agent] } }] });
     std::fs::write(&settings, layers.to_string())?;
 
@@ -594,12 +597,17 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
     );
     let token = probe("TOKEN");
     for ran in &on_wired {
-        let seen = [by_project, by_agent, by_node, by_server];
-        assert_sees(ran, &seen, &[token.as_str()], "the wired node");
+        let seen = [by_project, by_agent, by_server];
+        assert_sees(
+            ran,
+            &seen,
+            &[by_node, by_all, token.as_str()],
+            "the wired node",
+        );
     }
     for ran in &on_plain {
         let unseen = [by_agent, by_node, by_server, token.as_str()];
-        assert_sees(ran, &[by_project], &unseen, "the plain node");
+        assert_sees(ran, &[by_project, by_all], &unseen, "the plain node");
     }
     // The audit lists the kept names as passed.
     let audits: Vec<EnvAuditSummary> = (stored_audits(&ws).await?.into_iter().flatten())
@@ -610,7 +618,8 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
         let has = |audit: &&EnvAuditSummary| audit.passed.iter().any(|p| p == name);
         audits.iter().filter(has).count()
     };
-    assert_eq!((passed(by_project), passed(by_server)), (2, 1));
+    let counts = [by_project, by_server, by_all, by_node].map(passed);
+    assert_eq!(counts, [2, 1, 1, 0]);
     daemon.shutdown().await;
     Ok(())
 }

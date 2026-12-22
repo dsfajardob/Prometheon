@@ -265,6 +265,7 @@ impl NodeExecutor for CodeExecutor {
             scope: EnvScope::Agent,
             agent_id: None,
             keep_names: env_names,
+            own_names: &[],
             harness: None,
             only: Some(&inherits),
         };

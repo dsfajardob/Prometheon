@@ -323,6 +323,7 @@ async fn test_run_code_node(
         scope: EnvScope::Agent,
         agent_id: None,
         keep_names: &resolved.env_names,
+        own_names: &[],
         harness: None,
         only: Some(&inherits),
     };

@@ -151,6 +151,7 @@ async fn start_custom_program_trial(
         scope: EnvScope::Agent,
         agent_id: Some(&agent.id),
         keep_names: &decl.env_names,
+        own_names: &[],
         harness: None,
         only: Some(&inherits),
     };

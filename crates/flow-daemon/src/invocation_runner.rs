@@ -660,6 +660,7 @@ impl InvocationRunner {
                     scope: EnvScope::Check,
                     agent_id: None,
                     keep_names: &[],
+                    own_names: &[],
                     harness: None,
                     only: None,
                 };
@@ -907,14 +908,16 @@ impl InvocationRunner {
             .then_some(&invocation.mcp_servers)
             .into_iter()
             .flatten();
-        let keep: Vec<String> = (plan.agent_snapshot.env_names.iter().flatten())
-            .chain(servers.flat_map(|server| &server.env_names))
+        // A plugin's server also lists the OS basics: those meet the project's rules instead.
+        let keep: Vec<String> = (servers.flat_map(|server| &server.env_names))
+            .filter(|name| !flow_harnesses::is_os_baseline_env(name))
             .cloned()
             .collect();
         let agent = EnvFor {
             scope: EnvScope::Agent,
             agent_id: Some(&plan.agent_id),
             keep_names: &keep,
+            own_names: plan.agent_snapshot.env_names.as_deref().unwrap_or_default(),
             harness: Some(provider),
             only: None,
         };
