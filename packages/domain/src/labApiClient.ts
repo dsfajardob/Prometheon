@@ -63,6 +63,8 @@ export interface LabApiClient {
   readonly acceptProposal: (id: LabProposalId, req: ProposalAcceptRequest) => Promise<Proposal>;
   readonly refuseProposal: (id: LabProposalId) => Promise<Proposal>;
   readonly undoProposal: (id: LabProposalId) => Promise<Proposal>;
+  /** Stops a running review through its run's cancel route (`LabReview.run_id`). */
+  readonly stopReview: (runId: RunId) => Promise<unknown>;
 }
 
 type P<T> = (v: unknown, f: string) => T;
@@ -475,5 +477,6 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
     acceptProposal: async (id, req) => send('POST', proposal(id, 'accept'), req, parseProposal),
     refuseProposal: async (id) => send('POST', proposal(id, 'refuse'), {}, parseProposal),
     undoProposal: async (id) => send('POST', proposal(id, 'undo'), {}, parseProposal),
+    stopReview: async (runId) => flows.cancelRun(runId),
   };
 }

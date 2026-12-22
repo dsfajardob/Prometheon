@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { selectPluginSurfaces } from '@prometheon/contracts';
 import type {
   LabProposalsResponse, LabReview, LabReviewPreflight, PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, Proposal, ProposalImpact, ProposalTarget, ProposalView,
@@ -46,6 +46,7 @@ function proposalsClient(lists: readonly LabProposalsResponse[], over: Partial<P
     acceptProposal: vi.fn(() => Promise.resolve(proposal({ status: 'accepted' }))),
     refuseProposal: vi.fn(() => Promise.resolve(proposal({ status: 'refused' }))),
     undoProposal: vi.fn(() => Promise.resolve(proposal({ status: 'undone' }))),
+    stopReview: vi.fn(() => Promise.resolve({ run_id: 'run_rv', cancelled: true })),
     ...over,
   };
 }
@@ -69,12 +70,12 @@ describe('Coach proposals (1440x900)', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   it('the lab client reads every target kind, tells a preflight from a started review, and posts to the module routes', async () => {
     const views = TARGETS.map((target, i) => ({ proposal: proposal({ proposal_id: `p${String(i)}`, target }), impact: i === 0 ? record(6, 4) : null }));
     const bodies = [json(answer(views, { reviews: [REVIEW] })), json(PREFLIGHT), json(REVIEW, 202), json(proposal({ status: 'accepted_after_edit', applied: 'Mine' })),
-      json(proposal({ status: 'refused' })), json(proposal({ status: 'undone', undo_revision: 4 })), json({ ...answer([]), coach: { trigger: 'always' } })];
+      json(proposal({ status: 'refused' })), json(proposal({ status: 'undone', undo_revision: 4 })), json({ run_id: 'run_rv', cancelled: true }), json({ ...answer([]), coach: { trigger: 'always' } })];
     const spy = vi.fn((_u: string, _i?: RequestInit) => Promise.resolve(bodies.shift() ?? json(null)));
     vi.stubGlobal('fetch', spy);
     const c = createLabApiClient('http://d.test/', () => 'prj');
@@ -87,6 +88,7 @@ describe('Coach proposals (1440x900)', () => {
     expect((await c.acceptProposal('p1', { edited_value: 'Mine' })).status).toBe('accepted_after_edit');
     expect((await c.refuseProposal('p1')).status).toBe('refused');
     expect((await c.undoProposal('p1')).undo_revision).toBe(4);
+    await c.stopReview('run_rv');
     await expect(c.listProposals()).rejects.toThrow(/trigger/);
     expect(spy.mock.calls.map(([u, i]) => `${i?.method ?? 'GET'} ${u}${typeof i?.body === 'string' ? ` ${i.body}` : ''}`)).toEqual([
       'GET http://d.test/api/modules/prompt_lab/proposals?project_id=prj&session_id=ses1',
@@ -95,6 +97,7 @@ describe('Coach proposals (1440x900)', () => {
       'POST http://d.test/api/modules/prompt_lab/proposals/p1/accept?project_id=prj {"edited_value":"Mine"}',
       'POST http://d.test/api/modules/prompt_lab/proposals/p1/refuse?project_id=prj {}',
       'POST http://d.test/api/modules/prompt_lab/proposals/p1/undo?project_id=prj {}',
+      'POST http://d.test/api/runs/run_rv/cancel',
       'GET http://d.test/api/modules/prompt_lab/proposals?project_id=prj',
     ]);
   });
@@ -122,16 +125,50 @@ describe('Coach proposals (1440x900)', () => {
     expect(screen.queryByTestId('review-preflight')).toBeNull();
   });
 
+  const CHANGED = 'Files in this project changed while the review ran.';
   it.each([
-    ['unset coach', answer([], { coach: { trigger: 'offer_after_session' } }), 'coach-unset', false],
-    ['offer after a session', answer([], { coach: { coach_agent_id: 'agt_coach', trigger: 'offer_after_session' } }), 'coach-offer', true],
-    ['failed review', answer([], { reviews: [{ ...REVIEW, status: 'failed', detail: 'The reply held no JSON' }] }), 'coach-ended', true],
-  ])('%s: the line it shows, and the button only with a coach', async (_label, list, line, button) => {
+    ['unset coach', answer([], { coach: { trigger: 'offer_after_session' } }), 'coach-unset', false, null],
+    ['offer after a session', answer([], { coach: { coach_agent_id: 'agt_coach', trigger: 'offer_after_session' } }), 'coach-offer', true, 'No proposals yet.'],
+    ['failed review', answer([], { reviews: [{ ...REVIEW, status: 'failed', detail: 'The reply held no JSON' }] }), 'coach-ended', true, 'No proposals yet.'],
+    ['succeeded review with a note', answer([], { reviews: [{ ...REVIEW, status: 'succeeded', detail: CHANGED }] }), 'coach-ended', true, 'No proposals yet.'],
+  ])('%s: the line it shows, and the button only with a coach', async (_label, list, line, button, none) => {
     const client = proposalsClient([list]);
     mount(client);
     expect(await screen.findByTestId(line)).toBeTruthy();
     expect(screen.queryByTestId('coach-review') !== null).toBe(button);
+    // "found nothing to change" only for a succeeded review with nothing to say.
+    expect(screen.queryByTestId('coach-none')?.textContent ?? null).toBe(none);
+    if (list.reviews[0]?.status === 'succeeded') expect(text('coach-ended')).toBe(`Notes from the last review: ${CHANGED}`);
     expect(client.requestReview).not.toHaveBeenCalled();
+  });
+
+  it('a running review is read again after a failed read, and Stop asks its run to stop once', async () => {
+    vi.useFakeTimers();
+    let release = (): void => {};
+    const running = answer([], { reviews: [REVIEW] });
+    const client = proposalsClient([], {
+      listProposals: vi.fn().mockResolvedValueOnce(running).mockRejectedValueOnce(new Error('The daemon did not answer.')).mockResolvedValueOnce(running)
+        .mockResolvedValue(answer([], { reviews: [{ ...REVIEW, status: 'cancelled' }] })),
+      stopReview: vi.fn(() => new Promise<unknown>((r) => { release = (): void => { r({ run_id: 'run_rv', cancelled: true }); }; })),
+    });
+    mount(client);
+    const wait = async (ms: number): Promise<void> => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    await wait(0);
+    expect(screen.getByTestId('coach-running')).toBeTruthy();
+    await wait(4000);
+    expect(screen.getByTestId('coach-proposals-error').textContent).toContain('The daemon did not answer.');
+    await wait(4000);
+    expect(client.listProposals).toHaveBeenCalledTimes(2);
+    await wait(4000);
+    expect(client.listProposals).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByTestId('coach-stop'));
+    expect(client.stopReview).toHaveBeenCalledWith('run_rv');
+    expect(screen.getByTestId('coach-stop').hasAttribute('disabled')).toBe(true);
+    release();
+    await wait(0);
+    expect(text('coach-ended')).toBe('The last review was stopped.');
+    expect(screen.queryByTestId('coach-stop')).toBeNull();
+    expect(client.stopReview).toHaveBeenCalledTimes(1);
   });
 
   it('a card shows the diff by line, the reason and its runs; Accept is visible, Edit and Refuse in the menu', async () => {
@@ -149,8 +186,15 @@ describe('Coach proposals (1440x900)', () => {
     expect(screen.queryByTestId('proposal-refuse-p1')).toBeNull();
     fireEvent.click(screen.getByTestId('proposal-accept-p1'));
     expect((await screen.findByTestId('proposal-error-p1')).textContent).toBe('This changed since the proposal was made.');
-    fireEvent.click(screen.getByTestId('proposal-menu-p1'));
-    fireEvent.click(screen.getByTestId('proposal-refuse-p1'));
+    // Refuse cannot be undone: it asks first, and Cancel refuses nothing.
+    for (const button of ['proposal-refuse-cancel', 'proposal-refuse-confirm']) {
+      fireEvent.click(screen.getByTestId('proposal-menu-p1'));
+      fireEvent.click(screen.getByTestId('proposal-refuse-p1'));
+      expect(text('proposal-refuse-dialog')).toContain('a new review, which is another paid run');
+      expect(client.refuseProposal).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId(button));
+      await waitFor(() => { expect(screen.queryByTestId('proposal-refuse-dialog')).toBeNull(); });
+    }
     await waitFor(() => { expect(client.refuseProposal).toHaveBeenCalledWith('p1'); });
     // The fake still answers it as pending: edit it and accept the user's own value.
     fireEvent.click(await screen.findByTestId('proposal-menu-p1'));

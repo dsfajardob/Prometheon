@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   LabProposalId, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewRequest, LabReviewSource, LabReviewStatus, PluginSurfaceProps, Proposal,
-  ProposalAcceptRequest,
+  ProposalAcceptRequest, RunId,
 } from '@prometheon/contracts';
-import { Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, SectionHeading } from '@prometheon/ui';
+import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button, Card, CardContent, CardFooter,
+  CardHeader, CardTitle, ErrorBanner, SectionHeading,
+} from '@prometheon/ui';
 import { ProposalDiffCard } from './ProposalDiffCard';
 
 /** The review and proposal routes of the Prompt Lab module, injected with the lab's client. */
@@ -16,13 +19,15 @@ export interface ProposalsClient {
   readonly acceptProposal: (id: LabProposalId, req: ProposalAcceptRequest) => Promise<Proposal>;
   readonly refuseProposal: (id: LabProposalId) => Promise<Proposal>;
   readonly undoProposal: (id: LabProposalId) => Promise<Proposal>;
+  /** Stops a running review through its run's cancel route; the review then ends as stopped. */
+  readonly stopReview: (runId: RunId) => Promise<unknown>;
 }
 
 /** The client's proposal routes, or `null` when it has none. */
 export function proposalsOf(c: Partial<ProposalsClient>): ProposalsClient | null {
-  const { requestReview, listProposals, acceptProposal, refuseProposal, undoProposal } = c;
+  const { requestReview, listProposals, acceptProposal, refuseProposal, undoProposal, stopReview } = c;
   return requestReview !== undefined && listProposals !== undefined && acceptProposal !== undefined && refuseProposal !== undefined && undoProposal !== undefined
-    ? { requestReview, listProposals, acceptProposal, refuseProposal, undoProposal } : null;
+    && stopReview !== undefined ? { requestReview, listProposals, acceptProposal, refuseProposal, undoProposal, stopReview } : null;
 }
 
 export interface ProposalsPanelProps extends PluginSurfaceProps {
@@ -58,6 +63,10 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   const [cardError, setCardError] = useState<{ readonly id: LabProposalId; readonly text: string } | null>(null);
   const [offer, setOffer] = useState<Offer | null>(null);
   const [busy, setBusy] = useState(false);
+  // Reads that failed in a row: a running review is read again after them too, less often.
+  const [failures, setFailures] = useState(0);
+  const [stopping, setStopping] = useState<RunId | null>(null);
+  const [refusing, setRefusing] = useState<LabProposalId | null>(null);
   const reload = (): void => { setTick((t) => t + 1); };
 
   const refreshTick = host.refreshTick ?? 0;
@@ -66,8 +75,8 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
     // A finished run or an action here is a new read.
     const generation = refreshTick + tick;
     client.listProposals(sessionId === null ? undefined : { kind: 'session', session_id: sessionId }).then(
-      (value) => { if (live) setData({ of: sessionId, generation, value }); },
-      (e: unknown) => { if (live) setError(message(e)); },
+      (value) => { if (live) { setData({ of: sessionId, generation, value }); setFailures(0); } },
+      (e: unknown) => { if (live) { setError(message(e)); setFailures((n) => n + 1); } },
     );
     return (): void => { live = false; };
   }, [client, sessionId, refreshTick, tick]);
@@ -75,11 +84,11 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   // Only a session's own review is followed here; the inbox lists proposals.
   const running = sessionId !== null && shown?.reviews.some((r) => r.status === 'running') === true;
   useEffect(() => {
-    // A running review is read again after each read until it ends; reading starts nothing.
+    // A running review is read again after each read, failed or not, until it ends; reading starts nothing.
     if (sessionId === null || shown?.reviews.some((r) => r.status === 'running') !== true) return undefined;
-    const t = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS);
+    const t = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS * Math.min(failures + 1, 4));
     return (): void => { clearTimeout(t); };
-  }, [sessionId, shown]);
+  }, [sessionId, shown, failures]);
 
   const act = (work: () => Promise<unknown>, refused?: (e: unknown) => void): void => {
     setBusy(true);
@@ -114,7 +123,15 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   if (inbox && shown.proposals.length === 0) return null;
   const coachSet = shown.coach.coach_agent_id != null && shown.coach.coach_agent_id !== '';
   const latest = inbox ? undefined : shown.reviews[0];
-  const ended = latest === undefined ? undefined : ENDED[latest.status];
+  // A succeeded review says only what it left out or what changed while it ran.
+  const ended = latest === undefined ? undefined
+    : latest.status === 'succeeded' ? (latest.detail == null ? undefined : 'Notes from the last review') : ENDED[latest.status];
+  const runId = running ? latest?.run_id ?? null : null;
+  const stop = (id: RunId): void => {
+    setStopping(id);
+    setError(null);
+    client.stopReview(id).then(reload, (e: unknown) => { setStopping(null); setError(message(e)); });
+  };
   const pending = shown.proposals.filter((v) => v.proposal.status === 'pending').length;
   const canReview = !inbox && coachSet && offer === null && !running;
   return (
@@ -135,7 +152,14 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
       {offer === null ? null : (
         <ReviewPreflight offer={offer} busy={busy} onBack={(): void => { setOffer(null); }} onConfirm={(): void => { review(offer.preflight.preflight_hash); }} />
       )}
-      {running ? <p role="status" className="text-sm text-muted-foreground" data-testid="coach-running">The coach is reviewing this session. Its proposals appear here when it ends.</p> : null}
+      {running ? (
+        <div className="flex items-center gap-2">
+          <p role="status" className="text-sm text-muted-foreground" data-testid="coach-running">The coach is reviewing this session. Its proposals appear here when it ends.</p>
+          {runId === null ? null : (
+            <Button variant="ghost" size="sm" disabled={stopping === runId} testId="coach-stop" onClick={(): void => { stop(runId); }}>Stop</Button>
+          )}
+        </div>
+      ) : null}
       {ended === undefined || latest === undefined ? null : (
         <p className="text-sm text-status-warning" data-testid="coach-ended">{latest.detail == null ? `${ended}.` : `${ended}: ${latest.detail}`}</p>
       )}
@@ -144,13 +168,34 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
         return (
           <ProposalDiffCard key={id} view={v} busy={busy} error={cardError?.id === id ? cardError.text : null}
             onAccept={(edited): void => { settle(id, () => client.acceptProposal(id, edited === null ? {} : { edited_value: edited }), 'This changed since the proposal was made.'); }}
-            onRefuse={(): void => { settle(id, () => client.refuseProposal(id), 'This changed since the proposal was made.'); }}
+            onRefuse={(): void => { setRefusing(id); }}
             onUndo={(): void => { settle(id, () => client.undoProposal(id), 'This changed since it was accepted, so it can no longer be undone here.'); }} />
         );
       })}
       {shown.proposals.length === 0 && coachSet && !running ? (
-        <p className="text-sm text-muted-foreground">{latest?.status === 'succeeded' ? 'The last review found nothing to change.' : 'No proposals yet.'}</p>
+        <p className="text-sm text-muted-foreground" data-testid="coach-none">
+          {latest?.status === 'succeeded' && latest.detail == null ? 'The last review found nothing to change.' : 'No proposals yet.'}
+        </p>
       ) : null}
+      <AlertDialog open={refusing !== null} onOpenChange={(open): void => { if (!open) setRefusing(null); }}>
+        <AlertDialogContent testId="proposal-refuse-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Refuse this proposal?</AlertDialogTitle>
+            <AlertDialogDescription>
+              A refused proposal cannot be brought back. To get it again the coach would need a new review, which is another paid run.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" size="sm" autoFocus testId="proposal-refuse-cancel" onClick={(): void => { setRefusing(null); }}>Cancel</Button>
+            <Button variant="danger" size="sm" disabled={busy} testId="proposal-refuse-confirm" onClick={(): void => {
+              if (refusing === null) return;
+              const id = refusing;
+              setRefusing(null);
+              settle(id, () => client.refuseProposal(id), 'This changed since the proposal was made.');
+            }}>Refuse</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
