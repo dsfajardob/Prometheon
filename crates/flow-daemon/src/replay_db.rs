@@ -189,3 +189,63 @@ impl WorkspaceDb {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::{FlowValue, PortId, SessionCard, SessionId, TurnId};
+    use flow_engine::session_engine::integration::integration_card;
+
+    use super::*;
+
+    #[test]
+    fn the_card_is_asked_as_its_code_title_brief_criteria_and_dependencies() {
+        let mut card = integration_card(SessionId::new("ses_1"), 1, "C-2".into(), vec![], 1, 0);
+        card.title = "Login".to_owned();
+        card.brief = "Add the form".to_owned();
+        card.acceptance_criteria = Some("It logs in".to_owned());
+        card.depends_on_codes = vec!["C-1".to_owned()];
+        let ctx = |card: &SessionCard| SessionRunContext {
+            session_id: SessionId::new("ses_1"),
+            turn_id: TurnId::new("trn_1"),
+            brief: "Goal".to_owned(),
+            card: Some(card.clone()),
+            repair: None,
+            feedback: None,
+            no_send_back: BTreeSet::new(),
+            resume: None,
+            breakpoints: None,
+            node_overrides: BTreeMap::new(),
+            owner_routes: Vec::new(),
+            appetite: None,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
+            key_scope: None,
+        };
+        let [.., words] = asked_with(&ctx(&card));
+        assert_eq!(
+            words,
+            r#"["C-2","Login","Add the form","It logs in",["C-1"]]"#
+        );
+
+        let unwritten = SessionCard {
+            acceptance_criteria: None,
+            ..card.clone()
+        };
+        let [.., words] = asked_with(&ctx(&unwritten));
+        assert_eq!(words, r#"["C-2","Login","Add the form","",["C-1"]]"#);
+
+        // A dependency changed between a failure and its retry: the same inputs hash apart.
+        let inputs = BTreeMap::from([(PortId::from("prompt"), FlowValue::Text("start".into()))]);
+        let hash = |card: &SessionCard| {
+            let asked = asked_with(&ctx(card));
+            handoff_hash(&inputs, &asked.each_ref().map(String::as_str))
+        };
+        let moved = SessionCard {
+            depends_on_codes: vec!["C-0".to_owned()],
+            ..card.clone()
+        };
+        assert_ne!(hash(&card), hash(&moved));
+    }
+}

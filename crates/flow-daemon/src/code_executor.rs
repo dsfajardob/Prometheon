@@ -860,7 +860,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session() {
+    fn a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Shown under a daemon that has a run key of its own: without one, rerun in a child
+        // test process that has `outer` (the environment of the other tests is left alone).
+        if std::env::var_os(RUN_KEY_ENV_VAR).is_none() {
+            let name = "code_executor::tests::\
+                        a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session";
+            let out = std::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--test-threads=1"])
+                .env(RUN_KEY_ENV_VAR, "outer")
+                .stdin(Stdio::null())
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return Ok(());
+        }
         let scope = RunKeyScope {
             session_id: SessionId::new("ses_1"),
             round: 1,
@@ -887,5 +902,6 @@ mod tests {
         };
         assert_eq!(run_key_of(Some(&key)), Some(key.to_string().into()));
         assert_eq!(run_key_of(None), None);
+        Ok(())
     }
 }
