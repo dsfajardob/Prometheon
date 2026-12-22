@@ -510,6 +510,8 @@ export type AppSettings = {
 	notifications?: NotificationPreferences | null,
 	/**  The confirmations the user turned off (only those of actions with an undo). */
 	confirmations?: ConfirmationPreferences | null,
+	/**  How a run's processes are watched. [`ProcessWatchSettings::default`] when missing. */
+	process_watch?: ProcessWatchSettings | null,
 	/**
 	 *  The execution disclaimer version the user accepted on this computer. Written only by
 	 *  `POST /api/disclaimer/accept`; no settings write, import or export changes it.

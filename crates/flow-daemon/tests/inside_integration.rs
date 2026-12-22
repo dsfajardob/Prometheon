@@ -756,16 +756,16 @@ mod inside_06c {
         }
     }
 
-    type SeenSubAgents = Arc<Mutex<Vec<Option<bool>>>>;
+    pub(super) type SeenSubAgents = Arc<Mutex<Vec<Option<bool>>>>;
     type RegistryEntry = (&'static str, bool, SubAgentTokenAccounting, SeenSubAgents);
 
     #[derive(Clone, Default)]
-    struct TestRegistry {
+    pub(super) struct TestRegistry {
         entries: Vec<RegistryEntry>,
     }
 
     impl TestRegistry {
-        fn with(
+        pub(super) fn with(
             mut self,
             id: &'static str,
             offers_switch: bool,
@@ -825,28 +825,28 @@ mod inside_06c {
         }
     }
 
-    enum Step {
+    pub(super) enum Step {
         Line(LogStream, String),
         Sleep(Duration),
         SignalAndWait(Arc<Notify>, Arc<Notify>),
         WaitCancel,
     }
 
-    enum Ending {
+    pub(super) enum Ending {
         Exit(i32),
         Quota(i32),
     }
 
-    struct ScriptedAttempts {
+    pub(super) struct ScriptedAttempts {
         attempts: Mutex<VecDeque<(Vec<Step>, Ending)>>,
     }
 
     impl ScriptedAttempts {
-        fn one(steps: Vec<Step>, ending: Ending) -> Arc<Self> {
+        pub(super) fn one(steps: Vec<Step>, ending: Ending) -> Arc<Self> {
             Self::many(vec![(steps, ending)])
         }
 
-        fn many(attempts: Vec<(Vec<Step>, Ending)>) -> Arc<Self> {
+        pub(super) fn many(attempts: Vec<(Vec<Step>, Ending)>) -> Arc<Self> {
             Arc::new(Self {
                 attempts: Mutex::new(attempts.into()),
             })
@@ -913,7 +913,7 @@ mod inside_06c {
         }
     }
 
-    fn stream_line(ev: &HarnessStreamEvent) -> TestResult<String> {
+    pub(super) fn stream_line(ev: &HarnessStreamEvent) -> TestResult<String> {
         Ok(json!({ "stream": ev }).to_string())
     }
 
@@ -921,7 +921,7 @@ mod inside_06c {
         Ok(json!({ "sub": ev }).to_string())
     }
 
-    fn make_plan(
+    pub(super) fn make_plan(
         ws: &Path,
         id: &str,
         provider: &str,
@@ -975,7 +975,7 @@ mod inside_06c {
         })
     }
 
-    async fn setup_daemon_with_registry(
+    pub(super) async fn setup_daemon_with_registry(
         registry: TestRegistry,
     ) -> TestResult<(TempDir, PathBuf, RunningDaemon, Router, Arc<WorkspaceStore>)> {
         let tmp = TempDir::new()?;
@@ -1011,7 +1011,7 @@ mod inside_06c {
         Ok((tmp, ws, daemon, router, store))
     }
 
-    fn make_runner(
+    pub(super) fn make_runner(
         registry: Arc<dyn HarnessRegistry>,
         adapter: Arc<dyn HarnessAdapter>,
         ids: &[&str],
@@ -1030,7 +1030,7 @@ mod inside_06c {
         }
     }
 
-    async fn sealed_log(store: &WorkspaceStore, id: &str) -> TestResult<String> {
+    pub(super) async fn sealed_log(store: &WorkspaceStore, id: &str) -> TestResult<String> {
         let hash: Option<String> =
             sqlx::query_scalar("SELECT log_blob_hash FROM invocations WHERE id = ?1")
                 .bind(id)
@@ -1620,7 +1620,7 @@ mod inside_06c {
 
         let tree = inside(&router, &daemon, "inv_cancel_tree").await?;
         assert!(tree.recorded);
-        let summary: Vec<_> = tree
+        let mut summary: Vec<_> = tree
             .sub_runs
             .iter()
             .map(|r| {
@@ -1634,6 +1634,7 @@ mod inside_06c {
                 )
             })
             .collect();
+        summary.sort_by_key(|r| (r.1, r.0));
         assert_eq!(
             summary,
             [
@@ -2409,6 +2410,914 @@ mod inside_06c {
         let ans = inside(&router, &daemon, "inv_proc_e2e").await?;
         assert_eq!(ans.sub_runs.len(), 1);
         assert_eq!(ans.sub_runs[0].name.as_deref(), Some("Shell Subagent"));
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+}
+
+/// INSIDE-06D: `AppSettings.process_watch`, `DaemonProcessWatchPolicy`, `run_processes` &
+/// `processes_more` folding (skipping invalid command rows and preserving falling `processes_more`
+/// values), post-cleanup `SessionEvent::ProcessLeftRunning` identity confirmation, program-name
+/// zero-argument/env guarantee (HC2), and zero watched-process overhead without a policy.
+mod inside_06d {
+    use std::{
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use async_trait::async_trait;
+    use axum::http::{Method, StatusCode};
+    use flow_contracts::{
+        AppSettings, CliProviderDetector, EventFilter, EventPayload, EventStore, HarnessDetection,
+        HarnessId, HarnessInsideNote, HarnessRegistry, HarnessStreamEvent, LogStream, LoginState,
+        ProcessEndedBy, ProcessKind, ProcessWatchPolicy, ProcessWatchSettings, RunProcessRecord,
+        SessionEvent, SessionId, SubAgentTokenAccounting, TokenUsage, ToolEndpoint, UsageScope,
+    };
+    use flow_daemon::{
+        AgentToolService, DaemonProcessWatchPolicy, HarnessDetectionCache, InvocationRequest,
+        InvocationRunner,
+        limit_holds::{AdapterProbe, LimitProbe, ProbeResult},
+        settings::{MAX_PROCESS_WATCH_PER_RUN, load_live_process_watch_settings},
+    };
+    use flow_harnesses::{HeadlessHarnessAdapter, inspect_process_identity, is_process_alive};
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        TestResult, inside,
+        inside_06c::{
+            Ending, ScriptedAttempts, Step, TestRegistry, make_plan, make_runner, sealed_log,
+            setup_daemon_with_registry, stream_line,
+        },
+        send,
+    };
+
+    #[tokio::test]
+    async fn settings_process_watch_round_trips_defaults_clamps_and_updates_live_policy()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "pw-cli",
+            false,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, _ws, daemon, router, _store) = setup_daemon_with_registry(reg).await?;
+        let live = load_live_process_watch_settings(&daemon.state().data_dir).await;
+        let policy = DaemonProcessWatchPolicy::new(live);
+        assert_eq!(policy.settings(), ProcessWatchSettings::default());
+
+        let (st, raw) = send(&router, daemon.addr(), Method::GET, "/api/settings", None).await?;
+        assert_eq!(st, StatusCode::OK);
+        let initial: AppSettings = serde_json::from_slice(&raw)?;
+        assert_eq!(initial.process_watch, None);
+
+        // `{}` yields defaults (poll_secs = 2, min_duration_secs = 5, max_per_run = 200).
+        let (st, raw) = send(
+            &router,
+            daemon.addr(),
+            Method::PATCH,
+            "/api/settings",
+            Some(json!({ "process_watch": {} })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        let defaulted: AppSettings = serde_json::from_slice(&raw)?;
+        assert_eq!(
+            defaulted.process_watch,
+            Some(ProcessWatchSettings::default())
+        );
+
+        // Custom values clamp `max_per_run` and immediately update the live policy handle.
+        let (st, raw) = send(
+            &router,
+            daemon.addr(),
+            Method::PATCH,
+            "/api/settings",
+            Some(json!({
+                "process_watch": { "poll_secs": 1, "min_duration_secs": 1, "max_per_run": 99_999 }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        let updated: AppSettings = serde_json::from_slice(&raw)?;
+        let pw = updated.process_watch_or_default();
+        assert_eq!(
+            (pw.poll_secs.get(), pw.min_duration_secs, pw.max_per_run),
+            (1, 1, MAX_PROCESS_WATCH_PER_RUN)
+        );
+        assert_eq!(policy.settings(), pw);
+
+        // Invalid `poll_secs: 0` and unknown nested keys are refused with 422.
+        for bad in [
+            json!({ "process_watch": { "poll_secs": 0 } }),
+            json!({ "process_watch": { "bogus": 1 } }),
+        ] {
+            let (st, _) = send(
+                &router,
+                daemon.addr(),
+                Method::PATCH,
+                "/api/settings",
+                Some(bad),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn process_notes_skip_invalid_commands_keep_falling_processes_more_and_confirm_live_tokens()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "pw-notes",
+            false,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+
+        let self_pid = std::process::id();
+        let self_token = inspect_process_identity(self_pid)
+            .and_then(|id| id.start_token)
+            .ok_or("current test process must have an OS start_token")?;
+
+        let row = |pid: u32,
+                   cmd: &str,
+                   first: i64,
+                   token: Option<String>,
+                   left: bool,
+                   ended_by: Option<ProcessEndedBy>| {
+            RunProcessRecord {
+                pid,
+                parent_pid: Some(1),
+                start_token: token,
+                kind: ProcessKind::Program,
+                command: cmd.to_owned(),
+                first_seen_utc_ms: first,
+                last_seen_utc_ms: first + 1_000,
+                left_running: left,
+                ended_by,
+            }
+        };
+
+        // Note 1: mixed valid and invalid commands in one batch, plus `processes_more = Some(9)`.
+        let note_1 = HarnessInsideNote {
+            processes: vec![
+                row(101, "cargo", 10, Some("t101".into()), false, None),
+                row(102, "", 11, Some("t102".into()), false, None),
+                row(103, "/usr/bin/node", 12, Some("t103".into()), false, None),
+                row(
+                    104,
+                    "node --secret-flag=bad_marker",
+                    13,
+                    Some("t104".into()),
+                    false,
+                    None,
+                ),
+                row(105, "-zsh", 14, Some("t105".into()), false, None),
+                row(106, "sh\n-c", 15, Some("t106".into()), false, None),
+                row(107, &"x".repeat(301), 16, Some("t107".into()), false, None),
+                row(
+                    108,
+                    "Code Helper (Renderer)",
+                    17,
+                    Some("t108".into()),
+                    false,
+                    None,
+                ),
+            ],
+            processes_more: Some(9),
+            ..HarnessInsideNote::default()
+        };
+
+        // Note 2: `processes_more` FALLS to `Some(2)`, plus four `left_running: true` candidates:
+        // - ended_by = Some(Run) (even with live PID + matching token -> must NOT emit)
+        // - dead PID (999_991 -> must NOT emit)
+        // - live PID with wrong start_token (recycled PID simulation -> must NOT emit)
+        // - live PID with matching start_token (confirmed survivor -> MUST emit once)
+        let note_2 = HarnessInsideNote {
+            processes: vec![
+                row(
+                    self_pid,
+                    "group-ended",
+                    20,
+                    Some(self_token.clone()),
+                    true,
+                    Some(ProcessEndedBy::Run),
+                ),
+                row(
+                    999_991,
+                    "already-exited",
+                    21,
+                    Some("dead_token".into()),
+                    true,
+                    None,
+                ),
+                row(
+                    self_pid,
+                    "recycled-pid",
+                    22,
+                    Some("mismatched_token".into()),
+                    true,
+                    None,
+                ),
+                row(
+                    self_pid,
+                    "surviving-daemon",
+                    23,
+                    Some(self_token.clone()),
+                    true,
+                    None,
+                ),
+            ],
+            processes_more: Some(2),
+            ..HarnessInsideNote::default()
+        };
+
+        // Note 3: repeats the confirmed survivor with `processes_more: None` (unchanged from 2).
+        let note_3 = HarnessInsideNote {
+            processes: vec![row(
+                self_pid,
+                "surviving-daemon",
+                23,
+                Some(self_token.clone()),
+                true,
+                None,
+            )],
+            processes_more: None,
+            ..HarnessInsideNote::default()
+        };
+
+        let steps = vec![
+            Step::Line(
+                LogStream::System,
+                note_1.to_log_line().ok_or("note_1 line")?,
+            ),
+            Step::Line(
+                LogStream::System,
+                note_2.to_log_line().ok_or("note_2 line")?,
+            ),
+            Step::Line(
+                LogStream::System,
+                note_3.to_log_line().ok_or("note_3 line")?,
+            ),
+        ];
+        let runner = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(steps, Ending::Exit(0)),
+            &["pw-notes"],
+        );
+        let res = runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_pw_traps", "pw-notes", Some("ses_pw_traps"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+
+        let ans = inside(&router, &daemon, "inv_pw_traps").await?;
+        assert_eq!(
+            ans.processes_more, 2,
+            "newest Some(more) must win when processes_more falls"
+        );
+        let commands: Vec<&str> = ans.processes.iter().map(|p| p.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            [
+                "cargo",
+                "",
+                "-zsh",
+                "Code Helper (Renderer)",
+                "group-ended",
+                "already-exited",
+                "recycled-pid",
+                "surviving-daemon",
+            ],
+            "invalid commands must be skipped individually while keeping unnamed and login-shell rows"
+        );
+        assert!(!serde_json::to_string(&ans)?.contains("bad_marker"));
+
+        let replayed = store
+            .db()
+            .event_store()
+            .replay(
+                &EventFilter {
+                    session_id: Some(SessionId::new("ses_pw_traps")),
+                    run_id: None,
+                },
+                0,
+                100,
+            )
+            .await?;
+        let left_events: Vec<&RunProcessRecord> = replayed
+            .iter()
+            .filter_map(|ev| {
+                if let EventPayload::Session(SessionEvent::ProcessLeftRunning {
+                    invocation_id,
+                    process,
+                }) = &ev.payload
+                    && invocation_id == "inv_pw_traps"
+                {
+                    return Some(process.as_ref());
+                }
+                None
+            })
+            .collect();
+        assert_eq!(
+            left_events.len(),
+            1,
+            "only the confirmed live token-matched survivor may emit ProcessLeftRunning once: {left_events:?}"
+        );
+        assert_eq!(left_events[0].command, "surviving-daemon");
+        assert_eq!(
+            left_events[0].start_token.as_deref(),
+            Some(self_token.as_str())
+        );
+
+        // Also verify falling all the way to `Some(0)` stores `Some(0)` (not `Some(4)`).
+        let fall_zero_steps = vec![
+            Step::Line(
+                LogStream::System,
+                HarnessInsideNote {
+                    processes_more: Some(4),
+                    ..HarnessInsideNote::default()
+                }
+                .to_log_line()
+                .ok_or("n1")?,
+            ),
+            Step::Line(
+                LogStream::System,
+                HarnessInsideNote {
+                    processes_more: Some(0),
+                    ..HarnessInsideNote::default()
+                }
+                .to_log_line()
+                .ok_or("n2")?,
+            ),
+        ];
+        let runner_zero = make_runner(
+            reg_arc,
+            ScriptedAttempts::one(fall_zero_steps, Ending::Exit(0)),
+            &["pw-notes"],
+        );
+        let res_zero = runner_zero
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: make_plan(&ws, "inv_pw_zero", "pw-notes", Some("ses_pw_traps"))?,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res_zero.error_class, None);
+        assert_eq!(
+            inside(&router, &daemon, "inv_pw_zero")
+                .await?
+                .processes_more,
+            0
+        );
+        let cols = store
+            .db()
+            .invocation_inside_columns("inv_pw_zero")
+            .await?
+            .ok_or("columns")?;
+        assert_eq!(cols.processes_more, Some(0));
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    struct SingleCliDetector {
+        id: &'static str,
+        bin: PathBuf,
+    }
+
+    #[cfg(unix)]
+    #[async_trait]
+    impl CliProviderDetector for SingleCliDetector {
+        async fn detect(&self) -> Vec<HarnessDetection> {
+            vec![HarnessDetection {
+                harness_id: HarnessId::new(self.id),
+                installed: true,
+                version: Some("1.0.0-fake".to_owned()),
+                resolved_path: Some(self.bin.clone()),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            }]
+        }
+    }
+
+    /// RAII guard that captures `(pid, start_token)` of test-spawned background children and
+    /// terminates any still matching its original `start_token` on drop so no orphan ever leaks.
+    #[cfg(unix)]
+    struct EndChildOnDrop(Vec<(u32, Option<String>)>);
+
+    #[cfg(unix)]
+    impl EndChildOnDrop {
+        fn track(&mut self, pid: u32) {
+            let tok = inspect_process_identity(pid).and_then(|id| id.start_token);
+            self.0.push((pid, tok));
+        }
+
+        fn matches_alive(&self, pid: u32) -> bool {
+            let Some((_, expected)) = self.0.iter().find(|(p, _)| *p == pid) else {
+                return false;
+            };
+            match expected.as_deref() {
+                Some(tok) => {
+                    inspect_process_identity(pid)
+                        .and_then(|id| id.start_token)
+                        .as_deref()
+                        == Some(tok)
+                }
+                None => is_process_alive(pid),
+            }
+        }
+
+        fn kill_all(&self) {
+            for &(pid, _) in &self.0 {
+                if self.matches_alive(pid) {
+                    let s = pid.to_string();
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &s])
+                        .status();
+                }
+            }
+        }
+
+        async fn wait_ended(&self, pid: u32) -> bool {
+            for _ in 0..300 {
+                if !self.matches_alive(pid) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for EndChildOnDrop {
+        fn drop(&mut self) {
+            self.kill_all();
+        }
+    }
+
+    #[cfg(unix)]
+    async fn wait_pid_file(path: &Path) -> Result<u32, String> {
+        for _ in 0..500 {
+            if let Ok(raw) = std::fs::read_to_string(path)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+                && pid > 0
+            {
+                return Ok(pid);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Err(format!("timed out waiting for pid in {}", path.display()))
+    }
+
+    #[cfg(unix)]
+    fn write_detached_cli_script(
+        dir: &Path,
+        name: &str,
+        grouped_pid_file: &Path,
+        detached_pid_file: &Path,
+        marker: &str,
+        usage_line: &str,
+    ) -> TestResult<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join(name);
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import os, subprocess, time
+
+marker = {marker:?}
+child_env = dict(os.environ)
+child_env["WATCH_SECRET_ENV"] = marker
+
+grouped = subprocess.Popen(
+    ["node", "-e", "setTimeout(() => {{}}, 30000)", marker],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    env=child_env,
+)
+with open({grouped_file:?}, "w", encoding="utf-8") as fh:
+    fh.write(f"{{grouped.pid}}\n")
+
+detached = subprocess.Popen(
+    ["node", "-e", "setTimeout(() => {{}}, 30000)", marker],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    env=child_env,
+    start_new_session=True,
+)
+with open({detached_file:?}, "w", encoding="utf-8") as fh:
+    fh.write(f"{{detached.pid}}\n")
+
+time.sleep(2.4)
+print({usage_line:?}, flush=True)
+"#,
+            marker = marker,
+            grouped_file = grouped_pid_file.to_string_lossy(),
+            detached_file = detached_pid_file.to_string_lossy(),
+            usage_line = usage_line,
+        );
+        std::fs::write(&script_path, script)?;
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(script_path)
+    }
+
+    #[cfg(unix)]
+    async fn warm_single_cli(id: &'static str, bin: PathBuf) -> HarnessDetectionCache {
+        let cache = HarnessDetectionCache::spawn_warmup(
+            Arc::new(SingleCliDetector { id, bin }),
+            CancellationToken::new(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.binary(&HarnessId::new(id)).await.is_none() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cache
+    }
+
+    #[cfg(unix)]
+    fn assert_no_marker_in_dir(dir: &Path, marker: &str) -> TestResult {
+        if !dir.exists() {
+            return Ok(());
+        }
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            for entry in std::fs::read_dir(&cur)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    assert!(
+                        !text.contains(marker) && !text.contains("WATCH_SECRET_ENV"),
+                        "marker leaked into file {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detached_child_outliving_run_records_row_emits_left_running_once_and_leaks_zero_args_or_env()
+    -> TestResult {
+        const MARKER: &str = "watch_secret_marker_9b4e1c";
+
+        let (reg, _) = TestRegistry::default().with(
+            "watch-e2e",
+            false,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+
+        // Configure 1s polling & 1s min duration through `/api/settings`.
+        let (st, _) = send(
+            &router,
+            daemon.addr(),
+            Method::PATCH,
+            "/api/settings",
+            Some(json!({
+                "process_watch": { "poll_secs": 1, "min_duration_secs": 1, "max_per_run": 200 }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let script_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&script_dir)?;
+        let grouped_file = script_dir.join("grouped.pid");
+        let detached_file = script_dir.join("detached.pid");
+        let usage = stream_line(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 50,
+                output_tokens: 10,
+            },
+            scope: UsageScope::Total,
+            model: Some("m-main".to_owned()),
+            cache_write_tokens: None,
+            cached_input_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+        })?;
+        let shim = write_detached_cli_script(
+            &script_dir,
+            "watch-e2e",
+            &grouped_file,
+            &detached_file,
+            MARKER,
+            &usage,
+        )?;
+        let detection = warm_single_cli("watch-e2e", shim).await;
+
+        let policy: Arc<dyn ProcessWatchPolicy> = Arc::new(DaemonProcessWatchPolicy::new(
+            load_live_process_watch_settings(&daemon.state().data_dir).await,
+        ));
+        let adapter = Arc::new(HeadlessHarnessAdapter::new(150).with_process_watch(policy));
+        let runner = InvocationRunner {
+            harnesses: Arc::clone(&reg_arc),
+            adapter,
+            tools: AgentToolService::default(),
+            endpoint: ToolEndpoint {
+                base_url: "http://127.0.0.1:9".to_owned(),
+            },
+            helper: PathBuf::from("/nonexistent/prometheon-tool"),
+            data_dir: Some(daemon.state().data_dir.clone()),
+            holds: None,
+            detection: Some(detection),
+        };
+
+        let mut guard = EndChildOnDrop(Vec::new());
+        let store_run = Arc::clone(&store);
+        let plan = make_plan(&ws, "inv_detached_e2e", "watch-e2e", Some("ses_detached"))?;
+        let run_handle = tokio::spawn(async move {
+            runner
+                .run(
+                    &store_run,
+                    InvocationRequest {
+                        plan,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: CancellationToken::new(),
+                    },
+                )
+                .await
+        });
+
+        let grouped_pid = wait_pid_file(&grouped_file).await?;
+        guard.track(grouped_pid);
+        let detached_pid = wait_pid_file(&detached_file).await?;
+        guard.track(detached_pid);
+
+        let res = tokio::time::timeout(Duration::from_secs(20), run_handle).await??;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+
+        // Grouped child was terminated by run cleanup; detached child survived in its own session.
+        assert!(
+            guard.wait_ended(grouped_pid).await,
+            "run cleanup must end processes in the run group"
+        );
+        assert!(
+            guard.matches_alive(detached_pid),
+            "detached setsid child must still be alive right after run end"
+        );
+
+        // Verify `GET /api/invocations/{id}/inside` and workspace `run_processes` rows.
+        let ans = inside(&router, &daemon, "inv_detached_e2e").await?;
+        assert!(ans.recorded);
+        assert!(
+            ans.processes.iter().any(|p| p.kind == ProcessKind::Cli),
+            "CLI process row expected: {:?}",
+            ans.processes
+        );
+        let grouped_row = ans
+            .processes
+            .iter()
+            .find(|p| p.pid == grouped_pid)
+            .ok_or_else(|| format!("missing grouped row {grouped_pid} in {:?}", ans.processes))?;
+        assert_eq!(
+            (
+                grouped_row.kind,
+                grouped_row.command.as_str(),
+                grouped_row.left_running,
+                grouped_row.ended_by,
+            ),
+            (
+                ProcessKind::Program,
+                "node",
+                true,
+                Some(ProcessEndedBy::Run),
+            )
+        );
+        let detached_row = ans
+            .processes
+            .iter()
+            .find(|p| p.pid == detached_pid)
+            .ok_or_else(|| format!("missing detached row {detached_pid} in {:?}", ans.processes))?;
+        assert_eq!(
+            (
+                detached_row.kind,
+                detached_row.command.as_str(),
+                detached_row.left_running,
+                detached_row.ended_by,
+            ),
+            (ProcessKind::Program, "node", true, None)
+        );
+        assert!(detached_row.start_token.is_some());
+
+        // Verify durable session events: `ProcessLeftRunning` emitted once for `detached_pid`
+        // and never for `grouped_pid`.
+        let replayed = store
+            .db()
+            .event_store()
+            .replay(
+                &EventFilter {
+                    session_id: Some(SessionId::new("ses_detached")),
+                    run_id: None,
+                },
+                0,
+                100,
+            )
+            .await?;
+        let left_events: Vec<&RunProcessRecord> = replayed
+            .iter()
+            .filter_map(|ev| {
+                if let EventPayload::Session(SessionEvent::ProcessLeftRunning {
+                    invocation_id,
+                    process,
+                }) = &ev.payload
+                    && invocation_id == "inv_detached_e2e"
+                {
+                    return Some(process.as_ref());
+                }
+                None
+            })
+            .collect();
+        assert_eq!(left_events.len(), 1, "{left_events:?}");
+        assert_eq!(left_events[0], detached_row);
+
+        // AC4 & HC2/HC8: marker word in CLI argument and environment variable appears in NO
+        // `run_processes` row, NO stored event, NO log line, and NO file in `ws/.prometheon` or `data_dir`.
+        let inside_json = serde_json::to_string(&ans)?;
+        assert!(!inside_json.contains(MARKER) && !inside_json.contains("WATCH_SECRET_ENV"));
+        let all_events_json: Vec<String> = sqlx::query_scalar("SELECT payload_json FROM events")
+            .fetch_all(store.db().pool())
+            .await?;
+        for payload in &all_events_json {
+            assert!(
+                !payload.contains(MARKER) && !payload.contains("WATCH_SECRET_ENV"),
+                "marker leaked into event: {payload}"
+            );
+        }
+        let log_text = sealed_log(&store, "inv_detached_e2e").await?;
+        assert!(!log_text.contains(MARKER) && !log_text.contains("WATCH_SECRET_ENV"));
+        assert_no_marker_in_dir(&store.paths().root, MARKER)?;
+        assert_no_marker_in_dir(&daemon.state().data_dir, MARKER)?;
+
+        // Explicitly terminate and reap the surviving detached child before finishing.
+        guard.kill_all();
+        assert!(
+            guard.wait_ended(detached_pid).await,
+            "detached child must be terminated cleanly by test teardown"
+        );
+
+        daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adapter_without_process_watch_and_limit_probe_record_zero_watched_processes()
+    -> TestResult {
+        let (reg, _) = TestRegistry::default().with(
+            "unwatched-cli",
+            false,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let reg_arc: Arc<dyn HarnessRegistry> = Arc::new(reg);
+
+        let script_dir = tmp.path().join("unwatched_bin");
+        std::fs::create_dir_all(&script_dir)?;
+        let grouped_1 = script_dir.join("g1.pid");
+        let detached_1 = script_dir.join("d1.pid");
+        let usage = stream_line(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+            },
+            scope: UsageScope::Total,
+            model: Some("m-main".to_owned()),
+            cache_write_tokens: None,
+            cached_input_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+        })?;
+        let shim = write_detached_cli_script(
+            &script_dir,
+            "unwatched-cli",
+            &grouped_1,
+            &detached_1,
+            "unwatched_marker",
+            &usage,
+        )?;
+        let detection = warm_single_cli("unwatched-cli", shim).await;
+
+        let mut guard = EndChildOnDrop(Vec::new());
+
+        // 1. `HeadlessHarnessAdapter` WITHOUT `with_process_watch`: records zero `run_processes`
+        // rows and emits zero `ProcessLeftRunning` events even when a detached child outlives the run.
+        let unwatched_adapter = Arc::new(HeadlessHarnessAdapter::new(150));
+        let runner = InvocationRunner {
+            harnesses: Arc::clone(&reg_arc),
+            adapter: Arc::clone(&unwatched_adapter) as Arc<dyn flow_contracts::HarnessAdapter>,
+            tools: AgentToolService::default(),
+            endpoint: ToolEndpoint {
+                base_url: "http://127.0.0.1:9".to_owned(),
+            },
+            helper: PathBuf::from("/nonexistent/prometheon-tool"),
+            data_dir: Some(daemon.state().data_dir.clone()),
+            holds: None,
+            detection: Some(detection.clone()),
+        };
+        let store_run = Arc::clone(&store);
+        let plan = make_plan(&ws, "inv_unwatched", "unwatched-cli", Some("ses_unwatched"))?;
+        let handle = tokio::spawn(async move {
+            runner
+                .run(
+                    &store_run,
+                    InvocationRequest {
+                        plan,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: CancellationToken::new(),
+                    },
+                )
+                .await
+        });
+        let g1 = wait_pid_file(&grouped_1).await?;
+        guard.track(g1);
+        let d1 = wait_pid_file(&detached_1).await?;
+        guard.track(d1);
+        let res = tokio::time::timeout(Duration::from_secs(20), handle).await??;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+        guard.kill_all();
+        assert!(guard.wait_ended(d1).await);
+
+        let ans = inside(&router, &daemon, "inv_unwatched").await?;
+        assert!(ans.processes.is_empty(), "{:?}", ans.processes);
+        assert_eq!(ans.processes_more, 0);
+        assert!(
+            store
+                .db()
+                .list_run_processes("inv_unwatched")
+                .await?
+                .is_empty()
+        );
+        let left_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM events WHERE kind = 'session.process_left_running'",
+        )
+        .fetch_one(store.db().pool())
+        .await?;
+        assert_eq!(left_count, 0);
+
+        // 2. `AdapterProbe` (wired with the unwatched adapter as in `lib.rs`): records zero
+        // `run_processes` rows in the workspace store.
+        let _ = std::fs::remove_file(&grouped_1);
+        let _ = std::fs::remove_file(&detached_1);
+        let probe = AdapterProbe {
+            harnesses: reg_arc,
+            adapter: unwatched_adapter,
+            detection,
+            loose_clis: daemon.state().emergency_stop.loose_clis(),
+        };
+        let store_paths = store.paths().clone();
+        let probe_handle = tokio::spawn(async move {
+            probe
+                .probe(&HarnessId::new("unwatched-cli"), &store_paths)
+                .await
+        });
+        let g2 = wait_pid_file(&grouped_1).await?;
+        guard.track(g2);
+        let d2 = wait_pid_file(&detached_1).await?;
+        guard.track(d2);
+        let probe_res = tokio::time::timeout(Duration::from_secs(20), probe_handle).await??;
+        assert_eq!(probe_res, ProbeResult::Clear);
+        guard.kill_all();
+        assert!(guard.wait_ended(d2).await);
+
+        let total_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_processes")
+            .fetch_one(store.db().pool())
+            .await?;
+        assert_eq!(total_rows, 0);
 
         daemon.shutdown().await;
         Ok(())

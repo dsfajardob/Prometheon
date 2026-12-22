@@ -9,24 +9,112 @@
 //! attempt through [`SubRunFold`], throttles `inside.changed` ephemeral frames to at most once
 //! every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`] when the live picture differs, feeds sub-agent
 //! activity to the stall/repeat guard without counting parent turns, persists changed `sub_runs`
-//! rows before emitting session sub-agent events, and reconciles sub-agent tokens once per
-//! attempt so no token is counted twice.
+//! and `run_processes` rows before emitting session events, confirms surviving `left_running`
+//! processes after run cleanup before emitting [`SessionEvent::ProcessLeftRunning`], and
+//! reconciles sub-agent tokens once per attempt so no token is counted twice.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 use flow_contracts::{
     CardId, EventStore, HarnessInsideNote, HarnessStreamEvent, INVOCATION_PROGRESS_MIN_INTERVAL_MS,
-    InsideChangedEvent, InvocationSubAgentUsage, LiveToolCall, LogStream, NodeId, RawLogChunk,
-    RunId, SessionEvent, SessionId, SubAgentStreamEvent, SubAgentTokenAccounting, SubRunId,
-    SubRunRecord, SubRunState, TurnId, live_line, session_runtime::InvocationModelUsage,
+    InsideChangedEvent, InvocationSubAgentUsage, LiveToolCall, LogStream, NodeId,
+    PROCESS_COMMAND_MAX_CHARS, ProcessKind, ProcessWatchPolicy, ProcessWatchSettings, RawLogChunk,
+    RunId, RunProcessRecord, SessionEvent, SessionId, SubAgentStreamEvent, SubAgentTokenAccounting,
+    SubRunId, SubRunRecord, SubRunState, TurnId, live_line, session_runtime::InvocationModelUsage,
 };
 use flow_engine::{
-    SUB_RUN_TEXT_MAX_BYTES, SubRunChange, SubRunFold, join_sub_agent_usage,
+    ProcessKindRow, SUB_RUN_TEXT_MAX_BYTES, SubRunChange, SubRunFold, describe_process,
+    join_sub_agent_usage,
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
     reconcile_sub_agent_usage,
 };
+use flow_harnesses::{inspect_process_identity, tool_transport::HELPER_NAME};
 
-use crate::{WorkspaceDb, event_store::scoped_ev, invocation_runner::guard_signal};
+use crate::{
+    WorkspaceDb, event_store::scoped_ev, invocation_runner::guard_signal,
+    settings::clamp_process_watch,
+};
+
+const DAEMON_PROCESS_KINDS: &[ProcessKindRow<'static>] =
+    &[(ProcessKind::ToolServer, &[HELPER_NAME])];
+
+/// Daemon [`ProcessWatchPolicy`] backed by an in-memory [`ProcessWatchSettings`] handle and
+/// [`describe_process`] over program names only (never reading or keeping CLI arguments or
+/// environment variables, HC2).
+#[derive(Clone, Debug)]
+pub struct DaemonProcessWatchPolicy {
+    settings: Arc<RwLock<ProcessWatchSettings>>,
+}
+
+impl DaemonProcessWatchPolicy {
+    /// Wraps a live shared [`ProcessWatchSettings`] handle (updated when `/api/settings` changes).
+    #[must_use]
+    pub fn new(settings: Arc<RwLock<ProcessWatchSettings>>) -> Self {
+        Self { settings }
+    }
+
+    /// Wraps fixed [`ProcessWatchSettings`] (clamping `max_per_run`).
+    #[must_use]
+    pub fn from_settings(settings: ProcessWatchSettings) -> Self {
+        Self {
+            settings: Arc::new(RwLock::new(clamp_process_watch(settings))),
+        }
+    }
+}
+
+impl Default for DaemonProcessWatchPolicy {
+    fn default() -> Self {
+        Self::from_settings(ProcessWatchSettings::default())
+    }
+}
+
+impl ProcessWatchPolicy for DaemonProcessWatchPolicy {
+    fn settings(&self) -> ProcessWatchSettings {
+        clamp_process_watch(*self.settings.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn describe(
+        &self,
+        program: &str,
+        _command_line: Option<&str>,
+        is_run_cli: bool,
+    ) -> (ProcessKind, String) {
+        describe_process(program, is_run_cli, DAEMON_PROCESS_KINDS)
+    }
+}
+
+/// True when `command` is a valid bare program name that [`WorkspaceDb::upsert_run_processes`]
+/// accepts (within [`PROCESS_COMMAND_MAX_CHARS`], single-line without NUL, path separators, or
+/// `" -"` CLI arguments; an empty string is allowed for unnamed processes).
+#[must_use]
+pub fn is_valid_process_command(command: &str) -> bool {
+    command.chars().count() <= PROCESS_COMMAND_MAX_CHARS
+        && !command.contains(['\0', '\n', '\r', '/', '\\'])
+        && !command.contains(" -")
+}
+
+/// Confirms a candidate `left_running && ended_by.is_none()` process row is still alive after
+/// run cleanup by matching both `row.pid` and `row.start_token` against its current OS identity,
+/// so an exited/zombie process, recycled PID, or tokenless row never triggers `ProcessLeftRunning`.
+#[must_use]
+pub fn is_watched_process_still_alive(row: &RunProcessRecord) -> bool {
+    if !row.left_running || row.ended_by.is_some() {
+        return false;
+    }
+    match row.start_token.as_deref() {
+        Some(expected_token) => {
+            inspect_process_identity(row.pid)
+                .and_then(|identity| identity.start_token)
+                .as_deref()
+                == Some(expected_token)
+        }
+        None => false,
+    }
+}
 
 /// The inside note a log chunk is, or `None`. Only a whole one-line chunk of the adapter's own
 /// `LogStream::System` stream counts: a line a CLI printed on `Stdout` or `Stderr`, or a line
@@ -80,8 +168,9 @@ fn append_transcript(buf: &mut String, text: &str, block: bool) {
     buf.push_str(&text[..end]);
 }
 
-/// Tracks sub-agent folds across an invocation's attempts, throttling ephemeral `InsideChanged`
-/// frames and joining reconciled sub-agent usage summaries across attempts.
+/// Tracks sub-agent folds and watched processes across an invocation's attempts, throttling
+/// ephemeral `InsideChanged` frames and joining reconciled sub-agent usage summaries across
+/// attempts.
 #[derive(Debug, Default)]
 pub struct InsideTracker {
     fold: Option<SubRunFold>,
@@ -89,18 +178,23 @@ pub struct InsideTracker {
     guard_settings: Option<LoopGuardSettings>,
     guards: BTreeMap<SubRunId, LoopGuardTracker>,
     usage: Option<InvocationSubAgentUsage>,
+    processes: BTreeMap<(u32, i64), RunProcessRecord>,
+    attempt_processes_more: Option<u32>,
+    processes_more: Option<u32>,
+    emitted_left_running: BTreeSet<(u32, Option<String>)>,
     last_sent: InsideChangedEvent,
     sent_at_ms: Option<u64>,
 }
 
 impl InsideTracker {
     /// Starts a fresh per-attempt [`SubRunFold`] while preserving ephemeral frame pacing and
-    /// earlier attempts' joined usage summary.
+    /// earlier attempts' joined usage summary and watched process history.
     pub fn begin_attempt(&mut self, invocation_id: &str, mut guard_settings: LoopGuardSettings) {
         guard_settings.silence_stop = false;
         self.fold = Some(SubRunFold::new(invocation_id));
         self.transcripts.clear();
         self.guards.clear();
+        self.attempt_processes_more = None;
         self.guard_settings = Some(guard_settings);
     }
 
@@ -203,10 +297,16 @@ impl InsideTracker {
         run_model: &str,
     ) -> (Vec<SubRunChange>, Vec<InvocationModelUsage>) {
         let Some(fold) = &mut self.fold else {
+            if let Some(more) = self.attempt_processes_more.take() {
+                self.processes_more = Some(self.processes_more.unwrap_or(0).saturating_add(more));
+            }
             return (Vec::new(), Vec::new());
         };
         let changes = fold.finish(run_was_cut, now_utc_ms);
         self.guards.clear();
+        if let Some(more) = self.attempt_processes_more.take() {
+            self.processes_more = Some(self.processes_more.unwrap_or(0).saturating_add(more));
+        }
         let reconciled =
             reconcile_sub_agent_usage(declared, fold.records(), fold.omitted(), run_model);
         self.usage = Some(match self.usage.take() {
@@ -279,6 +379,120 @@ impl InsideTracker {
         self.last_sent = current.clone();
         self.sent_at_ms = Some(now_ms);
         current
+    }
+
+    /// Newest `processes_more` count recorded across the invocation's attempts (`None` when no
+    /// note ever reported `processes_more`). Within an attempt, a falling `Some(more)` in a
+    /// later note replaces an earlier larger value.
+    #[must_use]
+    pub fn processes_more(&self) -> Option<u32> {
+        match (self.processes_more, self.attempt_processes_more) {
+            (None, None) => None,
+            (done, current) => Some(done.unwrap_or(0).saturating_add(current.unwrap_or(0))),
+        }
+    }
+
+    /// Folds one note's `processes` and `processes_more`, skipping any row whose `command` is
+    /// empty or fails program-name validation so valid rows in the same batch are always stored
+    /// immediately in the workspace store (`<workspace>/.prometheon/store.db`).
+    pub async fn observe_processes(
+        &mut self,
+        db: &WorkspaceDb,
+        invocation_id: &str,
+        processes: Vec<RunProcessRecord>,
+        processes_more: Option<u32>,
+    ) {
+        if let Some(more) = processes_more {
+            self.attempt_processes_more = Some(more);
+        }
+        if processes.is_empty() {
+            return;
+        }
+        let mut valid = Vec::with_capacity(processes.len());
+        for row in processes {
+            if !is_valid_process_command(&row.command) {
+                tracing::warn!(
+                    invocation_id = %invocation_id,
+                    pid = row.pid,
+                    "skipped watched process row with invalid program name"
+                );
+                continue;
+            }
+            self.processes
+                .insert((row.pid, row.first_seen_utc_ms), row.clone());
+            valid.push(row);
+        }
+        if !valid.is_empty()
+            && let Err(err) = db.upsert_run_processes(invocation_id, &valid).await
+        {
+            tracing::warn!(
+                invocation_id = %invocation_id,
+                error = %err,
+                "run_processes rows not stored"
+            );
+        }
+    }
+
+    /// Confirms each candidate `left_running && ended_by.is_none()` row is actually still alive
+    /// after run cleanup and appends [`SessionEvent::ProcessLeftRunning`] at most once per
+    /// surviving OS process when the invocation belongs to a session.
+    pub async fn emit_left_running_events(
+        &mut self,
+        events: &dyn EventStore,
+        ctx: &InsidePersistContext<'_>,
+    ) {
+        let Some(session_id) = ctx.session_id else {
+            return;
+        };
+        let candidates: Vec<RunProcessRecord> = self
+            .processes
+            .values()
+            .filter(|row| {
+                row.left_running
+                    && row.ended_by.is_none()
+                    && !self
+                        .emitted_left_running
+                        .contains(&(row.pid, row.start_token.clone()))
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let confirmed = tokio::task::spawn_blocking(move || {
+            candidates
+                .into_iter()
+                .filter(is_watched_process_still_alive)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for row in confirmed {
+            if !self
+                .emitted_left_running
+                .insert((row.pid, row.start_token.clone()))
+            {
+                continue;
+            }
+            let session_ev = SessionEvent::ProcessLeftRunning {
+                invocation_id: ctx.invocation_id.to_owned(),
+                process: Box::new(row),
+            };
+            let new = scoped_ev(
+                session_id,
+                (Some(ctx.run_id), ctx.turn_id, ctx.card_id),
+                session_ev,
+            )
+            .with_node(ctx.node_id.clone())
+            .with_invocation(ctx.invocation_id);
+            if let Err(err) = events.append(new).await {
+                tracing::warn!(
+                    invocation_id = %ctx.invocation_id,
+                    error = %err,
+                    "left-running process session event not stored"
+                );
+            }
+        }
     }
 
     /// Writes changed `sub_runs` rows first, then appends `SubagentStarted` / `SubagentEnded`
@@ -602,5 +816,60 @@ mod tests {
             );
             assert_eq!(parent.check(t + 60_000), GuardVerdict::Clear);
         }
+    }
+
+    #[test]
+    fn daemon_process_watch_policy_ignores_command_line_and_classifies_program_names() {
+        let policy = DaemonProcessWatchPolicy::default();
+        assert_eq!(policy.settings(), ProcessWatchSettings::default());
+        assert_eq!(
+            policy.describe(
+                "/usr/local/bin/node",
+                Some("node server.js --secret=123"),
+                false
+            ),
+            (ProcessKind::Program, "node".to_owned())
+        );
+        assert_eq!(
+            policy.describe("/opt/bin/git", Some("git push --token=abc"), true),
+            (ProcessKind::Cli, "git".to_owned())
+        );
+        assert_eq!(
+            policy.describe("/tmp/bin/prometheon-tool.exe", None, false),
+            (ProcessKind::ToolServer, "prometheon-tool".to_owned())
+        );
+        assert_eq!(
+            policy.describe("/usr/bin/cargo", None, false),
+            (ProcessKind::Build, "cargo".to_owned())
+        );
+    }
+
+    #[test]
+    fn valid_process_command_matches_inside_db_rules_allowing_unnamed_and_login_shells() {
+        for valid in [
+            "",
+            "-zsh",
+            "node",
+            "zsh",
+            "cargo-nextest",
+            "Code Helper (Renderer)",
+            ".exe",
+        ] {
+            assert!(is_valid_process_command(valid), "{valid}");
+        }
+        for invalid in [
+            "/usr/bin/node",
+            "C:\\Tools\\node.exe",
+            "node --inspect",
+            "node -e",
+            " -e",
+            "sh\n",
+            "gi\0t",
+        ] {
+            assert!(!is_valid_process_command(invalid), "{invalid}");
+        }
+        assert!(!is_valid_process_command(
+            &"x".repeat(PROCESS_COMMAND_MAX_CHARS + 1)
+        ));
     }
 }
