@@ -135,7 +135,10 @@ fn tool_def(tool: AgentToolName) -> Value {
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
-        | AgentToolName::PluginTool => ("Not served by this daemon yet.", json!({}), json!([])),
+        | AgentToolName::PluginTool
+        | AgentToolName::CoordinatorCommand => {
+            ("Not served by this daemon yet.", json!({}), json!([]))
+        }
     };
     json!({
         "name": tool_to_str(tool),

@@ -20,10 +20,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ArtifactRecord, ArtifactType, Blake3Hash, BoardColumn, COORDINATOR_NODE_ID, CardId, ChatId,
-    ChatMessageId, CoordinatorCommandKind as Kind, CoordinatorForbiddenAction, NodeId,
-    OutputContract, RunId, RunTicket, SessionId, ToolGrantSet, TurnId,
-    session_runtime::InvocationKind,
+    Actor, AgentToolName, ArtifactRecord, ArtifactType, Blake3Hash, BoardColumn,
+    COORDINATOR_NODE_ID, CardId, ChatId, ChatMessageId, CoordinatorCommandKind as Kind,
+    CoordinatorForbiddenAction, EventFilter, EventPayload, EventStore, InvocationDetailResponse,
+    NodeId, OutputContract, PauseReason, RunId, RunTicket, SessionEvent, SessionId, ToolCallRecord,
+    ToolGrantSet, TurnId, session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext,
@@ -278,6 +279,15 @@ async fn a_scope_with_no_chat_posts_no_note() -> TestResult {
         1
     );
     assert!(notes(&f).await?.is_empty());
+    let logged: Vec<ToolCallRecord> =
+        serde_json::from_value(api(&f, "/api/invocations/inv_c/tool-calls", Value::Null).await?)?;
+    assert_eq!(
+        logged
+            .iter()
+            .map(|c| (c.seq, c.coordinator_command.as_deref(), c.is_error))
+            .collect::<Vec<_>>(),
+        [(1, Some("create_card"), false)]
+    );
     Ok(())
 }
 
@@ -556,5 +566,235 @@ async fn a_ticket_makes_at_most_its_changes_and_says_when_a_note_was_not_stored(
         Some(2)
     );
     assert_eq!(notes(&f).await?.len(), 1);
+    Ok(())
+}
+
+/// Acceptance 1..5: every call on `/api/orchestrator/mcp` (reads, changes, undeclared/unserved/
+/// forbidden refusals, handler errors and unknown tools) writes one `tool_calls` row and one
+/// `ToolCalled`/`ToolReturned` event pair under `ctx.invocation_id`; session events keep the user
+/// as actor alongside the `System` chat notes; and secret-shaped arguments are scrubbed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_scrubbed()
+-> TestResult {
+    let f = fixture().await?;
+    let declared = [
+        Kind::SessionState,
+        Kind::PauseSession,
+        Kind::CreateCard,
+        Kind::ReturnCardToBacklog,
+    ];
+    let t = coordinator(&f, &declared)?;
+    let (secret_key, secret_var) = (
+        "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+        "a1a1a1a1a1a1a1a1a1a1",
+    );
+    let ctrl_key = "sk-\u{0007}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    let pem_body = "b3BlbnNzaC1rZXktdjEAAAAAQyNTUxOQAAACD";
+    let split_pem_body = "MIIEpAIBAAKCAQEA7splitPemBodyLine999";
+    let pem = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{pem_body}\n-----END OPENSSH PRIVATE KEY-----"
+    );
+    let store = f.d.state().workspaces.open(f.ws.path()).await?;
+
+    assert!(!tool(&f, &t, "session_state", json!({})).await?.1);
+    assert!(
+        !tool(&f, &t, "create_card", json!({ "title": "Ship it" }))
+            .await?
+            .1
+    );
+    let created = session(&f).await?["cards"][0].clone();
+    assert_eq!(created["author_name"], json!("Ada"));
+    let card_id = CardId::new(created["id"].as_str().ok_or("no card id")?);
+    let card_code = created["code"].as_str().ok_or("no code")?.to_owned();
+    support::set_card_column(&store, &f.sid, &card_id, BoardColumn::InProgress).await?;
+
+    for (name, args, is_err) in [
+        (
+            "return_card_to_backlog",
+            json!({ "card_code": card_code }),
+            false,
+        ),
+        ("pause_session", json!({}), false),
+        ("read_artifact", json!({ "artifact_id": "art_1" }), true),
+        ("approve", json!({}), true),
+        ("resume_session", json!({}), true),
+        (
+            "create_card",
+            json!({ "title": "Leak", "brief": format!("token {secret_key} {ctrl_key}") }),
+            true,
+        ),
+        (
+            "create_card",
+            json!({
+                "title": "Split PEM",
+                "acceptance_criteria": [
+                    "-----BEGIN OPENSSH PRIVATE KEY-----",
+                    split_pem_body,
+                    "-----END OPENSSH PRIVATE KEY-----",
+                ],
+            }),
+            true,
+        ),
+        (
+            "return_card_to_backlog",
+            json!({ "card_code": "C-99", "comment": pem, "OPENAI_API_KEY": secret_var }),
+            true,
+        ),
+    ] {
+        assert_eq!(tool(&f, &t, name, args).await?.1, is_err, "{name}");
+    }
+    let (_, unknown_rpc) = rpc(
+        &f,
+        COORDINATOR_MCP_PATH,
+        &t,
+        "tools/call",
+        json!({ "name": "rm", "arguments": { "GITHUB_TOKEN": secret_var } }),
+    )
+    .await?;
+    assert_eq!(unknown_rpc["error"]["code"], json!(-32601));
+
+    let calls: Vec<ToolCallRecord> =
+        serde_json::from_value(api(&f, "/api/invocations/inv_c/tool-calls", Value::Null).await?)?;
+    let approve_why = forbidden_action_direction(CoordinatorForbiddenAction::Approve);
+    let expected = [
+        (1_u32, "session_state", false, ""),
+        (2, "create_card", false, "Added card"),
+        (3, "return_card_to_backlog", false, "Returned card"),
+        (4, "pause_session", false, "Paused the session"),
+        (5, "read_artifact", true, "not given the read_artifact"),
+        (6, "approve", true, approve_why),
+        (
+            7,
+            "resume_session",
+            true,
+            "Resume, in the session's controls",
+        ),
+        (8, "create_card", true, "zero-credential policy"),
+        (9, "create_card", true, "zero-credential policy"),
+        (10, "return_card_to_backlog", true, "has no card C-99"),
+        (11, "rm", true, "Unknown tool 'rm'"),
+    ];
+    assert_eq!(calls.len(), expected.len());
+    for (rec, (seq, cmd, is_err, snippet)) in calls.iter().zip(expected) {
+        assert_eq!(
+            (
+                rec.seq,
+                rec.tool,
+                rec.coordinator_command.as_deref(),
+                rec.is_error
+            ),
+            (seq, AgentToolName::CoordinatorCommand, Some(cmd), is_err),
+        );
+        assert!(
+            rec.result_preview.contains(snippet),
+            "{}",
+            rec.result_preview
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO invocations (id, run_id, node_id, agent_id, iteration, is_demo, succeeded,
+            started_at_utc_ms, duration_ms, input_tokens, output_tokens, incomplete_metrics)
+         VALUES ('inv_c', 'run_c', '_coordinator', 'agt_c', 1, 0, 1, 1, 2, 0, 0, 0)",
+    )
+    .execute(store.db().pool())
+    .await?;
+    let detail: InvocationDetailResponse =
+        serde_json::from_value(api(&f, "/api/invocations/inv_c", Value::Null).await?)?;
+    assert_eq!(
+        detail
+            .tool_calls
+            .iter()
+            .map(|c| (c.seq, c.coordinator_command.as_deref(), c.is_error))
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|(seq, cmd, err, _)| (*seq, Some(*cmd), *err))
+            .collect::<Vec<_>>(),
+    );
+
+    let filter = EventFilter {
+        session_id: Some(f.sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 500).await?;
+    let (mut called, mut returned, mut saw_move, mut saw_pause) =
+        (Vec::new(), Vec::new(), false, false);
+    for ev in &events {
+        let EventPayload::Session(se) = &ev.payload else {
+            continue;
+        };
+        if let SessionEvent::ToolCalled {
+            invocation_id,
+            seq,
+            tool,
+            ..
+        } = se
+            && invocation_id == "inv_c"
+        {
+            assert_eq!(*tool, AgentToolName::CoordinatorCommand);
+            called.push(*seq);
+        } else if let SessionEvent::ToolReturned {
+            invocation_id,
+            seq,
+            tool,
+            is_error,
+            ..
+        } = se
+            && invocation_id == "inv_c"
+        {
+            assert_eq!(*tool, AgentToolName::CoordinatorCommand);
+            returned.push((*seq, *is_error));
+        } else if let SessionEvent::CardMoved {
+            by,
+            to: BoardColumn::Backlog,
+            ..
+        } = se
+        {
+            assert_eq!(*by, Actor::User);
+            saw_move = true;
+        } else if let SessionEvent::SessionPausing {
+            reason: PauseReason::User,
+            ..
+        }
+        | SessionEvent::SessionPaused {
+            reason: PauseReason::User,
+        } = se
+        {
+            saw_pause = true;
+        }
+    }
+    assert_eq!(called, (1..=11).collect::<Vec<_>>());
+    assert_eq!(
+        returned,
+        expected
+            .iter()
+            .map(|(s, _, e, _)| (*s, *e))
+            .collect::<Vec<_>>()
+    );
+    assert!(saw_move && saw_pause && notes(&f).await?.len() == 3);
+
+    let dump = format!(
+        "{}\n{}",
+        serde_json::to_string(&calls)?,
+        serde_json::to_string(&events)?
+    );
+    for secret in [
+        secret_key,
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+        secret_var,
+        pem_body,
+        split_pem_body,
+        "PRIVATE KEY",
+    ] {
+        assert!(!dump.contains(secret), "leaked '{secret}'");
+    }
+    for idx in [7, 8, 9] {
+        assert!(
+            calls[idx]
+                .args_json
+                .contains("[withheld: it looked like a secret]")
+        );
+    }
     Ok(())
 }

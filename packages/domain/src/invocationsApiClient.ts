@@ -14,23 +14,29 @@ export interface InvocationsApiClient {
   readonly blobUrl: (hash: Blake3Hash) => string;
 }
 
-const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
-  'ask_agent', 'ask_user', 'submit_output', 'save_artifact',
-  'get_artifact', 'state_get', 'state_set', 'open_context', 'report_kpi', 'host_module_tool', 'plugin_tool',
-];
+const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
+  ask_agent: true, ask_user: true, submit_output: true, save_artifact: true,
+  get_artifact: true, state_get: true, state_set: true, open_context: true,
+  report_kpi: true, host_module_tool: true, plugin_tool: true, coordinator_command: true,
+};
+
+function isAgentToolName(value: string): value is AgentToolName {
+  return Object.hasOwn(AGENT_TOOL_NAMES, value);
+}
 
 /** A tool name this client does not know (a newer daemon) reads as no record, so one row never fails the list. */
 export function parseToolCallRecord(value: unknown, field: string): ToolCallRecord | null {
   const rec = expectRecord(value, field);
   const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
   const num = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
-  const tool = AGENT_TOOL_NAMES.find((name) => name === rec['tool']);
-  if (tool === undefined) {
+  const tool = rec['tool'];
+  if (typeof tool !== 'string' || !isAgentToolName(tool)) {
     return null;
   }
   const blob = rec['result_blob_hash'];
   const moduleTool = rec['module_tool'];
   const pluginTool = rec['plugin_tool'];
+  const coordinatorCommand = rec['coordinator_command'];
   return {
     id: str('id'),
     invocation_id: str('invocation_id'),
@@ -44,6 +50,7 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
     duration_ms: num('duration_ms'),
     ...(moduleTool != null ? { module_tool: expectString(moduleTool, `${field}.module_tool`) } : {}),
     ...(pluginTool != null ? { plugin_tool: expectString(pluginTool, `${field}.plugin_tool`) } : {}),
+    ...(coordinatorCommand != null ? { coordinator_command: expectString(coordinatorCommand, `${field}.coordinator_command`) } : {}),
   };
 }
 
