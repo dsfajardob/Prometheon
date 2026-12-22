@@ -267,6 +267,8 @@ mod imp {
         /// The child's start token at attach: tells a later process with its pid (and so the
         /// group id) from it.
         root_start_token: Option<String>,
+        /// The group was ended through a shared guard: its id is never signalled or listed again.
+        ended: std::sync::atomic::AtomicBool,
     }
 
     impl ProcessTreeGuard {
@@ -294,12 +296,30 @@ mod imp {
             Ok(Self {
                 pgid,
                 root_start_token,
+                ended: std::sync::atomic::AtomicBool::default(),
             })
         }
 
         /// Disarms drop-time cleanup once the child process has exited and been reaped normally.
         pub fn disarm(&mut self) {
             self.pgid = None;
+        }
+
+        /// Ends the run's group now (`SIGKILL`) through a shared guard, once: `false`, and no
+        /// signal, when it was ended or disarmed before.
+        pub(crate) fn end_group(&self) -> bool {
+            let ordering = std::sync::atomic::Ordering::AcqRel;
+            let Some(pgid) = self.pgid.filter(|_| !self.ended.swap(true, ordering)) else {
+                return false;
+            };
+            let _ = send_signal_to_group(pgid, libc::SIGKILL);
+            true
+        }
+
+        /// [`terminate_process_tree`] through a shared guard (the process watch's looks hold one):
+        /// on time whoever else holds it, and the id is never signalled after.
+        pub(crate) async fn end_tree(&self, child: &mut Child, grace_ms: u64) {
+            end_process_tree(child, self, grace_ms).await;
         }
 
         /// The processes of this run now: the members of its process group and every descendant
@@ -328,8 +348,10 @@ mod imp {
         /// Blocking, well under a millisecond on macOS.
         #[must_use]
         pub fn list_run_processes(&self) -> super::RunProcessList {
+            let ended = self.ended.load(std::sync::atomic::Ordering::Acquire);
             let Some(pgid) = self
                 .pgid
+                .filter(|_| !ended)
                 .and_then(|p| u32::try_from(p).ok())
                 .filter(|&p| p > 1)
             else {
@@ -433,9 +455,7 @@ mod imp {
 
     impl Drop for ProcessTreeGuard {
         fn drop(&mut self) {
-            if let Some(pgid) = self.pgid.take() {
-                let _ = send_signal_to_group(pgid, libc::SIGKILL);
-            }
+            let _ = self.end_group();
         }
     }
 
@@ -483,7 +503,13 @@ mod imp {
         guard: &mut ProcessTreeGuard,
         grace_ms: u64,
     ) {
-        let Some(pgid) = guard.pgid else {
+        end_process_tree(child, guard, grace_ms).await;
+        guard.disarm();
+    }
+
+    async fn end_process_tree(child: &mut Child, guard: &ProcessTreeGuard, grace_ms: u64) {
+        let ended = guard.ended.load(std::sync::atomic::Ordering::Acquire);
+        let Some(pgid) = guard.pgid.filter(|_| !ended) else {
             let _ = child.kill().await;
             let _ = child.wait().await;
             return;
@@ -521,7 +547,8 @@ mod imp {
             }
         }
 
-        guard.disarm();
+        let release = std::sync::atomic::Ordering::Release;
+        guard.ended.store(true, release);
     }
 
     /// Returns `true` if the OS reports that a process with `pid` currently exists.
@@ -722,6 +749,8 @@ mod imp {
     pub struct ProcessTreeGuard {
         /// Stored as `usize` so the guard remains `Send + Sync` across async await points.
         job_handle: Option<usize>,
+        /// The job was ended through a shared guard; its handle is closed only on drop.
+        ended: std::sync::atomic::AtomicBool,
     }
 
     impl ProcessTreeGuard {
@@ -738,6 +767,7 @@ mod imp {
 
             let mut guard = Self {
                 job_handle: Some(job as usize),
+                ended: std::sync::atomic::AtomicBool::default(),
             };
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -807,6 +837,28 @@ mod imp {
             self.close_handle();
         }
 
+        /// Ends the run's job now through a shared guard, once: `false` when it was ended or
+        /// closed before. The handle stays open until the guard is dropped.
+        pub(crate) fn end_group(&self) -> bool {
+            let ordering = std::sync::atomic::Ordering::AcqRel;
+            let Some(raw) = self.job_handle.filter(|_| !self.ended.swap(true, ordering)) else {
+                return false;
+            };
+            // SAFETY: `raw` is the guard's open Job Object handle, closed only through `&mut self`.
+            unsafe {
+                TerminateJobObject(raw as HANDLE, 1);
+            }
+            true
+        }
+
+        /// [`terminate_process_tree`] through a shared guard (the process watch's looks hold one).
+        pub(crate) async fn end_tree(&self, child: &mut Child, grace_ms: u64) {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_millis(grace_ms), child.wait()).await;
+            let _ = self.end_group();
+            let _ = child.wait().await;
+        }
+
         /// The processes of this run now: the members of its Job Object (every descendant of
         /// the child, which cannot break away from it). A process started for it by a service
         /// (not a descendant) is out of reach. A closed job or a refused call gives an empty
@@ -828,7 +880,8 @@ mod imp {
                 listed: u32,
                 pids: [usize; super::RUN_PROCESSES_SCANNED_MAX],
             }
-            let Some(job) = self.job_handle else {
+            let ended = self.ended.load(std::sync::atomic::Ordering::Acquire);
+            let Some(job) = self.job_handle.filter(|_| !ended) else {
                 return super::RunProcessList::default();
             };
             let mut list = PidList {

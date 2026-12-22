@@ -2,20 +2,26 @@
 
 //! The process watch of one run (FTR-INSIDE): which programs a run started, which it left running.
 //!
-//! While the CLI runs, its processes are listed every `poll_secs` (at least [`INTERVAL_FLOOR`])
-//! on a blocking thread, one look at a time. A process is its pid with its start token (another
-//! token is another process; no token, never kept). It is kept once seen in two looks and either
-//! watched `min_duration_secs` from the watch's own first sighting or alive at the run's end; at
-//! most `max_per_run`, the rest counted in `processes_more` (a lower bound). A missing or empty
-//! listing never ends a row; another token or a pid gone does. The last look, after the CLI ended
-//! and before its group is cleaned up, reads the identity of those held, never a fresh listing:
-//! one alive was left running, and the cleanup ends it when in the run's group (`ended_by: run`).
-//! Changes go as `HarnessInsideNote` lines on the live channel, each row whole, by the newest
-//! program name through `describe` with no command line: no argument or environment is read.
+//! The watch only looks: it never delays, weakens or replaces the end of a run's processes.
+//! While the CLI runs, its processes are listed every `poll_secs` on a blocking thread that holds
+//! no sender, one look at a time (a full live channel pauses the looks). A process is its pid
+//! with its start token (another token is another process; no token, never kept). It is kept
+//! once seen in two looks (a listing, or an identity read with its token) and either watched
+//! `min_duration_secs` from the watch's own first sighting (wall-clock: a clock set back delays
+//! it) or alive at the run's end; at most `max_per_run`, plus up to [`LEFT_RUNNING_OVER_CAP`] left
+//! running, the rest counted in `processes_more` (a lower bound). A missing or empty listing
+//! never ends a row; another token or a pid gone does. A CLI that ended by itself gets a last
+//! look before its group is cleaned up, the identities of those held (never a listing); a run
+//! stopped, cancelled or cut is ended first and its rows held after the newest look count as
+//! alive. One alive was left running, and the cleanup ends it when in the run's group
+//! (`ended_by: run`). Changes go as `HarnessInsideNote` lines on the live channel (the last one
+//! best effort), each row whole, by the newest program name through `describe` with no command
+//! line: no argument or environment is read.
 //!
-//! KNOWN LIMIT: a process outside the run's group is found only through its parent; one whose
+//! KNOWN LIMITS: a process outside the run's group is found only through its parent; one whose
 //! parent ended before any look (a tool shell that starts `server &` in a group of its own and
-//! returns within one interval) is never seen.
+//! returns within one interval) is never seen, nor is one started after the last look. Windows:
+//! a member's pid taken by a process outside the job can be kept after one listing (no job check).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,10 +40,13 @@ use crate::{
     runner::system_chunk,
 };
 
-const INTERVAL_FLOOR: Duration = Duration::from_secs(1);
-
-/// How long the run's end waits for a look in progress, for its last look and for its note.
+/// All the watch adds to the end of a run that ended by itself: its last look and its last note.
 const END_BOUND: Duration = Duration::from_secs(1);
+
+/// Rows of processes left running kept beyond `max_per_run`.
+const LEFT_RUNNING_OVER_CAP: u32 = 50;
+
+type Identities = Vec<(u32, Option<String>)>;
 
 /// What one look saw. An identity is the start token a pid has now, `None` when no process has
 /// that pid; a pid that could not be read is left out.
@@ -46,12 +55,10 @@ enum Look {
     /// While the CLI runs: the listing, and the identities of the held processes it lacks.
     During {
         listing: Vec<RunProcess>,
-        identities: Vec<(u32, Option<String>)>,
+        identities: Identities,
     },
-    /// After the CLI ended, before its group is cleaned up: the identities of those held.
-    Last {
-        identities: Vec<(u32, Option<String>)>,
-    },
+    /// After the CLI is done, before its group is cleaned up: the identities of those held.
+    Last { identities: Identities },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,7 +113,8 @@ fn observe(
         } => (listing.as_slice(), identities, false),
         Look::Last { identities } => (&[][..], identities, true),
     };
-    let room = (settings.max_per_run as usize).saturating_add(RUN_PROCESSES_LISTED_MAX);
+    let max = usize::try_from(settings.max_per_run).unwrap_or(usize::MAX);
+    let room = max.saturating_add(RUN_PROCESSES_LISTED_MAX);
     let (mut changed, mut sighted) = (Vec::new(), BTreeSet::new());
     for listed in listing {
         let Some(token) = listed.start_token.clone() else {
@@ -151,8 +159,15 @@ fn observe(
             (row.left_running, row.dirty) = (true, true);
         }
         let lived = row.last_seen_utc_ms.saturating_sub(row.first_seen_utc_ms);
-        if row.standing == Standing::Seen && row.looks >= 2 && (lived >= min_ms || alive_at_end) {
-            row.standing = if state.kept < settings.max_per_run {
+        let worth = row.looks >= 2 && (lived >= min_ms || alive_at_end);
+        let over = LEFT_RUNNING_OVER_CAP * u32::from(alive_at_end);
+        let fits = state.kept < settings.max_per_run.saturating_add(over);
+        if worth && row.standing == Standing::OverLimit && fits {
+            // Left running: never the row the cap drops.
+            (row.standing, state.more) = (Standing::Seen, state.more.saturating_sub(1));
+        }
+        if worth && row.standing == Standing::Seen {
+            row.standing = if fits {
                 state.kept += 1;
                 Standing::Kept
             } else {
@@ -192,7 +207,7 @@ fn ended(row: Option<Watched>, changed: &mut Vec<Watched>) {
 }
 
 /// Blocking: the identity of each pid (see [`Look`]).
-fn identities_of(pids: impl IntoIterator<Item = u32>) -> Vec<(u32, Option<String>)> {
+fn identities_of(pids: Vec<u32>) -> Identities {
     pids.into_iter()
         .filter_map(|pid| match inspect_process_identity(pid) {
             None => Some((pid, None)),
@@ -201,8 +216,7 @@ fn identities_of(pids: impl IntoIterator<Item = u32>) -> Vec<(u32, Option<String
         .collect()
 }
 
-/// What the watch holds, the kept rows not given yet and where notes go; a cut run copies it.
-#[derive(Clone)]
+/// What the watch holds, the kept rows not given yet and where notes go. Never on a thread.
 struct Ledger {
     policy: Arc<dyn ProcessWatchPolicy>,
     settings: ProcessWatchSettings,
@@ -227,10 +241,10 @@ impl Ledger {
         }
     }
 
-    /// Blocking: the run's last look.
-    fn last_look(&mut self) {
-        let identities = identities_of(self.state.held.keys().copied());
-        self.apply(&Look::Last { identities });
+    /// The rows held after the newest look, as alive: no system call.
+    fn held_as_alive(&self) -> Identities {
+        let alive = |(&pid, row): (&u32, &Watched)| (pid, Some(row.start_token.clone()));
+        self.state.held.iter().map(alive).collect()
     }
 
     fn has_news(&self) -> bool {
@@ -282,6 +296,11 @@ pub(crate) struct ProcessWatch {
     next_look: Instant,
     /// At most one look in progress: a listing that hangs holds one thread, delays the next look.
     look: Option<JoinHandle<Look>>,
+    /// The system calls of a look, which a test swaps for ones that block.
+    list: fn(&ProcessTreeGuard) -> Vec<RunProcess>,
+    identities: fn(Vec<u32>) -> Identities,
+    /// What the last look left of [`END_BOUND`] for the last note.
+    budget: Duration,
     /// The run reached its last note; a drop sends nothing more.
     done: bool,
 }
@@ -309,6 +328,9 @@ impl ProcessWatch {
             guard: Arc::clone(guard),
             next_look: Instant::now(),
             look: None,
+            list: |guard| guard.list_run_processes().processes,
+            identities: identities_of,
+            budget: END_BOUND,
             done: false,
         }
     }
@@ -333,15 +355,15 @@ impl ProcessWatch {
         } else {
             tokio::time::sleep_until(watch.next_look).await;
             let interval = Duration::from_secs(watch.ledger.settings.poll_secs.get().into());
-            watch.next_look = Instant::now() + interval.max(INTERVAL_FLOOR);
-            let guard = Arc::clone(&watch.guard);
+            watch.next_look = Instant::now() + interval;
+            let (guard, list, read) = (Arc::clone(&watch.guard), watch.list, watch.identities);
             let held: Vec<u32> = watch.ledger.state.held.keys().copied().collect();
             watch.look = Some(tokio::task::spawn_blocking(move || {
-                let listing = guard.list_run_processes().processes;
+                let listing = list(&guard);
                 let unlisted = held
                     .into_iter()
                     .filter(|pid| listing.iter().all(|p| p.pid != *pid));
-                let identities = identities_of(unlisted);
+                let identities = read(unlisted.collect());
                 Look::During {
                     listing,
                     identities,
@@ -350,46 +372,47 @@ impl ProcessWatch {
         }
     }
 
-    /// The run's last look, once its CLI ended and before its group is cleaned up, and its last
-    /// note, each wait bounded by [`END_BOUND`]. A look still in progress is waited for, as it
-    /// holds the guard, and not used: its listing may postdate the CLI's end.
-    pub(crate) async fn finish(mut self) {
-        if let Some(look) = self.look.take() {
-            let _ = tokio::time::timeout(END_BOUND, look).await;
+    /// The run's last look, once its CLI is done and before its group is cleaned up. A CLI that
+    /// ended by itself: the identities of those held, read on a blocking thread (pids in,
+    /// identities out) within [`END_BOUND`]. Otherwise, or past it: [`Ledger::held_as_alive`].
+    /// A look in progress is let go, unused: its listing may postdate the CLI's end.
+    pub(crate) async fn last_look(&mut self, ended_by_itself: bool) {
+        let started = Instant::now();
+        self.look = None;
+        let mut identities = self.ledger.held_as_alive();
+        if ended_by_itself {
+            let pids: Vec<u32> = self.ledger.state.held.keys().copied().collect();
+            let read = self.identities;
+            let read = tokio::task::spawn_blocking(move || read(pids));
+            if let Ok(Ok(read)) = tokio::time::timeout(END_BOUND, read).await {
+                identities = read;
+            }
         }
-        let mut ledger = self.ledger.clone();
-        let last = tokio::task::spawn_blocking(move || {
-            ledger.last_look();
-            ledger
-        });
-        if let Ok(Ok(ledger)) = tokio::time::timeout(END_BOUND, last).await {
-            self.ledger = ledger;
-        }
+        self.ledger.apply(&Look::Last { identities });
+        self.budget = END_BOUND.saturating_sub(started.elapsed());
+    }
+
+    /// The run's last note, once its processes were ended, within what is left of [`END_BOUND`].
+    pub(crate) async fn send_last_note(mut self) {
         self.done = true;
         if let Some(note) = self.ledger.take_note() {
-            let _ = tokio::time::timeout(END_BOUND, self.ledger.log_tx.send(note)).await;
+            let _ = tokio::time::timeout(self.budget, self.ledger.log_tx.send(note)).await;
         }
     }
 }
 
 impl Drop for ProcessWatch {
-    /// A cut run (`execute` dropped): the last look and a `try_send` note on a blocking thread,
-    /// which holds the guard until then, so the run's group is ended after its last look.
+    /// A cut run (`execute` dropped): its group is ended at once, as without a watch, then its
+    /// rows are told from the newest look (no thread, no look) in a `try_send` note.
     fn drop(&mut self) {
         if self.done {
             return;
         }
-        let (mut ledger, guard) = (self.ledger.clone(), Arc::clone(&self.guard));
-        let last = move || {
-            ledger.last_look();
-            if let Some(note) = ledger.take_note() {
-                let _ = ledger.log_tx.try_send(note);
-            }
-            drop(guard);
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn_blocking(last)),
-            Err(_) => last(),
+        let _ = self.guard.end_group();
+        let identities = self.ledger.held_as_alive();
+        self.ledger.apply(&Look::Last { identities });
+        if let Some(note) = self.ledger.take_note() {
+            let _ = self.ledger.log_tx.try_send(note);
         }
     }
 }
@@ -397,6 +420,8 @@ impl Drop for ProcessWatch {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
+
+    use flow_contracts::ProcessKind;
 
     use super::*;
 
@@ -582,6 +607,140 @@ mod tests {
         let (given, state, more) = fold(&forks, &settings(0, 0));
         assert!(given.is_empty() && more == 0);
         assert_eq!(state.held.len(), RUN_PROCESSES_LISTED_MAX);
+    }
+
+    #[test]
+    fn a_process_left_running_is_kept_over_the_cap_up_to_fifty_more() {
+        // The cap at 2 is used by 1 and 2; 3, counted over it, is still alive at the end.
+        let three: Vec<RunProcess> = (1..=3)
+            .map(|pid| listed(pid, Some("t"), Some("sleep")))
+            .collect();
+        let left = Look::Last {
+            identities: vec![alive(3, "t")],
+        };
+        let (given, _, more) = fold(
+            &[during(three.clone()), during(three), left],
+            &settings(0, 2),
+        );
+        let left: Vec<u32> = given
+            .iter()
+            .filter(|r| r.left_running)
+            .map(|r| r.pid)
+            .collect();
+        assert_eq!((left, more), (vec![3], 0));
+        // Sixty left running, none kept before the end: 2 + 50 rows, 8 counted.
+        let sixty: Vec<RunProcess> = (1..=60).map(|pid| listed(pid, Some("t"), None)).collect();
+        let identities = (1..=60).map(|pid| alive(pid, "t")).collect();
+        let looks = [
+            during(sixty.clone()),
+            during(sixty),
+            Look::Last { identities },
+        ];
+        let (given, _, more) = fold(&looks, &settings(60, 2));
+        assert_eq!((given.len(), more), (52, 8));
+    }
+
+    #[cfg(unix)]
+    struct Names;
+
+    #[cfg(unix)]
+    impl ProcessWatchPolicy for Names {
+        fn settings(&self) -> ProcessWatchSettings {
+            settings(0, 200)
+        }
+
+        fn describe(&self, program: &str, _: Option<&str>, _: bool) -> (ProcessKind, String) {
+            (ProcessKind::Program, program.to_owned())
+        }
+    }
+
+    /// Calls of a look that hang for two seconds, as on a dead network volume.
+    #[cfg(unix)]
+    fn stuck_listing(_: &ProcessTreeGuard) -> Vec<RunProcess> {
+        std::thread::sleep(Duration::from_secs(2));
+        Vec::new()
+    }
+
+    #[cfg(unix)]
+    fn stuck_identities(_: Vec<u32>) -> Identities {
+        std::thread::sleep(Duration::from_secs(2));
+        Vec::new()
+    }
+
+    /// A run's group (a shell leading it, a `sleep` in it) and the watch of it, notes to `log_tx`.
+    #[cfg(unix)]
+    async fn watched_group(
+        log_tx: mpsc::Sender<RawLogChunk>,
+    ) -> std::io::Result<(Child, Arc<ProcessTreeGuard>, ProcessWatch, u32)> {
+        use tokio::io::AsyncBufReadExt;
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!; wait"]);
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped());
+        crate::platform::configure_process_group(&mut cmd);
+        let mut child = cmd.spawn()?;
+        let guard = Arc::new(ProcessTreeGuard::attach(&child)?);
+        let mut line = String::new();
+        if let Some(out) = child.stdout.take() {
+            tokio::io::BufReader::new(out).read_line(&mut line).await?;
+        }
+        let member = line.trim().parse().map_err(std::io::Error::other)?;
+        let node = NodeId::from("watch-node");
+        let watch = ProcessWatch::start(Arc::new(Names), &guard, &child, &log_tx, &node);
+        Ok((child, guard, watch, member))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_held_past_the_end_never_delays_or_repeats_the_end_of_the_group()
+    -> std::io::Result<()> {
+        let (log_tx, _log_rx) = mpsc::channel(8);
+        let (mut child, guard, mut watch, member) = watched_group(log_tx).await?;
+        watch.list = stuck_listing;
+        ProcessWatch::step(Some(&mut watch)).await;
+        assert_eq!(Arc::strong_count(&guard), 3, "a look holds the guard");
+        // A cancelled run, as `execute` ends it.
+        let started = Instant::now();
+        watch.last_look(false).await;
+        guard.end_tree(&mut child, 300).await;
+        assert!(started.elapsed() < Duration::from_secs(1), "ended on time");
+        for _ in 0..100 {
+            if !crate::platform::is_process_alive(member) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !crate::platform::is_process_alive(member),
+            "its group is ended"
+        );
+        assert_eq!(Arc::strong_count(&guard), 3, "the look still runs");
+        // Ended once: no holder, the look's clone included, signals that id again.
+        assert!(!guard.end_group());
+        watch.send_last_note().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_last_look_past_its_bound_holds_neither_the_end_nor_the_live_channel()
+    -> std::io::Result<()> {
+        let (log_tx, mut log_rx) = mpsc::channel(8);
+        let (mut child, guard, mut watch, _) = watched_group(log_tx).await?;
+        watch.identities = stuck_identities;
+        let started = Instant::now();
+        watch.last_look(true).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "one bound"
+        );
+        guard.end_tree(&mut child, 300).await;
+        watch.send_last_note().await;
+        // The read still hangs, and no sender is left: the daemon sees the run end.
+        let closed = async { while log_rx.recv().await.is_some() {} };
+        let closed = tokio::time::timeout(Duration::from_millis(300), closed).await;
+        assert!(closed.is_ok(), "a sender outlived the run");
+        Ok(())
     }
 
     #[test]

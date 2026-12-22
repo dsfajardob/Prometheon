@@ -965,8 +965,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         }
 
         // The run is marked running: its process watch starts, when the adapter has a policy.
-        // Its looks borrow the guard on a blocking thread.
-        let mut guard = Arc::new(guard);
+        // Its looks share the guard on a blocking thread; the run still ends the group itself.
+        let guard = Arc::new(guard);
         let mut watch = (self.process_watch.clone())
             .map(|policy| ProcessWatch::start(policy, &guard, &child, &log_tx, &req.node_id));
 
@@ -1073,9 +1073,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 () = ProcessWatch::step(watch.as_mut()) => {}
             }
         };
-        // Its last look: after the CLI ended, before its group is cleaned up.
-        if let Some(watch) = watch.take() {
-            watch.finish().await;
+        // Its last look, before the group is cleaned up: bounded, and only when the CLI ended by
+        // itself. A stopped or cancelled run looks no more and is ended at once, as without it.
+        if let Some(watch) = watch.as_mut() {
+            watch.last_look(matches!(wait_outcome, Ok(Some(_)))).await;
         }
 
         if let Some(task) = stdin_task {
@@ -1083,19 +1084,14 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             let _ = task.await;
         }
 
-        let (stdout_cut_off, stderr_cut_off) = if let Some(guard) = Arc::get_mut(&mut guard) {
-            let grace_ms = self.grace_period_ms;
-            cleanup_process_group_and_drain(&mut child, guard, grace_ms, stdout_task, stderr_task)
-                .await
-        } else {
-            // A look of the process watch outlived its bound and still holds the guard: the
-            // CLI is ended now, its group once that look returns and lets the guard go.
-            let _ = child.kill().await;
-            tokio::join!(
-                drain_optional_reader(stdout_task),
-                drain_optional_reader(stderr_task)
-            )
-        };
+        guard.end_tree(&mut child, self.grace_period_ms).await;
+        let (stdout_cut_off, stderr_cut_off) = tokio::join!(
+            drain_optional_reader(stdout_task),
+            drain_optional_reader(stderr_task)
+        );
+        if let Some(watch) = watch.take() {
+            watch.send_last_note().await;
+        }
         self.remove_tracked_row(tracked_record.as_ref()).await;
 
         let cut_streams = match (stdout_cut_off, stderr_cut_off) {
