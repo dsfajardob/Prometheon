@@ -39,7 +39,7 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
     [sessionId, invocationId],
   );
   const view = useRunTelemetryStore(selectLiveInvocation(invocationId ?? ''));
-  const live = invocationId !== null && view !== undefined && view.end === null ? view : null;
+  const live = invocationId !== null && view !== undefined ? view : null;
   const nowMs = useLiveClock(live !== null);
   if (live === null) return <>{children}</>;
   const tokens = live.tokens === null ? null : `${formatTokensCompact(live.tokens.input_tokens + live.tokens.output_tokens)} tok`;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   act,
@@ -23,6 +23,7 @@ import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { SessionInvocationContext } from './SessionWorkspace';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
 import { BoardView } from './BoardView';
@@ -2249,7 +2250,10 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
     socket().emit(started('inv_q', 'agt_quiet', { turn_id: 'trn_live' }));
     expect(socket().sent).toEqual(expect.arrayContaining(['{"follow":"inv_b"}', '{"follow":"inv_q"}']));
-    expect(within(builderRow).getByText('0 tok')).toBeTruthy();
+    // No frame yet: no time and no count, each a dash, never "0 tok".
+    const dashes = (): HTMLElement[] => within(builderRow).getAllByText('—');
+    expect(dashes()).toHaveLength(2);
+    expect(builderRow.textContent).not.toMatch(/tok/);
 
     socket().emit(progress('inv_b', { state: { kind: 'tool_call', tool_name: 'Bash' }, telemetry: 'reported', reported_tokens: { input_tokens: 1_200, output_tokens: 300 }, last_action: LONG_ACTION, elapsed_ms: 2_000 }));
     socket().emit(progress('inv_q', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 5_000 }));
@@ -2275,7 +2279,8 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(screen.queryByTestId('live-activity-inv_b')).toBeNull();
     expect(screen.queryByTestId('live-activity-inv_q')).toBeNull();
     expect(screen.getByText('Builder').closest('li')).toBe(builderRow);
-    expect(within(builderRow).getByText('0 tok').parentElement).toBe(slot);
+    expect(dashes()[1]?.parentElement).toBe(slot);
+    expect(builderRow.textContent).not.toMatch(/tok/);
     expect(socket().sent).toEqual(expect.arrayContaining(['{"unfollow":"inv_b"}', '{"unfollow":"inv_q"}']));
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -2302,6 +2307,34 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(socket().sent.filter((s) => s.includes('inv_k'))).toEqual(['{"follow":"inv_k"}', '{"unfollow":"inv_k"}']);
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_k']).toBeUndefined();
     expect(socket().closeCalls).toEqual([1000]);
+  });
+
+  it('a streamed word, a frame and a clock tick render the inspector drawer only, never the workspace or the open view', async () => {
+    const viewRendered = vi.fn();
+    function CountingView(): ReactElement {
+      viewRendered();
+      const ctx = useContext(SessionInvocationContext);
+      return <button type="button" data-testid="counting-inspect" onClick={() => { ctx?.onInspectInvocation('inv_b'); }}>Inspect</button>;
+    }
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [{ id: 'turn', label: 'Turn', isAvailable: () => true, loadComponent: () => Promise.resolve({ default: CountingView }) }],
+    });
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' })] });
+    render(<SessionWorkspace session={makeSession({ id: S, status: 'Running', turns: [turn] })} activeTab="turn" agents={[]} flows={[]} invocations={[]} registry={registry} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    socket().open();
+    socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
+    fireEvent.click(await screen.findByTestId('counting-inspect'));
+    socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'unreported', elapsed_ms: 1_000 }));
+    // The drawer's code loads on first use.
+    await screen.findByTestId('live-activity-section', undefined, { timeout: 5_000 });
+    const before = viewRendered.mock.calls.length;
+    socket().emit({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: 'inv_b', payload: { type: 'text_delta', text: 'Hello ' } });
+    socket().emit({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: 'inv_b', payload: { type: 'text_delta', text: 'world' } });
+    socket().emit(progress('inv_b', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 1_600 }));
+    tick(2_000);
+    expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Thinking');
+    expect(viewRendered).toHaveBeenCalledTimes(before);
   });
 
   it('LIVE-06: a view opened in the middle of a run shows its live state at once on the one clock, and every follow and listener ends with the session', () => {

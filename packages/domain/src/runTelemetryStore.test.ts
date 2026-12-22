@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  InvocationProgressEvent, LiveRunningInvocation, LiveToolCall, SessionId, TelemetryReportingState, TokenUsage,
+  InvocationProgressEvent, LiveRunningInvocation, LiveToolCall, SessionId, TokenUsage,
 } from '@prometheon/contracts';
 import { createEventStreamClient, type EventWebSocketLike } from './eventStreamClient';
-import { LIVE_TEXT_KEEP_CHARS, MAX_LIVE_FOLLOWS, chooseLiveFollows, liveElapsedMs, liveTelemetryAtEnd, runningInvocationOf } from './liveProgress';
+import { LIVE_TEXT_KEEP_CHARS, MAX_LIVE_FOLLOWS, chooseLiveFollows, liveElapsedMs, runningInvocationOf } from './liveProgress';
 import type { LiveInvocationView, LiveWatchOrder } from './liveProgress';
 import { useRunTelemetryStore } from './runTelemetryStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
@@ -128,21 +128,29 @@ describe('useRunTelemetryStore live activity', () => {
     }));
     expect(view('inv_a')).toMatchObject({
       state: { kind: 'tool_call', tool_name: 'Bash' }, telemetry: 'incomplete', tokens: TOKENS, lastAction: 'Bash npm test',
-      elapsedMs: 2_000, receivedAtMs: 10_000, modelTurns: 4, limitRatio: 0.85, limitKind: 'turns', activeCardId: 'card_1',
-      toolCallsTotal: 8, end: null,
+      elapsedMs: 2_000, receivedAtMs: 10_000, limitRatio: 0.85, limitKind: 'turns', activeCardId: 'card_1', toolCallsTotal: 8,
     });
 
     socket().emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_a', payload: { type: 'compaction_started', depth: 2 } });
     vi.setSystemTime(10_600);
-    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 2_500, recent_tool_calls: calls(5, 12, true), tool_calls_total: 40 }));
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 2_700, recent_tool_calls: calls(5, 12, true), tool_calls_total: 40 }));
     socket().emit(progress('inv_a', { elapsed_ms: 1_000, last_action: 'an older picture' }));
     const merged = view('inv_a');
     expect(merged?.toolCalls.map((c) => c.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     expect(merged?.toolCalls.map((c) => c.ok)).toEqual([null, null, null, null, true, true, true, true, true, true, true, true]);
     expect(merged).toMatchObject({ state: { kind: 'thinking' }, telemetry: null, tokens: null, lastAction: null, toolCallsTotal: 40 });
-    expect(merged === undefined ? null : liveElapsedMs(merged, 11_600)).toBe(3_500);
+    expect(merged === undefined ? null : liveElapsedMs(merged, 11_600)).toBe(3_700);
 
-    socket().emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_a', payload: { type: 'progress', elapsed_ms: 3_000, state: { kind: 'compacting' } } });
+    // The same picture a minute later (a late follow's catch-up, a reconnect) keeps the time it
+    // counts on from; a frame ahead of the time shown moves it on.
+    vi.setSystemTime(70_600);
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 2_700, last_action: 'again' }));
+    const again = view('inv_a');
+    expect([again?.lastAction, again === undefined ? null : liveElapsedMs(again, 70_600)]).toEqual(['again', 62_700]);
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 63_000 }));
+    expect(view('inv_a')).toMatchObject({ elapsedMs: 63_000, receivedAtMs: 70_600 });
+
+    socket().emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_a', payload: { type: 'progress', elapsed_ms: 64_000, state: { kind: 'compacting' } } });
     expect(view('inv_a')?.state).toBeNull();
     expect(states).toEqual(['connecting', 'connected']);
     socket().emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_a', payload: { type: 'progress', elapsed_ms: 'soon' } });
@@ -151,28 +159,23 @@ describe('useRunTelemetryStore live activity', () => {
     release();
   });
 
-  it('ends a follow on invocation_finished and when the last view of it leaves the screen', () => {
-    const atEnd: ReadonlyArray<readonly [boolean, boolean, TelemetryReportingState]> = [
-      [false, false, 'unreported'], [true, false, 'unreported'], [false, true, 'reported'], [true, true, 'incomplete'],
-    ];
-    for (const [cut, anyUsage, state] of atEnd) expect(liveTelemetryAtEnd(cut, anyUsage)).toBe(state);
-
+  it('ends a follow and its picture on invocation_finished, and a follow when the last view of it leaves the screen', () => {
     const graphA = watch('inv_a'), inspectorA = watch('inv_a'), graphB = watch('inv_b');
     socket().open();
     expect(socket().sent.filter((s) => s === '{"follow":"inv_a"}')).toHaveLength(1);
     socket().emit(progress('inv_a', { elapsed_ms: 1_000, telemetry: 'reported', reported_tokens: TOKENS }));
+    socket().emit(progress('inv_b', { elapsed_ms: 1_000, telemetry: 'reported', reported_tokens: TOKENS }));
+    expect(view('inv_a')?.tokens).toEqual(TOKENS);
     socket().emit(finished(1, 'inv_a', { succeeded: false, duration_ms: 4_200, error_class: 'cancelled' }));
     expect(socket().follows().now).toEqual(new Set(['inv_b']));
+    expect(view('inv_a')).toBeUndefined();
     socket().emit(progress('inv_a', { elapsed_ms: 1_500, last_action: 'after the end' }));
-    const atRest = view('inv_a');
-    expect(atRest).toMatchObject({ end: { succeeded: false, durationMs: 4_200, errorClass: 'cancelled' }, telemetry: 'incomplete', tokens: TOKENS, lastAction: null });
-    expect(atRest === undefined ? null : liveElapsedMs(atRest, 99_999)).toBe(4_200);
+    expect(view('inv_a')).toBeUndefined();
 
     graphA();
-    expect(view('inv_a')).toBeDefined();
     inspectorA();
     inspectorA();
-    expect(view('inv_a')).toBeUndefined();
+    expect(view('inv_b')?.tokens).toEqual(TOKENS);
     graphB();
     graphB();
     expect(socket().sent.filter((s) => s.startsWith('{"unfollow"'))).toEqual(['{"unfollow":"inv_a"}', '{"unfollow":"inv_b"}']);
@@ -202,13 +205,37 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     expect(socket().follows().now).toEqual(new Set(ids));
   });
 
-  it('folds answer and reasoning of a pinned watch only, keeps the newest 64 K of each, and drops them with the last pinned watch', () => {
+  it('folds answer and reasoning of a pinned watch only, from the first word and never twice, keeps the newest 64 K of each, and drops them with the last pinned watch', async () => {
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', reconnectBaseDelayMs: 0,
+      webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
+    }));
     const graph = watch('inv_a');
     socket().open();
     const text = (): unknown => useRunTelemetryStore.getState().liveTextByInvocationId['inv_a'];
-    socket().emit(delta('inv_a', 'text_delta', 'not inspected'));
+    socket().emit(delta('inv_a', 'text_delta', 'Written before '));
     expect(text()).toBeUndefined();
+    // The node on screen follows already: the inspector's pin follows anew, and the daemon's
+    // catch-up (the text so far, then the newest picture) starts the answer at its first word.
     const inspector = pin('inv_a');
+    expect(socket().sent.slice(-2)).toEqual(['{"unfollow":"inv_a"}', '{"follow":"inv_a"}']);
+    socket().emit(delta('inv_a', 'text_delta', 'Written before the pin'));
+    socket().emit(progress('inv_a', { elapsed_ms: 1_000 }));
+    socket().emit(delta('inv_a', 'text_delta', ', then more.'));
+    expect(text()).toEqual({ text: 'Written before the pin, then more.', reasoning: '' });
+
+    // A reconnect follows again and the daemon sends the text so far once more: it is there once.
+    socket().drop(1006);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
+    sockets[1]?.open();
+    expect(sockets[1]?.sent).toEqual(['{"follow":"inv_a"}']);
+    sockets[1]?.emit(delta('inv_a', 'text_delta', 'Written before the pin, then more.'));
+    expect(text()).toEqual({ text: 'Written before the pin, then more.', reasoning: '' });
+    sockets[1]?.drop(1006);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
+    sockets[2]?.open();
+    sockets.splice(0, 2);
+
     socket().emit(delta('inv_a', 'reasoning_delta', 'Check the layout'));
     socket().emit(delta('inv_a', 'text_delta', 'x'.repeat(LIVE_TEXT_KEEP_CHARS)));
     socket().emit(delta('inv_a', 'text_delta', 'END'));

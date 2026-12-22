@@ -41,7 +41,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
@@ -76,7 +76,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
-import { useLiveActivity } from './LiveNodeBadge';
+import { LiveActivityScope } from './LiveNodeBadge';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -417,7 +417,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
     refreshKey: session.updated_at_utc_ms,
   });
-  const liveActivity = useLiveActivity(session.id, inspectedInvocationId, resolvedInvocations);
+  // Holds the session's live socket across tab changes and reads nothing: a frame renders only what shows it.
+  useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -1017,14 +1018,18 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {inspectedInvocationId !== null ? (
         <div className="fixed inset-y-0 right-0 z-40 flex">
-          <Suspense fallback={null}>
-            <LazyInvocationInspectorDrawer
-              key={inspectedInvocationId} invocationId={inspectedInvocationId}
-              loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={liveActivity}
-              onClose={(): void => { setInspectedInvocation(null); }}
-            />
-          </Suspense>
+          <LiveActivityScope sessionId={session.id} invocationId={inspectedInvocationId} records={resolvedInvocations}>
+            {(live) => (
+              <Suspense fallback={null}>
+                <LazyInvocationInspectorDrawer
+                  key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                  loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live}
+                  onClose={(): void => { setInspectedInvocation(null); }}
+                />
+              </Suspense>
+            )}
+          </LiveActivityScope>
         </div>
       ) : null}
     </div>

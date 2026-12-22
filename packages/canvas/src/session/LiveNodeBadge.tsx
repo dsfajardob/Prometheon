@@ -29,8 +29,8 @@ const LIMIT_WORDS: Readonly<Record<LiveLimitKind, string>> = {
 /**
  * The live picture of a running invocation (one the store's running list names). While `shown`,
  * it is watched (one of the store's follows; `pinned` for the inspector); the watch ends when it is
- * no longer shown, on unmount and when the run leaves the running list. An ended picture is not
- * shown: at rest a view reads the invocation's record.
+ * no longer shown, on unmount and when the run leaves the running list. The store drops the
+ * picture at the end: at rest a view reads the invocation's record.
  */
 function useLiveView(sessionId: SessionId, invocationId: string | null, shown: boolean, pinned: boolean): LiveInvocationView | undefined {
   const view = useRunTelemetryStore(selectLiveInvocation(invocationId ?? ''));
@@ -38,7 +38,7 @@ function useLiveView(sessionId: SessionId, invocationId: string | null, shown: b
     if (invocationId === null || !shown) return undefined;
     return useRunTelemetryStore.getState().watchLiveInvocation(sessionId, invocationId, pinned);
   }, [sessionId, invocationId, shown, pinned]);
-  return invocationId === null || view?.end !== null ? undefined : view;
+  return invocationId === null ? undefined : view;
 }
 
 // Whether a node of the graph lies in the viewport. Before the pane or the node is measured it counts as shown.
@@ -94,7 +94,7 @@ export function LiveOverflowNote(): ReactElement | null {
  * watch, so it always holds a follow, and the store folds its text. `undefined` when it does not
  * run (the running list does not name it, or it has a record), or no frame came yet.
  */
-export function useLiveActivity(
+function useLiveActivity(
   sessionId: SessionId,
   invocationId: string | null,
   records: readonly InvocationRecord[],
@@ -112,4 +112,16 @@ export function useLiveActivity(
     tokens: view.tokens, lastAction: view.lastAction, text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
     toolCalls: view.toolCalls, toolCallsTotal: view.toolCallsTotal, incomplete: view.telemetry === 'incomplete',
   };
+}
+
+export interface LiveActivityScopeProps {
+  readonly sessionId: SessionId;
+  readonly invocationId: string | null;
+  readonly records: readonly InvocationRecord[];
+  readonly children: (live: LiveActivityView | undefined) => ReactNode;
+}
+
+/** Hands the inspector its live picture: the one place that reads it, so a frame or a streamed word renders only what is inside. */
+export function LiveActivityScope(props: LiveActivityScopeProps): ReactElement {
+  return <>{props.children(useLiveActivity(props.sessionId, props.invocationId, props.records))}</>;
 }

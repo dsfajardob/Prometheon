@@ -818,8 +818,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const consultInfo = agentConsults?.[agentKey];
       const hasConsultCounts = consultInfo !== undefined && (consultInfo.asked > 0 || consultInfo.answered > 0);
       const isConsultActive = consultInfo?.active === true;
-      const agentInvocationId = consultInfo?.invocationId;
       const liveInvocationId = data.live?.invocations[agentKey];
+      // The run that runs now comes from the store's one list: the graph may have opened after its start.
+      const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
       return (
         <div
           key={agentKey}
@@ -1330,14 +1331,10 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
       ? [...prev.records, { dedupKey, conversationId, sender: fromNode, recipient: toNode, kind: 'answer' as const, ...(frame.turn_id !== null ? { turnId: frame.turn_id } : {}) }] : prev.records;
     return { ...prev, active, records, invocationIdsByRef: consultInv !== null && fromNode !== null ? { ...prev.invocationIdsByRef, [fromNode]: consultInv } : prev.invocationIdsByRef };
   }
-  if (kind === 'invocation_started' || kind === 'invocation_finished') {
+  if (kind === 'invocation_finished') {
     const invId = readStr(ev, 'invocation_id') ?? frame.invocation_id;
     if (invId === null) return prev;
-    const nodeId = readStr(ev, 'node_id') ?? frame.node_id, agentId = readStr(ev, 'agent_id');
-    const active = kind === 'invocation_finished'
-      ? prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId)
-      : prev.active;
-    return { ...prev, active, invocationIdsByRef: { ...prev.invocationIdsByRef, ...(nodeId !== null ? { [nodeId]: invId } : {}), ...(agentId !== null ? { [agentId]: invId } : {}) } };
+    return { ...prev, active: prev.active.filter((c) => c.consultInvocationId !== invId && c.fromInvocationId !== invId) };
   }
   return prev;
 }

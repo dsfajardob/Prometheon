@@ -16,10 +16,7 @@ import type {
   TokenUsage,
 } from '@prometheon/contracts';
 import type { DurableEventFrame } from './eventStreamClient';
-import {
-  appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, endLiveInvocation,
-  readLiveInvocationEnd,
-} from './liveProgress';
+import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows } from './liveProgress';
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
 
@@ -68,8 +65,8 @@ export interface RunTelemetryStoreState {
   readonly limitHolds: readonly LimitHoldSummary[];
   readonly setLimitHolds: (holds: readonly LimitHoldSummary[]) => void;
   /**
-   * Live pictures by invocation id: one per followed invocation, and one at rest per finished
-   * invocation that a view still watches. Not cleared by `reset`: the watches belong to the views.
+   * Live pictures by invocation id: one per followed running invocation; `invocation_finished`
+   * takes it away. Not cleared by `reset`: the watches belong to the views.
    */
   readonly liveByInvocationId: Readonly<Record<string, LiveInvocationView>>;
   /** Watched running invocations past `MAX_LIVE_FOLLOWS`: on screen, not followed live. */
@@ -88,10 +85,10 @@ export interface RunTelemetryStoreState {
   /**
    * A view on screen wants the live picture of a running invocation. Watches are counted per
    * invocation, so many views share one follow. The result ends this watch: call it when the
-   * view leaves the screen or unmounts (a second call does nothing). The follow ends by itself on
-   * `invocation_finished`; the picture stays at rest until the last watch of it ends. A `pinned`
-   * watch (the inspector's) always holds one of the follows and folds the answer and reasoning
-   * text, which goes when its last pinned watch ends.
+   * view leaves the screen or unmounts (a second call does nothing). The follow and the picture
+   * end by themselves on `invocation_finished`. A `pinned` watch (the inspector's) always holds
+   * one of the follows and folds the answer and reasoning text from the first word (its first pin
+   * follows anew, so the daemon sends the text so far), which goes when its last pinned watch ends.
    */
   readonly watchLiveInvocation: (sessionId: SessionId, invocationId: string, pinned?: boolean) => () => void;
 }
@@ -619,8 +616,7 @@ function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void 
   const watch = invocationId === null ? undefined : liveWatches.get(invocationId);
   if (invocationId === null || watch === undefined || watch.ended) return;
   watch.ended = true;
-  const end = readLiveInvocationEnd(frame.event);
-  setLiveView(invocationId, (prev) => (prev === undefined ? undefined : endLiveInvocation(prev, end)));
+  setLiveView(invocationId, () => undefined);
   rebalanceLiveFollows();
 }
 
@@ -659,7 +655,12 @@ function openLiveSession(sessionId: SessionId): boolean {
     onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
     // Events were lost: once the socket is back, the daemon says again what runs now.
     onLagged: (): void => { entry.lagged = true; },
-    onStateChange: (state): void => { if (state === 'connected' && entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); } },
+    onStateChange: (state): void => {
+      if (state !== 'connected') return;
+      // The new socket's follows bring the text so far again: the text kept would be there twice.
+      for (const [id, watch] of liveWatches) if (watch.sessionId === sessionId && watch.pinned > 0) dropLiveText(id);
+      if (entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); }
+    },
   });
   entry.close = (): void => { handle.close(); };
   seedLiveRunning(sessionId, entry);
@@ -690,7 +691,12 @@ function watchLive(sessionId: SessionId, invocationId: string, pinned: boolean =
   const existing = liveWatches.get(invocationId);
   if (existing !== undefined) {
     existing.count += 1;
-    if (pinned) { existing.pinned += 1; rebalanceLiveFollows(); }
+    if (pinned) {
+      existing.pinned += 1;
+      // The first pin follows anew, so the daemon's catch-up brings the text from the first word.
+      if (existing.pinned === 1) { dropLiveText(invocationId); existing.unfollow?.(); existing.unfollow = null; }
+      rebalanceLiveFollows();
+    }
   } else {
     if (!openLiveSession(sessionId)) return noRelease;
     liveWatchOrder += 1;

@@ -1539,4 +1539,26 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_arch']).toBeUndefined();
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
   });
+
+  it('Inspect on a running node opens its running invocation when the graph opened after the start', async () => {
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail: vi.fn() };
+    const session = makeLiveSession();
+    const Workspace = (p: { readonly graph: boolean }): ReactElement => (
+      <SessionWorkspace
+        session={session} activeTab={p.graph ? 'graph' : 'summary'} agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />
+    );
+    const { rerender } = render(<Workspace graph={false} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    // The graph's own listener joins the open socket: no replay, so only the store's list names the run.
+    rerender(<Workspace graph />);
+    await screen.findByTestId('graph-node-trn_live');
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 1_000 }));
+    fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
+    await screen.findByTestId('live-activity-section');
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Writing');
+    expect(spec003Client.getInvocationDetail).not.toHaveBeenCalled();
+  });
 });

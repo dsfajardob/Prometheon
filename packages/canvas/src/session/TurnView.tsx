@@ -901,7 +901,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                           ? formatDurationCompact(exec.duration_ms)
                           : '—'}
                       </span>
-                      <span>{formatTokensCompact(totalTok)} tok</span>
+                      {/* A model run never totals 0: none were reported, which is never shown as 0. */}
+                      <span>{totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
                     </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}

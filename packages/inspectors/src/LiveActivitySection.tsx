@@ -48,10 +48,10 @@ function StreamWell(props: { readonly label: string; readonly content: string; r
 }
 
 /** Live activity of a running invocation: state, time, tokens, last action, reasoning, answer and tool calls. */
-export function LiveActivitySection(props: { readonly live: LiveActivityView; readonly testId?: string | undefined }): ReactElement {
-  const { live, testId = 'live-activity-section' } = props;
+export function LiveActivitySection(props: { readonly live: LiveActivityView }): ReactElement {
+  const { live } = props;
   return (
-    <Panel title="Live activity" testId={testId}>
+    <Panel title="Live activity" testId="live-activity-section">
       <div className="space-y-3 text-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
