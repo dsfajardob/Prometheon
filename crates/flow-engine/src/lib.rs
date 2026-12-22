@@ -59,6 +59,7 @@ pub mod run_processes;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
+pub mod sub_runs;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -227,6 +228,11 @@ pub use spec_rules::{
 pub use storage_compat::{
     PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
     evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
+};
+pub use sub_runs::{
+    SUB_RUN_MAX_DEPTH, SUB_RUN_TEXT_MAX_BYTES, SUB_RUN_TOOL_CALLS_KEPT,
+    SUB_RUNS_MAX_PER_INVOCATION, SubAgentReconciliation, SubRunChange, SubRunFold,
+    join_sub_agent_usage, reconcile_sub_agent_usage, started_while_off,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
