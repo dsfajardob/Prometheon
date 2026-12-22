@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
@@ -19,6 +19,14 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// Read-only folders (`read_only_dirs`) are not passed: `opencode --help` and `opencode run --help`
 /// show no write-deny form at the checked version, so the class does not advertise read-only
 /// folders. Even with one, a shell tool could still write there.
+///
+/// Clean runs: every run's configuration folder is its own scratch folder
+/// (`OPENCODE_CONFIG_DIR`), and every run and personalized command gets
+/// `OPENCODE_DISABLE_PROJECT_CONFIG=1` (`clean_run_env`). Both are variables the product names;
+/// `opencode --help` (2.6.5) cannot confirm them, so what they keep out is unchecked. Nothing
+/// else keeps the user's global settings, MCP servers or instruction files out, and `run` is not
+/// given `--standalone`, the private-server flag `opencode --help` shows. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenCodeHarness;
 
@@ -61,6 +69,16 @@ impl_cli_harness_backend! {
             }
         }
 
+        fn clean_run_env(&self) -> EnvChanges {
+            EnvChanges {
+                set: BTreeMap::from([(
+                    "OPENCODE_DISABLE_PROJECT_CONFIG".to_owned(),
+                    "1".to_owned(),
+                )]),
+                ..EnvChanges::default()
+            }
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["run".to_owned(), "--format".to_owned(), "json".to_owned()];
             // `opencode run` documents `--model` and `--format`, not `--effort` or `--system-prompt`.
@@ -77,6 +95,10 @@ impl_cli_harness_backend! {
             ));
 
             let mut env = EnvChanges::default();
+            env.set.insert(
+                "OPENCODE_CONFIG_DIR".to_owned(),
+                invocation.scratch_dir.to_string_lossy().into_owned(),
+            );
             let mut scratch_files = Vec::new();
             let p = &invocation.permissions;
             // Read-only runs restrict `task` sub-agent execution via a scratch `opencode.json`

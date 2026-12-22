@@ -20,12 +20,13 @@ use serde_json::{Map, Value};
 
 use crate::{
     definitions::{atomic_write_file, ensure_no_secret},
+    env_policy::{all_billing_names, harness_facts},
     error::Spec002ApiError,
     routes::AppState,
     stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
-pub(crate) const KNOWN_KEYS: [&str; 19] = [
+pub(crate) const KNOWN_KEYS: [&str; 20] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -45,6 +46,7 @@ pub(crate) const KNOWN_KEYS: [&str; 19] = [
     "appearance",
     "notifications",
     "confirmations",
+    "builder_billing_opt_in",
 ];
 
 /// The settings key of the disclaimer acceptance. It is no setting a settings write names
@@ -161,6 +163,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         appearance: parse_opt(obj, "appearance", &mut errors),
         notifications: parse_opt(obj, "notifications", &mut errors),
         confirmations: parse_opt(obj, "confirmations", &mut errors),
+        builder_billing_opt_in: parse_opt(obj, "builder_billing_opt_in", &mut errors),
         disclaimer_acceptance: None,
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
@@ -377,7 +380,7 @@ async fn write_settings(
     changed: Option<&Map<String, Value>>,
     stored: &Map<String, Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
-    let settings = validate_settings(state, raw, changed)?;
+    let settings = validate_settings(state, raw, changed).await?;
     let path = settings_file_path(&state.data_dir);
     // The acceptance is carried over from the document the write lies over, never from `raw`.
     let on_disk = AppSettings {
@@ -565,15 +568,67 @@ pub(crate) async fn write_disclaimer_acceptance(
         .map(drop)
 }
 
+/// Keeps the Builder's ticks that are a billing name some CLI declares now (`declared`). A name
+/// the file already held that no CLI declares any more is dropped and logged, so a stale tick
+/// never blocks a save; any other is refused, naming its field and never its text.
+fn builder_tick_errors(
+    settings: &mut AppSettings,
+    before: &[String],
+    declared: &[String],
+) -> Vec<FieldValidationError> {
+    let Some(ticks) = settings.builder_billing_opt_in.take() else {
+        return Vec::new();
+    };
+    let listed = |list: &[String], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let (mut kept, mut errors) = (Vec::new(), Vec::new());
+    for (index, name) in ticks.into_iter().enumerate() {
+        let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if listed(declared, &name) {
+            kept.push(name);
+        } else if listed(before, &name) {
+            let shown = if is_name {
+                name.as_str()
+            } else {
+                "(not a name)"
+            };
+            tracing::info!(
+                name = shown,
+                "a Builder tick no CLI declares any more was dropped"
+            );
+        } else {
+            let (code, message) = if is_name {
+                (
+                    "unknown_billing_name",
+                    "Only a billing variable that a CLI declares can be ticked.",
+                )
+            } else {
+                (
+                    "not_a_name",
+                    "Only a variable's name can be ticked: letters, digits and _, never a value.",
+                )
+            };
+            errors.push(FieldValidationError {
+                field: format!("builder_billing_opt_in[{index}]"),
+                code: code.to_owned(),
+                message: message.to_owned(),
+            });
+        }
+    }
+    settings.builder_billing_opt_in = Some(kept);
+    errors
+}
+
 /// Parses `raw` as the whole settings and checks the preference rule on the keys `changed`
-/// names (the whole body when `None`), as every write does before touching the file.
-fn validate_settings(
+/// names (the whole body when `None`), and the Builder's ticks against the stored ones and the
+/// billing names the CLIs declare, as every write does before touching the file.
+async fn validate_settings(
     state: &AppState,
     raw: &Value,
     changed: Option<&Map<String, Value>>,
 ) -> Result<AppSettings, Spec002ApiError> {
-    let settings = parse_settings_object(raw)?;
-    let errors = match (changed, serde_json::to_value(&settings)) {
+    let mut settings = parse_settings_object(raw)?;
+    let mut errors = match (changed, serde_json::to_value(&settings)) {
         (Some(patch), Ok(Value::Object(mut typed))) => {
             typed.retain(|key, _| patch.contains_key(key));
             let named =
@@ -584,6 +639,10 @@ fn validate_settings(
             validate_preferences(&settings, &state.harness_registry.descriptors())
         }
     };
+    let before = read_user_settings(&state.data_dir).await?;
+    let before = before.builder_billing_opt_in.unwrap_or_default();
+    let declared = all_billing_names(&harness_facts(state.harness_registry.as_ref()));
+    errors.extend(builder_tick_errors(&mut settings, &before, &declared));
     if let Some(first) = errors.first() {
         return Err(Spec002ApiError::unprocessable(
             first.message.clone(),
@@ -639,7 +698,7 @@ pub(crate) async fn check_settings_patch_locked(
     patch: &Map<String, Value>,
 ) -> Result<(AppSettings, Vec<String>), Spec002ApiError> {
     let (merged, _, _) = patched_file(state, patch, false).await?;
-    let settings = validate_settings(state, &merged, Some(patch))?;
+    let settings = validate_settings(state, &merged, Some(patch)).await?;
     let typed = serde_json::to_value(&settings)
         .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
     let mut dropped = Vec::new();
@@ -737,6 +796,7 @@ mod tests {
             appearance: Some(flow_contracts::AppearancePreferences::default()),
             notifications: Some(flow_contracts::NotificationPreferences::default()),
             confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
+            builder_billing_opt_in: Some(vec!["ANTHROPIC_API_KEY".to_owned()]),
             // Not a setting: only `POST /api/disclaimer/accept` writes it.
             disclaimer_acceptance: None,
         };
@@ -761,6 +821,7 @@ mod tests {
             "local_model_server_url",
             "legacy_code_check_command",
             "default_orchestrator_harness",
+            "builder_billing_opt_in",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())

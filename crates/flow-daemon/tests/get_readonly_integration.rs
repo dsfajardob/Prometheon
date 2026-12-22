@@ -718,6 +718,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/projects/{}/agents/{}/resolved", project.id, agent.id),
             StatusCode::OK,
         ),
+        (
+            "/api/projects/{id}/environment",
+            format!("/api/projects/{}/environment", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/environment/preview",
+            format!("/api/projects/{}/environment/preview", project.id),
+            StatusCode::OK,
+        ),
         ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
         (
             "/api/agents/cards",
@@ -785,6 +795,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),
+        (
+            "/api/environment/harnesses",
+            "/api/environment/harnesses".to_owned(),
+            StatusCode::OK,
+        ),
         (
             "/api/settings/effective",
             format!("/api/settings/effective?project_id={}", project.id),

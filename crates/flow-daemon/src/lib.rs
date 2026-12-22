@@ -47,6 +47,7 @@ pub mod delivery_routes;
 pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
+pub mod env_policy;
 pub mod error;
 pub mod estimate_routes;
 pub mod event_store;
@@ -399,11 +400,15 @@ async fn start_daemon_inner(
         .and_then(|exe| exe.parent().map(PathBuf::from));
     // Made before the probe, which registers its CLI with the emergency stop.
     let emergency_stop: Arc<emergency_stop::EmergencyStopCoordinator> = Arc::default();
+    // The catalog in effect and the start warnings, read once before the first request; every
+    // process started for a run is filtered with it.
+    let environment = Arc::new(env_policy::StartupEnvironment::load(&config.data_dir));
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
         detection: detection_cache.clone(),
         loose_clis: emergency_stop.loose_clis(),
+        environment: Arc::clone(&environment),
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe))
@@ -421,6 +426,7 @@ async fn start_daemon_inner(
             .unwrap_or_default()
             .join(flow_harnesses::tool_transport::HELPER_NAME),
         data_dir: Some(config.data_dir.clone()),
+        environment: Arc::clone(&environment),
     };
     let concurrency = Arc::new(concurrency_pool::GlobalConcurrencyPool::new(
         concurrency_pool::load_concurrency_settings(&config.data_dir).await,
@@ -495,6 +501,7 @@ async fn start_daemon_inner(
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
+        environment,
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;

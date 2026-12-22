@@ -1556,7 +1556,12 @@ impl RunManager {
                     Some((n.id.clone(), ov.clone()))
                 })
                 .collect(),
-            RunLaunch::Config { .. } | RunLaunch::Trial { .. } => BTreeMap::new(),
+            // The binder runs a flow file's agent with its node's overrides: the planned agent,
+            // and so the environment chosen for it, follows them.
+            RunLaunch::Config { config, .. } => (config.agents.iter())
+                .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
+                .collect(),
+            RunLaunch::Trial { .. } => BTreeMap::new(),
         };
 
         let mut trial_meta = None;
@@ -1803,7 +1808,7 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
-        let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds) =
+        let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds, mcp) =
             if is_trial {
                 Default::default()
             } else {
@@ -1936,6 +1941,11 @@ impl RunManager {
         for (id, parts) in consult_prompts {
             if let Some(node) = planned.get_mut(&id) {
                 node.consult_system_parts = Some(parts);
+            }
+        }
+        for (id, servers) in mcp {
+            if let Some(node) = planned.get_mut(&id) {
+                node.mcp_servers = servers;
             }
         }
         // A session step run's human review nodes wait at a gate the person decides.
@@ -2087,6 +2097,10 @@ impl RunManager {
         };
         let code_waits = Arc::clone(&queue_waits);
         let code_identity = self.identity_env();
+        let code_env = (
+            Arc::clone(&self.invocation_runner.environment),
+            Arc::clone(&self.invocation_runner.harnesses),
+        );
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -2134,7 +2148,8 @@ impl RunManager {
                         workspace_git_head,
                     )
                     .with_identity_env(code_identity)
-                    .with_plugin_tools(code_tools),
+                    .with_plugin_tools(code_tools)
+                    .with_environment(code_env.0, code_env.1),
                 );
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
@@ -3052,6 +3067,8 @@ type InjectionOutput = (
     Vec<(NodeId, String)>,
     BTreeMap<NodeId, crate::agent_executor::WiredPluginServer>,
     Vec<PluginHold>,
+    // The library and plugin MCP servers each node's command line was built with.
+    BTreeMap<NodeId, Vec<McpServerSpec>>,
 );
 
 /// Pure. The installed plugins some layer of this run turns on (the app, the project, the
@@ -3422,6 +3439,7 @@ async fn apply_workspace_library_injection(
             notes,
             BTreeMap::new(),
             holds,
+            BTreeMap::new(),
         );
     }
 
@@ -3476,7 +3494,7 @@ async fn apply_workspace_library_injection(
     });
 
     let (mut composed_prompts_out, mut consult_prompts_out) = (BTreeMap::new(), BTreeMap::new());
-    let mut plugin_servers = BTreeMap::new();
+    let (mut plugin_servers, mut node_servers) = (BTreeMap::new(), BTreeMap::new());
     // The OS baseline variable NAMES a plugin server inherits (never values).
     let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
         .map(str::to_owned)
@@ -3648,6 +3666,9 @@ async fn apply_workspace_library_injection(
             let id = p.plugin.plugin_id.as_str();
             invocation.mcp_servers.iter().any(|s| s.name == id)
         });
+        if !invocation.mcp_servers.is_empty() {
+            node_servers.insert(node.id.clone(), invocation.mcp_servers.clone());
+        }
         let (cmd, servers) = match granted {
             Some(grants) => {
                 let (endpoint, helper) = (tools.endpoint, tools.helper);
@@ -3707,6 +3728,7 @@ async fn apply_workspace_library_injection(
         notes,
         plugin_servers,
         holds,
+        node_servers,
     )
 }
 
@@ -3845,7 +3867,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),

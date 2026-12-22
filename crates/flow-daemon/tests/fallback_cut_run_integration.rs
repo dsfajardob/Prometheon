@@ -204,6 +204,7 @@ async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
         ..Scripted::default()
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(Registry(resume)),
         adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
         tools: AgentToolService::default(),
@@ -462,6 +463,7 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
         prompt: ComposedPromptBundle::default(),
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

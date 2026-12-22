@@ -767,6 +767,42 @@ function findSecretShape(text, secretPatterns) {
   return null;
 }
 
+// environment.json holds variable names and name patterns only, never a value. Each pattern
+// follows flow_engine::env_filter::validate_env_patterns: the characters of a variable name
+// plus `*`, at most 128, not `*` alone, no repeat (case ignored). Required lists: true.
+const ENV_CATALOG_LISTS = { secret_name_patterns: true, secret_names: false, not_secret_names: false, strict_names: true };
+const ENV_PATTERN_RE = /^[A-Za-z_*][A-Za-z0-9_*]{0,127}$/;
+
+function validateEnvironmentCatalog(entry, secretPatterns, errors) {
+  if (!entry) return;
+  const { fileName, rawJson, data } = entry;
+  if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+  for (const key of Object.keys(data)) {
+    if (key !== 'schema_version' && !Object.hasOwn(ENV_CATALOG_LISTS, key)) errors.push(`${fileName}: unknown key '${key}'`);
+  }
+  for (const [key, required] of Object.entries(ENV_CATALOG_LISTS)) {
+    const list = data[key];
+    if (list === undefined && !required) continue;
+    if (!Array.isArray(list) || (required && list.length === 0)) {
+      errors.push(`${fileName}: ${key} must be ${required ? 'a non-empty' : 'an'} array`);
+      continue;
+    }
+    const seen = new Set();
+    for (const [idx, pattern] of list.entries()) {
+      const tag = `${key}[${String(idx)}]`;
+      if (typeof pattern !== 'string' || !ENV_PATTERN_RE.test(pattern) || /^\*+$/.test(pattern)) {
+        errors.push(`${fileName}: ${tag} must be a variable name pattern (letters, digits, _ and *; not * alone)`);
+      } else if (seen.has(pattern.toUpperCase())) {
+        errors.push(`${fileName}: ${tag} repeats an earlier pattern`);
+      } else {
+        seen.add(pattern.toUpperCase());
+      }
+    }
+  }
+  const hit = findSecretShape(rawJson, secretPatterns);
+  if (hit !== null) errors.push(`${fileName}: holds a secret-shaped value (${hit})`);
+}
+
 function validateCleanCodePatterns(entry, secretPatterns, errors) {
   if (!entry) return;
   const { fileName, data } = entry;
@@ -932,6 +968,7 @@ const sessionEntries = readDirJsonEntries('sessions', errors);
 const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
 const cleanCodePatternsEntry = readJsonFileEntry('clean-code-patterns.json', errors);
 const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
+const environmentEntry = readJsonFileEntry('environment.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
@@ -941,6 +978,8 @@ validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
+// Not bundled for the UI: the UI reads the catalog in effect from the daemon.
+validateEnvironmentCatalog(environmentEntry, secretPatternsEntry?.data, errors);
 
 if (errors.length > 0) {
   console.error('Definition validation failed:');

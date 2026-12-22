@@ -17,8 +17,20 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// to make a folder writable, and no write-deny form, so the class does not advertise read-only
 /// folders. A shell tool can still write there unless the `--sandbox` mode already keeps the
 /// folder out of the writable ones.
+///
+/// Clean runs: every run passes `--disable memories --disable hooks --disable plugins`, before
+/// `resume` too (`codex exec [OPTIONS] <COMMAND>`). `codex exec --help` and `codex features list`
+/// at 0.179.0 confirm the flag and the three features; `-c` is deprecated there, and both it and
+/// `--disable` fail on a feature name the CLI does not know. Not held: instruction files
+/// (`AGENTS.md`) in the working folder and above it, and the user's own `config.toml` (its MCP
+/// servers among them), since the class passes no switch for either. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodexHarness;
+
+/// The Codex features every run switches off with `--disable <name>`, as `codex features list`
+/// names them at 0.179.0: the CLI's own memories, the user's hooks and plugins.
+const CODEX_CLEAN_RUN_DISABLED: [&str; 3] = ["memories", "hooks", "plugins"];
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for CodexHarness {
@@ -64,6 +76,10 @@ impl_cli_harness_backend! {
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["exec".to_owned()];
+            for feature in CODEX_CLEAN_RUN_DISABLED {
+                args.push("--disable".to_owned());
+                args.push(feature.to_owned());
+            }
             let resume_id = resolve_resume_id(invocation, false);
             if let Some(session_id) = resume_id {
                 args.push("resume".to_owned());
@@ -311,9 +327,19 @@ mod tests {
 
     #[test]
     fn codex_invocation_supports_exec_json_and_exec_resume() {
+        // The clean-run switches lead every path, fresh and resumed alike.
+        const CLEAN: &[&str] = &[
+            "exec",
+            "--disable",
+            "memories",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+        ];
         let base = preview_invocation(None, None, String::new(), "Fix bug".to_owned());
         let fresh = CodexHarness.build_invocation(&base);
-        assert_eq!(fresh.args, vec!["exec", "--json", "--", "Fix bug"]);
+        assert_eq!(fresh.args, [CLEAN, &["--json", "--", "Fix bug"]].concat());
 
         let via_field = CodexHarness.build_invocation(&AgentInvocation {
             resume_session_id: Some("thr_123".to_owned()),
@@ -321,7 +347,7 @@ mod tests {
         });
         assert_eq!(
             via_field.args,
-            vec!["exec", "resume", "--json", "thr_123", "--", "Fix bug"]
+            [CLEAN, &["resume", "--json", "thr_123", "--", "Fix bug"]].concat()
         );
 
         let via_mode = CodexHarness.build_invocation(&AgentInvocation {
@@ -332,7 +358,7 @@ mod tests {
         });
         assert_eq!(
             via_mode.args,
-            vec!["exec", "resume", "--json", "thr_456", "--", "Fix bug"]
+            [CLEAN, &["resume", "--json", "thr_456", "--", "Fix bug"]].concat()
         );
 
         let mut with_tools = base;
@@ -341,29 +367,29 @@ mod tests {
         let fresh_tools = CodexHarness.build_invocation(&with_tools);
         assert_eq!(
             fresh_tools.args,
-            vec![
-                "exec",
-                "--json",
-                "--sandbox",
-                "workspace-write",
-                "--",
-                "Fix bug"
+            [
+                CLEAN,
+                &["--json", "--sandbox", "workspace-write", "--", "Fix bug"]
             ]
+            .concat()
         );
         with_tools.resume_session_id = Some("thr_789".to_owned());
         let resumed_tools = CodexHarness.build_invocation(&with_tools);
         assert_eq!(
             resumed_tools.args,
-            vec![
-                "exec",
-                "resume",
-                "--json",
-                "thr_789",
-                "-c",
-                "sandbox_mode=\"workspace-write\"",
-                "--",
-                "Fix bug"
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_789",
+                    "-c",
+                    "sandbox_mode=\"workspace-write\"",
+                    "--",
+                    "Fix bug"
+                ]
             ]
+            .concat()
         );
     }
 

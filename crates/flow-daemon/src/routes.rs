@@ -26,7 +26,7 @@ use flow_contracts::{
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -569,11 +569,9 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
-}
-
-#[derive(Serialize)]
-struct HealthResponse {
-    status: &'static str,
+    /// The run environment catalog in effect and the warnings found at start, both read once
+    /// at start (`env_policy`).
+    pub environment: Arc<crate::env_policy::StartupEnvironment>,
 }
 
 /// Builds the complete Axum router with an explicit [`OriginPolicy`] covering every HTTP route,
@@ -706,8 +704,13 @@ async fn api_not_found() -> DaemonError {
     DaemonError::NotFound("API endpoint not found".to_owned())
 }
 
-async fn health_check() -> Json<HealthResponse> {
-    Json(HealthResponse { status: "ok" })
+/// `GET /api/health`: `status` is `ok` while the daemon answers, with the warnings found at
+/// start (none listed when there are none).
+async fn health_check(State(state): State<AppState>) -> Json<flow_contracts::DaemonHealth> {
+    Json(flow_contracts::DaemonHealth {
+        status: "ok".to_owned(),
+        startup_warnings: state.environment.warnings.clone(),
+    })
 }
 
 async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummary>>, DaemonError> {

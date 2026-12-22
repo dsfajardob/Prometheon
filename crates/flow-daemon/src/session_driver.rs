@@ -2459,6 +2459,9 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    // Before the session reads as completed: whoever sees "Completed" also
+                    // finds the last round's dashboard points.
+                    self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
@@ -2473,7 +2476,6 @@ impl Driver {
                         }
                     })
                     .await?;
-                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = round_integrated_trigger(&self.state);
@@ -7466,7 +7468,12 @@ impl Driver {
             }
             let names: Vec<&String> = files.keys().collect();
             let message = format!("Put back locked {names:?}");
-            let delivery = self.runs.delivery_driver();
+            let hook_env = crate::env_policy::workspace_hook_env(
+                self.runs.data_dir(),
+                &self.store.paths().workspace_root,
+            )
+            .await?;
+            let delivery = self.runs.delivery_driver().with_hook_env(hook_env);
             let made = match worktree {
                 Some(wt) => {
                     delivery
@@ -7803,6 +7810,7 @@ impl Driver {
             settings,
             folders,
             contracts,
+            data_dir: self.runs.data_dir().map(Path::to_path_buf),
         };
         Ok(Some((sync, storage, session)))
     }

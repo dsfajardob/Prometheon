@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "secret_name_patterns": ["*KEY*", "*TOKEN*", "*SECRET*", "*PASSWORD*", "*CREDENTIAL*"],
+  "secret_names": ["*PASSWD*", "*_PASS", "*_PWD", "*_AUTH", "*_DSN", "*WEBHOOK*", "DOCKER_AUTH_CONFIG"],
+  "not_secret_names": [
+    "KEYTIMEOUT",
+    "KEYMAP",
+    "GNOME_KEYRING_CONTROL",
+    "TOKENIZERS_PARALLELISM",
+    "*MAX_*TOKENS",
+    "PASSWORD_STORE_DIR"
+  ],
+  "strict_names": [
+    "PATH",
+    "HOME",
+    "SHELL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_*",
+    "TZ",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA"
+  ]
+}

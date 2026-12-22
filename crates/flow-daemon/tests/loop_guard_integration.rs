@@ -296,6 +296,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         ..Scripted::default()
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(Registry),
         adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
         tools: AgentToolService::default(),
@@ -513,6 +514,7 @@ async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult
         prompt: ComposedPromptBundle::default(),
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
     };
     let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

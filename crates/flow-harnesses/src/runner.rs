@@ -147,6 +147,12 @@ pub enum HarnessError {
         #[source]
         source: std::io::Error,
     },
+    /// The binary was not found and the run has no `PATH` to look it up in: the project's
+    /// environment rules held `PATH` back, or the command line removed it.
+    #[error(
+        "failed to spawn harness binary '{binary}': not found, and this run is given no PATH to look it up in"
+    )]
+    SpawnWithoutPath { binary: String },
     #[error("failed to attach OS process-tree guard: {0}")]
     ProcessGuard(#[source] std::io::Error),
     #[error("invalid output glob pattern '{pattern}': {message}")]
@@ -176,6 +182,7 @@ impl From<HarnessError> for ContractError {
             | HarnessError::InvalidTicketVar
             | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
             HarnessError::Spawn { .. }
+            | HarnessError::SpawnWithoutPath { .. }
             | HarnessError::ProcessGuard(_)
             | HarnessError::ToolServerUnreachable(_)
             | HarnessError::LocalServerUnreachable(_) => Self::Harness(value.to_string()),
@@ -381,6 +388,35 @@ impl StreamSummary {
 
 fn is_valid_env_var_name(name: &str) -> bool {
     !name.is_empty() && name.trim() == name && !name.contains('=') && !name.contains('\0')
+}
+
+/// The first step of a run's environment: all of the user's variables when `inherit_only` is
+/// `None` (as before), otherwise none (`env_clear`) but the listed names, each read here from
+/// the daemon's own environment (a name it does not have is skipped). Answers the `PATH` the
+/// child inherits. A value goes into `cmd` only: never into an error, a log or a return value
+/// other than `PATH`.
+fn inherit_env(
+    cmd: &mut Command,
+    inherit_only: Option<&[String]>,
+) -> Result<Option<OsString>, HarnessError> {
+    let Some(names) = inherit_only else {
+        return Ok(std::env::var_os("PATH"));
+    };
+    cmd.env_clear();
+    let mut path = None;
+    for name in names {
+        if !is_valid_env_var_name(name) {
+            return Err(HarnessError::InvalidEnvVarName { name: name.clone() });
+        }
+        let Some(value) = std::env::var_os(name) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("PATH") {
+            path = Some(value.clone());
+        }
+        cmd.env(name, value);
+    }
+    Ok(path)
 }
 
 fn apply_env_changes(
@@ -745,17 +781,19 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .current_dir(&req.workdir)
             .stdin(stdin_cfg)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Preserve inherited host environment (PATH, HOME, USERPROFILE, SSH_AUTH_SOCK, etc.)
-            // while isolating temp directories and injecting Flow execution metadata.
-            .env("TMPDIR", &req.scratch_dir)
+            .stderr(Stdio::piped());
+        // The user's environment (only the names the environment filter passed, when it
+        // decided), then the run's own temp folders and Flow metadata, then the class's
+        // clean-run variables, then the command line's own changes. Later steps win.
+        let mut effective_path =
+            inherit_env(&mut cmd, req.command_line.env.inherit_only.as_deref())?;
+        cmd.env("TMPDIR", &req.scratch_dir)
             .env("TEMP", &req.scratch_dir)
             .env("TMP", &req.scratch_dir)
             .env("FLOW_RUN_ID", req.run_id.as_str())
             .env("FLOW_NODE_ID", req.node_id.as_str())
             .env("FLOW_ITERATION", req.iteration.to_string());
 
-        let mut effective_path = std::env::var_os("PATH");
         if let Some(backend) = harness.as_deref() {
             apply_env_changes(&mut cmd, &mut effective_path, &backend.clean_run_env())?;
         }
@@ -773,7 +811,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 }
                 let joined = std::env::join_paths(combined)
                     .map_err(|err| HarnessError::InvalidPathPrepend(err.to_string()))?;
-                cmd.env("PATH", joined);
+                cmd.env("PATH", &joined);
+                effective_path = Some(joined);
             }
             cmd.env(&access.wiring.ticket_var, access.ticket.expose());
         }
@@ -839,6 +878,9 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             Ok(child) => child,
             Err(source) => {
                 self.remove_tracked_row(tracked_record.as_ref()).await;
+                if effective_path.is_none() && source.kind() == std::io::ErrorKind::NotFound {
+                    return Err(HarnessError::SpawnWithoutPath { binary: program }.into());
+                }
                 return Err(HarnessError::Spawn {
                     binary: program,
                     source,

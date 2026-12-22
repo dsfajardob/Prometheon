@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    env_policy::{EnvFor, StartupEnvironment, workspace_process_env},
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
@@ -97,6 +98,9 @@ pub struct InvocationRunner {
     /// found does not run), and a fallback that is not installed or is signed out is never
     /// chosen. `None`: no CLI runs at all.
     pub detection: Option<HarnessDetectionCache>,
+    /// The run environment catalog in effect: with the project's rules, read at each attempt,
+    /// it decides which of the user's variables the CLI and a check command inherit.
+    pub environment: Arc<StartupEnvironment>,
 }
 
 type Failure = (Class, String);
@@ -119,6 +123,8 @@ struct Trace {
     stuck: Option<StuckDetails>,
     /// When the last attempt's CLI said its quota comes back, if it said.
     reset_at: Option<i64>,
+    /// Which of the user's variables the last started CLI was given and which were held back.
+    env_audit: Option<EnvAuditSummary>,
 }
 
 /// What the guard makes of one stream event.
@@ -609,7 +615,8 @@ impl InvocationRunner {
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
-        let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
+        let traced = (trace.raw.as_slice(), trace.env_audit.as_ref());
+        let mut stored = persist(store, events, &req, contract.as_ref(), &result, traced).await;
         if let Some(payload) = &output
             && let Err(err) = store
                 .db()
@@ -646,6 +653,21 @@ impl InvocationRunner {
         clock: Instant,
     ) -> Result<(), Failure> {
         let mut repair = None;
+        // The check command inherits what the project's rules for checks pass, read now.
+        let check_env = match req.check_command.as_deref().map(str::trim) {
+            Some(cmd) if !cmd.is_empty() && contract.is_some() => {
+                let check = EnvFor {
+                    scope: EnvScope::Check,
+                    agent_id: None,
+                    keep_names: &[],
+                    own_names: &[],
+                    harness: None,
+                    only: None,
+                };
+                Box::pin(self.process_env(store, check)).await?.passed
+            }
+            Some(_) | None => Vec::new(),
+        };
         for attempt in [1, 2].into_iter().filter_map(NonZeroU32::new) {
             let fix = repair.take();
             let submitted = self
@@ -653,7 +675,8 @@ impl InvocationRunner {
                 .await?;
             *output = submitted.clone().or(output.take());
             let Some(contract) = contract else { break };
-            let record = final_check(req, contract, submitted.as_ref(), attempt).await;
+            let checked = (submitted.as_ref(), check_env.as_slice());
+            let record = final_check(req, contract, checked, attempt).await;
             let decision = decide_repair(&record);
             trace.records.push(record);
             match decision {
@@ -662,6 +685,21 @@ impl InvocationRunner {
             }
         }
         Ok(())
+    }
+
+    /// Which of the user's variables a process for `target` in `store`'s workspace inherits,
+    /// under the project's rules read now. Boxed: it lives across the attempt's awaits.
+    async fn process_env(
+        &self,
+        store: &WorkspaceStore,
+        target: EnvFor<'_>,
+    ) -> Result<Box<EnvAuditSummary>, Failure> {
+        let (catalog, root) = (&self.environment.catalog, &store.paths().workspace_root);
+        let registry = Some(self.harnesses.as_ref());
+        let audit = workspace_process_env(catalog, registry, root, &target).await;
+        audit
+            .map(Box::new)
+            .map_err(|msg| (Class::InternalError, msg))
     }
 
     /// What the fallback rules know about one harness. Without `detected`, a registered harness
@@ -862,6 +900,29 @@ impl InvocationRunner {
             return Err((Class::ProviderNotSupported, msg));
         };
         run.command_line.program = program.to_string_lossy().into_owned();
+        // Only the names the run environment filter passes reach the CLI; the run's own
+        // variables (ids, scratch folder, tool server and ticket) are set after them. Kept: the
+        // agent's own names and those the MCP servers wired into its work declare.
+        let work = matches!(plan.kind, InvocationKind::Work);
+        let servers = work
+            .then_some(&invocation.mcp_servers)
+            .into_iter()
+            .flatten();
+        // A plugin's server also lists the OS basics: those meet the project's rules instead.
+        let keep: Vec<String> = (servers.flat_map(|server| &server.env_names))
+            .filter(|name| !flow_harnesses::is_os_baseline_env(name))
+            .cloned()
+            .collect();
+        let agent = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: Some(&plan.agent_id),
+            keep_names: &keep,
+            own_names: plan.agent_snapshot.env_names.as_deref().unwrap_or_default(),
+            harness: Some(provider),
+            only: None,
+        };
+        let env_audit = Box::pin(self.process_env(store, agent)).await?;
+        run.command_line.env.inherit_only = Some(env_audit.passed.clone());
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
@@ -933,6 +994,7 @@ impl InvocationRunner {
         };
         let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
+        trace.env_audit = Some(*env_audit);
         trace.reset_at = match &executed {
             Ok(HarnessOutcome {
                 quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
@@ -1188,11 +1250,12 @@ async fn cut_back(store: &WorkspaceStore, plan: &InvocationPlan) -> Option<Strin
     id
 }
 
-/// The real check at the end of an attempt, with the folder's files, Git and check command.
+/// The real check at the end of an attempt, with the folder's files, Git and check command
+/// (which inherits only `check_env` of the user's variables).
 async fn final_check(
     req: &InvocationRequest,
     contract: &OutputContract,
-    submitted: Option<&SubmitOutputPayload>,
+    (submitted, check_env): (Option<&SubmitOutputPayload>, &[String]),
     attempt: NonZeroU32,
 ) -> OutputValidationRecord {
     let plan = &req.plan;
@@ -1209,6 +1272,7 @@ async fn final_check(
         expected_files,
         owned_paths: req.owned_paths.clone(),
         check_command: req.check_command.as_deref(),
+        check_env,
         check_timeout: CHECK_TIMEOUT,
     };
     let output = submitted.map(|p| &p.output);
@@ -1226,7 +1290,8 @@ async fn final_check(
     })
 }
 
-/// Keeps the raw log (CAS), the row and usage, a passed text output's files as artifacts, events.
+/// Keeps the raw log (CAS), the row (with the environment audit) and usage, a passed text
+/// output's files as artifacts, events.
 /// The raw log and the sealed log event only when the runner publishes the node's events for
 /// work: a flow node's log is the coordinator's, and a consult runs under the peer's node id,
 /// whose own sealed log it must not replace. A lost event is returned as the error.
@@ -1236,7 +1301,7 @@ async fn persist(
     req: &InvocationRequest,
     contract: Option<&OutputContract>,
     result: &InvocationResult,
-    raw_log: &[u8],
+    (raw_log, env_audit): (&[u8], Option<&EnvAuditSummary>),
 ) -> Result<(), String> {
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
@@ -1267,6 +1332,7 @@ async fn persist(
             sealed_log.as_ref(),
             plan,
             result,
+            env_audit,
         )
         .await
     {

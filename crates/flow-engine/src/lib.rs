@@ -28,6 +28,7 @@ pub mod default_cli;
 pub mod disabled_effects;
 pub mod disclaimer_rules;
 pub mod documents_sync;
+pub mod env_filter;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
