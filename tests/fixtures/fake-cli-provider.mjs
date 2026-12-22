@@ -76,6 +76,8 @@ function parseArgs(argv) {
     mcpFail: string | null;
     resumeSession: string | null;
     forkSession: boolean;
+    startedFile: string | null;
+    resultText: string | null;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -106,6 +108,8 @@ function parseArgs(argv) {
     mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
     resumeSession: null,
     forkSession: false,
+    startedFile: process.env.FAKE_CLI_STARTED_FILE ?? null,
+    resultText: process.env.FAKE_CLI_RESULT_TEXT ?? null,
     // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
     // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
     toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
@@ -286,6 +290,14 @@ function parseArgs(argv) {
         opts.mcpFail = takeValue();
         break;
       }
+      case '--started-file': {
+        opts.startedFile = takeValue();
+        break;
+      }
+      case '--result-text': {
+        opts.resultText = takeValue();
+        break;
+      }
       case '--stream-fixture': {
         opts.streamFixture = takeValue();
         break;
@@ -326,6 +338,11 @@ async function readPipedStdin() {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+
+  if (opts.startedFile && !opts.showVersion) {
+    fs.mkdirSync(path.dirname(opts.startedFile), { recursive: true });
+    fs.writeFileSync(opts.startedFile, `${process.pid}\n`, 'utf8');
+  }
 
   if (opts.sleepMs !== null && opts.sleepMs > 0) {
     await sleep(opts.sleepMs);
@@ -482,16 +499,20 @@ async function main() {
     })}\n`,
   );
 
-  process.stdout.write(
-    `${JSON.stringify({
-      type: 'result',
-      ok: (opts.exitCode ?? 0) === 0,
-      provider: opts.provider,
-      model: opts.model,
-      effort: opts.effort,
-      deliverable: writtenDeliverable,
-    })}\n`,
-  );
+  const resultEvent = {
+    type: 'result',
+    ok: (opts.exitCode ?? 0) === 0,
+    provider: opts.provider,
+    model: opts.model,
+    effort: opts.effort,
+    deliverable: writtenDeliverable,
+  };
+  if (opts.resultText !== null) {
+    resultEvent.subtype = (opts.exitCode ?? 0) === 0 ? 'success' : 'error_during_execution';
+    resultEvent.is_error = (opts.exitCode ?? 0) !== 0;
+    resultEvent.result = opts.resultText;
+  }
+  process.stdout.write(`${JSON.stringify(resultEvent)}\n`);
 
   process.exitCode = opts.exitCode ?? 0;
 }

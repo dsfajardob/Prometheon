@@ -960,7 +960,7 @@ struct LaunchBlobs {
 }
 
 /// The flow file as it is now: a created flow, else a template; `None` when neither exists.
-async fn load_launch_flow(
+pub(crate) async fn load_launch_flow(
     state: &AppState,
     flow_id: &FlowId,
 ) -> Result<Option<FlowConfigFile>, Spec002ApiError> {
@@ -2306,6 +2306,7 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
+    crate::coordinator_tools::cut_cards_step_run(&state, &session_id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let deleted = store.db().delete_session(&session_id).await?;
     if !deleted {
@@ -2934,6 +2935,7 @@ async fn control_session_moved(
     // written (for a message that came in between): it leaves one note, never half an answer.
     let cut_replies = || {
         if matches!(control, SessionControl::StopNow | SessionControl::Cancel) {
+            crate::coordinator_tools::cut_cards_step_run(state, &sid);
             state.run_manager.coordinator_runs().cut(&sid);
         }
     };
@@ -3198,12 +3200,12 @@ async fn delete_session_turn_once(
 const MAX_CARD_TITLE_CHARS: usize = 300;
 const MAX_CARD_BRIEF_CHARS: usize = 32_000;
 const MAX_CARD_CRITERIA_CHARS: usize = 32_000;
-const MAX_CARD_COMMENT_CHARS: usize = 4_000;
+pub(crate) const MAX_CARD_COMMENT_CHARS: usize = 4_000;
 
 /// Checks one text field a card route writes: refuses secrets (422, `forbidden_secret`),
 /// control characters other than line breaks and tabs (`control_characters`), and values over
 /// `max_chars` characters (`too_long`), naming `field`.
-fn check_card_text(
+pub(crate) fn check_card_text(
     field: impl Into<String>,
     text: &str,
     max_chars: usize,
@@ -4680,6 +4682,150 @@ pub(crate) fn apply_card_drafts(
         }
     }
     Ok(())
+}
+
+pub(crate) enum RequestedCardsError {
+    SessionStopped,
+    BoardRejected,
+}
+
+pub(crate) const fn cards_step_session_eligible(session: &Session) -> Result<(), &'static str> {
+    match session.status {
+        SessionStatus::Running | SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou => Ok(()),
+        SessionStatus::Paused if session.pause_reason.is_none() => Ok(()),
+        SessionStatus::Paused | SessionStatus::Pausing => {
+            Err("This session is paused, so no cards run was started.")
+        }
+        SessionStatus::Completed
+        | SessionStatus::Failed
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Cancelled => Err("This session has ended, so no cards run was started."),
+    }
+}
+
+fn normalized_card_title(title: &str) -> String {
+    let words: Vec<_> = title.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// Puts coordinator-requested card drafts into `Backlog` through [`apply_card_drafts`]: drops
+/// empty/secret/invalid drafts, deduplicates by title and code, and aborts if stopped or ended.
+pub(crate) async fn add_requested_card_drafts(
+    state: &AppState,
+    sid: &SessionId,
+    step_id: &StepId,
+    step_idx: u32,
+    drafts: Vec<flow_contracts::StructuredCardDraft>,
+    author: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Vec<String>, RequestedCardsError> {
+    fn rej<E>(_: E) -> RequestedCardsError {
+        RequestedCardsError::BoardRejected
+    }
+    let (store, session) = find_session_store_for_write(state, sid)
+        .await
+        .map_err(|_| RequestedCardsError::SessionStopped)?;
+    let mut tries = SessionTries::new(&store, session);
+    let (saved, turn_id, added, emitted) = loop {
+        let mut s = tries.next().await.map_err(rej)?;
+        if cancel.is_cancelled() || is_ended(s.status) {
+            return Err(RequestedCardsError::SessionStopped);
+        }
+        let mut titles = HashSet::with_capacity(s.cards.len());
+        let mut codes = HashMap::with_capacity(s.cards.len());
+        for c in &s.cards {
+            titles.insert(normalized_card_title(&c.title));
+            codes.insert(c.code.trim().to_lowercase(), c.code.clone());
+        }
+        let mut deduped = Vec::with_capacity(drafts.len());
+        for mut d in drafts.clone() {
+            d.title = d.title.trim().to_owned();
+            if d.title.is_empty() {
+                continue;
+            }
+            if d.brief.trim().is_empty() {
+                d.brief.clone_from(&d.title);
+            }
+            if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err() {
+                continue;
+            }
+            let nt = normalized_card_title(&d.title);
+            if nt.is_empty() || !titles.insert(nt) {
+                continue;
+            }
+            if let Some(code) = d.code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                let lower = code.to_lowercase();
+                if codes.contains_key(&lower) {
+                    continue;
+                }
+                codes.insert(lower, code.to_owned());
+            }
+            deduped.push(d);
+        }
+        for d in &mut deduped {
+            d.depends_on_codes
+                .retain_mut(|dep| match codes.get(&dep.trim().to_lowercase()) {
+                    Some(c) => {
+                        dep.clone_from(c);
+                        true
+                    }
+                    None => false,
+                });
+        }
+        if deduped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (read, now) = (s.updated_at_utc_ms, now_utc_ms());
+        let pid = s.project_id.as_ref();
+        let linked = load_probed_project_folders(&store, pid, now)
+            .await
+            .map_err(rej)?;
+        let issued = store.db().card_code_high(sid).await.map_err(rej)?;
+        let ts = &s.turns;
+        let idx = ts
+            .iter()
+            .position(|t| t.step_id.as_ref() == Some(step_id))
+            .or_else(|| ts.iter().position(|t| t.order_index == step_idx))
+            .unwrap_or(usize::MAX);
+        let tid = ts
+            .get(idx)
+            .map(|t| t.id.clone())
+            .or_else(|| s.active_turn_id.clone());
+        let tid = tid.or_else(|| ts.first().map(|t| t.id.clone()));
+        let (before, emitted) = (s.cards.len(), deduped.clone());
+        apply_card_drafts(&mut s, idx, deduped, author, &linked, now, issued, None).map_err(rej)?;
+        let added = s.cards.get(before..).unwrap_or_default().to_vec();
+        if !(matches!(s.status, SessionStatus::Paused | SessionStatus::Pausing)
+            && s.pause_reason.is_some())
+        {
+            recompute_status_preserving_explicit_pause(&mut s, false);
+        }
+        s.updated_at_utc_ms = now;
+        if let Some(saved) = write_session(&store, &s, read).await.map_err(rej)? {
+            break (saved, tid, added, emitted);
+        }
+    };
+    if let Some(turn_id) = turn_id {
+        let emit = crate::session_driver::commit_session_event;
+        for (c, mut draft) in added.iter().zip(emitted) {
+            (draft.code, draft.size) = (Some(c.code.clone()), Some(c.size));
+            let ev = SessionEvent::CardCreated {
+                card_id: c.id.clone(),
+                turn_id: turn_id.clone(),
+                code: c.code.clone(),
+                draft,
+            };
+            let _ = emit(&store, &state.run_manager, sid, None, ev).await;
+        }
+    }
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let paused = matches!(saved.status, SessionStatus::Paused | SessionStatus::Pausing)
+        && saved.pause_reason.is_some();
+    if !paused && (state.session_drivers.driving(sid) || saved.launch_snapshot.is_some()) {
+        wake_driver(state, &store, sid).await;
+    }
+    Ok(added.into_iter().map(|c| c.code).collect())
 }
 
 async fn sync_turn_cards(
