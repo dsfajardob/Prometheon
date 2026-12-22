@@ -1993,6 +1993,9 @@ pub(crate) fn parse_create_flow_payload(
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     id: step_id.clone(),
                     order_index: 1,

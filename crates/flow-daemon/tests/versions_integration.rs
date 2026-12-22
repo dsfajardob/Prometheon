@@ -262,6 +262,9 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 0,

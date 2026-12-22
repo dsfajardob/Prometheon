@@ -319,6 +319,7 @@ pub fn collect_types() -> Types {
         .register::<CatalogRefreshDiff>()
         .register::<RemovedModelWarning>()
         .register::<StepGateDef>()
+        .register::<crate::StepInputDef>()
         .register::<FlowSettings>()
         .register::<HandoffMode>()
         .register::<TalkDirection>()

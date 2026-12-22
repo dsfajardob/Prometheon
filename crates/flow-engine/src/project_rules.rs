@@ -3070,6 +3070,9 @@ mod tests {
                 None,
             )],
             vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 1,

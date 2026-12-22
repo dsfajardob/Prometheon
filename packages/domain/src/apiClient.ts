@@ -66,6 +66,7 @@ import type {
   StartRunRequest,
   StartRunResponse,
   StepGateDef,
+  StepInputDef,
   StepMode,
   StepSkipCondition,
   TalkDirection,
@@ -1036,6 +1037,21 @@ export function parseStepGateDef(value: unknown, field: string): StepGateDef {
   };
 }
 
+/** Reads one entry of a step's `inputs`: how much the step takes of one value in its reach. */
+export function parseStepInputDef(value: unknown, field: string): StepInputDef {
+  const rec = expectRecord(value, field);
+  const source = expectString(rec.source, `${field}.source`);
+  switch (rec.mode) {
+    case 'whole':
+    case 'none':
+      return { mode: rec.mode, source };
+    case 'selected_fields':
+      return { mode: 'selected_fields', source, fields: expectStringArray(rec.fields, `${field}.fields`) };
+    default:
+      throw new Error(`Invalid mode for ${field}`);
+  }
+}
+
 export function parseFlowTalkLineDef(value: unknown, field: string): FlowTalkLineDef {
   const rec = expectRecord(value, field);
   return {
@@ -1180,6 +1196,11 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`),
     conversation_turns: rawConversationTurns,
     ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+    ...(rec.wait_for_me !== undefined ? { wait_for_me: expectNullableBoolean(rec.wait_for_me, `${field}.wait_for_me`) } : {}),
+    ...(rec.inputs !== undefined
+      ? { inputs: rec.inputs === null ? null : expectArray(rec.inputs, `${field}.inputs`).map((item, idx) => parseStepInputDef(item, `${field}.inputs[${String(idx)}]`)) }
+      : {}),
+    ...(rec.allow_subflow !== undefined ? { allow_subflow: expectNullableBoolean(rec.allow_subflow, `${field}.allow_subflow`) } : {}),
     ...(rec.requires !== undefined ? { requires: rec.requires === null ? null : expectStringArray(rec.requires, `${field}.requires`) } : {}),
     ...(rec.optional !== undefined ? { optional: expectNullableBoolean(rec.optional, `${field}.optional`) } : {}),
     ...(rec.parallel_fan_out !== undefined ? { parallel_fan_out: expectNullableBoolean(rec.parallel_fan_out, `${field}.parallel_fan_out`) } : {}),
