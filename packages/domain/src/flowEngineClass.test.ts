@@ -701,12 +701,12 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
 
     useFlowGraphStore
       .getState()
-      .renameFlowTurn('turn_1_spec', '1 Discovery & Spec');
+      .renameFlowTurn('turn_1_spec', '1 Discovery and Spec');
     expect(
       useFlowGraphStore
         .getState()
         .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec')?.title,
-    ).toBe('1 Discovery & Spec');
+    ).toBe('1 Discovery and Spec');
     expect(useFlowGraphStore.getState().isDirty).toBe(true);
 
     // 2. moveTurnNodes translates turn_3_impl LoopController + all packaged loop members snapped to 20px

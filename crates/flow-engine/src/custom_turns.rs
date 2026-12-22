@@ -17,12 +17,38 @@ use flow_contracts::{
 pub enum StepNameProblem {
     Empty,
     TooLong,
-    /// The first character that is not a letter, a digit, a space, `_` or `-`.
+    /// The first character the name may not hold (see [`step_name_problem`]).
     Character(char),
 }
 
-/// Checks a step name: 1 to [`STEP_NAME_MAX_CHARS`] characters, each a letter, a digit, a
-/// space, `_` or `-`. Spaces around the name do not count.
+/// The characters beyond ASCII a step name never holds: controls, white space other than the
+/// ideographic space U+3000, invisible and direction marks, and the end of the specials block.
+/// U+200C and U+200D stay allowed: Persian and Indic writing and emoji need them. The list is
+/// explicit, not a Unicode table, so the editor's twin cannot drift with a Unicode version.
+const REFUSED_NON_ASCII: [(char, char); 11] = [
+    ('\u{80}', '\u{9f}'),
+    ('\u{a0}', '\u{a0}'),
+    ('\u{ad}', '\u{ad}'),
+    ('\u{1680}', '\u{1680}'),
+    ('\u{2000}', '\u{200b}'),
+    ('\u{200e}', '\u{200f}'),
+    ('\u{2028}', '\u{202f}'),
+    ('\u{205f}', '\u{2064}'),
+    ('\u{2066}', '\u{2069}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{ffff}'),
+];
+
+fn name_character(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-');
+    }
+    !(REFUSED_NON_ASCII.iter()).any(|(low, high)| (*low..=*high).contains(&c))
+}
+
+/// Checks a step name: 1 to [`STEP_NAME_MAX_CHARS`] characters (code points) once trimmed.
+/// An ASCII character is a letter, a digit, a space, `_` or `-`; a character beyond ASCII may
+/// be of any script, an emoji or a mark, unless `REFUSED_NON_ASCII` lists it.
 #[must_use]
 pub fn step_name_problem(name: &str) -> Option<StepNameProblem> {
     let name = name.trim();
@@ -33,7 +59,7 @@ pub fn step_name_problem(name: &str) -> Option<StepNameProblem> {
         return Some(StepNameProblem::TooLong);
     }
     name.chars()
-        .find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '_' | '-')))
+        .find(|c| !name_character(*c))
         .map(StepNameProblem::Character)
 }
 
@@ -284,24 +310,43 @@ mod tests {
             .collect()
     }
 
+    /// One case of `tests/fixtures/step-name-cases.json`, which the editor's twin reads too.
+    #[derive(serde::Deserialize)]
+    struct NameCase {
+        name: String,
+        problem: Option<CaseProblem>,
+        error: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum CaseProblem {
+        Kind(CaseKind),
+        Character { character: char },
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum CaseKind {
+        Empty,
+        TooLong,
+    }
+
     #[test]
-    fn a_step_name_keeps_its_characters_and_its_length() {
-        let longest = "é".repeat(STEP_NAME_MAX_CHARS);
-        for ok in ["A", "Ingest market_2 - día", "  2 Plan  ", longest.as_str()] {
-            assert_eq!(step_name_problem(ok), None, "{ok}");
+    fn every_shared_step_name_case_holds() -> TestResult {
+        let cases: Vec<NameCase> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/step-name-cases.json"))?;
+        assert!(!cases.is_empty());
+        for case in cases {
+            let problem = case.problem.map(|problem| match problem {
+                CaseProblem::Kind(CaseKind::Empty) => StepNameProblem::Empty,
+                CaseProblem::Kind(CaseKind::TooLong) => StepNameProblem::TooLong,
+                CaseProblem::Character { character } => StepNameProblem::Character(character),
+            });
+            assert_eq!(step_name_problem(&case.name), problem, "{:?}", case.name);
+            assert_eq!(step_name_error(&case.name), case.error, "{:?}", case.name);
         }
-        let too_long = format!("{longest}x");
-        let cases = [
-            ("", StepNameProblem::Empty),
-            ("   ", StepNameProblem::Empty),
-            (too_long.as_str(), StepNameProblem::TooLong),
-            ("Implement & Verify", StepNameProblem::Character('&')),
-            ("spec.md", StepNameProblem::Character('.')),
-            ("a/b", StepNameProblem::Character('/')),
-        ];
-        for (name, problem) in cases {
-            assert_eq!(step_name_problem(name), Some(problem), "{name}");
-        }
+        Ok(())
     }
 
     #[test]

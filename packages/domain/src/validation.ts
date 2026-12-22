@@ -1,4 +1,6 @@
-import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
+import {
+  FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeInStep, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText,
+} from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
   OutputContract, OutputKind, StepId, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
@@ -398,6 +400,42 @@ function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnos
   return err satisfies never;
 }
 
+/** Twin of the engine's `custom_turns::step_problems`: the same codes and sentences, in its order. */
+function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): ValidationDiagnostic[] {
+  const found: ValidationDiagnostic[] = [];
+  const names = new Set<string>();
+  for (const step of graph.ui_meta?.turns ?? []) {
+    const report = (severity: ValidationSeverity, code: string, message: string): void => {
+      found.push({ severity, code, message, turn_id: step.id });
+    };
+    const name = trimStepText(step.title);
+    // A name that breaks the rule only warns in a flow; one name twice is an error.
+    const why = stepNameError(name);
+    if (why !== null) report('warning', 'step_name_invalid', `${why} (step '${name.length > 0 ? name : step.id}')`);
+    const folded = name.toLowerCase();
+    if (name.length > 0 && names.has(folded)) report('error', 'step_name_taken', stepNameTakenError(name));
+    if (name.length > 0) names.add(folded);
+    const idProblem = stepIdProblem(step.id);
+    if (idProblem === 'no_leading_letter') report('error', 'step_id_invalid', `Step '${name}': its id '${step.id}' must start with a letter`);
+    if (idProblem === 'reserved') report('error', 'step_id_invalid', `Step '${name}': '${step.id}' is a reserved name, not a step id`);
+    if (stepLastNodes(graph, step.id, disabled).length === 0) report('error', 'turn_missing_active_node', `Step '${name}' has no enabled agent that returns something`);
+    const inside = (id: NodeId): boolean => graph.nodes.some((n) => n.id === id && nodeInStep(n, step.id));
+    const sources = new Set<string>();
+    for (const input of step.inputs ?? []) {
+      const { source } = input;
+      if (sources.has(source)) report('error', 'step_input_duplicate', `Step '${name}' narrows '${source}' twice`);
+      sources.add(source);
+      if (input.mode === 'selected_fields' && (input.fields.length === 0 || input.fields.some((f) => trimStepText(f).length === 0))) {
+        report('error', 'step_input_no_fields', `Step '${name}' takes some fields of '${source}': name them`);
+      }
+      const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
+        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && !inside(e.source_node) && inside(e.target_node));
+      if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`);
+    }
+  }
+  return found;
+}
+
 /** Pure semantic validation returning structured errors and warnings for a flow graph. */
 export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValidationContext = {}): ValidateFlowResponse {
   const errors: ValidationDiagnostic[] = [];
@@ -458,11 +496,12 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     const p = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id) : undefined;
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
+  for (const d of stepProblems(graph, (n) => isDisabled(n, context.disabledNodes))) (d.severity === 'error' ? errors : warnings).push(d);
   for (const turn of turns) {
-    if ((turn.output_name?.trim().length ?? 0) === 0 && turn.output_kind == null) continue;
-    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && (n.ui_meta?.turn_id === turn.id || (n.ui_meta?.turn_tasks?.some((t) => t.turn_id === turn.id) ?? false)));
-    if (active.length === 0) push('error', 'turn_missing_active_node', `Step "${turn.title}" has no enabled agent.`, { turn_id: turn.id });
-    else if (turn.output_kind != null && turn.output_kind !== 'Any' && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
+    // A step with no enabled agent is one of the step problems above, declared output or not.
+    if (turn.output_kind == null || turn.output_kind === 'Any') continue;
+    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
+    if (active.length > 0 && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
   }
 
   const loopMembers = (ln: FlowNode): NodeId[] => [...new Set([...(ln.ui_meta?.loop_member_ids ?? []), ...graph.nodes.filter((n) => n.ui_meta?.parent_loop_id === ln.id).map((n) => n.id)].filter((id) => id !== ln.id))];
