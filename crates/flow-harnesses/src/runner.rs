@@ -1,8 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fmt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -486,101 +486,202 @@ pub fn collect_output_globs(
     patterns: &[String],
     limit: usize,
 ) -> ContractResult<Vec<PathBuf>> {
+    enum SegmentPattern {
+        RecursiveAny,
+        Match(glob::Pattern),
+    }
+
     let clean_workdir: PathBuf = workdir.components().collect();
-    let trimmed_workdir: PathBuf = workdir
-        .components()
-        .skip_while(|c| matches!(c, Component::CurDir))
-        .collect();
     let canonical_workdir = std::fs::symlink_metadata(&clean_workdir)
         .ok()
         .filter(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
         .and_then(|_| std::fs::canonicalize(&clean_workdir).ok());
+    let match_options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+    let join_rel = |base: &Path, name: &OsString| -> PathBuf {
+        if base.as_os_str().is_empty() {
+            PathBuf::from(name)
+        } else {
+            base.join(name)
+        }
+    };
+    let is_valid_file = |candidate: &Path, canonical_root: &Path| -> bool {
+        std::fs::symlink_metadata(candidate)
+            .ok()
+            .filter(|meta| {
+                !meta.file_type().is_symlink()
+                    && meta.file_type().is_file()
+                    && meta.len() <= ASSET_FILE_MAX_BYTES
+            })
+            .and_then(|_| std::fs::canonicalize(candidate).ok())
+            .is_some_and(|real| real.starts_with(canonical_root) && real != canonical_root)
+    };
+    let mut dir_cache: HashMap<PathBuf, Vec<(OsString, std::fs::FileType)>> = HashMap::new();
     let mut matched = BTreeSet::new();
 
     for pattern in patterns {
         if matched.len() >= limit {
             break;
         }
-        if !is_safe_relative_path(pattern) {
+        let normalized = pattern.trim().replace('\\', "/");
+        if !is_safe_relative_path(pattern) || !is_safe_relative_path(&normalized) {
             tracing::warn!(
                 pattern = %pattern,
                 "skipping output glob outside workspace"
             );
             continue;
         }
-        let full_pattern = workdir.join(pattern.trim());
-        let pattern_str = full_pattern.to_string_lossy();
-
-        let paths = glob::glob(&pattern_str).map_err(|err| HarnessError::InvalidGlob {
+        glob::Pattern::new(&normalized).map_err(|err| HarnessError::InvalidGlob {
             pattern: pattern.clone(),
             message: err.to_string(),
         })?;
+        if normalized.ends_with('/') {
+            continue;
+        }
+        let mut segments = Vec::new();
+        for raw_seg in normalized.split('/') {
+            if raw_seg.is_empty() || raw_seg == "." {
+                continue;
+            }
+            if raw_seg == "**" {
+                if !matches!(segments.last(), Some(SegmentPattern::RecursiveAny)) {
+                    segments.push(SegmentPattern::RecursiveAny);
+                }
+            } else {
+                let compiled =
+                    glob::Pattern::new(raw_seg).map_err(|err| HarnessError::InvalidGlob {
+                        pattern: pattern.clone(),
+                        message: err.to_string(),
+                    })?;
+                segments.push(SegmentPattern::Match(compiled));
+            }
+        }
         let Some(ref canonical_root) = canonical_workdir else {
             continue;
         };
+        if segments.is_empty() {
+            continue;
+        }
 
-        for entry in paths {
-            let path = match entry {
-                Ok(path) => path,
-                Err(err) => {
-                    tracing::warn!(
-                        pattern = %pattern,
-                        error = %err,
-                        "skipping unreadable glob entry"
-                    );
-                    continue;
-                }
-            };
-            let Ok(rel) = path
-                .strip_prefix(&clean_workdir)
-                .or_else(|_| path.strip_prefix(&trimmed_workdir))
-            else {
+        let mut visited: HashSet<(PathBuf, usize)> = HashSet::new();
+        let mut stack: Vec<(PathBuf, usize)> = vec![(PathBuf::new(), 0)];
+        while let Some((rel_dir, seg_idx)) = stack.pop() {
+            if matched.len() >= limit {
+                break;
+            }
+            let Some(segment) = segments.get(seg_idx) else {
                 continue;
             };
-            let mut cursor = clean_workdir.clone();
-            let mut leaf_meta: Option<std::fs::Metadata> = None;
-            let mut valid = true;
-            for component in rel.components() {
-                match component {
-                    Component::Normal(segment) => {
-                        if leaf_meta
-                            .as_ref()
-                            .is_some_and(|meta| !meta.file_type().is_dir())
-                        {
-                            valid = false;
-                            break;
+            if !visited.insert((rel_dir.clone(), seg_idx)) {
+                continue;
+            }
+
+            let dir_entries = if let Some(cached) = dir_cache.get(&rel_dir) {
+                cached
+            } else {
+                let full_dir = if rel_dir.as_os_str().is_empty() {
+                    clean_workdir.clone()
+                } else {
+                    clean_workdir.join(&rel_dir)
+                };
+                let mut entries = Vec::new();
+                if std::fs::symlink_metadata(&full_dir)
+                    .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+                {
+                    match std::fs::read_dir(&full_dir) {
+                        Ok(iter) => {
+                            for entry_res in iter {
+                                match entry_res {
+                                    Ok(entry) => match entry.file_type() {
+                                        Ok(ft) if !ft.is_symlink() => {
+                                            entries.push((entry.file_name(), ft));
+                                        }
+                                        Ok(_) => {}
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                pattern = %pattern,
+                                                error = %err,
+                                                "skipping unreadable glob entry"
+                                            );
+                                        }
+                                    },
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            pattern = %pattern,
+                                            error = %err,
+                                            "skipping unreadable glob entry"
+                                        );
+                                    }
+                                }
+                            }
                         }
-                        cursor.push(segment);
-                        match std::fs::symlink_metadata(&cursor) {
-                            Ok(meta) if !meta.file_type().is_symlink() => leaf_meta = Some(meta),
-                            Ok(_) | Err(_) => {
-                                valid = false;
-                                break;
+                        Err(err) => {
+                            tracing::warn!(
+                                pattern = %pattern,
+                                error = %err,
+                                "skipping unreadable glob entry"
+                            );
+                        }
+                    }
+                }
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                dir_cache.entry(rel_dir.clone()).or_insert(entries)
+            };
+
+            let is_last = seg_idx + 1 == segments.len();
+            match segment {
+                SegmentPattern::RecursiveAny => {
+                    for (name, ft) in dir_entries.iter().rev() {
+                        if ft.is_dir() {
+                            stack.push((join_rel(&rel_dir, name), seg_idx));
+                        }
+                    }
+                    if is_last {
+                        for (name, ft) in dir_entries {
+                            if !ft.is_file() {
+                                continue;
+                            }
+                            let candidate = clean_workdir.join(join_rel(&rel_dir, name));
+                            if is_valid_file(&candidate, canonical_root) {
+                                matched.insert(candidate);
+                                if matched.len() >= limit {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        stack.push((rel_dir, seg_idx + 1));
+                    }
+                }
+                SegmentPattern::Match(compiled) => {
+                    if is_last {
+                        for (name, ft) in dir_entries {
+                            if !ft.is_file()
+                                || !compiled.matches_path_with(Path::new(name), match_options)
+                            {
+                                continue;
+                            }
+                            let candidate = clean_workdir.join(join_rel(&rel_dir, name));
+                            if is_valid_file(&candidate, canonical_root) {
+                                matched.insert(candidate);
+                                if matched.len() >= limit {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        for (name, ft) in dir_entries.iter().rev() {
+                            if ft.is_dir()
+                                && compiled.matches_path_with(Path::new(name), match_options)
+                            {
+                                stack.push((join_rel(&rel_dir, name), seg_idx + 1));
                             }
                         }
                     }
-                    Component::CurDir => {}
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                        valid = false;
-                        break;
-                    }
                 }
-            }
-            let Some(meta) = leaf_meta.filter(|_| valid) else {
-                continue;
-            };
-            if !meta.file_type().is_file() || meta.len() > ASSET_FILE_MAX_BYTES {
-                continue;
-            }
-            let Ok(canonical_path) = std::fs::canonicalize(&cursor) else {
-                continue;
-            };
-            if !canonical_path.starts_with(canonical_root) || canonical_path == *canonical_root {
-                continue;
-            }
-            matched.insert(cursor);
-            if matched.len() >= limit {
-                break;
             }
         }
     }
@@ -1284,6 +1385,56 @@ mod tests {
             collect_output_globs(&workdir, &["*.bin".to_owned()], usize::MAX)?,
             vec![at_max]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn collect_output_globs_skips_cyclic_directory_symlinks_without_traversing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir)?;
+        let ok = workdir.join("ok.txt");
+        std::fs::write(&ok, "ok")?;
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(Path::new("."), workdir.join("a"))?;
+            std::os::unix::fs::symlink(Path::new("."), workdir.join("b"))?;
+            std::os::unix::fs::symlink(Path::new("/"), workdir.join("host_root"))?;
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(&workdir, workdir.join("a"))?;
+            std::os::windows::fs::symlink_dir(&workdir, workdir.join("b"))?;
+        }
+
+        let started = std::time::Instant::now();
+        let found = collect_output_globs(&workdir, &["**/*".to_owned()], usize::MAX)?;
+        assert_eq!(found, vec![ok]);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn collect_output_globs_handles_glob_metacharacters_in_workdir_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        for folder_name in ["project [1]", "project [unclosed"] {
+            let workdir = tmp.path().join(folder_name);
+            std::fs::create_dir_all(&workdir)?;
+            let note = workdir.join("note.txt");
+            std::fs::write(&note, "hello")?;
+
+            assert_eq!(
+                collect_output_globs(&workdir, &["*.txt".to_owned()], usize::MAX)?,
+                vec![note]
+            );
+            assert!(matches!(
+                collect_output_globs(&workdir, &["[unclosed".to_owned()], usize::MAX),
+                Err(ContractError::InvalidInput(_))
+            ));
+        }
         Ok(())
     }
 
