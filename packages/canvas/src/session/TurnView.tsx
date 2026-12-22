@@ -35,8 +35,8 @@ import { ConversationThreadsPanel, buildConversationLabeler } from './Conversati
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import {
+  formatDateTimeStamp,
   formatDurationCompact,
-  formatLocalDateTimeStamp,
   formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
@@ -616,13 +616,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div>
             <dt className="text-xs text-muted-foreground">Started</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
-              {formatLocalDateTimeStamp(turn.started_at_utc_ms)}
+              {formatDateTimeStamp(turn.started_at_utc_ms)}
             </dd>
           </div>
           <div>
             <dt className="text-xs text-muted-foreground">Ended</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
-              {formatLocalDateTimeStamp(turn.ended_at_utc_ms)}
+              {formatDateTimeStamp(turn.ended_at_utc_ms)}
             </dd>
           </div>
           <div>

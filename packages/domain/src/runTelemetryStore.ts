@@ -531,7 +531,14 @@ interface LiveSession {
   close: () => void;
   /** Starts and ends that came while the daemon was asked what runs now, in order; `null`: not asked. */
   pending: DurableEventFrame[] | null;
+  /** Since the last frame the socket: is not lost (`here`), was lost (`away`), tries again after a loss (`retrying`). */
+  reach: 'here' | 'away' | 'retrying';
+  /** Says the daemon is away once the socket has been away for `UNREACHABLE_AFTER_MS`. */
+  awayTimer: ReturnType<typeof setTimeout> | null;
 }
+
+/** A quick reconnect says nothing: the socket is called lost after a failed attempt or this long away. */
+export const UNREACHABLE_AFTER_MS = 1_000;
 
 const liveWatches = new Map<string, LiveWatch>();
 const liveSessions = new Map<SessionId, LiveSession>();
@@ -660,7 +667,12 @@ function seedLiveRunning(sessionId: SessionId, entry: LiveSession, retry: boolea
   );
 }
 
-function setUnreachable(sessionId: SessionId, lost: boolean): void {
+function setUnreachable(sessionId: SessionId, lost: boolean, entry?: LiveSession): void {
+  if (entry !== undefined && !lost) {
+    entry.reach = 'here';
+    if (entry.awayTimer !== null) clearTimeout(entry.awayTimer);
+    entry.awayTimer = null;
+  }
   useRunTelemetryStore.setState((state) => {
     if ((state.liveUnreachableBySession[sessionId] === true) === lost) return state;
     return { liveUnreachableBySession: putEntry(state.liveUnreachableBySession, sessionId, lost ? true : undefined) };
@@ -672,21 +684,28 @@ function openLiveSession(sessionId: SessionId): boolean {
   if (open !== undefined) { open.refs += 1; return true; }
   const client = useSessionStore.getState().eventStreamClient;
   if (client === null) return false;
-  const entry: LiveSession = { refs: 1, replayed: false, close: noRelease, pending: null };
+  const entry: LiveSession = { refs: 1, replayed: false, close: noRelease, pending: null, reach: 'here', awayTimer: null };
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
     onEphemeral: (event): void => {
-      setUnreachable(sessionId, false);
+      setUnreachable(sessionId, false, entry);
       if (event.payload.type !== 'replay_done') { receiveLiveEphemeral(event); return; }
       // Every socket, first or after a restart or a lag, reads what runs now once its replay is
       // over: the read then covers every start the replay held.
       entry.replayed = true;
       seedLiveRunning(sessionId, entry);
     },
-    onEvent: (frame): void => { setUnreachable(sessionId, false); receiveLiveEvent(sessionId, frame); },
+    onEvent: (frame): void => { setUnreachable(sessionId, false, entry); receiveLiveEvent(sessionId, frame); },
     onStateChange: (state): void => {
-      // The socket lost the daemon: said until a frame comes again.
-      if ((state === 'disconnected' || state === 'error') && liveSessions.get(sessionId) === entry) setUnreachable(sessionId, true);
+      // The daemon is called away after a failed attempt or a second without the socket, until a frame comes again.
+      if (state === 'connecting' && entry.reach === 'away') entry.reach = 'retrying';
+      if ((state === 'disconnected' || state === 'error') && liveSessions.get(sessionId) === entry) {
+        if (entry.reach === 'retrying') setUnreachable(sessionId, true);
+        else if (entry.reach === 'here') {
+          entry.reach = 'away';
+          entry.awayTimer = setTimeout((): void => { entry.awayTimer = null; setUnreachable(sessionId, true); }, UNREACHABLE_AFTER_MS);
+        }
+      }
       // A read still asked belongs to a connection that ended: its answer is dropped.
       if (state !== 'connected') entry.pending = null;
       // A new socket replays again: a start counts only after its own end of the replay.
@@ -710,7 +729,7 @@ function closeLiveSession(sessionId: SessionId): void {
   liveSessions.delete(sessionId);
   open.close();
   setRunning(sessionId, () => undefined);
-  setUnreachable(sessionId, false);
+  setUnreachable(sessionId, false, open);
 }
 
 function watchLiveSession(sessionId: SessionId): () => void {

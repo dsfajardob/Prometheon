@@ -31,7 +31,7 @@ import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatLocalDateTimeStamp } from './sessionFormatters';
+import { formatDateTimeStamp, formatLastAction, formatLiveElapsed } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -2303,10 +2303,11 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
   });
 
   it.each([
-    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 0:01 · Read src/calc.ts'],
-    ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 0:04 · 1.2k tok'],
-    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '0:07 · Bash ls'],
-  ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected) => {
+    // The narrow card never has room for a readable piece of the last action: it is in the tooltip, never a lone "…".
+    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 0:01', 'Read src/calc.ts'],
+    ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 0:04 · 1.2k tok', ''],
+    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '0:07', 'Bash ls'],
+  ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected, tooltip) => {
     const working = makeCard({ id: 'crd_K-1', session_id: S, code: 'K-1', column: 'InProgress', assigned_agent_name: 'Builder', column_entered_at_utc_ms: 1_765_000_000_000 - 120_000 });
     const waiting = makeCard({ id: 'crd_K-2', session_id: S, code: 'K-2', column: 'Backlog', assigned_agent_name: 'Builder' });
     const session = makeSession({ id: S, status: 'Running', cards: [working, waiting], active_nodes: [{ node_id: 'n_l', card_ids: ['crd_K-1'], active_count: 1 }] });
@@ -2316,6 +2317,7 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().emit(progress('inv_k', frame));
     const facts = screen.getByTestId('board-card-facts-K-1');
     expect(within(facts).getByTestId('live-activity-inv_k').textContent).toBe(expected);
+    expect(within(facts).getByTestId('live-activity-inv_k').title).toBe(tooltip);
     // The line takes a row of its own: beside the loop it had room for one word.
     expect([facts.className.includes('flex-wrap'), within(facts).getByTestId('live-activity-inv_k').className.includes('basis-full')]).toEqual([true, true]);
     expect(facts.textContent).not.toContain('Builder');
@@ -2367,25 +2369,31 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
       [`Read {"file_path":"${long}"}`, `Read ${long.slice(0, 59)}…`],
       ['Read {"file_path":"docs/a-very-long-pa', 'Read docs/a-very-long-pa'],
       ['Bash npm test -- --run', 'Bash npm test -- --run'],
+      ['Grep {"path":"src","pattern":"todo"}', 'Grep "todo" in src'],
+      ['Grep {"pattern":"sortNotes"}', 'Grep "sortNotes"'],
       ['Thinking', 'Thinking'],
     ];
     expect(rows.map(([raw]) => formatLastAction(raw))).toEqual(rows.map(([, words]) => words));
   });
 
-  it('says once in the header while the socket has lost the daemon, claims no run beside it, and is gone at the next frame', async () => {
+  it('says once in the header, in the free room at the end, when a reconnect fails, claims no run beside it, and is gone at the next frame', async () => {
     const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' })] });
     render(<SessionWorkspace session={makeSession({ id: S, status: 'Running', turns: [turn] })} activeTab="turn" agents={[]} flows={[]} invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
     socket().open();
-    expect(screen.queryByTestId('session-not-connected')).toBeNull();
     expect(screen.getByTestId('session-status-dot').title).toBe('Running');
+    // A drop alone says nothing yet: a quick reconnect must not flash the line.
     act(() => { socket().drop(); });
+    expect(screen.queryByTestId('session-not-connected')).toBeNull();
+    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
+    act(() => { sockets[1]?.drop(); });
     const note = screen.getByTestId('session-not-connected');
     expect([note.getAttribute('role'), note.textContent, note.className.includes('text-muted-foreground')]).toEqual(['status', 'Not connected to the app. Trying again…', true]);
+    // Last in the header's left part, with no width of its own: nothing before it moves when it comes or goes.
+    expect([note.parentElement?.lastElementChild === note, ...['min-w-0', 'flex-1', 'truncate'].map((c) => note.className.split(' ').includes(c))]).toEqual([true, true, true, true]);
     expect(screen.getByTestId('session-status-dot').title).toBe('Last known: Running');
     expect(screen.getByTestId('session-status-dot').className).toContain('bg-status-idle');
-    await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
-    expect(screen.getByTestId('session-not-connected')).toBeTruthy();
-    sockets[1]?.open();
+    await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
+    sockets[2]?.open();
     expect(screen.queryByTestId('session-not-connected')).toBeNull();
     expect(screen.getByTestId('session-status-dot').title).toBe('Running');
   });
@@ -2396,9 +2404,10 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
       const startedAt = Date.UTC(2026, 11, 22, 2, 25), endedAt = Date.UTC(2026, 11, 22, 2, 40);
       const turn = makeTurn({ id: 'trn_done', session_id: S, status: 'Done', started_at_utc_ms: startedAt, ended_at_utc_ms: endedAt, agents: [] });
       render(<TurnView session={makeSession({ id: S, status: 'Completed', turns: [turn] })} agents={[]} flows={[]} selectedTurnId="trn_done" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
-      expect(screen.getByText(formatLocalDateTimeStamp(startedAt))).toBeTruthy();
-      expect(screen.getByText(formatLocalDateTimeStamp(endedAt))).toBeTruthy();
-      expect(formatLocalDateTimeStamp(startedAt)).not.toBe(formatDateTimeStamp(startedAt));
+      expect(screen.getByText(formatDateTimeStamp(startedAt))).toBeTruthy();
+      expect(screen.getByText(formatDateTimeStamp(endedAt))).toBeTruthy();
+      // 02:25 UTC on Dec 22 is 21:25 on Dec 21 in New York.
+      expect(formatDateTimeStamp(startedAt)).toMatch(/^(21 Dec 2026|Dec 21, 2026|2026-12-21) at (21:25|09:25 PM)$/);
     } finally {
       vi.unstubAllEnvs();
     }

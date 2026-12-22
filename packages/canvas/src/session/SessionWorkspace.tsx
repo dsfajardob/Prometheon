@@ -670,12 +670,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </div>
           )}
 
-          {unreachable ? (
-            <span role="status" data-testid="session-not-connected" className="shrink-0 text-xs text-muted-foreground">
-              Not connected to the app. Trying again…
-            </span>
-          ) : null}
-
           <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
             <span className="tabular-nums">{progressSummaryText}</span>
             {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
@@ -730,6 +724,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </>
             ) : null}
           </span>
+
+          {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
+          {unreachable ? (
+            <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              Not connected to the app. Trying again…
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

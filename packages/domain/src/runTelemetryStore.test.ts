@@ -5,7 +5,7 @@ import type {
 import { createEventStreamClient, type EventWebSocketLike } from './eventStreamClient';
 import { LIVE_TEXT_KEEP_CHARS, MAX_LIVE_FOLLOWS, chooseLiveFollows, liveElapsedMs, runningInvocationOf } from './liveProgress';
 import type { LiveInvocationView, LiveWatchOrder } from './liveProgress';
-import { useRunTelemetryStore } from './runTelemetryStore';
+import { selectLiveUnreachable, useRunTelemetryStore } from './runTelemetryStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import { useSessionStore } from './sessionStore';
 
@@ -189,6 +189,46 @@ describe('useRunTelemetryStore live activity', () => {
     graphB();
     expect(socket().sent.filter((s) => s.startsWith('{"unfollow"'))).toEqual(['{"unfollow":"inv_a"}', '{"unfollow":"inv_b"}']);
     expect(socket().closeCalls).toEqual([1000]);
+  });
+});
+
+describe('useRunTelemetryStore, the daemon away (LIVE)', () => {
+  const away = (): boolean => selectLiveUnreachable(SESSION)(useRunTelemetryStore.getState());
+  const REPLAY_OVER: unknown = { seq: 0, ts_utc_ms: 3, invocation_id: '', session_id: SESSION, payload: { type: 'replay_done' } };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', reconnectBaseDelayMs: 300,
+      webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
+    }));
+  });
+
+  it('says nothing for a drop that reconnects within the second, says it at once when an attempt fails or after a second away, and stops at the next frame', () => {
+    opened.push(useRunTelemetryStore.getState().watchLiveSession(SESSION));
+    const last = (): FakeSocket | undefined => sockets.at(-1);
+    last()?.open();
+    // A quick reconnect: the frame after it comes within the second.
+    last()?.drop(1006);
+    vi.advanceTimersByTime(300);
+    last()?.open();
+    last()?.emit(REPLAY_OVER);
+    vi.advanceTimersByTime(2_000);
+    expect([sockets.length, away()]).toEqual([2, false]);
+    // An attempt that fails says it at once, before the second is over.
+    last()?.drop(1006);
+    vi.advanceTimersByTime(300);
+    last()?.drop(1006);
+    expect([sockets.length, away()]).toEqual([3, true]);
+    vi.advanceTimersByTime(600);
+    last()?.open();
+    last()?.emit(REPLAY_OVER);
+    expect(away()).toBe(false);
+    // Away a whole second with no attempt over yet: said then, not before.
+    last()?.drop(1006);
+    vi.advanceTimersByTime(999);
+    expect(away()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(away()).toBe(true);
   });
 });
 

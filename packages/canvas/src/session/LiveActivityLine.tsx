@@ -23,6 +23,8 @@ export interface LiveActivityLineProps {
   readonly children?: ReactNode;
   /** How wide the line may be in its slot; default at most 20 rem, `''` for the free width of the slot. */
   readonly widthClassName?: string;
+  /** `false` where the slot never has room for a readable piece of the last action: never a lone `…`; it stays in the tooltip. */
+  readonly withAction?: boolean;
 }
 
 /**
@@ -31,7 +33,7 @@ export interface LiveActivityLineProps {
  * `children` while it shows, so the row or card keeps its height when it comes and goes.
  */
 export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
-  const { sessionId, invocationId, children, widthClassName = 'max-w-80' } = props;
+  const { sessionId, invocationId, children, widthClassName = 'max-w-80', withAction = true } = props;
   // A follow only while the invocation runs and this line is on screen; released on unmount and at the end.
   useEffect(
     () => (invocationId === null ? undefined : useRunTelemetryStore.getState().watchLiveInvocation(sessionId, invocationId)),
@@ -43,7 +45,7 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
   if (live === null) return <>{children}</>;
   const tokens = live.tokens === null ? null : `${formatTokensCompact(live.tokens.input_tokens + live.tokens.output_tokens)} tok`;
   const action = live.lastAction !== null && live.lastAction.length > 0 ? formatLastAction(live.lastAction) : null;
-  const parts = [live.state === null ? null : liveStateLabel(live.state), formatLiveElapsed(liveElapsedMs(live, nowMs)), tokens, action];
+  const parts = [live.state === null ? null : liveStateLabel(live.state), formatLiveElapsed(liveElapsedMs(live, nowMs)), tokens, withAction ? action : null];
   return (
     <span
       data-testid={`live-activity-${live.invocationId}`}
