@@ -17,12 +17,13 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AttentionItem, AttentionKind, FieldValidationError, HarnessId, HarnessReportSection, SessionId,
+    AgentProfile, FieldValidationError, HarnessId, HarnessReportSection,
     catalog::{
         CatalogRefreshDiff, HarnessModelDef, MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION,
         MODEL_LIST_OUTPUT_PARSER, ModelCatalogOverridesFile,
     },
 };
+use flow_engine::attention::RemovedModelFact;
 use flow_engine::catalog_rules::{
     HarnessCatalogView, active_catalog_models, cli_listing_as_models,
     compute_harness_catalog_refresh_diff, find_agent_profiles_with_removed_models,
@@ -302,17 +303,16 @@ async fn model_ids_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<
     refreshed
 }
 
-/// Home "Needs you" items for global agents whose model is no longer in its harness catalog.
-/// Only harnesses that have an entry in `catalog.json` are checked: without one the shipped
-/// list is the whole truth and nothing was removed.
-pub(crate) async fn removed_model_attention_items(
+/// Needs you: the global `agents` whose model is no longer in its CLI's catalog, each with the
+/// CLI's display name and since when (the catalog's last refresh, else the agent's last
+/// change). Only harnesses that have an entry in `catalog.json` are checked: without one the
+/// shipped list is the whole truth and nothing was removed.
+pub(crate) async fn removed_model_facts(
     state: &AppState,
-) -> Result<Vec<AttentionItem>, Spec002ApiError> {
+    agents: &[AgentProfile],
+) -> Result<Vec<RemovedModelFact>, Spec002ApiError> {
     let catalog = read_catalog(&state.data_dir).await?;
-    if catalog.harnesses.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut views = BTreeMap::new();
+    let (mut views, mut names) = (BTreeMap::new(), BTreeMap::new());
     for (harness_id, entry) in &catalog.harnesses {
         let Some(descriptor) = state.harness_registry.descriptor(harness_id) else {
             continue;
@@ -323,45 +323,22 @@ pub(crate) async fn removed_model_attention_items(
             harness_id.clone(),
             HarnessCatalogView::new(entries, default_model),
         );
+        let name = Some(descriptor.display_name).filter(|n| !n.trim().is_empty());
+        names.insert(harness_id, name.unwrap_or_else(|| harness_id.to_string()));
     }
-    let agents = state.db.list_agents().await?;
-    let items = find_agent_profiles_with_removed_models(&agents, &views)
-        .into_iter()
-        .map(|warning| {
-            let suggestion = warning
-                .suggested_replacements
-                .first()
-                .map(|model| format!(" Try '{model}'."))
-                .unwrap_or_default();
-            AttentionItem {
-                id: format!("att_model_removed_{}", warning.agent_id),
-                kind: AttentionKind::ModelRemoved,
-                session_id: SessionId(String::new()),
-                session_title: String::new(),
-                project_id: None,
-                project_name: String::new(),
-                turn_id: None,
-                card_code: None,
-                sentence: format!(
-                    "Agent '{}' uses model '{}', which {} no longer lists.{suggestion}",
-                    warning.agent_name, warning.missing_model, warning.harness_id
-                ),
-                action_label: "Change model".to_owned(),
-                waiting_since_utc_ms: catalog
-                    .harnesses
-                    .get(&warning.harness_id)
-                    .and_then(|entry| entry.refreshed_at_utc_ms)
-                    .unwrap_or(0),
-                gate: None,
-                trigger_id: None,
-                breakpoint_id: None,
-                reason: None,
-                card_id: None,
-                agent_id: None,
-                harness_id: None,
-                flow_id: None,
-            }
+    let facts = find_agent_profiles_with_removed_models(agents, &views).into_iter();
+    let facts = facts.filter_map(|warning| {
+        let agent = agents.iter().find(|a| a.id.as_str() == warning.agent_id)?;
+        let refreshed = (catalog.harnesses.get(&warning.harness_id))
+            .and_then(|entry| entry.refreshed_at_utc_ms);
+        let harness_name = names.get(&warning.harness_id).cloned();
+        Some(RemovedModelFact {
+            harness_name: harness_name.unwrap_or_else(|| warning.harness_id.to_string()),
+            warning,
+            project_id: None,
+            project_name: String::new(),
+            since_utc_ms: refreshed.unwrap_or(agent.updated_at_utc_ms),
         })
-        .collect();
-    Ok(items)
+    });
+    Ok(facts.collect())
 }

@@ -1,0 +1,449 @@
+//! `GET /api/attention` (ATTENTION-02): one snapshot of what waits for the person, derived by
+//! the engine from the facts the daemon reads. Every fact here is written straight into the
+//! stores (no CLI, no flow runs); the read is checked for its rows, its one order across
+//! workspaces, a broken workspace left out, and for leaving every workspace folder as it was.
+
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+mod support;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, header},
+};
+use flow_contracts::{
+    AttentionKind, AttentionSnapshot, BoardColumn, CardId, CliProviderDetector, GateId, GateKind,
+    HarnessDetection, HarnessId, HarnessRegistry, LoginState, OpenGate, OutputKind, RunId, Session,
+    SessionStatus, TurnStatus, now_utc_ms,
+    session_runtime::{BreakpointTarget, HeldBreakpointState},
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceStore,
+    breakpoints_routes::{HoldUnit, SessionBreakpoints},
+    start_daemon_with_detector,
+};
+use flow_harnesses::DefaultHarnessRegistry;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Every shipped CLI installed at a path that does not exist: an agent may name one, and
+/// nothing real could ever start.
+struct Nowhere;
+
+#[async_trait]
+impl CliProviderDetector for Nowhere {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        (DefaultHarnessRegistry::default().descriptors().into_iter())
+            .map(|desc| HarnessDetection {
+                resolved_path: Some(
+                    format!("/nonexistent/prometheon-test/{}", desc.binary_name).into(),
+                ),
+                harness_id: desc.harness_id,
+                installed: true,
+                version: None,
+                login: LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
+            })
+            .collect()
+    }
+}
+
+async fn boot(data: &Path) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: data.to_path_buf(),
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        static_dir: None,
+        allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
+        git_config_global: support::test_git_config(),
+    };
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(Nowhere)).await?)
+}
+
+async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json");
+    let request = if body.is_null() {
+        request.body(Body::empty())?
+    } else {
+        request.body(Body::from(serde_json::to_vec(&body)?))?
+    };
+    let response = d.router().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024).await?;
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(format!("{uri}: {status} {value}").into());
+    }
+    Ok(value)
+}
+
+async fn attention(d: &RunningDaemon) -> TestResult<AttentionSnapshot> {
+    let body = send(d, Method::GET, "/api/attention", Value::Null).await?;
+    for part in ["items", "notices", "activity"] {
+        assert!(body[part].is_array(), "{part}: {body}");
+    }
+    Ok(serde_json::from_value(body)?)
+}
+
+/// A project over `root`: its id, and its store opened for writing.
+async fn project(
+    d: &RunningDaemon,
+    name: &str,
+    root: &Path,
+) -> TestResult<(String, Arc<WorkspaceStore>)> {
+    let body = json!({"name": name, "description": "", "root_path": root});
+    let created = send(d, Method::POST, "/api/projects", body).await?;
+    let id = created["id"].as_str().ok_or("no project id")?.to_owned();
+    Ok((id, d.state().workspaces.open(root).await?))
+}
+
+/// A session of one turn in `project`, then `edit` written straight to its store.
+async fn session(
+    d: &RunningDaemon,
+    (project, store): &(String, Arc<WorkspaceStore>),
+    title: &str,
+    edit: impl FnOnce(&mut Session),
+) -> TestResult<Session> {
+    let turns = json!([{"title": format!("{title} turn"), "round": 1, "requires": "",
+        "output_spec": {"requirement": "Optional", "expected_kind": "Text", "description": ""},
+        "human_gate": false, "agent_names": []}]);
+    let body = json!({"project_id": project, "title": title, "brief": "B",
+        "yolo_enabled": false, "turns": turns});
+    let created: Session =
+        serde_json::from_value(send(d, Method::POST, "/api/sessions", body).await?)?;
+    let db = store.db();
+    let mut s = db
+        .get_session(&created.id, None)
+        .await?
+        .ok_or("no session")?;
+    let read = s.updated_at_utc_ms;
+    edit(&mut s);
+    Ok(db.update_session(&s, read).await?.ok_or("not written")?)
+}
+
+/// Sets every turn of a session to `turn` and the session to `status`.
+fn turns_to(turn: TurnStatus, status: SessionStatus) -> impl FnOnce(&mut Session) {
+    move |s| {
+        s.turns.iter_mut().for_each(|t| t.status = turn);
+        s.status = status;
+    }
+}
+
+fn gate(id: &str, s: &Session, kind: GateKind, card_id: Option<CardId>) -> TestResult<OpenGate> {
+    Ok(OpenGate {
+        gate_id: GateId::new(id),
+        session_id: s.id.clone(),
+        kind,
+        version: NonZeroU32::MIN,
+        prompt: format!("Decide on {id}"),
+        turn_id: Some(s.turns.first().ok_or("no turn")?.id.clone()),
+        card_id,
+        node_id: None,
+        opened_at_utc_ms: now_utc_ms(),
+        closed_note: None,
+        run_id: None,
+        sends_back: None,
+    })
+}
+
+/// Every file under `root` with its bytes.
+fn files(root: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
+    let (mut out, mut stack) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                stack.push(entry?.path());
+            }
+        } else {
+            out.insert(
+                path.strip_prefix(root)?.to_path_buf(),
+                std::fs::read(&path)?,
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Two workspaces with each kind of fact the route reads, and a third whose store cannot be
+/// read. After a restart (no store open), one read lists exactly what waits, in one order, the
+/// same at every read, and leaves every workspace folder byte for byte as it was.
+#[tokio::test]
+async fn one_read_lists_every_workspace_in_one_order_skips_a_broken_one_and_writes_nothing()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data = tmp.path().join("data");
+    let roots = ["a", "b", "c"].map(|n| tmp.path().join(n));
+    for root in &roots {
+        std::fs::create_dir_all(root)?;
+    }
+    let d = boot(&data).await?;
+    let a = project(&d, "Alpha", &roots[0]).await?;
+    let b = project(&d, "Beta", &roots[1]).await?;
+    let c = project(&d, "Gamma", &roots[2]).await?;
+    let waiting = || turns_to(TurnStatus::WaitingForYou, SessionStatus::NeedsYou);
+
+    // Alpha: a turn that waits, and a turn with a card in review whose gate stands for both.
+    let waits = session(&d, &a, "Waits", waiting()).await?;
+    let gated = session(&d, &a, "Gated", waiting()).await?;
+    let card = json!({"title": "Login", "brief": "", "column": "Backlog", "tags": [],
+        "depends_on_codes": []});
+    let uri = format!("/api/sessions/{}/cards", gated.id);
+    let with_card: Session = serde_json::from_value(send(&d, Method::POST, &uri, card).await?)?;
+    let card_id = with_card.cards.first().ok_or("no card")?.id.clone();
+    support::set_card_column(&a.1, &gated.id, &card_id, BoardColumn::HumanReview).await?;
+    let review = gate("gat_review", &gated, GateKind::ApproveCard, Some(card_id))?;
+    a.1.db().open_gate(&review).await?;
+
+    // Beta: a failed session whose gate no longer holds it, a stopped one, and a trigger
+    // whose newest firing failed after a check held it (and after a start that cleared an
+    // older hold).
+    let failed = turns_to(TurnStatus::Failed, SessionStatus::Failed);
+    let failed = session(&d, &b, "Broke", failed).await?;
+    let lost = gate("gat_failed", &failed, GateKind::ApproveOutput, None)?;
+    b.1.db().open_gate(&lost).await?;
+    let halted = turns_to(TurnStatus::WaitingForYou, SessionStatus::Stopped);
+    session(&d, &b, "Halted", halted).await?;
+    let turn = json!({"title": "x", "round": 1, "requires": "", "output_spec": {
+        "requirement": "Optional", "expected_kind": null, "description": ""},
+        "human_gate": false, "loop_label": null, "agent_names": []});
+    let launch = json!({"project_id": null, "project_name": null, "flow_id": null,
+        "title": "Run", "brief": "{call}", "yolo_enabled": false, "turns": [turn]});
+    let body = json!({"name": "Nightly", "enabled": true, "kind": {"kind": "local_call"},
+        "daily_ceiling": 5, "overlap": "queue", "launch": launch});
+    let uri = format!("/api/projects/{}/triggers", b.0);
+    let trigger = send(&d, Method::POST, &uri, body).await?;
+    let trigger_id = trigger["id"].as_str().ok_or("no trigger id")?.to_owned();
+    let firings = [
+        ("k0", "blocked_ceiling", Some("Ceiling"), 500),
+        ("k1", "started", None, 1_000),
+        ("k2", "blocked_preflight", Some("Checks failed"), 2_000),
+        ("k3", "skipped_overlap", None, 2_500),
+        ("k4", "failed", Some("It broke"), 3_000),
+    ];
+    for (key, outcome, detail, at) in firings {
+        sqlx::query(
+            "INSERT INTO trigger_runs (trigger_id, idempotency_key, outcome, detail, \
+             fired_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&trigger_id)
+        .bind(key)
+        .bind(outcome)
+        .bind(detail)
+        .bind(at)
+        .execute(b.1.db().pool())
+        .await?;
+    }
+
+    // A global agent of a model its CLI's catalog no longer lists (no shipped agent uses it).
+    let catalog = json!({"schema_version": 1, "harnesses": {"ClaudeCode": {
+        "harness_id": "ClaudeCode", "refreshed_at_utc_ms": 5}}});
+    send(&d, Method::PUT, "/api/catalog", catalog).await?;
+    let agent = json!({"project_id": null, "name": "Stale Model", "role": "Dev",
+        "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode",
+            "model": "retired-test-model", "system_prompt": "t", "main_prompt": "{{brief}}",
+            "tools": {"read": true, "edit": false, "shell": false, "web": false,
+                "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 30}});
+    let agent = send(&d, Method::POST, "/api/agents", agent).await?;
+    let agent_id = agent["id"].as_str().ok_or("no agent id")?.to_owned();
+
+    // Gamma: a session row the store cannot read.
+    sqlx::query(
+        "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms) \
+         VALUES ('ses_broken', 'Running', '{not json', 1, 1)",
+    )
+    .execute(c.1.db().pool())
+    .await?;
+    drop((a, b, c));
+    d.shutdown().await;
+
+    let d = boot(&data).await?;
+    let claude = (d.state().harness_registry).descriptor(&HarnessId::new("ClaudeCode"));
+    let cli = claude.ok_or("no descriptor")?.display_name;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before: Vec<_> = roots.iter().map(|r| files(r)).collect::<TestResult<_>>()?;
+    let snapshot = attention(&d).await?;
+    assert_eq!(
+        attention(&d).await?,
+        snapshot,
+        "the same facts give the same snapshot"
+    );
+    let after: Vec<_> = roots.iter().map(|r| files(r)).collect::<TestResult<_>>()?;
+    for ((root, was), now) in roots.iter().zip(&before).zip(&after) {
+        let changed: Vec<_> = (was.keys().chain(now.keys()).collect::<BTreeSet<_>>())
+            .into_iter()
+            .filter(|p| was.get(*p) != now.get(*p))
+            .collect();
+        assert!(changed.is_empty(), "{}: {changed:?}", root.display());
+        // The owner of a folder's lock is written while the lock is held: nobody holds one.
+        let owner = root
+            .join(".prometheon")
+            .join(flow_daemon::LOCK_OWNER_FILE_NAME);
+        assert!(!owner.exists(), "{}", owner.display());
+    }
+    d.shutdown().await;
+
+    let turn = |s: &Session| {
+        s.turns
+            .first()
+            .map(|t| t.id.to_string())
+            .unwrap_or_default()
+    };
+    let ids: BTreeSet<&str> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
+    let want = BTreeSet::from([
+        format!("att_turn_{}", turn(&waits)),
+        "att_gate_gat_review".to_owned(),
+        format!("att_turn_failed_{}", turn(&failed)),
+        format!("att_trigger_{trigger_id}"),
+        format!("att_model_removed_{agent_id}"),
+    ]);
+    assert_eq!(
+        ids,
+        want.iter().map(String::as_str).collect(),
+        "{snapshot:#?}"
+    );
+    assert!(
+        (snapshot.notices.is_empty() && snapshot.activity.is_empty()),
+        "{snapshot:#?}"
+    );
+    // Newest first, then by id, whichever workspace a row comes from.
+    let order = |i: &flow_contracts::AttentionItem| (-i.waiting_since_utc_ms, i.id.clone());
+    assert!(snapshot.items.is_sorted_by_key(order), "{snapshot:#?}");
+    let row = |id: &str| snapshot.items.iter().find(|i| i.id.ends_with(id));
+
+    let review = row("gat_review").ok_or("no gate row")?;
+    let shown = (
+        review.kind,
+        review.action_label.as_str(),
+        review.sentence.as_str(),
+    );
+    assert_eq!(
+        shown,
+        (
+            AttentionKind::HumanReviewGate,
+            "Review",
+            "Decide on gat_review"
+        )
+    );
+    assert_eq!(
+        (review.card_code.as_deref(), &review.project_name),
+        (Some("C-1"), &"Alpha".to_owned())
+    );
+    assert!(review.gate.is_some());
+
+    let trigger = row(&trigger_id).ok_or("no trigger row")?;
+    let shown = (
+        trigger.waiting_since_utc_ms,
+        trigger.reason.as_deref(),
+        &trigger.project_name,
+    );
+    assert_eq!(shown, (2_000, Some("It broke"), &"Beta".to_owned()));
+
+    let model = row(&agent_id).ok_or("no model row")?;
+    assert!(
+        model
+            .sentence
+            .contains(&format!("which {cli} no longer lists")),
+        "{}",
+        model.sentence
+    );
+    assert_eq!(
+        (model.waiting_since_utc_ms, model.action_label.as_str()),
+        (5, "Choose another")
+    );
+    Ok(())
+}
+
+/// A node held at a breakpoint is listed while it waits, under its hold's id.
+#[tokio::test]
+async fn a_node_held_at_a_breakpoint_is_listed_while_it_waits() -> TestResult {
+    let (data, root) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let store = project(&d, "Alpha", root.path()).await?;
+    let s = session(&d, &store, "Held", |_| {}).await?;
+    let turn_id = s.turns.first().ok_or("no turn")?.id.clone();
+    let node_id = flow_contracts::NodeId::new("node_a");
+    let mut planned = s.clone();
+    planned.breakpoints = Some(vec![BreakpointTarget::Node {
+        node_id: node_id.clone(),
+    }]);
+    let unit = HoldUnit {
+        turn_id: &turn_id,
+        card_id: None,
+        round: 1,
+        attempt: NonZeroU32::MIN,
+    };
+    let held = Arc::clone(&d.state().session_drivers.held);
+    let plan = SessionBreakpoints::for_step(&planned, &unit, &[], None, (&held, &store.1)).await;
+    let run = plan.ok_or("no hold planned")?.for_run(
+        &RunId::new("run_held"),
+        (CancellationToken::new(), CancellationToken::new()),
+    );
+    let state = HeldBreakpointState {
+        session_id: s.id.clone(),
+        target: BreakpointTarget::Node {
+            node_id: node_id.clone(),
+        },
+        node_id,
+        turn_id: Some(turn_id.clone()),
+        brief: String::new(),
+        named_values: BTreeMap::new(),
+        resolved_prompt: String::new(),
+        expected_output_kind: OutputKind::Text,
+        can_manual_replace: true,
+        held_at_utc_ms: 7_000,
+    };
+    let hold = tokio::spawn(async move { run.handler.breakpoint_hit(&state, None).await });
+    let mut found = None;
+    for _ in 0..100 {
+        let snapshot = attention(&d).await?;
+        found = snapshot
+            .items
+            .into_iter()
+            .find(|i| i.kind == AttentionKind::BreakpointReached);
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    hold.abort();
+    d.shutdown().await;
+    let row = found.ok_or("the hold was never listed")?;
+    let id = row.breakpoint_id.clone().ok_or("no breakpoint id")?;
+    assert_eq!(row.id, format!("att_bkp_{id}"));
+    assert_eq!((row.session_id, row.turn_id), (s.id, Some(turn_id)));
+    assert_eq!(
+        (row.waiting_since_utc_ms, row.action_label.as_str()),
+        (7_000, "Look")
+    );
+    assert_eq!(
+        row.sentence,
+        "'Held turn' waits at a breakpoint before it runs"
+    );
+    Ok(())
+}

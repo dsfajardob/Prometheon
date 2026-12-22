@@ -324,7 +324,8 @@ async fn session(d: &RunningDaemon, sid: &str) -> TestResult<Session> {
 /// What the session asks of the person now: its open attention items.
 async fn asks(d: &RunningDaemon, sid: &str) -> TestResult<Vec<Value>> {
     let items = get(d, "/api/attention").await?;
-    let ours = (items.as_array().into_iter().flatten()).filter(|i| i["session_id"] == json!(sid));
+    let ours = items["items"].as_array().into_iter().flatten();
+    let ours = ours.filter(|i| i["session_id"] == json!(sid));
     Ok(ours.cloned().collect())
 }
 

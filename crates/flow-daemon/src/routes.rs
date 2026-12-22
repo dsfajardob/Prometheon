@@ -609,6 +609,7 @@ pub fn build_router(
         .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
+        .merge(crate::attention_routes::attention_router())
         .merge(crate::dashboard_routes::dashboard_router())
         .merge(crate::estimate_routes::estimate_router())
         .merge(settings_router())

@@ -272,7 +272,7 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String, Session
 async fn wait_select_gate(d: &RunningDaemon, sid: &str) -> TestResult<Value> {
     for _ in 0..300 {
         let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
-        let gate = (items.as_array().into_iter().flatten())
+        let gate = (items["items"].as_array().into_iter().flatten())
             .find(|i| i["session_id"] == json!(sid) && i["gate"]["kind"] == "select_items");
         if let Some(item) = gate {
             return Ok(item["gate"].clone());
