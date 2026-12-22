@@ -1720,13 +1720,17 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         let gate_wait = Instant::now();
         let (gate_id, gate_ver) = loop {
             let attn = api(f, "/api/attention", Value::Null).await?;
-            if let Some(g) = attn.as_array().and_then(|items| {
-                items.iter().find_map(|item| {
-                    (item["session_id"] == json!(manual_sid.as_str())
-                        && item["gate"]["kind"] == json!("select_items"))
-                    .then(|| &item["gate"])
+            if let Some(g) = attn["items"]
+                .as_array()
+                .or_else(|| attn.as_array())
+                .and_then(|items| {
+                    items.iter().find_map(|item| {
+                        (item["session_id"] == json!(manual_sid.as_str())
+                            && item["gate"]["kind"] == json!("select_items"))
+                        .then(|| &item["gate"])
+                    })
                 })
-            }) {
+            {
                 let gid = g["gate_id"].as_str().unwrap_or_default().to_owned();
                 let ver = g["version"].as_u64().unwrap_or(1);
                 break (gid, ver);
