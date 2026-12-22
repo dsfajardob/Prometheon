@@ -42,7 +42,7 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 ## Decided by the user on 2026-12-21 (each is recorded in its feature note)
 - Only the person resumes a session; the chat's `resume_session` stays unserved.
 - A project settings file that cannot be read refuses the run.
-- Builder and API keys: an app-level tick in Settings that stores the variable's NAME (ENVIRONMENT-06).
+- Builder and API keys: an app-level tick in Settings that stores the variable's NAME (ENVIRONMENT-06B, a new row).
 - Process watch: the program name only; a hover or a click shows the full command, read from the system at
   that moment, only while the process runs, and nothing of it is kept (INSIDE-05C, 06G, 07D).
 - Recordings of the five CLIs and one resumed run of `claude` and `codex`: allowed and made.
@@ -90,5 +90,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-524 of 730 plan rows done (72%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+524 of 731 plan rows done (72%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
