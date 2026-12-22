@@ -2227,10 +2227,31 @@ mod inside_06c {
             (true, true, 1)
         );
         // `cli-noswitch` has `harness_capabilities().sub_agents == false`, so `build_invocation`
-        // received `None` despite the explicit `Some(false)` layer.
+        // receives `None` both for an explicit `Work + Some(false)` layer and for `Consult`.
+        let mut consult_noswitch =
+            make_plan(&ws, "inv_nosw_consult", "cli-noswitch", Some("ses_sw"))?;
+        consult_noswitch.kind = InvocationKind::Consult;
+        let runner_nosw = make_runner(
+            Arc::clone(&reg_arc),
+            ScriptedAttempts::one(Vec::new(), Ending::Exit(0)),
+            &["cli-noswitch", "cli-switch"],
+        );
+        let res_nosw = runner_nosw
+            .run(
+                &store,
+                InvocationRequest {
+                    plan: consult_noswitch,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await;
+        assert_eq!(res_nosw.error_class, None);
         assert_eq!(
             seen_noswitch.lock().map(|v| v.clone()).unwrap_or_default(),
-            vec![None]
+            vec![None, None]
         );
 
         // Now verify `cli-switch` (`harness_capabilities().sub_agents == true`) across

@@ -1070,13 +1070,14 @@ impl InvocationRunner {
         }
         let mut invocation = plan.invocation.clone();
         invocation.permissions = effective_tool_permissions(plan.kind, &invocation.permissions);
-        invocation.sub_agents = match plan.kind {
+        let desired_sub_agents = match plan.kind {
             InvocationKind::Consult => Some(false),
-            InvocationKind::Work => flow_engine::invocation_sub_agents(
-                invocation.sub_agents,
-                backend.harness_capabilities().sub_agents,
-            ),
+            InvocationKind::Work => invocation.sub_agents,
         };
+        invocation.sub_agents = flow_engine::invocation_sub_agents(
+            desired_sub_agents,
+            backend.harness_capabilities().sub_agents,
+        );
         if let Some(message) = repair {
             invocation.prompt = match trace.session_id.clone() {
                 Some(conversation_id) => {
