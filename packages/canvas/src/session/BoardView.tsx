@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
@@ -23,8 +23,12 @@ import {
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
+  isQuestionPending,
   isWaitingToResume,
+  selectCardQuestions,
+  selectPendingByCard,
   useProjectStore,
+  useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
@@ -53,6 +57,7 @@ import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from 
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
 import { motionDuration } from '../settings/applySettings';
+import { AnswerContext } from './AnswerGatePanel';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -399,6 +404,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
     </p>
   ) : null);
+
+  const pendingByCard = useQuestionStore(selectPendingByCard(session.id));
+  const answerContext = useContext(AnswerContext);
+  // The card's panel opens with the focus on its first question.
+  const openQuestions = (card: SessionCard): void => {
+    answerContext?.focusQuestion(selectCardQuestions(session.id, card.id)(useQuestionStore.getState()).find(isQuestionPending)?.id ?? null);
+    useSessionStore.getState().openCardDiff(session.id, card.id);
+  };
 
   const retryMerge = (card: SessionCard): void => {
     setMergeBusy(card.id);
@@ -811,6 +824,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {(pendingByCard[card.id] ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            data-testid={`board-card-question-${card.code}`}
+                            onClick={() => { openQuestions(card); }}
+                            className={`${PILL_CLASS} cursor-pointer bg-status-warning/14 font-medium text-status-warning transition-colors hover:bg-status-warning/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}
+                          >
+                            Waits for your answer
+                          </button>
+                        ) : null}
                         {kindLabel !== null ? <Badge tone="neutral" testId={`board-card-kind-${card.code}`}>{kindLabel}</Badge> : null}
                         {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
                         {card.sent_back_count > 0 ? (
