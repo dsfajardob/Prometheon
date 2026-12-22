@@ -4965,6 +4965,53 @@ impl Driver {
         } else {
             output_check_for(kind).check(&context)
         };
+        if let Some(details) = ok {
+            let samples = Box::pin(crate::dashboard_recorder::run_samples(
+                self.store.db(),
+                &self.graph,
+                &self.state.turns,
+                Some(&self.sid),
+                Some(&key.turn_id),
+                details,
+            ))
+            .await?;
+            for sample in samples {
+                let Some(sample_node_id) = &sample.node_id else {
+                    continue;
+                };
+                let Some(graph_node) = self.graph.nodes.iter().find(|n| &n.id == sample_node_id)
+                else {
+                    continue;
+                };
+                if !in_step(sample_node_id)
+                    || step.check_by.as_ref() == Some(sample_node_id)
+                    || !matches!(graph_node.kind, NodeKind::Agent { .. })
+                {
+                    continue;
+                }
+                let Some(OutputContract::Data {
+                    fields: Some(fields),
+                    ..
+                }) = &sample.contract
+                else {
+                    continue;
+                };
+                if fields.is_empty() {
+                    continue;
+                }
+                let label = if graph_node.label.trim().is_empty() {
+                    graph_node.id.as_str()
+                } else {
+                    graph_node.label.trim()
+                };
+                for mut finding in
+                    flow_engine::output_checks::data_field_findings(fields, &sample.value)
+                {
+                    finding.message = format!("{label}: {}", finding.message);
+                    found.findings.push(finding);
+                }
+            }
+        }
         if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
             let on = (branch, card_worktree.as_deref());
             let locked = self.locked_on_branch(&key, &step.id, on);
