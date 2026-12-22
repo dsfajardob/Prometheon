@@ -2,11 +2,12 @@
 //!
 //! [`mask_secrets`] replaces by [`SECRET_REMOVED_MARK`] what the export scan
 //! ([`crate::collect_secret_pattern_hits`]) reports, with the same patterns and byte rules: a key
-//! shape to the end of its word, the token after `Bearer`, a key variable's value (its name and
-//! sign stay), and a private key block, one mark per line up to its END marker or the text's end.
-//! It is [`MaskedStream`] over the whole text, so any cutting gives the same bytes. A byte leaves
-//! once no tracker can still remove it; a value undecided for `HOLD_LIMIT` bytes counts as a key.
-//! Patterns that do not load turn a text into the mark.
+//! shape to the end of its word, the token after `Bearer`, a key variable's whole value (its name
+//! and sign stay), and a private key block, one mark per line up to its END marker, the text's
+//! end or `BLOCK_LIMIT`. It is [`MaskedStream`] over the whole text, so any cutting gives the same
+//! bytes. A byte leaves once no tracker can still remove it; a value undecided for `HOLD_LIMIT`
+//! bytes counts as a key. Patterns that do not load turn a text into the mark. Stricter than the
+//! scan: a `-` that begins a line (a removed line of a diff) does not join the word after it.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -20,11 +21,18 @@ use crate::flow_portability::{
 pub const SECRET_REMOVED_MARK: &str = "[secret removed]";
 const MARK_BYTES: &[u8] = SECRET_REMOVED_MARK.as_bytes();
 const HOLD_LIMIT: usize = 4096;
+/// How long a line with the BEGIN marker waits for the end text; a real header line is short.
+const HEADER_LIMIT: usize = 256;
+/// Where a block without END stops: a 16384-bit key is about 13 KiB.
+const BLOCK_LIMIT: usize = 16 << 10;
+/// What ends a key variable's value once it is a key: quotes, a backslash, separators.
+const VALUE_ENDS: &[u8] = b"\"'`\\,;&|<>()[]{}";
 const BEARER: &[u8] = b"Bearer";
 /// How much of a long upper-case name is kept to test its ending.
 const IDENT_TAIL: usize = 64;
 
-/// Replaces each key-shaped value of `text` by [`SECRET_REMOVED_MARK`]; borrows when none.
+/// Replaces each key-shaped value of `text` by [`SECRET_REMOVED_MARK`]; borrows when none (the
+/// text is still copied once on the way).
 #[must_use]
 pub fn mask_secrets(text: &str) -> Cow<'_, str> {
     mask_with(Pats::default(), text)
@@ -63,16 +71,20 @@ fn usable(pats: &SecretPatterns) -> bool {
 /// [`mask_secrets`] for a text that arrives in pieces: however it is cut, the pushes and the
 /// finish give the bytes `mask_secrets` gives for the whole. No returned piece ends inside a
 /// UTF-8 character or holds a byte of a removed value. At most `HOLD_LIMIT` bytes and the start
-/// of one character are held back.
+/// of one character are held back. Keep one stream per byte stream (stdout and stderr each), push
+/// in arrival order and `finish` once at its end, also on a kill or a timeout, never on a timer:
+/// a key cut there would pass. A masked line may no longer parse, so store it as raw text; the
+/// output can be 8 times the input, so mask before cutting.
 #[derive(Default)]
 pub struct MaskedStream {
     pats: Pats,
     pos: usize,
     /// The scan's view of the next byte: not at a word start, after odd backslashes, the quote
-    /// before it (escaped or not).
+    /// before it (escaped or not); and whether it does not begin a line.
     in_word: bool,
     odd: bool,
     quote: (Option<u8>, bool),
+    mid_line: bool,
     cands: Vec<Cand>,
     pems: Vec<Pem>,
     /// Bytes a tracker may still remove, each with whether one did.
@@ -103,6 +115,7 @@ impl MaskedStream {
     }
 
     /// Ends the text and gives out what was held (an undecided value stays); then a new text.
+    /// `take_removed` still answers for the text that ended.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = std::mem::take(&mut self.tail);
         self.emit(&mut out, self.window.len());
@@ -111,7 +124,8 @@ impl MaskedStream {
         out
     }
 
-    /// Whether bytes are held back, or the rest of a removed value is still to drop.
+    /// Whether the next bytes can still change this group: bytes are held back, or the rest of a
+    /// removed word or block is still to drop. False between `NAME=` and its value.
     #[must_use]
     pub fn is_holding(&self) -> bool {
         let dropping = |cand: &Cand| cand.run.as_ref().is_some_and(|run| run.hit);
@@ -149,12 +163,15 @@ impl MaskedStream {
             }
         }
         let (odd, quote) = (self.odd, matches!(byte, b'"' | b'\''));
-        self.in_word = is_key_byte(byte) && !(matches!(byte, b'n' | b'r' | b't') && odd);
+        let joins = is_key_byte(byte) && (byte != b'-' || self.mid_line);
+        self.in_word = joins && !(matches!(byte, b'n' | b'r' | b't') && odd);
+        self.mid_line = !matches!(byte, b'\n' | b'\r') && !(matches!(byte, b'n' | b'r') && odd);
         self.quote = (quote.then_some(byte), byte == b'"' && odd);
         (self.odd, self.pos) = (byte == b'\\' && !odd, pos + 1);
     }
 
-    /// Starts the trackers of a word start; those whose word does not begin here end at once.
+    /// Starts the trackers of the words that begin with this byte at a word start. (A prefix that
+    /// began with b, f, n, r, t or u would see the letter of a JSON escape as a word start.)
     fn spawn(&mut self, pats: &'static SecretPatterns, pos: usize, byte: u8) {
         let shapes = pats.key_shapes.iter().map(|s| {
             let run = Run::new(pos, Class::Shape(s.charset), s.min_length, s.requires_digit);
@@ -165,7 +182,8 @@ impl MaskedStream {
         let ident = byte.is_ascii_uppercase() || byte == b'_';
         let ident = ident.then_some((b"".as_slice(), At::Ident, At::AfterName, None));
         let bearer = [(BEARER, At::Word(0), At::Gap(false), None)];
-        for (word, at, then, run) in shapes.chain(names).chain(bearer).chain(ident) {
+        let words = shapes.chain(names).chain(bearer).chain(ident);
+        for (word, at, then, run) in words.filter(|c| c.0.first().is_none_or(|&b| b == byte)) {
             let mut cand = Cand::default();
             (cand.word, cand.at, cand.then, cand.quote, cand.run) =
                 (word, at, then, self.quote, run);
@@ -214,7 +232,8 @@ fn mark(window: &mut VecDeque<(u8, bool)>, base: usize, from: usize, to: usize) 
 }
 
 /// A byte of a private key block besides its line breaks; any other ASCII byte ends the block,
-/// so a JSON string's closing quote survives.
+/// so a JSON string's closing quote survives. Space, colon and comma are there for the header
+/// lines of an old encrypted block (`Proc-Type: 4,ENCRYPTED`).
 fn is_block_byte(byte: u8) -> bool {
     is_key_byte(byte) || byte >= 0x80 || b"+/= \t:,".contains(&byte)
 }
@@ -265,7 +284,8 @@ impl Run {
         let takes = match self.class {
             Class::Shape(charset) if !self.hit => matches_charset(byte, charset),
             Class::Shape(_) => is_key_byte(byte),
-            Class::Bearer => is_bearer_byte(byte),
+            Class::Bearer => is_bearer_byte(byte) || (self.hit && byte == b'='),
+            Class::Value if self.hit => byte.is_ascii_graphic() && !VALUE_ENDS.contains(&byte),
             Class::Value => is_value_byte(byte),
         };
         if takes && !self.hit {
@@ -407,13 +427,13 @@ enum Phase {
     Idle,
     /// The BEGIN marker began here; whether the last byte was a backslash.
     Header(usize, bool),
-    /// In the block: whether its first line is over; whether the last byte was a backslash.
-    Block(bool, bool),
+    /// In the block whose header began here; whether the last byte was a backslash.
+    Block(usize, bool),
     /// The rest of the END marker's word.
     Extend,
 }
 
-/// A line marker: its header line, then its block; a header undecided `HOLD_LIMIT` bytes is one.
+/// A line marker: its header line, then its block.
 #[derive(Default)]
 struct Pem {
     begin: Vec<usize>,
@@ -422,34 +442,39 @@ struct Pem {
 }
 
 impl Pem {
-    /// The positions it removes with this byte: a backslash a forced header ends on stays.
+    /// The positions it removes with this byte.
     fn feed(&mut self, marker: &LineMarker, pos: usize, byte: u8) -> Option<(usize, usize)> {
         let end_found = find(&mut self.end, marker.ends.as_bytes(), pos, byte).is_some();
         let breaks = |bs| matches!(byte, b'\n' | b'\r') || (bs && matches!(byte, b'n' | b'r'));
-        let (phase, gone) = match self.phase {
+        // Past its limit a block ends with its word; the text after it passes again.
+        let over = matches!(self.phase, Phase::Block(start, false) if pos >= start + BLOCK_LIMIT);
+        let here = Some((pos, pos));
+        let (phase, gone) = match if over { Phase::Extend } else { self.phase } {
             Phase::Header(_, bs) if breaks(bs) => (Phase::Idle, None),
-            Phase::Block(_, bs) if breaks(bs) => (Phase::Block(true, false), None),
-            Phase::Header(start, _) if end_found => (Phase::Block(true, false), Some(start)),
-            Phase::Header(start, _) if pos + 1 - start >= HOLD_LIMIT => {
-                (Phase::Block(false, byte == b'\\'), Some(start))
+            Phase::Header(start, _) if end_found => {
+                (Phase::Block(start, false), Some((start, pos)))
+            }
+            // A line that only mentions the marker loses the marker alone.
+            Phase::Header(start, _) if pos + 1 - start >= HEADER_LIMIT => {
+                (Phase::Idle, Some((start, start + marker.starts.len() - 1)))
             }
             Phase::Header(start, _) => (Phase::Header(start, byte == b'\\'), None),
-            Phase::Block(closed, false) if byte == b'\\' => (Phase::Block(closed, true), None),
-            Phase::Block(true, false) if end_found => (Phase::Extend, Some(pos)),
-            Phase::Block(closed, false) if is_block_byte(byte) => {
-                (Phase::Block(closed || end_found, false), Some(pos))
-            }
-            Phase::Extend if is_key_byte(byte) => (Phase::Extend, Some(pos)),
+            Phase::Block(start, bs) if breaks(bs) => (Phase::Block(start, false), None),
+            // A backslash stays; one more (a line break escaped twice) keeps the block open.
+            Phase::Block(start, _) if byte == b'\\' => (Phase::Block(start, true), None),
+            Phase::Block(_, false) if end_found => (Phase::Extend, here),
+            Phase::Block(start, false) if is_block_byte(byte) => (Phase::Block(start, false), here),
+            Phase::Extend if is_key_byte(byte) => (Phase::Extend, here),
             Phase::Idle | Phase::Block(..) | Phase::Extend => (Phase::Idle, None),
         };
         self.phase = phase;
-        // A header or a block still open ignores a new BEGIN marker.
+        // A header still open ignores a new BEGIN marker; a block starts again at it.
         if let Some(start) = find(&mut self.begin, marker.starts.as_bytes(), pos, byte)
-            && matches!(self.phase, Phase::Idle)
+            && !matches!(self.phase, Phase::Header(..))
         {
             (self.phase, self.end) = (Phase::Header(start, false), Vec::new());
         }
-        gone.map(|from| (from, pos - usize::from(byte == b'\\')))
+        gone
     }
 
     /// A partial BEGIN match is younger than a whole one.
@@ -557,6 +582,22 @@ mod tests {
         assert!(hits.is_empty(), "{hits:?} in {masked:?} from {text:?}");
         assert_eq!(mask_secrets(&masked), masked.as_str(), "masked twice");
         masked
+    }
+
+    /// Whether the scan reports a hit, also once each `-` that begins a line stands apart: the
+    /// one rule in which the mask is stricter than the scan.
+    fn hit(text: &str) -> bool {
+        let (bytes, mut odd, mut line_start) = (text.as_bytes(), false, true);
+        let mut apart = bytes.to_vec();
+        for (i, &byte) in bytes.iter().enumerate() {
+            if byte == b'-' && line_start && bytes.get(i + 1) != Some(&b'-') {
+                apart[i] = b' ';
+            }
+            line_start = matches!(byte, b'\n' | b'\r') || (matches!(byte, b'n' | b'r') && odd);
+            odd = byte == b'\\' && !odd;
+        }
+        let hits = |t: &str| !collect_secret_pattern_hits(t).is_empty();
+        hits(text) || hits(&String::from_utf8_lossy(&apart))
     }
 
     fn stream(pieces: &[&[u8]]) -> (Vec<u8>, Vec<Vec<u8>>) {
@@ -670,9 +711,8 @@ mod tests {
         }
         texts.push("Bearer authentication is used here".to_owned());
         for text in &texts {
-            let hit = !collect_secret_pattern_hits(text).is_empty();
             let masked = checked(text);
-            assert_eq!(masked != *text, hit, "{text:?} -> {masked:?}");
+            assert_eq!(masked != *text, hit(text), "{text:?} -> {masked:?}");
             if text.starts_with('{') {
                 assert!(serde_json::from_str::<serde_json::Value>(&masked).is_ok());
             }
@@ -733,14 +773,33 @@ mod tests {
             atoms.push(shape_key(&mut g, shape));
         }
         atoms.extend([g.value(LOWER, 16), g.text(LOWER, 14), g.value(UPPER, 18)]);
-        for _ in 0..4000 {
+        let name = &p.key_variables[0];
+        let (one, two) = (g.value(LOWER, 18), g.value(LOWER, 18));
+        atoms.extend([
+            format!("{name}={one}"),
+            format!("DEPLOY_TOKEN=\n  \"{two}\""),
+            g.text(BASE64, 20),
+        ]);
+        for round in 0..4000 {
             let count = 1 + g.below(24);
-            let text: String = (0..count)
-                .map(|_| atoms[g.below(atoms.len())].as_str())
+            let mut parts: Vec<String> = (0..count)
+                .map(|_| atoms[g.below(atoms.len())].clone())
                 .collect();
+            // One text in ten holds a block over line breaks: plain, escaped once, escaped twice.
+            let mut rows = Vec::new();
+            if round % 10 == 0 {
+                let nl = ["\n", "\\n", "\\\\n"][round / 10 % 3];
+                let (block, _) = pem(&mut g, nl, 2, 16, round / 30 % 2 == 0);
+                rows.extend(block.split(nl).skip(1).take(2).map(str::to_owned));
+                parts.insert(g.below(parts.len() + 1), block);
+            }
+            let text = parts.concat();
             let masked = checked(&text);
-            let hit = !collect_secret_pattern_hits(&text).is_empty();
-            assert_eq!(masked != text, hit, "{text:?} -> {masked:?}");
+            assert_eq!(masked != text, hit(&text), "{text:?} -> {masked:?}");
+            assert!(
+                !rows.iter().any(|row| leaks(masked.as_bytes(), row)),
+                "{masked:?}"
+            );
             let bytes = text.as_bytes();
             let i = g.below(bytes.len() + 1);
             let j = i + g.below(bytes.len() - i + 1);
@@ -762,11 +821,18 @@ mod tests {
         let Some(body) = block.split("\\n").nth(1).map(str::to_owned) else {
             panic!("the block has a body line")
         };
+        let dotted = format!(
+            "{}.{}.{}",
+            g.value(LOWER, 18),
+            g.text(LOWER, 10),
+            g.text(LOWER, 10)
+        );
         for (text, secret) in [
             (format!("a {key} b"), key),
             (format!("{name}=\"{value}\"\n"), value),
             (format!("x Bearer {token} y"), token),
             (format!("{{\"k\":\"{block}\"}}"), body),
+            (format!("{name}={dotted} z"), dotted),
         ] {
             let whole = mask_secrets(&text).into_owned();
             assert_ne!(whole, text);
@@ -796,7 +862,120 @@ mod tests {
         assert!(s.take_removed() && !s.take_removed());
         assert_eq!(s.push(b" end"), b" end");
         assert!(!s.is_holding() && !s.take_removed());
-        assert!(s.finish().is_empty());
+        let spaced = format!(" {key}");
+        assert_eq!(s.push(spaced.as_bytes()), format!(" {MARK}").as_bytes());
+        assert!(
+            s.finish().is_empty() && s.take_removed(),
+            "it answers for the ended text"
+        );
+        assert!(s.finish().is_empty() && !s.take_removed());
+        assert_eq!(s.push(b"fresh"), b"fresh");
+    }
+
+    #[test]
+    fn a_block_escaped_twice_or_after_a_second_header_keeps_no_body_line() {
+        let mut g = Gen(9);
+        let (block, lines) = pem(&mut g, "\n", 3, 64, true);
+        let body: Vec<&str> = block.lines().skip(1).take(3).collect();
+        let clean = |masked: &str| body.iter().all(|row| !leaks(masked.as_bytes(), row));
+        // A key file (one JSON string) inside a CLI's JSON stream line: each break is `\\n`.
+        let file = serde_json::json!({ "private_key": block }).to_string();
+        let line = serde_json::json!({ "type": "tool_result", "content": file }).to_string();
+        let masked = checked(&line);
+        assert!(clean(&masked), "{masked}");
+        let Ok(outer) = serde_json::from_str::<serde_json::Value>(&masked) else {
+            panic!("{masked}")
+        };
+        let inner = outer["content"]
+            .as_str()
+            .map(serde_json::from_str::<serde_json::Value>);
+        let Some(Ok(inner)) = inner else {
+            panic!("{masked}")
+        };
+        assert_eq!(inner["private_key"], marks(lines, "\n"));
+        // A sentence that names a header line, or a block cut before its END, then a block.
+        let (cut, _) = pem(&mut g, "\n", 1, 64, false);
+        let Some(header) = block.lines().next() else {
+            panic!("the block has a header line")
+        };
+        for before in [format!("It begins with {header}:\n"), format!("{cut}\n")] {
+            let masked = checked(&format!("{before}{block}\nafter"));
+            assert!(clean(&masked) && masked.ends_with("\nafter"), "{masked}");
+        }
+    }
+
+    #[test]
+    fn a_key_variable_loses_its_whole_value() {
+        let mut g = Gen(10);
+        let (head, tail) = (g.value(LOWER, 18), g.text(LOWER, 14));
+        for sign in ".~:%@!$*#^?".chars() {
+            let text = format!("DEPLOY_TOKEN={head}{sign}{tail} next");
+            assert_eq!(
+                checked(&text),
+                format!("DEPLOY_TOKEN={MARK} next"),
+                "{sign}"
+            );
+        }
+        // It still stops where a shell or JSON needs it to.
+        for end in [",", ";", "&", "|", ")", "]", "}", "\\", "'", " ", "\t"] {
+            let text = format!("DEPLOY_TOKEN={head}{end}{tail}");
+            assert_eq!(
+                checked(&text),
+                format!("DEPLOY_TOKEN={MARK}{end}{tail}"),
+                "{end}"
+            );
+        }
+        // A signed token of three parts: plain, inside a JSON string and after `Bearer`.
+        let token = format!("{head}.{}.{}", g.text(LOWER, 40), g.text(LOWER, 30));
+        let plain = format!("DEPLOY_TOKEN={token}\n");
+        assert_eq!(checked(&plain), format!("DEPLOY_TOKEN={MARK}\n"));
+        let json =
+            |env: &str| serde_json::json!({ "env": format!("DEPLOY_TOKEN={env}") }).to_string();
+        assert_eq!(checked(&json(&token)), json(MARK));
+        assert_eq!(
+            checked(&format!("Bearer {token}== x")),
+            format!("Bearer {MARK} x")
+        );
+    }
+
+    #[test]
+    fn a_mention_of_the_marker_loses_the_marker_alone_and_a_block_without_end_stops() {
+        let m = marker();
+        // A search command's JSON line: the BEGIN marker, no key, no line break, over 6 KiB.
+        let hits: Vec<u32> = (0..1500).collect();
+        let cmd = format!("grep -rn '{}' .", m.starts);
+        let line = serde_json::json!({ "cmd": cmd, "hits": hits }).to_string();
+        assert!(line.len() > 6 << 10);
+        let masked = checked(&line);
+        assert_eq!(masked, line.replacen(&m.starts, MARK, 1));
+        assert!(serde_json::from_str::<serde_json::Value>(&masked).is_ok());
+        // A block without END stops after `BLOCK_LIMIT` bytes; the lines after it pass again.
+        let (block, lines) = pem(&mut Gen(11), "\n", 300, 64, false);
+        assert!(block.len() > BLOCK_LIMIT + 2000);
+        let masked = checked(&block);
+        let Some(last) = block.lines().last() else {
+            panic!("the block has lines")
+        };
+        assert!(masked.starts_with(MARK) && masked.ends_with(last));
+        assert!(masked.matches(MARK).count() < lines);
+    }
+
+    #[test]
+    fn a_hyphen_that_begins_a_line_does_not_hide_the_word_after_it() {
+        let mut g = Gen(12);
+        let (key, value) = (shape_key(&mut g, first_shape()), g.value(LOWER, 20));
+        let diff =
+            format!("@@ -1 +1 @@\n-DEPLOY_TOKEN={value}\n+DEPLOY_TOKEN={value}\n-{key}\n+{key}\n");
+        let want =
+            format!("@@ -1 +1 @@\n-DEPLOY_TOKEN={MARK}\n+DEPLOY_TOKEN={MARK}\n-{MARK}\n+{MARK}\n");
+        assert_eq!(checked(&diff), want);
+        // Also after an escaped line break, inside a JSON string.
+        let json = |text: &str| serde_json::json!({ "diff": text }).to_string();
+        assert_eq!(checked(&json(&diff)), json(&want));
+        // Inside a word a hyphen still joins it, as in the scan.
+        let joined = format!("my-DEPLOY_TOKEN={value} x-{key}");
+        assert!(collect_secret_pattern_hits(&joined).is_empty());
+        assert_eq!(mask_secrets(&joined), joined.as_str());
     }
 
     #[test]
@@ -828,6 +1007,8 @@ mod tests {
     fn megabytes_end_in_time_and_a_clean_one_comes_back_borrowed() {
         let clean = PROSE.repeat(MEGABYTE / PROSE.len() + 1);
         assert!(matches!(timed(&clean), Cow::Borrowed(_)));
+        let separators = " \n.=\"',:;\t\r".repeat(MEGABYTE / 11 + 1);
+        assert!(matches!(timed(&separators), Cow::Borrowed(_)));
         for shape in &pats().key_shapes {
             let repeated = shape.prefix.repeat(MEGABYTE / shape.prefix.len());
             assert_eq!(timed(&repeated), MARK, "{} repeated", shape.prefix);
@@ -852,10 +1033,10 @@ mod tests {
         let open = format!("{}{}", marker().starts, "a".repeat(MEGABYTE));
         let value = format!("DEPLOY_TOKEN={}", "a".repeat(MEGABYTE));
         let prefix = first_shape().prefix.repeat(MEGABYTE / 3);
-        // A header forced on a backslash keeps it: the escaped line break stays.
-        let filler = "a".repeat(HOLD_LIMIT - 1 - marker().starts.len());
+        // A line that waits `HEADER_LIMIT` bytes for the end text loses its BEGIN marker alone.
+        let filler = "a".repeat(HEADER_LIMIT - 1 - marker().starts.len());
         let forced = format!("{}{filler}\\nrest", marker().starts);
-        assert_eq!(mask_secrets(&forced), format!("{MARK}\\n{MARK}"));
+        assert_eq!(mask_secrets(&forced), format!("{MARK}{filler}\\nrest"));
         for text in ["a".repeat(MEGABYTE), prefix, open, value, forced] {
             let mut s = MaskedStream::default();
             let mut all = Vec::new();
