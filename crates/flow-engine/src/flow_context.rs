@@ -27,8 +27,8 @@ use crate::{
 
 /// The root kept for a flow's own inputs: no name may start with it yet.
 const GIVEN: &str = "given";
-/// The first segments that open a name which is not a node's: a node whose id starts with one
-/// of them cannot be named.
+/// The words a name of the flow context opens with: a node with one of them as its id cannot be
+/// named.
 const ROOTS: [&str; 4] = [
     FLOW_INPUT_SOURCE,
     CONTEXT_ROOT_ROUND,
@@ -83,11 +83,11 @@ pub enum ContextRefCheck {
     Refused(ContextRefProblem),
 }
 
-/// At most [`CONTEXT_NAME_MAX_CHARS`] characters of `text`, for a sentence; a cut says so.
-fn shown(text: &str) -> String {
+/// At most [`CONTEXT_NAME_MAX_CHARS`] characters of `text`, for a sentence.
+fn shown(text: &str) -> &str {
     match text.char_indices().nth(CONTEXT_NAME_MAX_CHARS) {
-        Some((at, _)) => format!("{}… (cut)", &text[..at]),
-        None => text.to_owned(),
+        Some((at, _)) => &text[..at],
+        None => text,
     }
 }
 
@@ -133,37 +133,53 @@ pub fn context_ref_problem_text(problem: &ContextRefProblem, text: &str) -> Stri
     }
 }
 
-/// Reads a name from its text. `input` and `round` stand alone; a name whose first segment is
-/// `given` is kept for later; `previous.` is taken off once; then the node id is everything
-/// before the last dot and the part, which has a field name's shape, everything after it.
+/// Reads a name from its text. `input` and `round` stand alone; `previous.` is taken off once; a
+/// name whose head segment is `given` is kept for later and `input` or `round` has no parts; then
+/// the node id is everything before the last dot and the part, which has a field name's shape,
+/// everything after it.
 ///
 /// # Errors
 /// The [`ContextRefProblem`] of a name that cannot be read.
 pub fn parse_context_ref(text: &str) -> Result<ContextRef, ContextRefProblem> {
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err(ContextRefProblem::Empty);
     }
     if text.chars().nth(CONTEXT_NAME_MAX_CHARS).is_some() {
         return Err(ContextRefProblem::TooLong);
     }
-    let (root, rest) = text
-        .split_once('.')
-        .map_or((text, None), |(root, rest)| (root, Some(rest)));
-    match (root, rest) {
-        (FLOW_INPUT_SOURCE, None) => Ok(ContextRef::Input),
-        (CONTEXT_ROOT_ROUND, None) => Ok(ContextRef::Round),
-        (FLOW_INPUT_SOURCE, Some(_)) => Err(ContextRefProblem::RootHasNoPart {
-            root: FLOW_INPUT_SOURCE,
-        }),
-        (CONTEXT_ROOT_ROUND, Some(_)) => Err(ContextRefProblem::RootHasNoPart {
-            root: CONTEXT_ROOT_ROUND,
-        }),
-        (GIVEN, _) => Err(ContextRefProblem::Reserved { name: GIVEN }),
-        (CONTEXT_ROOT_PREVIOUS, Some(rest)) => {
-            node_part(rest).map(|(node_id, part)| ContextRef::Previous { node_id, part })
-        }
-        _ => node_part(text).map(|(node_id, part)| ContextRef::Node { node_id, part }),
+    if text == FLOW_INPUT_SOURCE {
+        return Ok(ContextRef::Input);
     }
+    if text == CONTEXT_ROOT_ROUND {
+        return Ok(ContextRef::Round);
+    }
+    let (previous, rest) = match text
+        .strip_prefix(CONTEXT_ROOT_PREVIOUS)
+        .and_then(|s| s.strip_prefix('.'))
+    {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    match rest.split('.').next().unwrap_or("") {
+        GIVEN => return Err(ContextRefProblem::Reserved { name: GIVEN }),
+        FLOW_INPUT_SOURCE => {
+            return Err(ContextRefProblem::RootHasNoPart {
+                root: FLOW_INPUT_SOURCE,
+            });
+        }
+        CONTEXT_ROOT_ROUND => {
+            return Err(ContextRefProblem::RootHasNoPart {
+                root: CONTEXT_ROOT_ROUND,
+            });
+        }
+        _ => {}
+    }
+    let (node_id, part) = node_part(rest)?;
+    Ok(if previous {
+        ContextRef::Previous { node_id, part }
+    } else {
+        ContextRef::Node { node_id, part }
+    })
 }
 
 fn node_part(text: &str) -> Result<(NodeId, String), ContextRefProblem> {
@@ -198,46 +214,48 @@ fn plain_contract(kind: Option<OutputKind>) -> OutputContract {
 }
 
 /// What one node returns: an agent node by [`node_output_contract`] over `agent` (its agent's
-/// own contract, `Any` when none is known), a code node by its `output_kind` and, for data, its
-/// `data_fields`. Where that is `Any`, the plain contract of `step_kind` (its step's declared
-/// kind). `None` for a node that returns nothing a name can read.
+/// own contract, `Any` when none is known, or the plain contract of `step_kind` where that gives
+/// `Any`), a code node by its `output_kind` and, for data, its `data_fields`. `None` for a node
+/// that returns nothing a name can read.
 #[must_use]
 pub fn node_contract(
     node: &FlowNode,
     agent: Option<&OutputContract>,
     step_kind: Option<OutputKind>,
 ) -> Option<OutputContract> {
-    let own = match &node.kind {
+    match &node.kind {
         NodeKind::Agent {
             required_output,
             output_globs,
             ..
-        } => node_output_contract(
-            agent.unwrap_or(&OutputContract::Any),
-            *required_output,
-            output_globs,
-        ),
+        } => {
+            let own = node_output_contract(
+                agent.unwrap_or(&OutputContract::Any),
+                *required_output,
+                output_globs,
+            );
+            Some(if own.kind() == OutputKind::Any {
+                plain_contract(step_kind)
+            } else {
+                own
+            })
+        }
         NodeKind::Code {
             output_kind: OutputKind::Data,
             data_fields,
             ..
-        } => OutputContract::Data {
+        } => Some(OutputContract::Data {
             json_schema: None,
             fields: data_fields.clone(),
-        },
-        NodeKind::Code { output_kind, .. } => plain_contract(Some(*output_kind)),
+        }),
+        NodeKind::Code { output_kind, .. } => Some(plain_contract(Some(*output_kind))),
         NodeKind::Start {}
         | NodeKind::End {}
         | NodeKind::Input { .. }
         | NodeKind::Harness { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => return None,
-    };
-    Some(if own.kind() == OutputKind::Any {
-        plain_contract(step_kind)
-    } else {
-        own
-    })
+        | NodeKind::Router { .. } => None,
+    }
 }
 
 fn step_of(node: &FlowNode) -> Option<&StepId> {
@@ -327,12 +345,13 @@ pub fn check_context_ref(
     }
 }
 
-/// The first field a pin's path reads: `a` of `a.b` and of `/a/b`.
+/// The first field a pin's path reads: `a` of `a.b` and `a.b` of `/a.b/c`.
 fn first_field(path: &str) -> &str {
     let path = path.trim();
-    let path = path.strip_prefix('/').unwrap_or(path);
-    let end = path.find(['.', '/']).unwrap_or(path.len());
-    &path[..end]
+    match path.strip_prefix('/') {
+        Some(pointer) => pointer.split('/').next().unwrap_or(""),
+        None => path.split('.').next().map_or("", str::trim),
+    }
 }
 
 /// Every name a flow file holds today that points at a part of a node's output, checked, and
@@ -449,44 +468,48 @@ pub fn context_problems(
         }
     }
     for node in graph.nodes.iter().filter(|n| !disabled(n)) {
-        let (label, step, at) = (shown(node.label.trim()), step_of(node), Some(&node.id));
+        let at = Some(&node.id);
         if let NodeKind::Code {
             output_kind,
-            data_fields: Some(_),
+            data_fields: Some(fields),
             ..
         } = &node.kind
-            && *output_kind != OutputKind::Data
         {
-            let message = format!("The code node '{label}' lists fields but does not return data");
-            report(Error, "code_fields_without_data", message, at, step);
-        }
-        if let Some(OutputContract::Data {
-            fields: Some(fields),
-            ..
-        }) = contracts.get(&node.id)
-        {
-            let (severity, code, who) = if matches!(node.kind, NodeKind::Code { .. }) {
-                (Error, "code_fields_invalid", format!("Code node '{label}'"))
+            let trimmed = node.label.trim();
+            let label = shown(if trimmed.is_empty() {
+                node.id.as_str()
             } else {
-                let agent = agent_of(node, agents).map_or(label, |p| shown(p.name.trim()));
-                (Warning, "agent_fields_invalid", format!("Agent '{agent}'"))
-            };
-            for problem in validate_data_fields(fields) {
-                let message = format!("{who}: {}", shown(&problem.message));
-                report(severity, code, message, at, step);
+                trimmed
+            });
+            if *output_kind != OutputKind::Data {
+                let message =
+                    format!("The code node '{label}' lists fields but does not return data");
+                report(Error, "code_fields_without_data", message, at, None);
+            } else {
+                for problem in validate_data_fields(fields) {
+                    let message = format!("Code node '{label}': {}", problem.message);
+                    report(Error, "code_fields_invalid", message, at, None);
+                }
             }
         }
-        let root = node
-            .id
-            .as_str()
-            .split_once('.')
-            .map_or(node.id.as_str(), |(r, _)| r);
-        if contracts.contains_key(&node.id) && ROOTS.contains(&root) {
+        if let Some(agent) = agent_of(node, agents)
+            && let OutputContract::Data {
+                fields: Some(fields),
+                ..
+            } = &agent.output_contract
+        {
+            let name = shown(&agent.name);
+            for problem in validate_data_fields(fields) {
+                let message = format!("Agent '{name}': {}", problem.message);
+                report(Warning, "agent_fields_invalid", message, at, None);
+            }
+        }
+        if contracts.contains_key(&node.id) && ROOTS.contains(&node.id.as_str()) {
             let message = format!(
                 "The node id '{}' is also a reserved name, so nothing can read its output by name",
                 shown(node.id.as_str())
             );
-            report(Warning, "context_name_shadowed", message, at, step);
+            report(Warning, "context_name_shadowed", message, at, None);
         }
     }
     found
@@ -682,6 +705,31 @@ mod tests {
                 }
             }
         }
+        assert_eq!(parse_context_ref("  \t\n"), Err(ContextRefProblem::Empty));
+        assert_eq!(
+            parse_context_ref("previous.given"),
+            Err(ContextRefProblem::Reserved { name: "given" })
+        );
+        assert_eq!(
+            parse_context_ref("previous.given.topic"),
+            Err(ContextRefProblem::Reserved { name: "given" })
+        );
+        assert_eq!(
+            parse_context_ref("previous.input.text"),
+            Err(ContextRefProblem::RootHasNoPart { root: "input" })
+        );
+        assert_eq!(
+            parse_context_ref("previous.round.x"),
+            Err(ContextRefProblem::RootHasNoPart { root: "round" })
+        );
+        let over = "é".repeat(CONTEXT_NAME_MAX_CHARS + 5);
+        assert_eq!(
+            context_ref_problem_text(&ContextRefProblem::NoPart, &over),
+            format!(
+                "'{}' needs a part after a dot: a field, text, verdict or findings",
+                "é".repeat(CONTEXT_NAME_MAX_CHARS)
+            )
+        );
         Ok(())
     }
 
@@ -698,6 +746,7 @@ mod tests {
                 agent("free", "agt_any", "s1", None),
                 code("calc", "Data", fields.clone(), "s1"),
                 code("note", "Text", Value::Null, "s1"),
+                code("raw", "Any", Value::Null, "s1"),
                 off,
                 node(
                     "gate",
@@ -726,6 +775,7 @@ mod tests {
                 },
             ),
             ("note", text),
+            ("raw", OutputContract::Any),
         ]
         .into_iter()
         .map(|(id, contract)| (NodeId::from(id), contract))
@@ -765,6 +815,8 @@ mod tests {
         let bad = json!([{ "name": "Bad", "field_type": "number" }]);
         let mut off = agent("off", "agt_bad", "s1", None);
         off["ui_meta"]["enabled"] = json!(false);
+        let mut calc = code("calc", "Text", bad.clone(), "s1");
+        calc["label"] = json!("   ");
         let take = |source: &str, fields: Value| json!({ "mode": "selected_fields", "source": source, "fields": fields });
         let pin = |name: &str, source: Value| json!({ "name": name, "source": source });
         let graph = flow(
@@ -775,9 +827,10 @@ mod tests {
                 agent("judge", "agt_data", "s1", Some("Verdict")),
                 agent("any_out", "agt_any", "s1", None),
                 agent("round", "agt_text", "s1", None),
-                agent("bad", "agt_bad", "s1", None),
+                agent("round.helper", "agt_text", "s1", None),
+                agent("bad", "agt_bad", "s1", Some("Verdict")),
                 off,
-                code("calc", "Text", bad.clone(), "s1"),
+                calc,
                 code("calc2", "Data", bad, "s1"),
                 agent("qa", "agt_data", "s2", None),
             ],
@@ -798,8 +851,12 @@ mod tests {
                     json!({ "kind": "node_output", "node_id": "pricer", "field_path": "vat" })
                 ),
                 pin(
+                    "ptr",
+                    json!({ "kind": "node_output", "node_id": "pricer", "field_path": "/a.b/0" })
+                ),
+                pin(
                     "total",
-                    json!({ "kind": "node_output", "node_id": "pricer", "field_path": "total_eur.0" })
+                    json!({ "kind": "node_output", "node_id": "pricer", "field_path": " total_eur . 0" })
                 ),
                 pin(
                     "step",
@@ -857,21 +914,12 @@ mod tests {
             row("step_input_not_data", "warning", None, Some("s2")),
             row("step_input_not_data", "warning", None, Some("s2")),
             row("pin_field_unknown", "warning", Some("pricer"), None),
+            row("pin_field_unknown", "warning", Some("pricer"), None),
             row("pin_field_unknown", "warning", None, Some("s2")),
-            row(
-                "code_fields_without_data",
-                "error",
-                Some("calc"),
-                Some("s1"),
-            ),
-            row("code_fields_invalid", "error", Some("calc2"), Some("s1")),
-            row("agent_fields_invalid", "warning", Some("bad"), Some("s1")),
-            row(
-                "context_name_shadowed",
-                "warning",
-                Some("round"),
-                Some("s1"),
-            ),
+            row("code_fields_without_data", "error", Some("calc"), None),
+            row("code_fields_invalid", "error", Some("calc2"), None),
+            row("agent_fields_invalid", "warning", Some("bad"), None),
+            row("context_name_shadowed", "warning", Some("round"), None),
         ];
         want.sort();
         assert_eq!(found, want);
@@ -885,6 +933,16 @@ mod tests {
             messages(&res.errors, "step_input_field_unknown"),
             vec![
                 "Step 'Review' takes the field 'vat' of 'pricer', which 'pricer' does not declare"
+            ]
+        );
+        assert_eq!(
+            messages(&res.errors, "code_fields_without_data"),
+            vec!["The code node 'calc' lists fields but does not return data"]
+        );
+        assert_eq!(
+            messages(&res.errors, "code_fields_invalid"),
+            vec![
+                "Code node 'calc2': Data field name 'Bad' must start with a lowercase letter and contain only lowercase letters, digits, and underscores."
             ]
         );
         assert_eq!(
@@ -904,7 +962,20 @@ mod tests {
             messages(&res.warnings, "pin_field_unknown"),
             vec![
                 "The pin 'vat' reads the field 'vat', which no node it reads from declares",
+                "The pin 'ptr' reads the field 'a.b', which no node it reads from declares",
                 "The pin 'step' reads the field 'vat', which no node it reads from declares",
+            ]
+        );
+        assert_eq!(
+            messages(&res.warnings, "agent_fields_invalid"),
+            vec![
+                "Agent 'agt_bad': Data field name 'Bad' must start with a lowercase letter and contain only lowercase letters, digits, and underscores."
+            ]
+        );
+        assert_eq!(
+            messages(&res.warnings, "context_name_shadowed"),
+            vec![
+                "The node id 'round' is also a reserved name, so nothing can read its output by name"
             ]
         );
         Ok(())
