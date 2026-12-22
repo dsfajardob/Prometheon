@@ -4970,6 +4970,7 @@ impl Driver {
                 self.store.db(),
                 &self.graph,
                 &self.state.turns,
+                Some(&self.sid),
                 Some(&key.turn_id),
                 details,
             ))

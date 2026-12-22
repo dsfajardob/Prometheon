@@ -130,13 +130,30 @@ pub(crate) async fn list_round_run_ids(
 async fn load_work_contracts(
     db: &WorkspaceDb,
     run_id: &RunId,
+    session_id: Option<&SessionId>,
+    turn_id: Option<&TurnId>,
+    finished_at_ms: Option<u64>,
 ) -> Result<HashMap<NodeId, OutputContract>, DaemonError> {
+    let cutoff_ms = finished_at_ms.and_then(|ms| i64::try_from(ms).ok());
     let rows = sqlx::query(
         "SELECT node_id, agent_snapshot_json FROM invocations
-         WHERE run_id = ?1 AND kind = 'work'
-         ORDER BY iteration ASC, started_at_utc_ms ASC, id ASC",
+         WHERE kind = 'work'
+           AND (
+             run_id = ?1
+             OR (
+               ?2 IS NOT NULL
+               AND ?3 IS NOT NULL
+               AND session_id = ?2
+               AND turn_id = ?3
+               AND (?4 IS NULL OR started_at_utc_ms <= ?4)
+             )
+           )
+         ORDER BY (run_id = ?1) ASC, started_at_utc_ms ASC, iteration ASC, id ASC",
     )
     .bind(run_id.as_str())
+    .bind(session_id.map(SessionId::as_str))
+    .bind(turn_id.map(TurnId::as_str))
+    .bind(cutoff_ms)
     .fetch_all(db.pool())
     .await?;
 
@@ -154,15 +171,24 @@ async fn load_work_contracts(
 }
 
 /// Collects the node output samples of one completed run (`details`), resolving each node's
-/// effective [`OutputContract`] via [`node_contract`] from the agents as they ran.
+/// effective [`OutputContract`] via [`node_contract`] from the agents as they ran (recovering
+/// seeded nodes' contracts from earlier attempts of `(session_id, turn_id)` when present).
 pub(crate) async fn run_samples(
     db: &WorkspaceDb,
     graph: &FlowGraph,
     turns: &[PlannedTurn],
+    session_id: Option<&SessionId>,
     turn_id: Option<&TurnId>,
     details: &RunDetailsResponse,
 ) -> Result<Vec<RoundOutputSample>, DaemonError> {
-    let work_contracts = load_work_contracts(db, &details.summary.run_id).await?;
+    let work_contracts = load_work_contracts(
+        db,
+        &details.summary.run_id,
+        session_id,
+        turn_id,
+        details.summary.finished_at_ms,
+    )
+    .await?;
     let turn_step = turn_id
         .and_then(|tid| turns.iter().find(|t| &t.turn_id == tid))
         .map(|t| &t.step);
@@ -272,7 +298,17 @@ pub async fn record_completed_round_dashboard(
             continue;
         };
         round_tokens = round_tokens.saturating_add(&details.summary.total_tokens);
-        outputs.extend(run_samples(db, graph, turns, Some(&turn_id), &details).await?);
+        outputs.extend(
+            run_samples(
+                db,
+                graph,
+                turns,
+                Some(&session.id),
+                Some(&turn_id),
+                &details,
+            )
+            .await?,
+        );
     }
 
     let reported_kpis = db.list_round_reported_kpis(&session.id, round).await?;

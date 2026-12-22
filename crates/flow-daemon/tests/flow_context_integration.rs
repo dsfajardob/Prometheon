@@ -866,3 +866,393 @@ async fn code_node_data_fields_fail_once_without_repair_and_match_test_run_sente
     d.shutdown().await;
     outcome
 }
+
+#[tokio::test]
+async fn seeded_or_retried_middle_agent_with_invalid_data_field_is_still_checked_and_repaired()
+-> TestResult {
+    // 1. Direct seeded-node case (`run_2` seeds `n_mid` with zero `invocations` row in `run_2`
+    // via pause-drain + resume): `n_mid` exits 0 with `{"price":"bad-seeded"}`, run drains before
+    // `n_end` runs, `resume` runs only `n_end` in `run_2` (seeding `n_mid`), and `finish_run`
+    // recovers `n_mid`'s contract from `(session_id, turn_id)` and triggers repair (`call 2`).
+    let tmp_seed = tempfile::TempDir::new()?;
+    let root_seed = std::fs::canonicalize(tmp_seed.path())?;
+    let ws_seed = root_seed.join("ws");
+    std::fs::create_dir_all(&ws_seed)?;
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs");
+    let fx_esc = fixture.to_string_lossy().replace('\'', "'\\''");
+    let dir_esc = root_seed.to_string_lossy().replace('\'', "'\\''");
+    std::fs::write(
+        root_seed.join("mid_bad.jsonl"),
+        claude_stream(r#"{"price":"bad-seeded"}"#),
+    )?;
+    std::fs::write(
+        root_seed.join("mid_good.jsonl"),
+        claude_stream(r#"{"price":55}"#),
+    )?;
+    std::fs::write(
+        root_seed.join("end_ok.jsonl"),
+        claude_stream("END-SEEDED-OK"),
+    )?;
+
+    let cli_seed = root_seed.join("claude");
+    let seed_script = format!(
+        "#!/bin/sh\n\
+         for arg in \"$@\"; do\n\
+           case \"$arg\" in --version|-V)\n\
+             exec node '{fx_esc}' --provider=claude \"$@\" ;;\n\
+           esac\n\
+         done\n\
+         p=$(cat)\n\
+         case \"$p\" in\n\
+           *SEED_MID_MARKER*)\n\
+             cf='{dir_esc}/seed_mid.count'\n\
+             n=0; [ -f \"$cf\" ] && n=$(cat \"$cf\"); n=$((n + 1))\n\
+             printf '%s' \"$n\" > \"$cf\"\n\
+             pf='{dir_esc}/seed_mid.'\"$n\"'.prompt'\n\
+             printf '%s' \"$p\" > \"$pf\"\n\
+             printf '1' > '{dir_esc}/mid_started'\n\
+             if [ \"$n\" -eq 1 ]; then\n\
+               i=0\n\
+               while [ ! -f '{dir_esc}/release_mid' ] && [ \"$i\" -lt 200 ]; do\n\
+                 sleep 0.05; i=$((i + 1))\n\
+               done\n\
+               exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{dir_esc}/mid_bad.jsonl' \"$@\" < \"$pf\"\n\
+             fi\n\
+             exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{dir_esc}/mid_good.jsonl' \"$@\" < \"$pf\"\n\
+             ;;\n\
+           *)\n\
+             cf='{dir_esc}/seed_end.count'\n\
+             n=0; [ -f \"$cf\" ] && n=$(cat \"$cf\"); n=$((n + 1))\n\
+             printf '%s' \"$n\" > \"$cf\"\n\
+             pf='{dir_esc}/seed_end.'\"$n\"'.prompt'\n\
+             printf '%s' \"$p\" > \"$pf\"\n\
+             exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{dir_esc}/end_ok.jsonl' \"$@\" < \"$pf\"\n\
+             ;;\n\
+         esac\n"
+    );
+    std::fs::write(&cli_seed, seed_script)?;
+    std::fs::set_permissions(&cli_seed, std::fs::Permissions::from_mode(0o755))?;
+    let cfg_seed = DaemonConfig {
+        data_dir: root_seed.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d_seed =
+        start_daemon_with_detector(support::accepted(cfg_seed), Arc::new(FakeClaude(cli_seed)))
+            .await?;
+    let seed_outcome = async {
+        let (st, proj) = send(
+            &d_seed,
+            Method::POST,
+            "/api/projects",
+            Some(json!({"name": "SeedProj", "description": "", "root_path": ws_seed})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let mid_id =
+            create_agent(&d_seed, "Seed Mid", "SEED_MID_MARKER", price_data_contract()).await?;
+        let end_id = create_agent(
+            &d_seed,
+            "Seed End",
+            "SEED_END_MARKER",
+            json!({"kind": "text", "expected_files": []}),
+        )
+        .await?;
+        let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "flow_id": "flw_ctx_seeded",
+            "name": "Seeded Check",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [
+                {"id": "s_pipe", "order_index": 1, "title": "Pipeline", "description": "", "output_kind": "Text"}
+            ],
+            "inputs": [],
+            "loops": [],
+            "agents": [
+                {"node_id": "n_mid", "label": "Middle Pricer", "agent_id": mid_id, "turn_id": "s_pipe", "position": {"x": 2, "y": 0}},
+                {"node_id": "n_end", "label": "Final Writer", "agent_id": end_id, "output_kind": "Text", "turn_id": "s_pipe", "position": {"x": 5, "y": 0}}
+            ],
+            "connections": [
+                {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_mid", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e2", "from_node": "n_mid", "from_port": "text", "to_node": "n_end", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}
+            ]
+        }))?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        let (st, _) = send(
+            &d_seed,
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(graph)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, sess) = send(
+            &d_seed,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": proj["id"],
+                "flow_id": "flw_ctx_seeded",
+                "title": "Seeded Session",
+                "brief": "Run seeded pipeline",
+                "yolo_enabled": true,
+                "turns": [],
+                "delivery_policy": "Manual"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let sid = sess["id"].as_str().ok_or("no session id")?;
+
+        for _ in 0..200 {
+            if root_seed.join("mid_started").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(root_seed.join("mid_started").exists());
+
+        // Pause while `n_mid` is finishing so the run drains right after `n_mid` (before `n_end`).
+        let (p_st, p_body) = send(
+            &d_seed,
+            Method::POST,
+            &format!("/api/sessions/{sid}/pause"),
+            Some(json!({})),
+        )
+        .await?;
+        assert!(p_st.is_success(), "{p_st}: {p_body}");
+        std::fs::write(root_seed.join("release_mid"), "1")?;
+
+        wait_until(&d_seed, &root_seed, sid, |s, _| {
+            (s.status == SessionStatus::Paused).then_some(())
+        })
+        .await?;
+        assert_eq!(call_count(&root_seed, "seed_mid"), 1);
+        assert_eq!(call_count(&root_seed, "seed_end"), 0);
+
+        // Resume: `run_2` seeds `n_mid` (no new `invocations` row for `n_mid` in `run_2`), runs
+        // `n_end`, and `finish_run` still catches `n_mid`'s bad `price` field and repairs once!
+        let (r_st, r_body) = send(
+            &d_seed,
+            Method::POST,
+            &format!("/api/sessions/{sid}/resume"),
+            Some(json!({})),
+        )
+        .await?;
+        assert!(r_st.is_success(), "{r_st}: {r_body}");
+
+        let completed = wait_until(&d_seed, &root_seed, sid, |s, _| {
+            matches!(s.status, SessionStatus::Completed | SessionStatus::Failed).then(|| s.clone())
+        })
+        .await?;
+        assert_eq!(completed.status, SessionStatus::Completed, "{:?}", completed.turns);
+        // `seed_mid` ran only twice total: Call 1 before pause, skipped (seeded!) in `run_2`,
+        // and Call 2 on the repair run triggered after `run_2` caught its seeded bad field!
+        assert_eq!(call_count(&root_seed, "seed_mid"), 2);
+        let repair_prompt = call_prompt(&root_seed, "seed_mid", 2)?;
+        assert!(repair_prompt.contains("Fix your last output"), "{repair_prompt}");
+        assert!(repair_prompt.contains("Middle Pricer"), "{repair_prompt}");
+        assert!(!repair_prompt.contains("bad-seeded"), "{repair_prompt}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d_seed.shutdown().await;
+    seed_outcome?;
+
+    // 2. Downstream failure + `Retry turn` (`POST .../turns/{turn_id}/retry`): `n_mid` exits 0
+    // with `{"price":"bad-on-try1"}` while `n_end` fails its process on Attempt 1; on `Retry turn`,
+    // `n_end` succeeds (whether `n_mid` is seeded by `plan_reuse` or re-run, `n_mid` only outputs
+    // valid `{"price":77}` when asked to `'Fix your last output'`), and `finish_run` catches and
+    // repairs `n_mid`'s invalid field!
+    let tmp_retry = tempfile::TempDir::new()?;
+    let root_retry = std::fs::canonicalize(tmp_retry.path())?;
+    let ws_retry = root_retry.join("ws");
+    std::fs::create_dir_all(&ws_retry)?;
+    let rdir_esc = root_retry.to_string_lossy().replace('\'', "'\\''");
+    std::fs::write(
+        root_retry.join("rmid_bad.jsonl"),
+        claude_stream(r#"{"price":"bad-on-try1"}"#),
+    )?;
+    std::fs::write(
+        root_retry.join("rmid_good.jsonl"),
+        claude_stream(r#"{"price":77}"#),
+    )?;
+    std::fs::write(
+        root_retry.join("rend_ok.jsonl"),
+        claude_stream("END-RETRY-OK"),
+    )?;
+
+    let cli_retry = root_retry.join("claude");
+    let retry_script = format!(
+        "#!/bin/sh\n\
+         for arg in \"$@\"; do\n\
+           case \"$arg\" in --version|-V)\n\
+             exec node '{fx_esc}' --provider=claude \"$@\" ;;\n\
+           esac\n\
+         done\n\
+         p=$(cat)\n\
+         case \"$p\" in\n\
+           *RETRY_MID_MARKER*)\n\
+             cf='{rdir_esc}/retry_mid.count'\n\
+             n=0; [ -f \"$cf\" ] && n=$(cat \"$cf\"); n=$((n + 1))\n\
+             printf '%s' \"$n\" > \"$cf\"\n\
+             pf='{rdir_esc}/retry_mid.'\"$n\"'.prompt'\n\
+             printf '%s' \"$p\" > \"$pf\"\n\
+             case \"$p\" in\n\
+               *'Fix your last output'*)\n\
+                 exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{rdir_esc}/rmid_good.jsonl' \"$@\" < \"$pf\" ;;\n\
+               *)\n\
+                 exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{rdir_esc}/rmid_bad.jsonl' \"$@\" < \"$pf\" ;;\n\
+             esac\n\
+             ;;\n\
+           *)\n\
+             cf='{rdir_esc}/retry_end.count'\n\
+             n=0; [ -f \"$cf\" ] && n=$(cat \"$cf\"); n=$((n + 1))\n\
+             printf '%s' \"$n\" > \"$cf\"\n\
+             pf='{rdir_esc}/retry_end.'\"$n\"'.prompt'\n\
+             printf '%s' \"$p\" > \"$pf\"\n\
+             if [ \"$n\" -eq 1 ]; then\n\
+               echo 'downstream process boom' >&2\n\
+               exit 1\n\
+             fi\n\
+             exec node '{fx_esc}' --provider=claude --no-deliverable --stream-fixture='{rdir_esc}/rend_ok.jsonl' \"$@\" < \"$pf\"\n\
+             ;;\n\
+         esac\n"
+    );
+    std::fs::write(&cli_retry, retry_script)?;
+    std::fs::set_permissions(&cli_retry, std::fs::Permissions::from_mode(0o755))?;
+    let cfg_retry = DaemonConfig {
+        data_dir: root_retry.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d_retry = start_daemon_with_detector(
+        support::accepted(cfg_retry),
+        Arc::new(FakeClaude(cli_retry)),
+    )
+    .await?;
+    let retry_outcome = async {
+        let (st, proj) = send(
+            &d_retry,
+            Method::POST,
+            "/api/projects",
+            Some(json!({"name": "RetryProj", "description": "", "root_path": ws_retry})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let mid_id = create_agent(
+            &d_retry,
+            "Retry Mid",
+            "RETRY_MID_MARKER",
+            price_data_contract(),
+        )
+        .await?;
+        let end_id = create_agent(
+            &d_retry,
+            "Retry End",
+            "RETRY_END_MARKER",
+            json!({"kind": "text", "expected_files": []}),
+        )
+        .await?;
+        let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "flow_id": "flw_ctx_retry_seed",
+            "name": "Retry Seed Check",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [
+                {"id": "s_pipe", "order_index": 1, "title": "Pipeline", "description": "", "output_kind": "Text"}
+            ],
+            "inputs": [],
+            "loops": [],
+            "agents": [
+                {"node_id": "n_mid", "label": "Middle Pricer", "agent_id": mid_id, "turn_id": "s_pipe", "position": {"x": 2, "y": 0}},
+                {"node_id": "n_end", "label": "Final Writer", "agent_id": end_id, "output_kind": "Text", "turn_id": "s_pipe", "position": {"x": 5, "y": 0}}
+            ],
+            "connections": [
+                {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_mid", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+                {"id": "e2", "from_node": "n_mid", "from_port": "text", "to_node": "n_end", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}
+            ]
+        }))?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        let (st, _) = send(
+            &d_retry,
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(graph)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, sess) = send(
+            &d_retry,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": proj["id"],
+                "flow_id": "flw_ctx_retry_seed",
+                "title": "Retry Seed Session",
+                "brief": "Run retry pipeline",
+                "yolo_enabled": true,
+                "turns": [],
+                "delivery_policy": "Manual"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let sid = sess["id"].as_str().ok_or("no session id")?;
+
+        let failed = wait_until(&d_retry, &root_retry, sid, |s, _| {
+            let turn = s.turns.first()?;
+            (turn.status == TurnStatus::Failed).then(|| s.clone())
+        })
+        .await?;
+        let turn_id = &failed.turns.first().ok_or("missing turn")?.id;
+        let (rt_st, rt_body) = send(
+            &d_retry,
+            Method::POST,
+            &format!("/api/sessions/{sid}/turns/{turn_id}/retry"),
+            Some(json!({})),
+        )
+        .await?;
+        assert!(rt_st.is_success(), "{rt_st}: {rt_body}");
+
+        let completed = wait_until(&d_retry, &root_retry, sid, |s, _| {
+            matches!(s.status, SessionStatus::Completed | SessionStatus::Failed).then(|| s.clone())
+        })
+        .await?;
+        assert_eq!(completed.status, SessionStatus::Completed, "{:?}", completed.turns);
+        let last_mid = call_count(&root_retry, "retry_mid");
+        let last_prompt = call_prompt(&root_retry, "retry_mid", last_mid)?;
+        assert!(last_prompt.contains("Fix your last output"), "{last_prompt}");
+        assert!(last_prompt.contains("Middle Pricer"), "{last_prompt}");
+        assert!(!last_prompt.contains("bad-on-try1"), "{last_prompt}");
+
+        let (d_st, dash_val) = send(
+            &d_retry,
+            Method::GET,
+            &format!("/api/sessions/{sid}/dashboard"),
+            None,
+        )
+        .await?;
+        assert_eq!(d_st, StatusCode::OK);
+        let dash: SessionDashboardResponse = serde_json::from_value(dash_val)?;
+        assert!(
+            dash.available_unpinned_kpis.contains(&"price".to_owned()),
+            "{dash:?}"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d_retry.shutdown().await;
+    retry_outcome
+}
