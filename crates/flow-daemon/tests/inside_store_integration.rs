@@ -247,19 +247,66 @@ async fn texts_over_64_kb_go_to_the_workspace_blob_store_and_read_back() -> Test
 async fn a_command_that_is_no_program_name_is_refused_and_nothing_is_written() -> TestResult {
     let ws = TempDir::new()?;
     let db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
-    for bad in ["sh\n-c", "sh\r", "a\0b", &"x".repeat(301)] {
+    let long = "x".repeat(301);
+    let bad = [
+        "sh\n-c",
+        "sh\r",
+        "a\0b",
+        &long,
+        "/usr/bin/node",
+        "C:\\Tools\\node.exe",
+    ];
+    for bad in bad.into_iter().chain(["mysql -pSecret", "node --inspect"]) {
         let mut wrong = process(9, 1);
         wrong.command = bad.to_owned();
         let res = db
             .upsert_run_processes("inv_1", &[process(8, 1), wrong])
             .await;
-        assert!(matches!(res, Err(DaemonError::Unprocessable(_))), "{bad:?}");
+        let Err(DaemonError::Unprocessable(message)) = res else {
+            return Err(format!("not refused: {bad:?}").into());
+        };
+        assert!(!message.contains(bad), "the text is never repeated");
     }
     assert!(db.list_run_processes("inv_1").await?.is_empty());
-    let mut longest = process(9, 1);
+    let (mut longest, mut spaced) = (process(9, 1), process(10, 1));
     longest.command = "ü".repeat(300);
-    db.upsert_run_processes("inv_1", &[longest]).await?;
-    assert_eq!(db.list_run_processes("inv_1").await?.len(), 1);
+    spaced.command = "Code Helper (Renderer)".to_owned();
+    db.upsert_run_processes("inv_1", &[longest, spaced]).await?;
+    assert_eq!(db.list_run_processes("inv_1").await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_writes_that_each_know_two_columns_leave_all_four_set() -> TestResult {
+    let ws = TempDir::new()?;
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
+    sqlx::query(
+        "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms)
+         VALUES ('inv_1', 'run_1', 'node_1', 'agent_1', 1)",
+    )
+    .execute(db.pool())
+    .await?;
+    let sub_agents = InvocationInsideColumns {
+        sub_agent_count: Some(2),
+        accounting: Some(SubAgentTokenAccounting::AddedSeparately),
+        ..InvocationInsideColumns::default()
+    };
+    let switch_and_processes = InvocationInsideColumns {
+        sub_agents_setting: Some(true),
+        processes_more: Some(3),
+        ..InvocationInsideColumns::default()
+    };
+    assert!(db.record_invocation_inside("inv_1", &sub_agents).await?);
+    assert!(
+        db.record_invocation_inside("inv_1", &switch_and_processes)
+            .await?
+    );
+    let all = InvocationInsideColumns {
+        sub_agents_setting: Some(true),
+        processes_more: Some(3),
+        ..sub_agents
+    };
+    assert_eq!(db.invocation_inside_columns("inv_1").await?, Some(all));
     Ok(())
 }
 

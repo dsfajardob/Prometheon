@@ -68,14 +68,19 @@ fn wire<T: DeserializeOwned>(name: String) -> Result<T, DaemonError> {
 }
 
 /// Refuses a `command` that cannot be a program name: longer than
-/// [`PROCESS_COMMAND_MAX_CHARS`] characters, or holding a NUL or a line break. Refused, not
-/// cut: a cut would keep the start of whatever came, which for a command line is the part with
-/// its arguments. The text is not repeated in the error.
+/// [`PROCESS_COMMAND_MAX_CHARS`] characters, holding a NUL or a line break, a path separator
+/// (`/`, `\`: the caller stores the name after the last one) or an argument (a space followed
+/// by `-`). A name with spaces ("Code Helper (Renderer)") passes. Refused, not cut: a cut would
+/// keep the start of whatever came, which for a command line is the part with its arguments.
+/// The text is not repeated in the error.
 fn check_command(command: &str) -> Result<(), DaemonError> {
-    if command.chars().count() > PROCESS_COMMAND_MAX_CHARS || command.contains(['\0', '\n', '\r']) {
+    if command.chars().count() > PROCESS_COMMAND_MAX_CHARS
+        || command.contains(['\0', '\n', '\r', '/', '\\'])
+        || command.contains(" -")
+    {
         return Err(DaemonError::Unprocessable(format!(
             "a watched process is stored by its program name only: one line of at most \
-             {PROCESS_COMMAND_MAX_CHARS} characters"
+             {PROCESS_COMMAND_MAX_CHARS} characters, without a path or an argument"
         )));
     }
     Ok(())
@@ -343,17 +348,22 @@ impl WorkspaceDb {
             .collect()
     }
 
-    /// Sets the four inside columns of an invocation's row. Call it after the row is written:
-    /// writing the invocation again (`record_invocation`) replaces the row and clears them.
-    /// `false`: the invocation has no row.
+    /// Sets the inside columns of an invocation's row that `columns` knows: a `None` keeps what
+    /// the row holds, so a caller that knows one column cannot blank the others. No column can
+    /// be set back to NULL here, which is right: each of the four is written once it is known,
+    /// and NULL only ever means that it was never known. Run it AFTER `record_invocation`
+    /// (`record_invocation_with_assets`, whose one caller is `invocation_runner.rs::persist`):
+    /// that write replaces the row and clears all four. `false`: the invocation has no row.
     pub async fn record_invocation_inside(
         &self,
         invocation_id: &str,
         columns: &InvocationInsideColumns,
     ) -> Result<bool, DaemonError> {
         let res = sqlx::query(
-            "UPDATE invocations SET sub_agent_count = ?1, sub_agent_accounting = ?2,
-                sub_agents_setting = ?3, processes_more = ?4
+            "UPDATE invocations SET sub_agent_count = COALESCE(?1, sub_agent_count),
+                sub_agent_accounting = COALESCE(?2, sub_agent_accounting),
+                sub_agents_setting = COALESCE(?3, sub_agents_setting),
+                processes_more = COALESCE(?4, processes_more)
              WHERE id = ?5",
         )
         .bind(columns.sub_agent_count.map(i64::from))
