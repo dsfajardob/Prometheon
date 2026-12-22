@@ -26,8 +26,8 @@ use flow_contracts::{
     generate_prefixed_ulid,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon,
-    questions_db::{QuestionScope, record_asking},
+    DaemonConfig, DaemonError, RunningDaemon,
+    questions_db::{QuestionScope, record_answers, record_asking},
     workspace_stores::WorkspaceStore,
 };
 use flow_engine::question_dedup_key;
@@ -377,6 +377,12 @@ async fn answers_are_all_or_nothing_and_announced_in_order_after_commit() -> Tes
         ),
         (
             &uri,
+            json!({ "answers": [{ "question_id": one, "mode": "free_text", "answer": "a\u{0}b" }] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "answers[0].answer",
+        ),
+        (
+            &uri,
             json!({ "answers": [good, { "question_id": one, "mode": "default" }] }),
             StatusCode::CONFLICT,
             "answers[1]",
@@ -545,8 +551,127 @@ async fn a_paused_session_takes_answers_and_starts_nothing_an_ended_one_answers_
             );
         } else {
             assert_eq!((read.status, pending), (SessionStatus::Cancelled, 1));
+            // The workspace's pending list leaves out the questions of an ended session.
+            assert_eq!(store.db().list_pending_questions(None).await?, []);
         }
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Review fixes 1 and 2: the store itself refuses a secret or a control character in an agent's
+/// question and in an answer or its reason (422 naming the field, nothing written), keeps a
+/// line break in an answer, lets one answer win (a batch with an answered question is a
+/// conflict and writes nothing), and leaves out a row it cannot read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_store_refuses_bad_texts_and_a_second_answer_itself() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let (store, session) = new_session(&d, ws.path()).await?;
+    let dev = AgentId::from("agt_dev");
+    let (a, b) = (
+        asked(&session, None, "n_dev", "inv_1", "One?"),
+        asked(&session, None, "n_dev", "inv_1", "Two?"),
+    );
+    record_asking(&store, &session, &dev, vec![a.clone(), b.clone()]).await?;
+    let answered = |q: &UserQuestion, text: &str| UserQuestion {
+        answer: Some(text.to_owned()),
+        answer_mode: Some(QuestionAnswerMode::FreeText),
+        answered_by: Some(QuestionAnsweredBy::Human),
+        answered_at_utc_ms: Some(2),
+        ..q.clone()
+    };
+    let secret = "sk-live-a1a1a1a1a1a1a1a1a1a1a1a1";
+    let mut in_choice = asked(&session, None, "n_dev", "inv_2", "Three?");
+    in_choice.choices[1] = format!("use {secret}");
+    let reason = UserQuestion {
+        answer_reason: Some(format!("key {secret}")),
+        ..answered(&a, "A")
+    };
+    for (result, field, code) in [
+        (
+            record_asking(&store, &session, &dev, vec![in_choice]).await,
+            "questions[0].choices[1]",
+            "forbidden_secret",
+        ),
+        (
+            record_asking(
+                &store,
+                &session,
+                &dev,
+                vec![asked(&session, None, "n_dev", "inv_3", "Fo\u{0}ur?")],
+            )
+            .await,
+            "questions[0].prompt_text",
+            "control_characters",
+        ),
+        (
+            record_answers(&store, &session, vec![reason]).await,
+            "answers[0].answer_reason",
+            "forbidden_secret",
+        ),
+        (
+            record_answers(&store, &session, vec![answered(&a, "A\u{7}")]).await,
+            "answers[0].answer",
+            "control_characters",
+        ),
+    ] {
+        let Err(DaemonError::FieldValidation(fields)) = &result else {
+            return Err(format!("{field}: {result:?}").into());
+        };
+        let got = fields.first().map(|f| {
+            (
+                f.field.as_str(),
+                f.code.as_str(),
+                f.message.contains("a1a1a1"),
+            )
+        });
+        assert_eq!(got, Some((field, code, false)));
+    }
+    let count = |kind: &'static str| {
+        let pool = store.db().pool().clone();
+        async move {
+            let sql = "SELECT COUNT(*) FROM events WHERE kind = ?1";
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(kind)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_questions")
+        .fetch_one(store.db().pool())
+        .await?;
+    assert_eq!((rows, count("session.question_asked").await?), (2, 2));
+    assert_eq!(count("session.question_answered").await?, 0);
+
+    let multi_line = answered(&a, "First this,\nthen\tthat.");
+    assert_eq!(
+        record_answers(&store, &session, vec![multi_line.clone()]).await?,
+        [multi_line]
+    );
+    // `a` is answered already: the batch is refused whole, `b` stays pending, no second event.
+    let raced = record_answers(
+        &store,
+        &session,
+        vec![answered(&b, "B"), answered(&a, "again")],
+    )
+    .await;
+    assert!(
+        matches!(raced, Err(DaemonError::Conflict { .. })),
+        "{raced:?}"
+    );
+    assert_eq!(
+        store.db().list_pending_questions(Some(&session.id)).await?,
+        std::slice::from_ref(&b)
+    );
+    assert_eq!(count("session.question_answered").await?, 1);
+
+    sqlx::query("UPDATE user_questions SET choices_json = 'not json' WHERE id = ?1")
+        .bind(b.id.as_str())
+        .execute(store.db().pool())
+        .await?;
+    let listed = store.db().list_session_questions(&session.id).await?;
+    assert_eq!(listed.iter().map(|q| &q.id).collect::<Vec<_>>(), [&a.id]);
     d.shutdown().await;
     Ok(())
 }

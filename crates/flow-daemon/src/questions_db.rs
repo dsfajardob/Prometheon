@@ -11,18 +11,26 @@
 //! its rows and their events in one transaction and broadcasts the events once it committed.
 //! Every text is refused with a secret in it before anything is stored.
 
+use std::collections::BTreeMap;
+
 use flow_contracts::{
-    Actor, AgentId, CardId, NewEvent, NodeId, QuestionAnsweredBy, QuestionId, QuestionTarget,
-    Session, SessionEvent, SessionId, StoredEvent, TurnId, UserQuestion,
+    Actor, AgentId, CardId, FieldValidationError, NewEvent, NodeId, QuestionAnsweredBy, QuestionId,
+    QuestionTarget, Session, SessionEvent, SessionId, SessionStatus, StoredEvent, TurnId,
+    UserQuestion,
 };
+use flow_engine::chat_rules::has_control_characters;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{
     WorkspaceDb, error::DaemonError, event_store::WorkspaceEventStore,
-    secret_scan::ensure_no_secret, workspace_stores::WorkspaceStore,
+    secret_scan::ensure_no_secret, sessions_db::session_status_to_str,
+    workspace_stores::WorkspaceStore,
 };
+
+/// The most questions `list_pending_questions(None)` lists for a whole workspace.
+const PENDING_LIST_MAX: u32 = 200;
 
 const COLUMNS: &str = "SELECT id, session_id, turn_id, card_id, node_id, invocation_id, \
      round_number, dedup_key, prompt_text, rationale, choices_json, default_answer, \
@@ -92,7 +100,8 @@ fn row_to_question(row: &SqliteRow) -> Result<UserQuestion, DaemonError> {
 }
 
 impl WorkspaceDb {
-    /// The questions `filter` keeps (binding `binds` as `?1`, `?2`, ...), oldest first.
+    /// The questions `filter` keeps (binding `binds` as `?1`, `?2`, ...), oldest first. A row
+    /// whose JSON column cannot be read is left out with a warning naming only its id.
     async fn select_questions(
         &self,
         filter: &str,
@@ -104,7 +113,17 @@ impl WorkspaceDb {
             query = query.bind(*bind);
         }
         let rows = query.fetch_all(self.pool()).await?;
-        rows.iter().map(row_to_question).collect()
+        let mut questions = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let read = row_to_question(row);
+            if let Err(DaemonError::Serialization(_)) = read {
+                let id = row.try_get::<String, _>("id").ok();
+                tracing::warn!(question = id.as_deref(), "unreadable question left out");
+                continue;
+            }
+            questions.push(read?);
+        }
+        Ok(questions)
     }
 
     /// Every question of `session_id`, pending and answered, oldest first.
@@ -127,15 +146,27 @@ impl WorkspaceDb {
             .await
     }
 
-    /// The questions still waiting for an answer, of `session_id` or of every session of the
-    /// workspace with `None`, oldest first.
+    /// The questions still waiting for an answer, oldest first: of `session_id`, or with `None`
+    /// the first [`PENDING_LIST_MAX`] of the workspace's sessions that have not ended.
     pub async fn list_pending_questions(
         &self,
         session_id: Option<&SessionId>,
     ) -> Result<Vec<UserQuestion>, DaemonError> {
-        let filter = "answered_by IS NULL AND (?1 IS NULL OR session_id = ?1)";
-        self.select_questions(filter, &[session_id.map(SessionId::as_str)])
-            .await
+        if let Some(session_id) = session_id {
+            let binds = [Some(session_id.as_str())];
+            let filter = "session_id = ?1 AND answered_by IS NULL";
+            return self.select_questions(filter, &binds).await;
+        }
+        use SessionStatus::{Cancelled, Completed, Failed, Stopped, StoppedAtLimit};
+        let ended = [Completed, Failed, Stopped, StoppedAtLimit, Cancelled]
+            .map(|status| format!("'{}'", session_status_to_str(status)))
+            .join(", ");
+        let filter = format!(
+            "seq IN (SELECT seq FROM user_questions WHERE answered_by IS NULL AND session_id IN \
+             (SELECT id FROM sessions WHERE status NOT IN ({ended})) ORDER BY seq \
+             LIMIT {PENDING_LIST_MAX})"
+        );
+        self.select_questions(&filter, &[]).await
     }
 
     /// Every question `node_id` asked for `scope` in `session_id`, of every asking, pending and
@@ -156,13 +187,19 @@ impl WorkspaceDb {
     }
 }
 
-/// Refuses `texts` of the `index`th row when one holds a secret: 422 naming `<list>[<index>]`
-/// and the field, never the text.
-fn refuse_secret(list: &str, index: usize, texts: &Value) -> Result<(), DaemonError> {
-    ensure_no_secret(texts).map_err(|mut err| {
-        err.field = format!("{list}[{index}].{}", err.field);
-        DaemonError::FieldValidation(vec![err])
-    })
+/// Refuses `text` when it holds a secret or a control character other than a line break or a
+/// tab (chat's rule): 422 naming `field`, never the text.
+fn check_text(field: String, text: &str) -> Result<(), DaemonError> {
+    let refused = match ensure_no_secret(&BTreeMap::from([(field.as_str(), text)])) {
+        Err(secret) => secret,
+        Ok(()) if has_control_characters(text) => FieldValidationError {
+            message: format!("Field '{field}' holds a control character"),
+            code: "control_characters".to_owned(),
+            field,
+        },
+        Ok(()) => return Ok(()),
+    };
+    Err(DaemonError::FieldValidation(vec![refused]))
 }
 
 /// `event` scoped to the turn, card, node and run of `question`.
@@ -203,9 +240,13 @@ pub async fn record_asking(
             let detail = "an asking is pending questions of one run of the session";
             return Err(DaemonError::Internal(detail.to_owned()));
         }
-        let texts = json!({ "prompt_text": q.prompt_text, "rationale": q.rationale,
-            "choices": q.choices, "default_answer": q.default_answer });
-        refuse_secret("questions", index, &texts)?;
+        let at = |field: &str| format!("questions[{index}].{field}");
+        check_text(at("prompt_text"), &q.prompt_text)?;
+        check_text(at("rationale"), &q.rationale)?;
+        check_text(at("default_answer"), &q.default_answer)?;
+        for (i, choice) in q.choices.iter().enumerate() {
+            check_text(at(&format!("choices[{i}]")), choice)?;
+        }
     }
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;
@@ -298,8 +339,11 @@ pub async fn record_answers(
             return Err(DaemonError::Internal(detail));
         };
         by.push(actor);
-        let texts = json!({ "answer": q.answer, "answer_reason": q.answer_reason });
-        refuse_secret("answers", index, &texts)?;
+        for (field, text) in [("answer", &q.answer), ("answer_reason", &q.answer_reason)] {
+            let at = format!("answers[{index}].{field}");
+            text.as_deref()
+                .map_or(Ok(()), |text| check_text(at, text))?;
+        }
     }
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;
