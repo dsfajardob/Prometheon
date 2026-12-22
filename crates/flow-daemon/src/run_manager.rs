@@ -980,6 +980,8 @@ pub struct RunManager {
     stopping: Arc<AtomicBool>,
     /// One place per workspace that is not a Git repository: its runs share the folder.
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
+    /// The session chat replies in flight, cut by Stop now and Cancel of their session.
+    coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1208,12 +1210,18 @@ impl RunManager {
             registry: Arc::new(RwLock::new(RunRegistry::default())),
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
+            coordinator_runs: crate::coordinator_runner::CoordinatorRuns::default(),
         }
     }
 
     /// The runner every invocation goes through: a session chat reply runs on it too.
     pub(crate) const fn invocation_runner(&self) -> &InvocationRunner {
         &self.invocation_runner
+    }
+
+    /// The session chat replies in flight.
+    pub const fn coordinator_runs(&self) -> &crate::coordinator_runner::CoordinatorRuns {
+        &self.coordinator_runs
     }
 
     /// The one Git configuration of every identity read and commit of the daemon's Git drivers

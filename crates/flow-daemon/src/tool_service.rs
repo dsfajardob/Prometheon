@@ -1434,13 +1434,7 @@ mod tests {
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
-        let scope = || CoordinatorScope {
-            session_id: SessionId::new("ses_a"),
-            chat_id: flow_contracts::ChatId::from("cht_a"),
-            in_reply_to: flow_contracts::ChatMessageId::from("msg_a"),
-            commands: Vec::new(),
-            changes_made: std::sync::atomic::AtomicU32::new(0),
-        };
+        let scope = || CoordinatorScope::new(SessionId::new("ses_a"), None, Vec::new(), 0);
         let (service, ttl) = (AgentToolService::default(), Duration::from_secs(60));
         for other in [Some("ses_b"), None] {
             assert!(

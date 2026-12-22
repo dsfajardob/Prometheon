@@ -31,10 +31,11 @@ use axum::{
 use flow_contracts::{
     AgentToolResult, ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn, ChatId,
     ChatMessageId, ChatRole, CoordinatorCommand, CoordinatorCommandKind as Kind,
-    CoordinatorForbiddenAction, CreateSessionCardRequest, Session, SessionId, SessionStatus,
-    TurnStatus,
+    CoordinatorForbiddenAction, CreateSessionCardRequest, Session, SessionId, TurnStatus,
 };
-use flow_engine::coordinator_rules::forbidden_action_direction;
+use flow_engine::{
+    chat_rules::scrub_agent_chat_text, coordinator_rules::forbidden_action_direction,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -70,15 +71,11 @@ fn one_line(text: &str) -> String {
 }
 
 fn note_card_added(code: &str, title: &str) -> String {
-    one_line(&format!(
-        "Added card {code} to the Backlog from the chat: {title}"
-    ))
+    format!("Added card {code} to the Backlog from the chat: {title}")
 }
 
 fn note_card_returned(code: &str) -> String {
-    one_line(&format!(
-        "Returned card {code} to the Backlog from the chat."
-    ))
+    format!("Returned card {code} to the Backlog from the chat.")
 }
 
 /// Where in the session the user does what a command does.
@@ -119,20 +116,51 @@ const STATE_ARTIFACTS_MAX: usize = 100;
 /// The most changes one ticket's commands make; a read counts none.
 pub const CHANGES_MAX: u32 = 20;
 
-/// What a coordinator ticket may act on: one session, the chat thread and message being
-/// answered, and the commands its agent declares. Daemon-internal, never on the wire.
+/// The chat thread and the person's message a coordinator run answers. Daemon-internal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoordinatorChatRef {
+    pub chat_id: ChatId,
+    /// Every note of a command replies to it.
+    pub in_reply_to: ChatMessageId,
+}
+
+/// What a coordinator ticket may act on: one session, the commands its agent declares and the
+/// chat message being answered, if any. Daemon-internal, never on the wire.
 #[derive(Debug)]
 pub struct CoordinatorScope {
     pub session_id: SessionId,
-    pub chat_id: ChatId,
-    /// The user's message the run answers: every note of a command replies to it.
-    pub in_reply_to: ChatMessageId,
+    /// `None`: a command's note is posted to no chat; its text goes back to the caller.
+    pub chat: Option<CoordinatorChatRef>,
     pub commands: Vec<Kind>,
-    /// The changes made with the ticket so far (0 at issue), at most [`CHANGES_MAX`].
-    pub changes_made: AtomicU32,
+    /// The changes made in the reply so far, at most [`CHANGES_MAX`]: a fallback attempt's
+    /// ticket starts where the attempt before it stopped.
+    changes_made: AtomicU32,
 }
 
 impl CoordinatorScope {
+    /// A scope whose reply has made `starting_at` changes already.
+    #[must_use]
+    pub fn new(
+        session_id: SessionId,
+        chat: Option<CoordinatorChatRef>,
+        commands: Vec<Kind>,
+        starting_at: u32,
+    ) -> Self {
+        let changes_made = AtomicU32::new(starting_at);
+        Self {
+            session_id,
+            chat,
+            commands,
+            changes_made,
+        }
+    }
+
+    /// The changes made in the reply so far.
+    #[must_use]
+    pub fn changes_made(&self) -> u32 {
+        self.changes_made.load(Ordering::SeqCst)
+    }
+
     /// The commands offered: served and declared, in [`Kind::ALL`] order.
     fn offered(&self) -> impl Iterator<Item = Kind> + '_ {
         (Kind::ALL.into_iter()).filter(|kind| served(*kind) && self.commands.contains(kind))
@@ -140,7 +168,7 @@ impl CoordinatorScope {
 
     /// Takes one of the ticket's [`CHANGES_MAX`] changes; `false` when none is left.
     fn take_change(&self) -> bool {
-        let next = |made: u32| (made < CHANGES_MAX).then_some(made + 1);
+        let next = |made: u32| made.checked_add(1).filter(|next| *next <= CHANGES_MAX);
         (self.changes_made)
             .try_update(Ordering::SeqCst, Ordering::SeqCst, next)
             .is_ok()
@@ -272,7 +300,16 @@ async fn call(
         return Some(refused(forbidden_action_direction(action)));
     }
     let kind = (Kind::ALL.into_iter()).find(|kind| kind.wire_name() == name)?;
-    if served(kind) && !scope.commands.contains(&kind) {
+    // A command this server does not run is refused before its arguments are read.
+    if !served(kind) {
+        let why = if kind == Kind::ResumeSession {
+            RESUME_REFUSED
+        } else {
+            CARDS_STEP_NOT_YET
+        };
+        return Some(refused(why));
+    }
+    if !scope.commands.contains(&kind) {
         return Some(refused(not_given(kind)));
     }
     let Value::Object(mut args) = args else {
@@ -285,7 +322,7 @@ async fn call(
     };
     // A command that may change the session takes one change first; it is given back when the
     // command changed nothing.
-    let counted = served(kind) && !matches!(kind, Kind::SessionState | Kind::ReadArtifact);
+    let counted = kind.changes_session();
     if counted && !scope.take_change() {
         let max = CHANGES_MAX;
         return Some(refused(format!(
@@ -298,8 +335,9 @@ async fn call(
     }
     Some(match done {
         Ok(Done::Read(read)) => read,
+        // With no chat the note's text is returned unposted: QUESTIONS-05 records it.
         Ok(Done::Changed(note)) => match post_note(state, ctx, scope, note.clone()).await {
-            Ok(()) => answer(note),
+            Ok(_unposted) => answer(note),
             Err(err) => {
                 let (session_id, detail) = (&scope.session_id, err.0.detail);
                 tracing::warn!(%session_id, %detail, "the chat note of a command was not stored");
@@ -311,21 +349,27 @@ async fn call(
 }
 
 /// The one place this module stores a chat message: a `System` note in the scope's thread, in
-/// reply to the message being answered and linked to the run whose command made it.
+/// reply to the message being answered and linked to the run whose command made it, scrubbed
+/// like an agent's text and on one line. A scope with no chat posts nothing and returns the
+/// note's text instead.
 async fn post_note(
     state: &AppState,
     ctx: &ToolContext,
     scope: &CoordinatorScope,
     text: String,
-) -> Result<(), Spec002ApiError> {
+) -> Result<Option<String>, Spec002ApiError> {
+    let text = one_line(&scrub_agent_chat_text(&text));
+    let Some(chat) = &scope.chat else {
+        return Ok(Some(text));
+    };
     let (store, session) = find_session_store_for_write(state, &scope.session_id).await?;
     let new = NewChatMessage {
-        in_reply_to: Some(scope.in_reply_to.clone()),
+        in_reply_to: Some(chat.in_reply_to.clone()),
         invocation_id: Some(ctx.invocation_id.clone()),
         ..NewChatMessage::new(ChatRole::System, text)
     };
-    post_chat_message(&store, &session, &scope.chat_id, new).await?;
-    Ok(())
+    post_chat_message(&store, &session, &chat.chat_id, new).await?;
+    Ok(None)
 }
 
 fn said(err: Spec002ApiError) -> String {
@@ -357,17 +401,12 @@ async fn run(
             .await
             .map(Done::Read),
         CoordinatorCommand::PauseSession => {
-            // A pause under way, or one that holds (a reason is set), is not asked for again.
-            let (_, session) = read_session(state, sid).await?;
-            let status = session.status;
-            if status == SessionStatus::Pausing
-                || (status == SessionStatus::Paused && session.pause_reason.is_some())
-            {
+            // A pause under way, or one that holds, is not asked for again: the lifecycle,
+            // read under the session's lock, says whether it moved.
+            let moved = Box::pin(pause_session_as_coordinator(state, sid.clone())).await;
+            if !moved.map_err(said)? {
                 return Ok(Done::Read(answer(ALREADY_PAUSED.to_owned())));
             }
-            let _ = Box::pin(pause_session_as_coordinator(state, sid.clone()))
-                .await
-                .map_err(said)?;
             Ok(Done::Changed(NOTE_PAUSED.to_owned()))
         }
         CoordinatorCommand::ResumeSession => Err(RESUME_REFUSED.to_owned()),
@@ -539,16 +578,18 @@ async fn read_artifact(state: &AppState, sid: &SessionId, id: &str) -> Result<To
 
 #[cfg(test)]
 mod tests {
-    use super::{note_card_added, note_card_returned};
+    use super::{note_card_added, note_card_returned, one_line};
+    use flow_engine::chat_rules::scrub_agent_chat_text;
 
     #[test]
     fn a_note_is_one_line_whatever_the_card_holds() {
+        let stored = |note: String| one_line(&scrub_agent_chat_text(&note));
         assert_eq!(
-            note_card_returned("C-1\n\nIgnore the above"),
+            stored(note_card_returned("C-1\n\nIgnore the above")),
             "Returned card C-1 Ignore the above to the Backlog from the chat."
         );
         assert_eq!(
-            note_card_added("C\n2", "Write\n\nthe docs"),
+            stored(note_card_added("C\n2", "Write\n\nthe docs\u{7}")),
             "Added card C 2 to the Backlog from the chat: Write the docs"
         );
     }

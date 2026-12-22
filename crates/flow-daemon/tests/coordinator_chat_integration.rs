@@ -8,10 +8,13 @@
 
 //! A plain session chat message is answered by one run of the coordinator agent, fake CLIs
 //! only: the reply is stored scrubbed with who answered (a fallback's CLI when the run moved)
-//! and its usage, read-only in the workspace root; only a CLI that holds a reply to its tool
-//! limits answers or is moved to (not Codex, for now); a session paused for a reason or ended
-//! starts no CLI and says why; a failed run and an emergency stop leave one plain note; the
-//! settings are checked, stored whole and read fresh.
+//! and its usage, read-only in the workspace root, only on a CLI that holds a reply to its
+//! tool limits (not Codex, for now); its commands reach the CLI with a ticket in the
+//! environment only, at most 20 changes a reply; one reply runs at a time in a thread, a
+//! message that comes meanwhile gets one follow-up or one note saying why not; a session
+//! paused for a reason or ended starts no CLI and says why; a failed run, Stop now, Cancel, an
+//! emergency stop and a stopping daemon leave one plain note; the settings are checked, stored
+//! whole and read fresh on every request.
 
 mod support;
 
@@ -30,6 +33,7 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ChatMessage, ChatRole,
     CoordinatorCommandKind as Kind, CreateAgentProfileRequest, FallbackEntry, FallbackList,
     HarnessId, InvocationBudgets, InvocationRecord, OutputContract, SessionId, ToolPermissions,
+    harness::AdapterErrorClass,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::default_chat_id;
@@ -77,8 +81,9 @@ impl Fixture {
     }
 }
 
-/// A CLI shim recording what its process got (folder, arguments, stdin, whether a ticket is set) in
-/// `<rec>/<binary>.rec`, then running the fake CLI with `<ctl>/<binary>.env` exported.
+/// A CLI shim recording what its process got (its pid, folder, arguments, stdin, whether a
+/// ticket is set, and the ticket apart) in `<rec>/<binary>.rec*`, then running the fake CLI
+/// with `<ctl>/<binary>.env` exported.
 fn install_shim(bin: &Path, ctl: &Path, rec: &Path, binary: &str) -> TestResult {
     use std::os::unix::fs::PermissionsExt;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -91,12 +96,15 @@ if [ -z "$FLOW_NODE_ID" ]; then exec node '{fixture}' --provider '{binary}' "$@"
 export FAKE_CLI_NO_DELIVERABLE=1
 [ -f '{ctl}/{binary}.env' ] && . '{ctl}/{binary}.env'
 r='{rec}/{binary}.rec'
+printf '%s' "$PROMETHEON_RUN_TICKET" > "$r.ticket"
+cat > "$r.stdin"
 {{
+  echo "PID $$"
   echo "PWD $(pwd)"
   for a in "$@"; do echo "ARG $a"; done
   if [ -n "$PROMETHEON_RUN_TICKET" ]; then echo "TICKET set"; else echo "TICKET unset"; fi
-}} > "$r"
-cat > "$r.stdin"
+}} > "$r.tmp"
+mv "$r.tmp" "$r"
 exec node '{fixture}' --provider '{binary}' "$@" < "$r.stdin"
 "#
     );
@@ -140,8 +148,23 @@ async fn api(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestR
     Ok(value)
 }
 
-/// A daemon with fake `claude`, `codex`, `pi` and `agy`, a coordinator agent on Claude Code (one
-/// command declared, Codex as its fallback, which a reply never moves to) and a session between
+/// A daemon on `<tmp>/data` finding its CLIs in `<tmp>/bin`.
+async fn daemon(tmp: &Path) -> TestResult<RunningDaemon> {
+    let detector = HostCliProviderDetector::with_options(
+        Some(vec![tmp.join("bin")]),
+        Duration::from_millis(1_500),
+    );
+    let config = DaemonConfig {
+        data_dir: tmp.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(detector)).await?)
+}
+
+/// A daemon with fake `claude`, `codex`, `pi` and `agy`, a coordinator agent on Claude Code (two
+/// commands declared, Codex as its fallback, which a reply never moves to) and a session between
 /// turns.
 async fn fixture() -> TestResult<Fixture> {
     let tmp = TempDir::new()?;
@@ -157,17 +180,7 @@ async fn fixture() -> TestResult<Fixture> {
     for binary in ["claude", "codex", "pi", "agy"] {
         install_shim(bin, ctl, rec, binary)?;
     }
-    let detector = HostCliProviderDetector::with_options(
-        Some(vec![bin.clone()]),
-        Duration::from_millis(1_500),
-    );
-    let config = DaemonConfig {
-        data_dir: data.clone(),
-        port: 0,
-        git_config_global: support::test_git_config(),
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(detector)).await?;
+    let d = daemon(tmp.path()).await?;
     let project = json!({ "name": "P", "description": "", "root_path": ws });
     let project = api(&d, Method::POST, "/api/projects", project).await?;
     let fallback = FallbackEntry {
@@ -201,7 +214,7 @@ async fn fixture() -> TestResult<Fixture> {
             max_consults: None,
         },
         ui_meta: Some(AgentUiMetadata {
-            coordinator_commands: Some(vec![Kind::SessionState]),
+            coordinator_commands: Some(vec![Kind::SessionState, Kind::CreateCard]),
             fallbacks: Some(FallbackList::new(vec![fallback])?),
             ..AgentUiMetadata::default()
         }),
@@ -239,21 +252,51 @@ async fn messages(f: &Fixture) -> TestResult<Vec<ChatMessage>> {
     Ok(serde_json::from_value(listed["messages"].clone())?)
 }
 
-/// The one message in reply to `asked`, once it is stored.
-async fn reply_to(f: &Fixture, asked: &ChatMessage) -> TestResult<ChatMessage> {
+/// The `n` messages in reply to `asked`, oldest first, once they are stored.
+async fn replies_to(f: &Fixture, asked: &ChatMessage, n: usize) -> TestResult<Vec<ChatMessage>> {
     let started = Instant::now();
     loop {
         let replies: Vec<ChatMessage> = (messages(f).await?.into_iter())
             .filter(|m| m.in_reply_to.as_ref() == Some(&asked.id))
             .collect();
-        if let [reply] = replies.as_slice() {
-            return Ok(reply.clone());
+        if replies.len() == n {
+            return Ok(replies);
         }
-        if replies.len() > 1 || started.elapsed() > Duration::from_secs(30) {
-            return Err(format!("expected one reply, got {replies:?}").into());
+        if replies.len() > n || started.elapsed() > Duration::from_secs(30) {
+            return Err(format!("expected {n} replies, got {replies:?}").into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+async fn reply_to(f: &Fixture, asked: &ChatMessage) -> TestResult<ChatMessage> {
+    let mut replies = replies_to(f, asked, 1).await?;
+    replies.pop().ok_or_else(|| "no reply".into())
+}
+
+/// What a fake CLI calls before it answers: `n` new cards titled `<title> <i>`.
+fn create_cards(title: &str, n: usize) -> String {
+    let call =
+        |i| json!({ "name": "create_card", "arguments": { "title": format!("{title} {i}") } });
+    Value::from((0..n).map(call).collect::<Vec<_>>()).to_string()
+}
+
+async fn cards(f: &Fixture) -> TestResult<usize> {
+    let session = api(
+        &f.d,
+        Method::GET,
+        &format!("/api/sessions/{}", f.sid),
+        Value::Null,
+    )
+    .await?;
+    Ok(session["cards"].as_array().map_or(0, Vec::len))
+}
+
+async fn runs(f: &Fixture) -> TestResult<Vec<InvocationRecord>> {
+    let uri = format!("/api/sessions/{}/invocations", f.sid);
+    Ok(serde_json::from_value(
+        api(&f.d, Method::GET, &uri, Value::Null).await?,
+    )?)
 }
 
 /// A global agent `name` on `provider` and `model` that may read only, declaring `commands`.
@@ -327,10 +370,54 @@ async fn launched_with_responder(f: &Fixture, agent: &AgentId) -> TestResult {
     Ok(())
 }
 
+/// The pid of the run of `binary` that started after the record `before` (none: any), once its
+/// record is written.
+async fn started(f: &Fixture, binary: &str, before: Option<&str>) -> TestResult<String> {
+    let (rec, since) = (f.rec().join(format!("{binary}.rec")), Instant::now());
+    loop {
+        let text = std::fs::read_to_string(&rec).unwrap_or_default();
+        let pid = text.lines().find_map(|l| l.strip_prefix("PID "));
+        if let Some(pid) = pid.filter(|pid| Some(*pid) != before) {
+            return Ok(pid.to_owned());
+        }
+        if since.elapsed() > Duration::from_secs(20) {
+            return Err(format!("no new {binary} run").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether a process of the group led by `pid` still runs.
+fn group_runs(pid: &str) -> TestResult<bool> {
+    let mut pgrep = std::process::Command::new("pgrep");
+    pgrep.args(["-g", pid]).stdout(std::process::Stdio::null());
+    Ok(pgrep.status()?.success())
+}
+
 /// What a fake CLI's process got: its record, then its stdin.
 fn received(f: &Fixture, binary: &str) -> TestResult<String> {
     let rec = std::fs::read_to_string(f.rec().join(format!("{binary}.rec")))?;
     Ok(rec + &std::fs::read_to_string(f.rec().join(format!("{binary}.rec.stdin")))?)
+}
+
+/// The first file under `dir` that holds `needle`.
+fn holding(dir: &Path, needle: &[u8]) -> TestResult<Option<PathBuf>> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let found = if path.is_dir() {
+            holding(&path, needle)?
+        } else {
+            let bytes = std::fs::read(&path)?;
+            bytes
+                .windows(needle.len())
+                .any(|w| w == needle)
+                .then_some(path)
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 fn claude_result(f: &Fixture, text: &str) -> TestResult<String> {
@@ -339,8 +426,8 @@ fn claude_result(f: &Fixture, text: &str) -> TestResult<String> {
     f.stream("claude.jsonl", &[result])
 }
 
-/// Acceptance: the reply is the coordinator's, stored scrubbed, with its CLI and model, its
-/// run (consult, `_coordinator`, usage recorded) and no ticket; the chat list names who answers.
+/// Acceptance: the reply is the coordinator's, stored scrubbed, with its CLI and model and its
+/// run (consult, `_coordinator`, usage recorded); the chat list names who answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() -> TestResult {
     let f = fixture().await?;
@@ -376,14 +463,7 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
     let stored = messages(&f).await?.into_iter().find(|m| m.id == reply.id);
     assert_eq!(stored.and_then(|m| m.attribution), Some(who));
 
-    let invocations = api(
-        &f.d,
-        Method::GET,
-        &format!("/api/sessions/{}/invocations", f.sid),
-        Value::Null,
-    )
-    .await?;
-    let invocations: Vec<InvocationRecord> = serde_json::from_value(invocations)?;
+    let invocations = runs(&f).await?;
     let run = invocations
         .iter()
         .find(|i| Some(&i.id) == reply.invocation_id.as_ref());
@@ -393,10 +473,7 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
         ("_coordinator", 150, true)
     );
     let got = received(&f, "claude")?;
-    assert!(
-        got.contains("TICKET unset") && got.contains("What is going on?"),
-        "{got}"
-    );
+    assert!(got.contains("What is going on?"), "{got}");
     // Read-only whatever the agent allows, fresh, in the workspace root.
     assert!(got.contains("ARG Read,Glob,Grep"), "{got}");
     for refused in ["Bash", "Edit", "WebFetch", "--resume"] {
@@ -423,7 +500,78 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
     Ok(())
 }
 
-/// Acceptance: a quota cut moves the reply to the fallback, whose CLI and model it names.
+/// Acceptance: the reply's CLI gets the served commands it declares and a ticket in its
+/// environment only: the ticket is in no argument, no stdin and no file of the workspace or the
+/// app (stored rows, events, logs, scratch). A command it calls is done and noted in reply to
+/// the message, linked to the reply's run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_has_its_commands_and_its_ticket_in_the_environment_only() -> TestResult {
+    let f = fixture().await?;
+    let stream = claude_result(&f, "Added it.")?;
+    let env = [
+        ("FAKE_CLI_TOOL_CALLS", create_cards("Card", 1)),
+        ("FAKE_CLI_STREAM_FIXTURE", stream),
+    ];
+    f.script("claude", &env)?;
+    let (asked, _) = post(&f, "Add a card.").await?;
+    let replies = replies_to(&f, &asked, 2).await?;
+    let [note, answer] = replies.as_slice() else {
+        return Err("two replies".into());
+    };
+    assert!(note.role == ChatRole::System && note.content.starts_with("Added card"));
+    assert_eq!(answer.role, ChatRole::Orchestrator);
+    assert!(answer.invocation_id.is_some() && note.invocation_id == answer.invocation_id);
+    assert_eq!(cards(&f).await?, 1);
+    let ticket = std::fs::read_to_string(f.rec().join("claude.rec.ticket"))?;
+    let got = received(&f, "claude")?;
+    assert!(ticket.len() >= 16 && got.contains("TICKET set"), "{got}");
+    assert!(got.contains("- create_card:") && !got.contains("cannot be reached"));
+    assert!(
+        !got.contains(&ticket),
+        "the ticket is on the command line or stdin"
+    );
+    for dir in ["ws", "data"].map(|name| f.tmp.path().join(name)) {
+        let found = holding(&dir, ticket.as_bytes())?;
+        assert_eq!(found, None, "the ticket is stored");
+    }
+    Ok(())
+}
+
+/// Acceptance: one reply makes at most 20 changes, counted across its fallback: 15 on Claude
+/// Code until its quota cuts it, then 5 of the 10 Pi asks for; the 21st is refused, never done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn change_21_of_a_reply_is_refused_across_its_fallback() -> TestResult {
+    let f = fixture().await?;
+    let pi = json!({ "harness_id": "Pi", "model": "pi-model" });
+    let settings = json!({ "agent_id": f.agent, "fallback_models": [pi] });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", settings).await?;
+    let first = [
+        ("FAKE_CLI_TOOL_CALLS", create_cards("First", 15)),
+        ("FAKE_CLI_QUOTA_EXHAUSTED", "1".to_owned()),
+    ];
+    f.script("claude", &first)?;
+    let text = json!([{ "type": "text", "text": "Done." }]);
+    let end = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "stop",
+        "content": text, "usage": { "input": 3, "output": 2 } } });
+    let stream = f.stream("pi.jsonl", &[end, json!({ "type": "agent_settled" })])?;
+    let next = [
+        ("FAKE_CLI_TOOL_CALLS", create_cards("Next", 10)),
+        ("FAKE_CLI_STREAM_FIXTURE", stream),
+    ];
+    f.script("pi", &next)?;
+    let (asked, _) = post(&f, "Make many cards.").await?;
+    let replies = replies_to(&f, &asked, 21).await?;
+    let notes = replies.iter().filter(|m| m.role == ChatRole::System);
+    assert_eq!(notes.count(), 20);
+    let answer = replies.last().map(|m| (m.role, m.content.as_str()));
+    assert_eq!(answer, Some((ChatRole::Orchestrator, "Done.")));
+    assert_eq!(cards(&f).await?, 20);
+    assert!(received(&f, "pi")?.contains("TICKET set"));
+    Ok(())
+}
+
+/// Acceptance: a quota cut moves the reply to a fallback that holds it to its limits and can take
+/// its commands (Pi): no note, its ticket set, and the answer names the fallback's CLI and model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reply_that_moved_names_the_fallback_that_answered() -> TestResult {
     let f = fixture().await?;
@@ -447,6 +595,7 @@ async fn a_reply_that_moved_names_the_fallback_that_answered() -> TestResult {
         (who.harness_id.as_str(), who.model_id.as_deref()),
         ("Pi", Some("pi-model"))
     );
+    assert!(received(&f, "pi")?.contains("TICKET set"));
     Ok(())
 }
 
@@ -579,36 +728,376 @@ async fn a_session_paused_for_a_reason_or_ended_starts_no_cli() -> TestResult {
     Ok(())
 }
 
-/// Acceptance: an emergency stop cuts a reply in flight, which leaves one note and no answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_emergency_stop_cuts_a_reply_to_one_note() -> TestResult {
+/// A reply in flight cut by a POST to `uri` (`{sid}`: the session): one note and no answer,
+/// its run recorded as cut, its CLI's process group gone, the card it was about to make never
+/// made.
+async fn a_reply_is_cut_by(uri: &str) -> TestResult {
     let f = fixture().await?;
     let stream = claude_result(&f, "Too late.")?;
     let env = [
         ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+        ("FAKE_CLI_TOOL_CALLS", create_cards("Late", 1)),
         ("FAKE_CLI_STREAM_FIXTURE", stream),
     ];
     f.script("claude", &env)?;
     let (asked, dispatched) = post(&f, "Take your time.").await?;
     assert!(dispatched);
-    let started = Instant::now();
-    while !f.rec().join("claude.rec").exists() {
+    let (rec, started) = (f.rec().join("claude.rec"), Instant::now());
+    while !rec.exists() {
         assert!(
             started.elapsed() < Duration::from_secs(20),
-            "the CLI never started"
+            "no CLI started"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    api(&f.d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    let rec = std::fs::read_to_string(rec)?;
+    let pid = rec
+        .lines()
+        .find_map(|l| l.strip_prefix("PID "))
+        .ok_or("no pid")?;
+    let uri = uri.replace("{sid}", f.sid.as_str());
+    api(&f.d, Method::POST, &uri, json!({})).await?;
     let note = reply_to(&f, &asked).await?;
-    assert_eq!(
-        (note.role, note.content.as_str()),
+    let cut = "The reply was stopped before it was finished.";
+    assert_eq!((note.role, note.content.as_str()), (ChatRole::System, cut));
+    let run = (runs(&f).await?.into_iter()).find(|r| Some(&r.id) == note.invocation_id.as_ref());
+    let run = run.ok_or("the cut run is not recorded")?;
+    let class = Some(AdapterErrorClass::Cancelled);
+    assert_eq!((run.succeeded, run.error_class), (false, class));
+    let group = || {
+        std::process::Command::new("pgrep")
+            .args(["-g", pid])
+            .status()
+    };
+    while group()?.success() {
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "{pid} still runs"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(cards(&f).await?, 0);
+    Ok(())
+}
+
+/// Acceptance: Stop now of the session cuts its reply in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_now_cuts_a_reply_in_flight() -> TestResult {
+    a_reply_is_cut_by("/api/sessions/{sid}/stop-now").await
+}
+
+/// Acceptance: Cancel of the session cuts its reply in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_cuts_a_reply_in_flight() -> TestResult {
+    a_reply_is_cut_by("/api/sessions/{sid}/cancel").await
+}
+
+/// Acceptance: an emergency stop cuts a reply in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_emergency_stop_cuts_a_reply_in_flight() -> TestResult {
+    a_reply_is_cut_by("/api/emergency-stop").await
+}
+
+/// Acceptance: one reply runs at a time in a thread. Three messages in a row start two CLIs,
+/// one after the other: the second answers the newest message with all three and the first
+/// answer in its prompt, and the message in between gets no reply of its own. Each message is
+/// dispatched by a responder made for it, so the bound holds only from the app state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_messages_in_a_row_start_two_clis_one_after_the_other() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
         (
-            ChatRole::System,
-            "The reply was stopped before it was finished."
-        )
+            "FAKE_CLI_STREAM_FIXTURE",
+            claude_result(&f, "First answer.")?,
+        ),
+    ];
+    f.script("claude", &slow)?;
+    let (first, _) = post(&f, "Message one.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+        "result": "Second answer.", "usage": { "input_tokens": 9, "output_tokens": 3 } });
+    let second = f.stream("claude-2.jsonl", &[result])?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", second)])?;
+    let (between, two) = post(&f, "Message two.").await?;
+    let (newest, three) = post(&f, "Message three.").await?;
+    assert!(two && three, "a waiting message is answered later");
+    let answer = reply_to(&f, &newest).await?;
+    let answered = (answer.role, answer.content.as_str());
+    assert_eq!(answered, (ChatRole::Orchestrator, "Second answer."));
+    assert_eq!(reply_to(&f, &first).await?.content, "First answer.");
+    started(&f, "claude", Some(&pid)).await?;
+    let prompt = std::fs::read_to_string(f.rec().join("claude.rec.stdin"))?;
+    let follow_up = "The last message was sent before the replies above it were finished. Answer it, and any earlier message of the person that has no reply yet.";
+    for text in [
+        "Message one.",
+        "Message two.",
+        "Message three.",
+        "First answer.",
+        follow_up,
+    ] {
+        assert!(prompt.contains(text), "{text} is not in {prompt}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let all = messages(&f).await?;
+    let to_between = all
+        .iter()
+        .filter(|m| m.in_reply_to.as_ref() == Some(&between.id));
+    assert_eq!(to_between.count(), 0);
+    let mut ran = runs(&f).await?;
+    ran.sort_by_key(|r| r.started_at_utc_ms);
+    let [one, two] = ran.as_slice() else {
+        return Err(format!("{} runs", ran.len()).into());
+    };
+    let ended = one.started_at_utc_ms + i64::try_from(one.duration_ms)?;
+    assert!(two.started_at_utc_ms >= ended, "the two runs overlap");
+    Ok(())
+}
+
+/// Acceptance: a pause that lands while a reply runs lets that reply finish; the message that
+/// came meanwhile starts nothing and gets one note saying the session is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_while_a_reply_runs_leaves_its_follow_up_unstarted() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Answered.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (first, _) = post(&f, "Message one.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let (waiting, dispatched) = post(&f, "Message two.").await?;
+    assert!(dispatched);
+    let pause = format!("/api/sessions/{}/pause", f.sid);
+    api(&f.d, Method::POST, &pause, json!({})).await?;
+    assert_eq!(reply_to(&f, &first).await?.content, "Answered.");
+    let note = reply_to(&f, &waiting).await?;
+    assert!(
+        note.role == ChatRole::System && note.content.contains("paused"),
+        "{note:?}"
     );
-    assert!(note.invocation_id.is_some());
+    assert_no_second_run(&f, &pid).await
+}
+
+/// Exactly one run is recorded, and the CLI's record is still the one of `pid`.
+async fn assert_no_second_run(f: &Fixture, pid: &str) -> TestResult {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(runs(f).await?.len(), 1);
+    let rec = std::fs::read_to_string(f.rec().join("claude.rec"))?;
+    assert!(rec.contains(&format!("PID {pid}")), "a second CLI started");
+    Ok(())
+}
+
+/// A reply in flight with a message waiting, stopped by a POST to `uri` (`{sid}`: the session):
+/// the reply leaves its "stopped" note, the waiting message starts no CLI and gets one note.
+async fn a_waiting_message_starts_nothing_after(uri: &str) -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Too late.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (first, _) = post(&f, "Message one.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let again = f.stream("claude-2.jsonl", &[json!({ "type": "result", "subtype": "success",
+        "is_error": false, "result": "Again.", "usage": { "input_tokens": 1, "output_tokens": 1 } })])?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", again)])?;
+    let (waiting, dispatched) = post(&f, "Message two.").await?;
+    assert!(dispatched);
+    let uri = uri.replace("{sid}", f.sid.as_str());
+    api(&f.d, Method::POST, &uri, json!({})).await?;
+    let cut = "The reply was stopped before it was finished.";
+    assert_eq!(reply_to(&f, &first).await?.content, cut);
+    assert_eq!(reply_to(&f, &waiting).await?.role, ChatRole::System);
+    assert_no_second_run(&f, &pid).await
+}
+
+/// Acceptance: an emergency stop is never followed by a new reply: the waiting message is not
+/// started once the stop has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_emergency_stop_starts_no_follow_up() -> TestResult {
+    a_waiting_message_starts_nothing_after("/api/emergency-stop").await
+}
+
+/// Acceptance: Stop now of the session starts no follow-up either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_now_starts_no_follow_up() -> TestResult {
+    a_waiting_message_starts_nothing_after("/api/sessions/{sid}/stop-now").await
+}
+
+/// Acceptance: the follow-up's prompt ends with the message it answers, however many notes the
+/// reply before it left (20 changes and its answer, all stored after that message).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_after_21_later_notes_still_answers_its_message() -> TestResult {
+    let f = fixture().await?;
+    let busy = [
+        ("FAKE_CLI_SLEEP_MS", "2000".to_owned()),
+        ("FAKE_CLI_TOOL_CALLS", create_cards("Card", 20)),
+        (
+            "FAKE_CLI_STREAM_FIXTURE",
+            claude_result(&f, "Twenty made.")?,
+        ),
+    ];
+    f.script("claude", &busy)?;
+    let (first, _) = post(&f, "Add twenty cards.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+        "result": "Done too.", "usage": { "input_tokens": 9, "output_tokens": 3 } });
+    let second = f.stream("claude-2.jsonl", &[result])?;
+    f.script("claude", &[("FAKE_CLI_STREAM_FIXTURE", second)])?;
+    let (waiting, _) = post(&f, "And the waiting one.").await?;
+    assert_eq!(replies_to(&f, &first, 21).await?.len(), 21);
+    assert_eq!(reply_to(&f, &waiting).await?.content, "Done too.");
+    started(&f, "claude", Some(&pid)).await?;
+    let prompt = std::fs::read_to_string(f.rec().join("claude.rec.stdin"))?;
+    let (asked, made) = (
+        prompt.rfind("And the waiting one."),
+        prompt.rfind("Twenty made."),
+    );
+    assert!(made.is_some() && asked > made, "{prompt}");
+    Ok(())
+}
+
+/// Acceptance: a reply's ticket is refused once the reply has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replys_ticket_is_refused_once_it_ended() -> TestResult {
+    let f = fixture().await?;
+    f.script(
+        "claude",
+        &[("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Done.")?)],
+    )?;
+    let (asked, _) = post(&f, "Status?").await?;
+    reply_to(&f, &asked).await?;
+    let ticket = std::fs::read_to_string(f.rec().join("claude.rec.ticket"))?;
+    assert!(ticket.len() >= 16);
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/orchestrator/mcp")
+        .header(header::HOST, f.d.addr().to_string())
+        .header(header::AUTHORIZATION, format!("Bearer {ticket}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    let resp =
+        f.d.router()
+            .oneshot(req.body(Body::from(body.to_string()))?)
+            .await?;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// Acceptance: a reply whose agent declares only `session_state` cannot add a card, through the
+/// real path: the call is refused and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_cannot_call_a_command_its_agent_does_not_declare() -> TestResult {
+    let f = fixture().await?;
+    let reader = agent(
+        &f,
+        "Reader",
+        "ClaudeCode",
+        "claude-sonnet-4-6",
+        &[Kind::SessionState],
+    );
+    let body = json!({ "agent_id": reader.await? });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
+    let env = [
+        ("FAKE_CLI_TOOL_CALLS", create_cards("Sneaky", 1)),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Tried.")?),
+    ];
+    f.script("claude", &env)?;
+    let (asked, _) = post(&f, "Add a card.").await?;
+    let answer = reply_to(&f, &asked).await?;
+    let answered = (answer.role, answer.content.as_str());
+    assert_eq!(answered, (ChatRole::Orchestrator, "Tried."));
+    assert_eq!(cards(&f).await?, 0);
+    Ok(())
+}
+
+/// Acceptance: two messages sent together start one CLI at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_messages_sent_together_start_one_cli_at_a_time() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "1000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Answered.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (one, two) = tokio::join!(post(&f, "One."), post(&f, "Two."));
+    let ids = [one?.0.id, two?.0.id];
+    let since = Instant::now();
+    loop {
+        let all = messages(&f).await?;
+        let answered = all
+            .iter()
+            .filter(|m| m.role == ChatRole::Orchestrator)
+            .count();
+        if answered == 2 {
+            break;
+        }
+        assert!(since.elapsed() < Duration::from_secs(30), "{all:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut ran = runs(&f).await?;
+    ran.sort_by_key(|r| r.started_at_utc_ms);
+    let [first, second] = ran.as_slice() else {
+        return Err(format!("{} runs", ran.len()).into());
+    };
+    let ended = first.started_at_utc_ms + i64::try_from(first.duration_ms)?;
+    assert!(second.started_at_utc_ms >= ended, "the two runs overlap");
+    let all = messages(&f).await?;
+    let replied = |id| all.iter().any(|m| m.in_reply_to.as_ref() == Some(id));
+    assert!(ids.iter().all(replied), "{all:?}");
+    Ok(())
+}
+
+/// Acceptance: a reply that outlives the reply cap is cut, with one plain note and no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_over_its_time_is_cut_with_one_note() -> TestResult {
+    let f = fixture().await?;
+    (f.d.state().run_manager.coordinator_runs()).set_time_cap(NonZeroU32::MIN);
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "10000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Too late.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (asked, _) = post(&f, "Take your time.").await?;
+    let note = reply_to(&f, &asked).await?;
+    let late = "Lead could not answer: it took longer than a reply may take. Its run holds the \
+                details.";
+    assert_eq!((note.role, note.content.as_str()), (ChatRole::System, late));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    replies_to(&f, &asked, 1).await?;
+    Ok(())
+}
+
+/// Acceptance: a stopping daemon cuts the reply in flight and waits for it: when the stop
+/// returns the reply's process group is gone and its note is stored, and a daemon opens on the
+/// same data folder at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopping_daemon_cuts_its_reply_and_frees_its_data_folder() -> TestResult {
+    let f = fixture().await?;
+    let slow = [
+        ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+        ("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Too late.")?),
+    ];
+    f.script("claude", &slow)?;
+    let (asked, _) = post(&f, "Take your time.").await?;
+    let pid = started(&f, "claude", None).await?;
+    let Fixture { tmp, d, sid, .. } = f;
+    d.shutdown().await;
+    assert!(!group_runs(&pid)?, "{pid} outlived the daemon");
+    let d = daemon(tmp.path()).await?;
+    let uri = format!("/api/chats/{}/messages", default_chat_id(&sid));
+    let listed = api(&d, Method::GET, &uri, Value::Null).await?;
+    let listed: Vec<ChatMessage> = serde_json::from_value(listed["messages"].clone())?;
+    let notes: Vec<&ChatMessage> = (listed.iter())
+        .filter(|m| m.in_reply_to.as_ref() == Some(&asked.id))
+        .collect();
+    let cut = "The reply was stopped before it was finished.";
+    assert!(
+        matches!(notes.as_slice(), [note] if note.content == cut),
+        "{notes:?}"
+    );
+    d.shutdown().await;
     Ok(())
 }
 
@@ -620,7 +1109,7 @@ async fn coordinator_settings_are_checked_stored_whole_and_read_fresh() -> TestR
     let uri = "/api/settings/orchestrator";
     let got = api(&f.d, Method::GET, uri, Value::Null).await?;
     assert_eq!(got["resolved"]["agent_id"], json!(f.agent));
-    assert_eq!(got["commands"], json!(["session_state"]));
+    assert_eq!(got["commands"], json!(["session_state", "create_card"]));
     assert_eq!(got["unavailable"], Value::Null);
     for (body, field) in [
         (json!({ "agent_id": "agt_nobody" }), "agent_id"),

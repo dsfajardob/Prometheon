@@ -53,7 +53,9 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
+        progress::{
+            active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
+        },
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -1985,7 +1987,8 @@ async fn fill_card_work(
     if !card_runs.is_empty() {
         let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
         let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
-        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let work = graph.into_iter().filter(|n| works_on_cards(&n.kind));
+        let flow_nodes: BTreeSet<NodeId> = work.map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
         node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
         let active = active_nodes(&card_runs, &node_runs);
@@ -2890,9 +2893,15 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     control_session_as(state, sid, control, PauseReason::User).await
 }
 
-/// The Pause asked for in the session's chat: the user's own Pause.
-pub(crate) async fn pause_session_as_coordinator(state: &AppState, sid: SessionId) -> Controlled {
-    control_session(state, sid, SessionControl::Pause).await
+/// The Pause asked for in the session's chat: the user's own Pause. `true` when the session's
+/// lifecycle moved; `false` when a pause was already under way or held (read under the lock).
+pub(crate) async fn pause_session_as_coordinator(
+    state: &AppState,
+    sid: SessionId,
+) -> Result<bool, Spec002ApiError> {
+    let control = SessionControl::Pause;
+    let moved = control_session_moved(state, sid, control, PauseReason::User).await;
+    moved.map(|(moved, _)| moved)
 }
 
 /// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
@@ -2911,6 +2920,23 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
+    let moved = control_session_moved(state, sid, control, reason).await;
+    moved.map(|(_, controlled)| controlled)
+}
+
+async fn control_session_moved(
+    state: &AppState,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
+    // A chat reply in flight is cut once the control is accepted, and again once the status is
+    // written (for a message that came in between): it leaves one note, never half an answer.
+    let cut_replies = || {
+        if matches!(control, SessionControl::StopNow | SessionControl::Cancel) {
+            state.run_manager.coordinator_runs().cut(&sid);
+        }
+    };
     if control == SessionControl::Resume {
         crate::disclaimer::require_accepted(state).await?;
     }
@@ -3015,12 +3041,11 @@ async fn control_session_as(
             };
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
+        cut_replies();
         if next == current {
             release_holds(false).await;
-            return Ok((
-                StatusCode::ACCEPTED,
-                Json(with_stopped_by(&store, &state.session_drivers, session).await?),
-            ));
+            let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
         let ending = match control {
@@ -3067,6 +3092,7 @@ async fn control_session_as(
             Vec::new(),
         ));
     };
+    cut_replies();
     let event = match control {
         SessionControl::Pause if next.status == SessionStatus::Pausing => {
             SessionEvent::SessionPausing {
@@ -3101,10 +3127,8 @@ async fn control_session_as(
         let _ = state.run_manager.cancel_run(run_id).await;
     }
     wake_driver(state, &store, &sid).await;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(with_stopped_by(&store, &state.session_drivers, session).await?),
-    ))
+    let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+    Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 
 async fn delete_session_turn(

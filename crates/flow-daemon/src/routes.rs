@@ -572,10 +572,11 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
-    /// Whoever answers session chat messages: the coordinator's responder, registered at boot.
-    /// With none, a message is stored and nobody is asked (`dispatched: false`). The slot holds
-    /// a maker and never a responder: a responder holds this state, and a state that held its
-    /// own responder would never be dropped (its data folder would stay locked after a stop).
+    /// Whoever answers session chat messages: the coordinator's responder. Production sets its
+    /// maker once, at start; only tests clear or replace it. With none, a message is stored and
+    /// nobody is asked (`dispatched: false`). The slot holds a maker and never a responder: a
+    /// responder holds this state, and a state that held its own responder would never be
+    /// dropped (its data folder would stay locked after a stop).
     pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
 }
 

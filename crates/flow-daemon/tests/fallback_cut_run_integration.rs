@@ -281,6 +281,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, publish: bool) -> InvocationResult {
         check_command: None,
         publish_node_events: publish,
         cancel: CancellationToken::new(),
+        coordinator: None,
     };
     fx.runner.run(&fx.store, req).await
 }
