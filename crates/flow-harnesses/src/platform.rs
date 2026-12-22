@@ -24,6 +24,7 @@ pub(crate) fn extract_basename(raw: &str) -> Option<String> {
     (!base.is_empty() && base != "." && base != "..").then(|| base.to_owned())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn unknown_identity(pid: u32) -> flow_contracts::OsProcessIdentity {
     flow_contracts::OsProcessIdentity {
         pid,
@@ -39,9 +40,10 @@ fn unknown_identity(pid: u32) -> flow_contracts::OsProcessIdentity {
 /// sees every process it keeps.
 pub const RUN_PROCESSES_LISTED_MAX: usize = 256;
 
-/// The most pids one listing reads from the OS before it sorts and cuts (4 KB of pids on macOS,
-/// 8 KB on Windows). A run with more at one moment has `more` as a lower bound.
-#[cfg(any(target_os = "macos", windows))]
+/// The most pids one listing takes from the OS before it sorts and cuts (4 KB of pids on macOS,
+/// 8 KB on Windows); a run with more at one moment has `more` as a lower bound. Linux has no
+/// such bound: it reads the `stat` of every process on the machine and keeps the run's.
+#[cfg(any(target_os = "macos", windows, test))]
 const RUN_PROCESSES_SCANNED_MAX: usize = 1024;
 
 /// One process of a run, as the OS gives it WITHOUT its arguments or its environment: nothing
@@ -49,15 +51,19 @@ const RUN_PROCESSES_SCANNED_MAX: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunProcess {
     pub pid: u32,
-    /// `None` on Windows (a Job Object does not give it) and for a process this user may not read.
+    /// `None` on Windows (a Job Object does not give it) and for a macOS group member this user
+    /// may not read, listed with its pid alone. A process that cannot be read is left out on
+    /// Linux and Windows, and on macOS outside the group.
     pub parent_pid: Option<u32>,
     /// The same text [`inspect_process_identity`] gives for this pid, which tells the process
     /// from a later one with the same pid.
     pub start_token: Option<String>,
     /// When it was created, on macOS and Windows; `None` on Linux.
     pub started_at_utc_ms: Option<i64>,
-    /// The executable's file name, or the kernel's short name of the process, never with a
-    /// folder and never taken from the arguments. `None` when this user may not read it.
+    /// The executable's file name (on Linux `comm` when the `exe` link cannot be read), never
+    /// with a folder and never taken from the arguments; without control characters, at most
+    /// [`flow_contracts::PROCESS_COMMAND_MAX_CHARS`] characters. `None` for a process listed with
+    /// its pid alone, or when Windows refuses the image path.
     pub program: Option<String>,
     /// The run's cleanup ends it: a member of the run's process group (Unix) or Job Object
     /// (Windows). `false` for a descendant that moved to a group of its own, which outlives it.
@@ -91,6 +97,7 @@ impl RunProcess {
 
 /// Pure. Oldest first (start time, then a numeric start token, then pid), cut at
 /// [`RUN_PROCESSES_LISTED_MAX`]; `unseen` counts processes the OS reported but did not hand over.
+/// The one way out of every OS's listing, so each `program` is made printable and bounded here.
 fn bounded_listing(mut processes: Vec<RunProcess>, unseen: usize) -> RunProcessList {
     processes.sort_by_key(|p| {
         let ticks = p.start_token.as_deref().and_then(|t| t.parse::<u64>().ok());
@@ -98,40 +105,61 @@ fn bounded_listing(mut processes: Vec<RunProcess>, unseen: usize) -> RunProcessL
     });
     let cut = processes.len().saturating_sub(RUN_PROCESSES_LISTED_MAX);
     processes.truncate(RUN_PROCESSES_LISTED_MAX);
+    for process in &mut processes {
+        let name = process.program.take().unwrap_or_default();
+        let printable = name.chars().filter(|c| !c.is_control());
+        let name: String = printable
+            .take(flow_contracts::PROCESS_COMMAND_MAX_CHARS)
+            .collect();
+        process.program = (!name.is_empty()).then_some(name);
+    }
     RunProcessList {
         processes,
         more: u32::try_from(cut.saturating_add(unseen)).unwrap_or(u32::MAX),
     }
 }
 
-/// The name of a Linux process: its short name (`comm`, cut by the kernel at 15 bytes), or the
-/// executable's file name when that short name is a cut of it.
+/// Pure. Whether the run's group id still names the run: no live process has it (the leader
+/// ended, its group may live on), or the live one has the start token read at attach.
+#[cfg(any(unix, test))]
+fn still_the_run(
+    live: Option<&flow_contracts::OsProcessIdentity>,
+    token_at_attach: Option<&str>,
+) -> bool {
+    live.is_none_or(|now| {
+        now.start_token.is_some() && now.start_token.as_deref() == token_at_attach
+    })
+}
+
+/// Pure. The name of a Linux process: the file name of its `exe` link without the ` (deleted)`
+/// the kernel adds once the file was replaced; `comm` only when the link cannot be read, as a
+/// process sets `comm` itself (npm puts its arguments there). A script reads as its interpreter.
 #[cfg(any(target_os = "linux", test))]
 fn linux_program(comm: Option<String>, exe: Option<&str>) -> Option<String> {
-    match (comm, exe.and_then(extract_basename)) {
-        (Some(c), Some(exe)) if c.len() >= 15 && exe.starts_with(&c) => Some(exe),
-        (Some(c), _) => Some(c),
-        (None, exe) => exe,
-    }
+    exe.map(|path| path.strip_suffix(" (deleted)").unwrap_or(path))
+        .and_then(extract_basename)
+        .or(comm)
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_linux_proc_stat(
     pid: u32,
-    stat_contents: &str,
+    stat_contents: &[u8],
     exe_basename: Option<&str>,
 ) -> Option<flow_contracts::OsProcessIdentity> {
     parse_linux_stat_row(pid, stat_contents, exe_basename).map(|(identity, _)| identity)
 }
 
-/// Pure. One `/proc/<pid>/stat` line as the identity and the parent pid; `None` for a zombie,
-/// a process that is ending, or a cut line.
+/// Pure. One `/proc/<pid>/stat` file as the identity and the parent pid; `None` for a zombie,
+/// a process that is ending, or a cut line. Bytes, as the kernel cuts `comm` at 15 bytes, inside
+/// a character if need be: the cut is replaced, the process kept.
 #[cfg(any(target_os = "linux", test))]
 fn parse_linux_stat_row(
     pid: u32,
-    stat_contents: &str,
+    stat_contents: &[u8],
     exe_basename: Option<&str>,
 ) -> Option<(flow_contracts::OsProcessIdentity, u32)> {
+    let stat_contents = String::from_utf8_lossy(stat_contents);
     let (open_paren, close_paren) = (stat_contents.find('(')?, stat_contents.rfind(')')?);
     if close_paren <= open_paren || stat_contents[..open_paren].trim().parse::<u32>().ok()? != pid {
         return None;
@@ -204,7 +232,7 @@ fn list_linux_run(proc_dir: &std::path::Path, root: u32, pgid: u32) -> RunProces
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
             parse_linux_stat_row(pid, &stat, None)
         })
         .collect();
@@ -212,8 +240,8 @@ fn list_linux_run(proc_dir: &std::path::Path, root: u32, pgid: u32) -> RunProces
         .into_iter()
         .map(|mut process| {
             let exe = std::fs::read_link(proc_dir.join(process.pid.to_string()).join("exe")).ok();
-            let exe = exe.as_deref().and_then(std::path::Path::to_str);
-            process.program = linux_program(process.program.take(), exe);
+            let exe = exe.as_deref().map(std::path::Path::to_string_lossy);
+            process.program = linux_program(process.program.take(), exe.as_deref());
             process
         })
         .collect();
@@ -278,9 +306,10 @@ mod imp {
         /// of the child reached through parent pids (the child is the group's leader). Never
         /// another run's or user's: a whole table is filtered here, and when the child's pid now
         /// names a later process (the group ended and its id was given again) the list is empty.
-        /// A process that left the group AND whose parent in the run ended (a daemon that forked
-        /// twice and called `setsid`) is out of reach and not looked for. An ended group, a
-        /// disarmed guard or an OS that refuses gives an empty list, never an error.
+        /// A process outside the group is reached only through its parent: once that parent ends
+        /// (so every one of them once the child itself has ended) it is out of reach and not
+        /// looked for. An ended group, a disarmed guard or an OS that refuses gives an empty
+        /// list, never an error.
         ///
         /// Never a process's arguments or environment, by the calls made:
         /// - macOS: `proc_listpgrppids` and `proc_listchildpids` return arrays of pids;
@@ -306,9 +335,8 @@ mod imp {
             else {
                 return super::RunProcessList::default();
             };
-            if inspect_process_identity(pgid).is_some_and(|now| {
-                now.start_token.is_none() || now.start_token != self.root_start_token
-            }) {
+            let live = inspect_process_identity(pgid);
+            if !super::still_the_run(live.as_ref(), self.root_start_token.as_deref()) {
                 return super::RunProcessList::default();
             }
             #[cfg(target_os = "macos")]
@@ -327,45 +355,55 @@ mod imp {
     }
 
     /// One of libproc's pid lists (`proc_listpgrppids`, `proc_listchildpids`) of `of`: pids
-    /// only, at most [`super::RUN_PROCESSES_SCANNED_MAX`].
+    /// only, at most [`super::RUN_PROCESSES_SCANNED_MAX`], and whether the buffer came back full
+    /// (the kernel then holds pids back without a sign).
     #[cfg(target_os = "macos")]
     fn pid_table(
         list: unsafe extern "C" fn(libc::pid_t, *mut libc::c_void, libc::c_int) -> libc::c_int,
         of: u32,
-    ) -> Vec<u32> {
+    ) -> (Vec<u32>, bool) {
         let mut buf = [0 as libc::pid_t; super::RUN_PROCESSES_SCANNED_MAX];
         let (Ok(of), Ok(size)) = (
             libc::pid_t::try_from(of),
             libc::c_int::try_from(std::mem::size_of_val(&buf)),
         ) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         // SAFETY: `buf` has `size` writable bytes and the call writes pids into it, no more.
         let filled = unsafe { list(of, buf.as_mut_ptr().cast(), size) };
-        // libproc gives a count of pids; the zeroed buffer also reads right if it gave bytes.
+        // libproc gives a count of pids (`libproc.c` divides the kernel's bytes by `sizeof(int)`).
         let filled = usize::try_from(filled).unwrap_or(0).min(buf.len());
-        buf[..filled]
+        let pids = buf[..filled]
             .iter()
             .filter_map(|&pid| u32::try_from(pid).ok())
             .filter(|&pid| pid > 0)
-            .collect()
+            .collect();
+        (pids, filled == buf.len())
     }
 
-    /// macOS: the group's members, then the children of each process seen (breadth first).
-    #[cfg(target_os = "macos")]
-    fn list_macos_run(pgid: u32) -> super::RunProcessList {
-        let group = pid_table(libc::proc_listpgrppids, pgid);
-        let mut seen = group.clone();
-        if !seen.contains(&pgid) {
-            seen.push(pgid);
-        }
+    /// Pure over its readers. The leader, the group's members, then the children of each process
+    /// seen (breadth first); a list that came back full counts as at least one more. A row is
+    /// kept only if the identity just read still belongs (its group is the run's, or its parent
+    /// was seen), so a pid given again between a list and its read is left out; one this user
+    /// may not read is kept, with its pid alone, only when the group's list named it.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn list_run_from(
+        pgid: u32,
+        (group, mut full): (Vec<u32>, bool),
+        mut children_of: impl FnMut(u32) -> (Vec<u32>, bool),
+        mut read: impl FnMut(u32) -> Option<(flow_contracts::OsProcessIdentity, Option<u32>)>,
+    ) -> super::RunProcessList {
+        let mut seen = vec![pgid];
+        seen.extend(group.iter().copied().filter(|&pid| pid != pgid));
         let mut next = 0;
         while let Some(&parent) = seen.get(next) {
             next += 1;
             if seen.len() >= super::RUN_PROCESSES_SCANNED_MAX {
                 break;
             }
-            for child in pid_table(libc::proc_listchildpids, parent) {
+            let (children, children_full) = children_of(parent);
+            full |= children_full;
+            for child in children {
                 if !seen.contains(&child) {
                     seen.push(child);
                 }
@@ -374,16 +412,23 @@ mod imp {
         let unseen = seen.len().saturating_sub(super::RUN_PROCESSES_SCANNED_MAX);
         seen.truncate(super::RUN_PROCESSES_SCANNED_MAX);
         let processes = seen
-            .into_iter()
-            .filter_map(|pid| {
-                let (identity, parent_pid) = read_bsd_identity(pid)?;
+            .iter()
+            .filter_map(|&pid| {
+                let (identity, parent_pid) = read(pid)?;
                 let in_group = identity.pgid.map_or(group.contains(&pid), |g| g == pgid);
-                Some(super::RunProcess::from_identity(
-                    identity, parent_pid, in_group,
-                ))
+                let belongs = in_group || parent_pid.is_some_and(|p| seen.contains(&p));
+                belongs.then(|| super::RunProcess::from_identity(identity, parent_pid, in_group))
             })
             .collect();
-        super::bounded_listing(processes, unseen)
+        super::bounded_listing(processes, unseen.max(usize::from(full)))
+    }
+
+    /// macOS: the run's pids from libproc's lists, each read by `proc_pidinfo`.
+    #[cfg(target_os = "macos")]
+    fn list_macos_run(pgid: u32) -> super::RunProcessList {
+        let group = pid_table(libc::proc_listpgrppids, pgid);
+        let children_of = |parent| pid_table(libc::proc_listchildpids, parent);
+        list_run_from(pgid, group, children_of, read_bsd_identity)
     }
 
     impl Drop for ProcessTreeGuard {
@@ -579,8 +624,8 @@ mod imp {
             if pid == 0 || libc::pid_t::try_from(pid).is_err() {
                 return None;
             }
-            let stat_contents = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                Ok(text) => text,
+            let stat_contents = match std::fs::read(format!("/proc/{pid}/stat")) {
+                Ok(bytes) => bytes,
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                     return is_process_alive(pid).then(|| super::unknown_identity(pid));
                 }
@@ -1034,7 +1079,7 @@ mod tests {
     #[test]
     fn linux_proc_stat_parser_extracts_identity_and_ignores_zombies() {
         let running = "4242 (my worker) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654321 1234 56\n";
-        let got = parse_linux_proc_stat(4242, running, None);
+        let got = parse_linux_proc_stat(4242, running.as_bytes(), None);
         assert_eq!(
             got,
             Some(flow_contracts::OsProcessIdentity {
@@ -1047,21 +1092,26 @@ mod tests {
         );
 
         let truncated = "77 (long-binary-nam) S 1 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0\n";
+        let program = |exe| parse_linux_proc_stat(77, truncated.as_bytes(), exe)?.executable;
         assert_eq!(
-            parse_linux_proc_stat(77, truncated, Some("/opt/bin/long-binary-name-cli"))
-                .and_then(|id| id.executable),
-            Some("long-binary-name-cli".to_owned())
+            program(Some("/opt/bin/long-binary-name-cli")).as_deref(),
+            Some("long-binary-name-cli")
+        );
+        assert_eq!(
+            program(Some("/opt/bin/new-cli (deleted)")).as_deref(),
+            Some("new-cli")
         );
 
         let zombie = "4242 (sh) Z 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987654321 0 0\n";
-        assert_eq!(parse_linux_proc_stat(4242, zombie, None), None);
+        assert_eq!(parse_linux_proc_stat(4242, zombie.as_bytes(), None), None);
     }
 
     #[cfg(unix)]
-    fn stat_line(pid: u32, comm: &str, state: &str, ppid: u32, pgid: u32, start: u64) -> String {
-        format!(
-            "{pid} ({comm}) {state} {ppid} {pgid} {pgid} 0 -1 4194304 1 0 0 0 1 2 0 0 20 0 1 0 {start} 1234 56\n"
-        )
+    fn stat_line(pid: u32, comm: &[u8], state: &str, ppid: u32, pgid: u32, start: u64) -> Vec<u8> {
+        let rest = format!(
+            ") {state} {ppid} {pgid} {pgid} 0 -1 4194304 1 0 0 0 1 2 0 0 20 0 1 0 {start} 1234 56\n"
+        );
+        [format!("{pid} (").as_bytes(), comm, rest.as_bytes()].concat()
     }
 
     #[cfg(unix)]
@@ -1069,16 +1119,22 @@ mod tests {
     fn linux_table_lists_the_run_only_and_names_programs() -> Result<(), Box<dyn std::error::Error>>
     {
         let proc_dir = tempfile::TempDir::new()?;
+        let cut_inside_a_letter = ["резервн".as_bytes(), &[0xD0_u8][..]].concat();
         let rows = [
-            (100, stat_line(100, "node", "S", 1, 100, 500)),
-            (101, stat_line(101, "my worker", "S", 100, 100, 510)),
-            (102, stat_line(102, "long-binary-nam", "S", 101, 100, 520)),
-            (103, stat_line(103, "sh", "Z", 100, 100, 530)),
-            (104, stat_line(104, "daemon", "S", 101, 104, 540)),
-            (105, stat_line(105, "nohup", "S", 1, 100, 505)),
-            (200, stat_line(200, "other", "S", 1, 200, 400)),
-            (201, stat_line(201, "other-child", "S", 200, 200, 410)),
-            (300, "300 (cut) S 1 100".to_owned()),
+            (100, stat_line(100, b"node", "S", 1, 100, 500)),
+            (101, stat_line(101, b"my worker", "S", 100, 100, 510)),
+            (102, stat_line(102, b"long-binary-nam", "S", 101, 100, 520)),
+            (103, stat_line(103, b"sh", "Z", 100, 100, 530)),
+            (104, stat_line(104, b"daemon", "S", 101, 104, 540)),
+            (105, stat_line(105, b"nohup", "S", 1, 100, 505)),
+            (106, stat_line(106, b"npm test --watc", "S", 100, 100, 550)),
+            (
+                107,
+                stat_line(107, &cut_inside_a_letter, "S", 100, 100, 560),
+            ),
+            (200, stat_line(200, b"other", "S", 1, 200, 400)),
+            (201, stat_line(201, b"other-child", "S", 200, 200, 410)),
+            (300, b"300 (cut) S 1 100".to_vec()),
         ];
         for (pid, stat) in &rows {
             let dir = proc_dir.path().join(pid.to_string());
@@ -1086,10 +1142,12 @@ mod tests {
             std::fs::write(dir.join("stat"), stat)?;
         }
         std::fs::create_dir(proc_dir.path().join("self"))?;
-        std::os::unix::fs::symlink(
-            "/opt/bin/long-binary-name-cli",
-            proc_dir.path().join("102").join("exe"),
-        )?;
+        for (pid, exe) in [
+            (102, "/opt/bin/long-binary-name-cli"),
+            (106, "/usr/bin/node"),
+        ] {
+            std::os::unix::fs::symlink(exe, proc_dir.path().join(pid.to_string()).join("exe"))?;
+        }
 
         let listing = list_linux_run(proc_dir.path(), 100, 100);
         let got: Vec<_> = listing
@@ -1105,6 +1163,8 @@ mod tests {
                 (101, Some(100), Some("my worker"), true),
                 (102, Some(101), Some("long-binary-name-cli"), true),
                 (104, Some(101), Some("daemon"), false),
+                (106, Some(100), Some("node"), true),
+                (107, Some(100), Some("резервн\u{FFFD}"), true),
             ]
         );
         assert_eq!(listing.more, 0);
@@ -1142,6 +1202,99 @@ mod tests {
         assert_eq!(listing.more, 300 - 256 + 7);
         assert_eq!(listing.processes.first().map(|p| p.pid), Some(1000));
         assert_eq!(listing.processes.last().map(|p| p.pid), Some(1255));
+    }
+
+    #[test]
+    fn a_listed_program_is_printable_and_bounded() {
+        let named = |pid: u32, program: String| RunProcess {
+            pid,
+            parent_pid: Some(1),
+            start_token: Some(pid.to_string()),
+            started_at_utc_ms: None,
+            program: Some(program),
+            in_run_group: true,
+        };
+        let long = format!("evil\n\u{1b}[2Jname{}", "x".repeat(400));
+        let listing = bounded_listing(vec![named(1, long), named(2, "\u{7}\t".to_owned())], 0);
+        let programs: Vec<_> = listing
+            .processes
+            .iter()
+            .map(|p| p.program.clone())
+            .collect();
+        let kept = "x".repeat(flow_contracts::PROCESS_COMMAND_MAX_CHARS - "evil[2Jname".len());
+        assert_eq!(programs, [Some(format!("evil[2Jname{kept}")), None]);
+    }
+
+    #[test]
+    fn the_group_id_names_the_run_only_with_the_token_read_at_attach() {
+        let live = |token: &str| flow_contracts::OsProcessIdentity {
+            pid: 10,
+            pgid: Some(10),
+            start_token: Some(token.to_owned()),
+            started_at_utc_ms: None,
+            executable: None,
+        };
+        assert!(still_the_run(Some(&live("5.000001")), Some("5.000001")));
+        assert!(!still_the_run(Some(&live("9.000002")), Some("5.000001")));
+        assert!(still_the_run(None, Some("5.000001")));
+        assert!(!still_the_run(Some(&live("9.000002")), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_is_walked_from_its_leader_and_keeps_what_still_belongs() {
+        let row = |pid: u32, pgid: Option<u32>, parent: Option<u32>| {
+            let start_token = pgid.map(|_| pid.to_string());
+            let identity = flow_contracts::OsProcessIdentity {
+                pid,
+                pgid,
+                start_token,
+                started_at_utc_ms: None,
+                executable: None,
+            };
+            Some((identity, parent))
+        };
+        // Group 10 is the leader 10 with 12, 11 and 15. 13 is 11's child in a group of its own;
+        // 14 was 12's child, but its pid now names another process; 15 and 16 cannot be read.
+        let children = |parent: u32| match parent {
+            11 => (vec![13], false),
+            12 => (vec![14], false),
+            13 => (vec![16], false),
+            _ => (Vec::new(), false),
+        };
+        let read = |pid: u32| match pid {
+            10 => row(10, Some(10), Some(1)),
+            11 | 12 => row(pid, Some(10), Some(10)),
+            13 => row(13, Some(13), Some(11)),
+            14 => row(14, Some(99), Some(98)),
+            _ => row(pid, None, None),
+        };
+        let listing = imp::list_run_from(10, (vec![12, 11, 15], false), children, read);
+        let got: Vec<_> = listing
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.parent_pid, p.in_run_group))
+            .collect();
+        let expected = [
+            (15, None, true),
+            (10, Some(1), true),
+            (11, Some(10), true),
+            (12, Some(10), true),
+            (13, Some(11), false),
+        ];
+        assert_eq!(got, expected);
+        assert_eq!(listing.more, 0);
+
+        // A full group list: the leader is kept and the list counts as at least one more.
+        let in_group = |pid: u32| row(pid, Some(5000), Some(1));
+        let no_children = |_| (Vec::new(), false);
+        let without_leader = ((5001..=6024).collect(), true);
+        let full = imp::list_run_from(5000, without_leader, no_children, in_group);
+        assert_eq!(full.processes.first().map(|p| p.pid), Some(5000));
+        assert_eq!(full.more, 1024 - 256 + 1);
+        let with_leader = ((5000..6024).collect(), true);
+        let full = imp::list_run_from(5000, with_leader, no_children, in_group);
+        assert_eq!(full.more, 1024 - 256 + 1);
     }
 
     #[cfg(unix)]
@@ -1234,6 +1387,104 @@ mod tests {
         Ok(())
     }
 
+    /// A child moved to a group of its own (`set -m`) is found through its parent, outlives the
+    /// run's cleanup, and is no longer found once that parent ended.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_child_outside_the_group_is_listed_while_its_parent_lives()
+    -> Result<(), Box<dyn std::error::Error>> {
+        /// Ends the process outside the group by its own pid, also when an assertion fails.
+        struct EndOnDrop(u32, Option<String>);
+        impl Drop for EndOnDrop {
+            fn drop(&mut self) {
+                if inspect_process_identity(self.0).and_then(|id| id.start_token) == self.1 {
+                    let pid = self.0.to_string();
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &pid])
+                        .status();
+                }
+            }
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let pid_file = tmp.path().join("outside.pid");
+        let script = format!(
+            "set -m; sleep 31 & echo $! > '{}'; wait",
+            pid_file.display()
+        );
+        let mut leader_cmd = Command::new("sh");
+        leader_cmd
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_process_group(&mut leader_cmd);
+        let mut leader = leader_cmd.spawn()?;
+        let mut guard = ProcessTreeGuard::attach(&leader)?;
+        let leader_pid = leader.id().ok_or("missing leader pid")?;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outside_pid = loop {
+            let raw = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Some(pid) = raw.strip_suffix('\n').and_then(|p| p.parse::<u32>().ok()) {
+                break pid;
+            }
+            if Instant::now() >= deadline {
+                return Err("the shell wrote no pid".into());
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        let token = inspect_process_identity(outside_pid).and_then(|id| id.start_token);
+        let outside = EndOnDrop(outside_pid, token.clone());
+        assert!(token.is_some());
+
+        let is_outside =
+            |p: &RunProcess| p.pid == outside_pid && p.program.as_deref() == Some("sleep");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let listing = loop {
+            let listing = guard.list_run_processes();
+            if listing.processes.iter().any(is_outside) || Instant::now() >= deadline {
+                break listing;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        let text = format!("{listing:?}");
+        let row = listing
+            .processes
+            .iter()
+            .find(|p| is_outside(p))
+            .ok_or(text)?;
+        assert_eq!(row.parent_pid, Some(leader_pid));
+        assert!(!row.in_run_group);
+        assert_eq!(row.start_token, token);
+
+        terminate_process_group(leader_pid, 100).await?;
+        let _ = leader.wait().await;
+        let after = guard.list_run_processes();
+        assert!(
+            !after.processes.iter().any(|p| p.pid == outside_pid),
+            "{after:?}"
+        );
+        let alive = inspect_process_identity(outside_pid).and_then(|id| id.start_token);
+        assert_eq!(
+            alive, token,
+            "the process outside the group outlives the run"
+        );
+
+        drop(outside);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let still = || inspect_process_identity(outside_pid).and_then(|id| id.start_token);
+        while still() == token && Instant::now() < deadline {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_ne!(
+            still(),
+            token,
+            "the process outside the group was not ended"
+        );
+        guard.disarm();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn process_identity_test() -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::TempDir::new()?;
@@ -1303,6 +1554,16 @@ mod tests {
             "identity must never include environment data: {serialized}"
         );
         assert_eq!(inspect_process_identity(leader_pid), Some(identity.clone()));
+        let listing = _guard.list_run_processes();
+        let listed = format!("{listing:?}");
+        let leader_listed = |p: &RunProcess| {
+            p.pid == leader_pid && p.start_token.is_some() && p.start_token == identity.start_token
+        };
+        assert!(listing.processes.iter().any(leader_listed), "{listed}");
+        assert!(
+            !listed.contains(sentinel_env) && !listed.contains("FLOW_IDENTITY_SENTINEL"),
+            "a listing must never include environment data: {listed}"
+        );
 
         #[cfg(unix)]
         {
