@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     ActiveNodeState, BoardColumn, CardExecutionState, CardId, CardMoveReason, GateDecision, NodeId,
-    RunId, SessionCard, SessionCheckpoint, SessionEvent, TurnCardProgress, TurnId,
+    NodeKind, RunId, SessionCard, SessionCheckpoint, SessionEvent, TurnCardProgress, TurnId,
 };
 
 use super::delivery::fix_cards_to_select;
@@ -29,6 +29,21 @@ pub fn running_card_runs(checkpoints: &[SessionCheckpoint]) -> Vec<(CardId, RunI
     running
         .filter_map(|((_, card_id), cp)| Some((card_id.clone(), cp.run_id.clone()?)))
         .collect()
+}
+
+/// Whether a card can be "at work" on a node of this kind. A run also passes through Start
+/// and an entry Input, each for an instant; a read that falls in that instant must not show a
+/// card at work there.
+#[must_use]
+pub const fn works_on_cards(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
+        NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => true,
+    }
 }
 
 /// Per node, the cards whose current attempt's run has that node running now (`card_runs`
@@ -193,6 +208,18 @@ mod tests {
             "updated_at_utc_ms": 0,
         }))
         .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_card_is_at_work_only_on_a_node_that_does_work() {
+        // A run passes through Start too; a read in that instant shows no card there.
+        assert!(!works_on_cards(&NodeKind::Start {}));
+        assert!(!works_on_cards(&NodeKind::End {}));
+        let router = NodeKind::Router {
+            route_field: None,
+            routes: Vec::new(),
+        };
+        assert!(works_on_cards(&router));
     }
 
     #[test]
