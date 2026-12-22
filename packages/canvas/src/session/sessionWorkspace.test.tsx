@@ -2204,7 +2204,11 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     addEventListener(type: string, listener: (event: unknown) => void): void {
       this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
     }
-    open(): void { act(() => { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }); }
+    /** The replay is empty: the daemon says at once that it is over. */
+    open(): void {
+      act(() => { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); });
+      this.emit({ seq: 0, ts_utc_ms: 1, invocation_id: '', session_id: S, payload: { type: 'replay_done' } });
+    }
     emit(frame: unknown): void { act(() => { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }); }
   }
   let sockets: LiveSocket[] = [];
@@ -2283,6 +2287,16 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(builderRow.textContent).not.toMatch(/tok/);
     expect(socket().sent).toEqual(expect.arrayContaining(['{"unfollow":"inv_b"}', '{"unfollow":"inv_q"}']));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a turn row that is not running shows no live line, also while a new run of its agent runs in the turn', () => {
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Done' })] });
+    render(<TurnView session={makeSession({ id: S, status: 'Running', turns: [turn] })} agents={[]} flows={[]} selectedTurnId="trn_live" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
+    socket().open();
+    socket().emit(started('inv_again', 'agt_builder', { turn_id: 'trn_live' }));
+    socket().emit(progress('inv_again', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 1_000 }));
+    expect(useRunTelemetryStore.getState().liveRunningBySession[S]?.map((r) => r.invocationId)).toEqual(['inv_again']);
+    expect(screen.queryByTestId('live-activity-inv_again')).toBeNull();
   });
 
   it.each([

@@ -1379,7 +1379,12 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     send(data: string): void { this.sent.push(data); }
     close(): void { this.readyState = 3; }
     addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
-    open(): void { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }
+    /** A session socket's replay is empty: the daemon says at once that it is over. */
+    open(): void {
+      this.readyState = 1;
+      for (const l of this.listeners.get('open') ?? []) l({});
+      if (this.url.includes('/ws/sessions/')) this.emit({ seq: 0, ts_utc_ms: 1, invocation_id: '', session_id: SESSION_ID, payload: { type: 'replay_done' } });
+    }
     emit(frame: unknown): void { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }
     /** The invocations followed now, from the follow and unfollow commands sent. */
     followed(): ReadonlySet<string> {

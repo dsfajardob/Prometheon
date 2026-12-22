@@ -157,6 +157,7 @@ export function parseEphemeralPayload(value: unknown, field: string = 'Ephemeral
     case 'log': return { type: 'log', stream: parseLogStream(rec['stream'], `${field}.stream`), line: expectString(rec['line'], `${field}.line`) };
     case 'progress': return parseProgressPayload(rec, field);
     case 'inside_changed': return { type: 'inside_changed', active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`) };
+    case 'replay_done': return { type: 'replay_done' };
     default: return null;
   }
 }
@@ -249,6 +250,8 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     let timer: ReturnType<typeof setTimeout> | null = null;
     let state: WebSocketConnectionState = 'connecting';
     let lastSeq = 0, attempts = 0, started = false, disposed = false, tailNextOpen = false;
+    // The current socket said its replay is over; a listener that joins later is told at once.
+    let replayDone: EphemeralEvent | null = null;
 
     const reconnectCursor = (): number => {
       if (!isGlobal || lastSeqBySession.size === 0) return lastSeq;
@@ -270,6 +273,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     const open = (): void => {
       if (disposed) return;
       setState('connecting');
+      replayDone = null;
       const since = reconnectCursor();
       const query = tailNextOpen ? '?tail=true' : (since > 0 ? `?since_seq=${String(since)}` : '');
       const current = factory(`${basePath}${query}`);
@@ -288,7 +292,11 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         try {
           const frame = parseEventStreamFrame(JSON.parse(event['data']));
           if (frame === null) return;
-          if (frame.kind === 'ephemeral') { for (const l of [...listeners]) l.onEphemeral?.(frame.event); return; }
+          if (frame.kind === 'ephemeral') {
+            if (frame.event.payload.type === 'replay_done') replayDone = frame.event;
+            for (const l of [...listeners]) l.onEphemeral?.(frame.event);
+            return;
+          }
           if (isGlobal) {
             const scopeKey = frame.frame.session_id ?? '';
             const prev = lastSeqBySession.get(scopeKey) ?? 0;
@@ -328,7 +336,8 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
           schedule(laggedDelayMs);
           return;
         }
-        if (attempts >= maxAttempts) { setState('error'); return; }
+        // Past its attempts the socket says it cannot reach the daemon and keeps trying at its longest delay.
+        if (attempts >= maxAttempts) { setState('error'); schedule(maxDelayMs); return; }
         const delay = Math.min(baseDelayMs * 2 ** attempts, maxDelayMs);
         attempts += 1;
         setState('disconnected');
@@ -354,6 +363,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         const active = started;
         listeners.add(listener);
         if (active) listener.onStateChange?.(state);
+        if (active && state === 'connected' && replayDone !== null) listener.onEphemeral?.(replayDone);
         let removed = false;
         return (): void => {
           if (removed) return;

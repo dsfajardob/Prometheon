@@ -1,6 +1,7 @@
 import type {
   AgentId,
   CardId,
+  InvocationKind,
   InvocationProgressEvent,
   LiveLimitKind,
   LiveToolCall,
@@ -38,6 +39,8 @@ export interface RunningInvocation {
   readonly cardId: CardId | null;
   readonly agentId: AgentId | null;
   readonly nodeId: NodeId | null;
+  /** `null`: not said (an older daemon); counted as work. */
+  readonly kind: InvocationKind | null;
 }
 
 function textOf(event: Readonly<Record<string, unknown>>, key: string): string | null {
@@ -62,7 +65,12 @@ export function applyRunningInvocationEvent(
     cardId: textOf(frame.event, 'card_id') ?? frame.card_id,
     agentId: textOf(frame.event, 'agent_id'),
     nodeId: textOf(frame.event, 'node_id') ?? frame.node_id,
+    kind: kindOf(frame.event['kind']),
   }];
+}
+
+function kindOf(value: unknown): InvocationKind | null {
+  return value === 'work' || value === 'consult' ? value : null;
 }
 
 /** What a view asks for: one agent in one turn (a turn row), one card, or one graph node by any of its names within its turn. */
@@ -71,16 +79,20 @@ export type RunningInvocationMatch =
   | { readonly cardId: CardId }
   | { readonly turnId: TurnId; readonly refs: ReadonlySet<string> };
 
-/** The newest running invocation that matches; `null`: none runs. */
+/** The running invocation that matches, a work run before a consult of the same agent and the newest among equals; `null`: none runs. */
 export function runningInvocationOf(running: readonly RunningInvocation[], match: RunningInvocationMatch): string | null {
-  const found = running.findLast((r) => {
+  const matches = (r: RunningInvocation): boolean => {
     if ('cardId' in match) return r.cardId === match.cardId;
     if ('refs' in match) {
       return (r.turnId === null || r.turnId === match.turnId)
         && ((r.nodeId !== null && match.refs.has(r.nodeId)) || (r.agentId !== null && match.refs.has(r.agentId)));
     }
     return match.agentId != null && r.turnId === match.turnId && r.agentId === match.agentId;
-  });
+  };
+  let found: RunningInvocation | undefined;
+  for (const r of running) {
+    if (matches(r) && (found === undefined || r.kind !== 'consult' || found.kind === 'consult')) found = r;
+  }
   return found?.invocationId ?? null;
 }
 

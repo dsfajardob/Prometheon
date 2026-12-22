@@ -60,6 +60,7 @@ const finished = (seq: number, id: string, body: Readonly<Record<string, unknown
   ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_finished', invocation_id: id, run_id: 'run_1', node_id: 'n1', ...body } } });
 const started = (seq: number, id: string, scope: Readonly<Record<string, string>>): unknown =>
   ({ seq, ts_utc_ms: 2, session_id: SESSION, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_started', invocation_id: id, run_id: 'run_1', node_id: 'n1', agent_id: 'agt_1', ...scope } } });
+const REPLAY_DONE: unknown = { seq: 0, ts_utc_ms: 3, invocation_id: '', session_id: SESSION, payload: { type: 'replay_done' } };
 const delta = (id: string, type: 'text_delta' | 'reasoning_delta', text: string): unknown =>
   ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION, payload: { type, text } });
 const runningNow = (id: string, scope: Readonly<Partial<Pick<LiveRunningInvocation, 'turn_id' | 'card_id' | 'node_id'>>>): LiveRunningInvocation =>
@@ -249,18 +250,19 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     graph();
   });
 
-  it('is live at once in a view opened mid-run whose socket replays nothing, asks again after a lag, and goes on from the events without the read', async () => {
+  it('asks what runs now on every socket, after a restart too, takes no replayed start, and clears the list when the daemon cannot be reached', async () => {
     const listRunningInvocations = vi.fn(async (): Promise<LiveRunningInvocation[]> => [
       runningNow('inv_a', { turn_id: 'trn_1' }), runningNow('inv_b', { card_id: 'crd_1', node_id: 'n2' }),
     ]);
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
     useSessionStore.getState().setEventStreamClient(createEventStreamClient({
-      baseUrl: 'http://127.0.0.1:4321', laggedReconnectDelayMs: 0,
+      baseUrl: 'http://127.0.0.1:4321', laggedReconnectDelayMs: 0, reconnectBaseDelayMs: 0, maxReconnectAttempts: 1,
       webSocketFactory: (): EventWebSocketLike => { const s = new FakeSocket(); sockets.push(s); return s; },
     }));
     const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
     opened.push(release);
     socket().open();
+    socket().emit(REPLAY_DONE);
     await vi.waitFor(() => { expect(running()).toEqual(['inv_a', 'inv_b']); });
     expect(listRunningInvocations).toHaveBeenCalledWith(SESSION);
     const list = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
@@ -269,26 +271,88 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
       runningInvocationOf(list, { turnId: 'trn_9', refs: new Set(['n2']) }), runningInvocationOf(list, { turnId: 'trn_9', agentId: 'agt_1' }),
     ]).toEqual(['inv_a', 'inv_b', 'inv_b', null]);
 
-    // inv_a ended while the socket lagged: the daemon no longer names it.
-    listRunningInvocations.mockResolvedValueOnce([runningNow('inv_b', { card_id: 'crd_1' })]);
-    socket().drop(1013);
-    expect(running()).toEqual(['inv_a', 'inv_b']);
+    // The daemon restarted: both runs died with it and no end of theirs ever comes. The new
+    // socket replays the start of one; the daemon names none.
+    listRunningInvocations.mockResolvedValueOnce([]);
+    socket().drop(1006);
     await vi.waitFor(() => { expect(sockets).toHaveLength(2); });
     sockets[1]?.open();
-    await vi.waitFor(() => { expect(running()).toEqual(['inv_b']); });
-    expect(listRunningInvocations).toHaveBeenCalledTimes(2);
+    sockets[1]?.emit(started(1, 'inv_a', { turn_id: 'trn_1' }));
+    await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(2); });
+    sockets[1]?.emit(REPLAY_DONE);
+    await vi.waitFor(() => { expect(running()).toEqual([]); });
+    sockets[1]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
+    expect(running()).toEqual(['inv_c']);
 
+    // After a lag the list is read again; without the read the events go on.
     listRunningInvocations.mockRejectedValueOnce(new Error('404'));
     sockets[1]?.drop(1013);
     await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
     sockets[2]?.open();
+    sockets[2]?.emit(REPLAY_DONE);
     await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(3); });
-    sockets[2]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
-    sockets[2]?.emit(finished(5, 'inv_b', { succeeded: true }));
-    expect(running()).toEqual(['inv_c']);
+    sockets[2]?.emit(started(5, 'inv_d', { turn_id: 'trn_1' }));
+    sockets[2]?.emit(finished(6, 'inv_c', { succeeded: true }));
+    expect(running()).toEqual(['inv_d']);
+
+    // The daemon cannot be reached: nothing is known to run.
+    sockets[2]?.drop(1006);
+    await vi.waitFor(() => { expect(sockets).toHaveLength(4); });
+    sockets[3]?.drop(1006);
+    expect(running()).toEqual([]);
     release();
     expect(useRunTelemetryStore.getState().liveRunningBySession).toEqual({});
-    expect(sockets[2]?.closeCalls).toEqual([1000]);
+  });
+
+  it('a session watch that joins an open socket reads what runs now and takes the starts that follow', async () => {
+    const listRunningInvocations = vi.fn(async (): Promise<LiveRunningInvocation[]> => [runningNow('inv_a', {})]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
+    const screen = useSessionStore.getState().eventStreamClient?.openSessionStream(SESSION, {});
+    socket().open();
+    socket().emit(started(1, 'inv_old', {}));
+    socket().emit(REPLAY_DONE);
+    const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
+    opened.push(release);
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_a']); });
+    socket().emit(started(2, 'inv_b', {}));
+    expect(running()).toEqual(['inv_a', 'inv_b']);
+    expect(listRunningInvocations).toHaveBeenCalledTimes(1);
+    screen?.close();
+  });
+
+  it('shows the work run of an agent where a consult of the same agent runs too, the newest among equals', async () => {
+    let seq = 0;
+    const work = (id: string, kind?: 'work' | 'consult'): unknown => { seq += 1; return started(seq, id, { turn_id: 'trn_1', ...(kind === undefined ? {} : { kind }) }); };
+    const cases: ReadonlyArray<readonly [string, readonly unknown[], string]> = [
+      ['a consult after the work run', [work('inv_w', 'work'), work('inv_c', 'consult')], 'inv_w'],
+      ['a consult before the work run', [work('inv_c', 'consult'), work('inv_w', 'work')], 'inv_w'],
+      ['a kind not said counts as work', [work('inv_old'), work('inv_c', 'consult')], 'inv_old'],
+      ['two consults: the newest', [work('inv_c1', 'consult'), work('inv_c2', 'consult')], 'inv_c2'],
+      ['two work runs: the newest', [work('inv_w1', 'work'), work('inv_w2', 'work')], 'inv_w2'],
+    ];
+    for (const [label, frames, expected] of cases) {
+      const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
+      opened.push(release);
+      const live = sockets.at(-1);
+      live?.open();
+      live?.emit(REPLAY_DONE);
+      for (const frame of frames) live?.emit(frame);
+      const list = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
+      const picked = [
+        runningInvocationOf(list, { turnId: 'trn_1', agentId: 'agt_1' }), runningInvocationOf(list, { turnId: 'trn_1', refs: new Set(['n1']) }),
+      ];
+      expect(picked, label).toEqual([expected, expected]);
+      release();
+    }
+    const listRunningInvocations = vi.fn(async (): Promise<LiveRunningInvocation[]> => [
+      runningNow('inv_w', { turn_id: 'trn_1' }), { ...runningNow('inv_c', { turn_id: 'trn_1' }), kind: 'consult' },
+    ]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations });
+    opened.push(useRunTelemetryStore.getState().watchLiveSession(SESSION));
+    sockets.at(-1)?.open();
+    await vi.waitFor(() => { expect(running()).toEqual(['inv_w', 'inv_c']); });
+    const read = useRunTelemetryStore.getState().liveRunningBySession[SESSION] ?? [];
+    expect(runningInvocationOf(read, { turnId: 'trn_1', agentId: 'agt_1' })).toBe('inv_w');
   });
 
   it('lays the starts and ends that come while the daemon is asked over its answer, in order', async () => {
@@ -305,6 +369,7 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
       const release = useRunTelemetryStore.getState().watchLiveSession(SESSION);
       const live = sockets.at(-1);
       live?.open();
+      live?.emit(REPLAY_DONE);
       for (const frame of inFlight) live?.emit(frame);
       answerRead(answer.map((id) => runningNow(id, {})));
       await new Promise((resolve) => { setTimeout(resolve, 0); });

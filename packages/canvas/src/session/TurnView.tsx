@@ -895,7 +895,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <LiveActivityLine sessionId={session.id} invocationId={runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id })}>
+                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}>
                       <span>
                         {exec.duration_ms > 0
                           ? formatDurationCompact(exec.duration_ms)

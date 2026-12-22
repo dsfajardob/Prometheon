@@ -523,7 +523,8 @@ interface LiveWatch {
 interface LiveSession {
   /** Session watches plus invocation watches of the session. */
   refs: number;
-  lagged: boolean;
+  /** The socket's replay is over: a start from here on is one the read of what runs now did not cover. */
+  replayed: boolean;
   close: () => void;
   /** Starts and ends that came while the daemon was asked what runs now, in order; `null`: not asked. */
   pending: DurableEventFrame[] | null;
@@ -608,8 +609,12 @@ function receiveLiveEphemeral(event: EphemeralEvent): void {
 
 function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void {
   if (frame.stream !== 'session' || (frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished')) return;
-  liveSessions.get(sessionId)?.pending?.push(frame);
-  setRunning(sessionId, (prev) => applyRunningInvocationEvent(prev, frame));
+  const entry = liveSessions.get(sessionId);
+  // A replayed start is covered by the read: its run may have died with a daemon that stopped.
+  if (frame.eventType === 'invocation_finished' || entry?.replayed === true) {
+    entry?.pending?.push(frame);
+    setRunning(sessionId, (prev) => applyRunningInvocationEvent(prev, frame));
+  }
   if (frame.eventType !== 'invocation_finished') return;
   const named = frame.event['invocation_id'];
   const invocationId = typeof named === 'string' ? named : frame.invocation_id;
@@ -621,7 +626,7 @@ function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void 
 }
 
 const runningFromRead = (r: LiveRunningInvocation): RunningInvocation =>
-  ({ invocationId: r.invocation_id, turnId: r.turn_id ?? null, cardId: r.card_id ?? null, agentId: r.agent_id, nodeId: r.node_id });
+  ({ invocationId: r.invocation_id, turnId: r.turn_id ?? null, cardId: r.card_id ?? null, agentId: r.agent_id, nodeId: r.node_id, kind: r.kind ?? null });
 
 // The daemon's answer becomes the running list, then the starts and ends that came while it was
 // asked go over it in order, so the answer neither loses nor undoes them; only the newest ask
@@ -648,22 +653,26 @@ function openLiveSession(sessionId: SessionId): boolean {
   if (open !== undefined) { open.refs += 1; return true; }
   const client = useSessionStore.getState().eventStreamClient;
   if (client === null) return false;
-  const entry: LiveSession = { refs: 1, lagged: false, close: noRelease, pending: null };
+  const entry: LiveSession = { refs: 1, replayed: false, close: noRelease, pending: null };
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
-    onEphemeral: receiveLiveEphemeral,
+    onEphemeral: (event): void => {
+      if (event.payload.type === 'replay_done') entry.replayed = true;
+      else receiveLiveEphemeral(event);
+    },
     onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
-    // Events were lost: once the socket is back, the daemon says again what runs now.
-    onLagged: (): void => { entry.lagged = true; },
     onStateChange: (state): void => {
+      // The daemon cannot be reached: nothing is known to run.
+      if (state === 'error') { entry.replayed = false; entry.pending = null; setRunning(sessionId, () => undefined); }
       if (state !== 'connected') return;
+      // Every socket, first or after a restart or a lag, starts from what the daemon says runs now.
+      entry.replayed = false;
       // The new socket's follows bring the text so far again: the text kept would be there twice.
       for (const [id, watch] of liveWatches) if (watch.sessionId === sessionId && watch.pinned > 0) dropLiveText(id);
-      if (entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); }
+      seedLiveRunning(sessionId, entry);
     },
   });
   entry.close = (): void => { handle.close(); };
-  seedLiveRunning(sessionId, entry);
   return true;
 }
 
