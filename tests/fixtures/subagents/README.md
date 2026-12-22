@@ -17,7 +17,7 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 | `opencode-first.stdout.jsonl` | opencode 2.6.5 | `opencode run --format json --auto -- <prompt>` |
 | `opencode-session-export-*.json` | opencode 2.6.5 | `opencode session export <id>` of the run's session and of its two child sessions |
 | `agy-first.stdout.jsonl` | agy 1.6.1 | `agy --output-format stream-json --dangerously-skip-permissions --prompt=<prompt>` |
-| `agy-first-json.stdout.json` | agy 1.6.1 | a second run with `--output-format json` (what the class asks for today), the other flags the same |
+| `agy-first-json.stdout.json` | agy 1.6.1 | a second run with `--output-format json` (what the class asked for before INSIDE-04), the other flags the same |
 | `pi-first.stdout.jsonl` | pi 1.8.0 | `pi --print --mode json --no-session --no-skills --no-prompt-templates --no-context-files` with the prompt on stdin |
 
 ## What was changed after recording
@@ -64,7 +64,14 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   child session (`info.parentID`) with its own `tokens`, read with `opencode session export`.
   `opencode run` 2.6.5 lists no `--tools` flag in its help.
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
-  type `subagent`. `result.usage` is one total. The class asks for `json` today: that output (a second run, `agy-first-json.stdout.json`) is one object with the same keys as the stream's last `result` line (`conversation_id`, `duration_seconds`, `num_turns`, `response`, `status`, `usage`) and shows no step and no sub-agent.
+  type `subagent` (an `invoke_subagent` call with its `role` and `initial_prompt`), `ACTIVE` then
+  `DONE` within a second (0.97 s, 0.75 s) while the run went on: `DONE` is the return of the call
+  that started the sub-agent, not the end of its work, and the stream never says when that work
+  ends. Its own steps, tokens and answer are not printed. `result.usage` is one
+  total, the sum of the run's own `agent_response` steps (every count); no line gives a
+  sub-agent's tokens, so whether the total leaves them out is not shown and `Antigravity.json`
+  declares no accounting mode. The class asks for `stream-json` for an agent run; `json` (a
+  second run, `agy-first-json.stdout.json`) is one object with the same keys as the stream's last `result` line (`conversation_id`, `duration_seconds`, `num_turns`, `response`, `status`, `usage`) and shows no step and no sub-agent.
 - **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
 
 ## What it shows: `claude-limits.stdout.jsonl` (2026-12-21)
@@ -81,3 +88,6 @@ at 2.1.352 on 2026-12-21: it lists all sixteen flags the class passes (`--print 
 --verbose --setting-sources --strict-mcp-config --disable-slash-commands --permission-mode --model
 --tools --add-dir --disallowedTools --resume --effort --system-prompt --fork-session --mcp-config`).
 The recordings show the first twelve accepted; the last four stand on the help alone.
+`definitions/harnesses/Antigravity.json` lists `1.6.1` only. The orchestrator read `agy --help` at
+1.6.1 on 2026-12-21: `--output-format` takes `text`, `json` or `stream-json`. The sub-agent reader
+is trusted at that version only.
