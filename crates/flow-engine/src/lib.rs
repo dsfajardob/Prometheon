@@ -238,3 +238,9 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod chat_rules;
+pub use chat_rules::{
+    ChatInputError, chat_limits, chat_mention_targets, default_chat_id, default_chat_thread,
+    resolve_chat_route, session_of_default_chat, validate_chat_message_input,
+};

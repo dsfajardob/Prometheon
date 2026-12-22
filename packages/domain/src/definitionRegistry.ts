@@ -622,6 +622,13 @@ export function parseAndValidateFlowConfigJson(
   }
 
   errors.push(...validateDefaultPins(config, turnIds));
+  // Whether the agent exists is not checked: a flow may be imported before its agents.
+  const responder = config.default_responder_agent_id;
+  if (responder !== undefined && responder !== null && !isSafeDefinitionId(responder)) {
+    errors.push(
+      `Invalid default_responder_agent_id "${responder}": must be a non-empty safe identifier without path separators.`,
+    );
+  }
   errors.push(...validateStepTransitionFields(parsed));
   // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
   errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));

@@ -42,7 +42,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { ChatApiClient, EstimateApiClient, EventStreamClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
@@ -76,6 +76,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
+import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -148,6 +149,10 @@ export interface SessionWorkspaceProps {
   readonly documentsClient?: GitDeliveryApiClient | undefined;
   /** Reads what the cards took for the Plan and the Summary; without one no actuals are shown. */
   readonly estimateClient?: EstimateApiClient | undefined;
+  /** The session chat routes; without one the session has no chat. */
+  readonly chatClient?: ChatApiClient | undefined;
+  /** The stream the chat's live messages arrive on; without one, the session store's. */
+  readonly eventStreamClient?: EventStreamClient | null | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -263,6 +268,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onCopyToProject,
     documentsClient,
     estimateClient,
+    chatClient,
+    eventStreamClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -402,9 +409,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
+  const [chatOpen, setChatOpen] = useState<boolean>(false);
+  const [chatFocusKey, setChatFocusKey] = useState<number>(0);
+  const closeChat = useCallback((): void => { setChatOpen(false); }, []);
+  const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
+  // One drawer on the right at a time: asked for over the inspector, the chat closes it and takes the focus.
+  const toggleChat = useCallback((): void => {
+    if (inspectedInvocationId === null) {
+      setChatOpen((open) => !open);
+      return;
+    }
+    setInspectedInvocation(null);
+    setChatOpen(true);
+    setChatFocusKey((key) => key + 1);
+  }, [inspectedInvocationId]);
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -855,6 +876,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </ActionMenu>
           )}
 
+          {chatClient === undefined ? null : <SessionChatToggle open={chatOpen} onToggle={toggleChat} />}
+
           <Button
             variant="secondary"
             size="sm"
@@ -956,8 +979,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         })}
       </nav>
 
-      {/* Active View Panel */}
-      <main className={diffExpanded ? 'flex min-h-0 flex-1 flex-col' : 'flex-1'}>
+      {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
+      <div className="flex min-h-0 flex-1">
+      <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}>
             <Suspense fallback={<SessionViewFallback />}>
@@ -976,6 +1000,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>
+      {chatOpen && chatClient !== undefined ? (
+        // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
+        // takes the focus of a click inside on no control, so a `c` typed next is no shortcut.
+        <div data-testid={CHAT_SLOT_TEST_ID} tabIndex={-1} className="flex shrink-0 outline-none max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
+          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} focusKey={chatFocusKey} onClose={closeChat} />
+        </div>
+      ) : null}
+      </div>
 
       {copyDialogOpen ? (
         <CopyToProjectModal

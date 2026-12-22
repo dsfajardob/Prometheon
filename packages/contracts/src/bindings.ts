@@ -1197,6 +1197,12 @@ export type ChatMessage = {
 	invocation_id?: string | null,
 	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
 	created_at_utc_ms: number,
+	/**
+	 *  Its place in the store's order of messages (`chat_messages.seq`): a later message of a
+	 *  thread has a greater one. The daemon sets it on every message it answers or announces;
+	 *  a client shows a thread in this order, in order of arrival where it is missing.
+	 */
+	seq?: number | null,
 };
 
 /**  One chat message (`cmg_` and a ULID). */

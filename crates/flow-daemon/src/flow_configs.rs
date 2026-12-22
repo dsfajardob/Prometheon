@@ -170,7 +170,23 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
             validate_default_pins(&extracted)?;
         }
     }
-    Ok(())
+    validate_default_responder(
+        (graph.ui_meta.as_ref()).and_then(|meta| meta.default_responder_agent_id.as_ref()),
+    )
+}
+
+/// `default_responder_agent_id` must be a safe agent id. Whether that agent exists is not
+/// checked: a flow may be written before its agents, and one that names nobody known falls back
+/// to the app's coordinator.
+fn validate_default_responder(agent_id: Option<&AgentId>) -> Result<(), DaemonError> {
+    match agent_id {
+        Some(id) if crate::agent_configs::validate_safe_agent_id(id).is_err() => {
+            Err(DaemonError::Unprocessable(format!(
+                "default_responder_agent_id '{id}' must be a safe agent id (letters, digits, '_' and '-')"
+            )))
+        }
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Validates declarative `default_pins` on a flow config: unique non-empty names, non-blank
@@ -1240,6 +1256,7 @@ fn validate_flow_config_structure(
     )?;
     validate_step_checks(config)?;
     validate_default_pins(config)?;
+    validate_default_responder(config.default_responder_agent_id.as_ref())?;
     ensure_flow_config_cli_ids(config)?;
     Ok(())
 }
@@ -2996,6 +3013,51 @@ mod tests {
                 }
                 (want, got) => return Err(format!("case {want:?}: got {got:?}").into()),
             }
+        }
+        Ok(())
+    }
+
+    /// The flow's default responder is a safe agent id on import and on save; the agent need not
+    /// exist yet, and a key-shaped value is refused by the secret scan of the whole flow.
+    #[test]
+    fn default_responder_is_a_safe_agent_id_on_import_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let secret = format!("sk-live-{}", "a1".repeat(12));
+        let cases: [(&str, Option<&str>); 5] = [
+            ("agt_not_in_this_flow", None),
+            ("../escape", Some("default_responder_agent_id '../escape'")),
+            ("agt lead", Some("default_responder_agent_id 'agt lead'")),
+            ("", Some("default_responder_agent_id ''")),
+            (&secret, Some("forbidden_secret")),
+        ];
+        for (agent_id, refusal) in cases {
+            let mut raw = checked_flow();
+            raw["default_responder_agent_id"] = serde_json::json!(agent_id);
+            let config: FlowConfigFile = serde_json::from_value(raw.clone())?;
+            let graph = TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+            let results = [
+                validate_and_compile_imported_flow(raw, true, true).map(|_| ()),
+                validate_flow_for_write(&graph),
+            ];
+            for result in results {
+                match (refusal, result) {
+                    (None, Ok(())) => {}
+                    (Some(want), Err(DaemonError::Unprocessable(message))) => {
+                        assert!(message.contains(want), "{message}");
+                    }
+                    (Some(want), Err(DaemonError::FieldValidation(errors))) => {
+                        let first = errors.first().ok_or("no error")?;
+                        assert_eq!(first.code, want);
+                        assert!(first.field.ends_with("default_responder_agent_id"));
+                    }
+                    (want, got) => return Err(format!("{agent_id} {want:?}: {got:?}").into()),
+                }
+            }
+            let saved = TurnRoundFlowEngine.extract_config_file(&graph, true)?;
+            assert_eq!(
+                saved.default_responder_agent_id,
+                config.default_responder_agent_id
+            );
         }
         Ok(())
     }
