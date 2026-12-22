@@ -16,6 +16,7 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 | `opencode-first.stdout.jsonl` | opencode 2.6.5 | `opencode run --format json --auto -- <prompt>` |
 | `opencode-session-export-*.json` | opencode 2.6.5 | `opencode session export <id>` of the run's session and of its two child sessions |
 | `agy-first.stdout.jsonl` | agy 1.6.1 | `agy --output-format stream-json --dangerously-skip-permissions --prompt=<prompt>` |
+| `agy-first-json.stdout.json` | agy 1.6.1 | a second run with `--output-format json` (what the class asks for today), the other flags the same |
 | `pi-first.stdout.jsonl` | pi 1.8.0 | `pi --print --mode json --no-session --no-skills --no-prompt-templates --no-context-files` with the prompt on stdin |
 
 ## What was changed after recording
@@ -47,5 +48,5 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   child session (`info.parentID`) with its own `tokens`, read with `opencode session export`.
   `opencode run` 2.6.5 lists no `--tools` flag in its help.
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
-  type `subagent`. `result.usage` is one total. The class asks for `json` today, which was not recorded.
+  type `subagent`. `result.usage` is one total. The class asks for `json` today: that output (a second run, `agy-first-json.stdout.json`) is one object with the same keys as the stream's last `result` line (`conversation_id`, `duration_seconds`, `num_turns`, `response`, `status`, `usage`) and shows no step and no sub-agent.
 - **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
