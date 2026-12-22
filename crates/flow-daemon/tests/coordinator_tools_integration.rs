@@ -13,7 +13,7 @@
 
 mod support;
 
-use std::{sync::atomic::AtomicU32, time::Duration};
+use std::time::Duration;
 
 use axum::{
     body::{Body, to_bytes},
@@ -190,14 +190,14 @@ fn context(f: &Fixture) -> ToolContext {
     }
 }
 
+/// A scope on the fixture's thread in `chat`, its reply having made `made` changes already.
+fn scope_in(f: &Fixture, chat: ChatId, commands: &[Kind], made: u32) -> CoordinatorScope {
+    let (sid, asked) = (f.sid.clone(), f.asked.clone());
+    CoordinatorScope::new(sid, chat, asked, commands.to_vec(), made)
+}
+
 fn scope(f: &Fixture, commands: &[Kind]) -> CoordinatorScope {
-    CoordinatorScope {
-        session_id: f.sid.clone(),
-        chat_id: default_chat_id(&f.sid),
-        in_reply_to: f.asked.clone(),
-        commands: commands.to_vec(),
-        changes_made: AtomicU32::new(0),
-    }
+    scope_in(f, default_chat_id(&f.sid), commands, 0)
 }
 
 fn issue(f: &Fixture, scope: CoordinatorScope) -> TestResult<RunTicket> {
@@ -508,10 +508,7 @@ async fn a_ticket_makes_at_most_its_changes_and_says_when_a_note_was_not_stored(
         Kind::CreateCard,
         Kind::ReturnCardToBacklog,
     ];
-    let last = CoordinatorScope {
-        changes_made: AtomicU32::new(CHANGES_MAX - 1),
-        ..scope(&f, &commands)
-    };
+    let last = scope_in(&f, default_chat_id(&f.sid), &commands, CHANGES_MAX - 1);
     let t = issue(&f, last)?;
     let card = |title: &str| json!({ "title": title });
     let unknown = json!({ "card_code": "C-99" });
@@ -527,10 +524,7 @@ async fn a_ticket_makes_at_most_its_changes_and_says_when_a_note_was_not_stored(
     );
     assert_eq!(notes(&f).await?.len(), 1);
 
-    let lost = CoordinatorScope {
-        chat_id: ChatId::from("cht_none"),
-        ..scope(&f, &commands)
-    };
+    let lost = scope_in(&f, ChatId::from("cht_none"), &commands, 0);
     let (answer, error) = tool(&f, &issue(&f, lost)?, "create_card", card("C")).await?;
     let text = answer["text"].as_str().unwrap_or_default();
     assert!(!error && text.ends_with("could not be stored."), "{answer}");

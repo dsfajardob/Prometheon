@@ -587,6 +587,7 @@ async fn submitted_decisions_are_kept_in_output_json() -> TestResult {
             check_command: None,
             publish_node_events: true,
             cancel: CancellationToken::new(),
+            coordinator: None,
         };
         let result = fx.runner.run(&fx.store, req).await;
         assert_eq!(result.error_class, None, "{:?}", result.error_message);

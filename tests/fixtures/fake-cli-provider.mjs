@@ -102,6 +102,9 @@ function parseArgs(argv) {
     outputFormat: null,
     verbose: false,
     mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
+    // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
+    // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
+    toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
   };
 
   let i = 0;
@@ -374,6 +377,18 @@ async function main() {
       })}\n`,
     );
     await sleep(30_000);
+  }
+
+  for (const [i, params] of opts.toolCalls.entries()) {
+    const res = await fetch(process.env.PROMETHEON_TOOL_URL ?? '', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET ?? ''}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }),
+    });
+    process.stderr.write(`tool ${params.name}: HTTP ${res.status}\n`);
   }
 
   if (opts.quotaExhausted) {

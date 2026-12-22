@@ -7,10 +7,14 @@
 
 //! Who answers a plain session chat message (ORCHESTRATOR-04): one CLI run of the flow's
 //! default responder or the app's coordinator, through the invocation runner, in the session's
-//! own folder. A session paused for a reason, an ended one and an emergency stop under way
-//! start no CLI: one `System` note says why.
+//! own folder, with the served commands it declares. A session paused for a reason, an ended
+//! one and an emergency stop under way start no CLI: one `System` note says why. Stop now and
+//! Cancel of the session, and an emergency stop, cut a reply in flight.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Mutex, PoisonError},
+};
 
 use async_trait::async_trait;
 use flow_contracts::{
@@ -37,7 +41,7 @@ use crate::{
     chat_db::{NewChatMessage, post_chat_message},
     coordinator_tools::{served, session_state_json},
     error::Spec002ApiError,
-    invocation_runner::InvocationRequest,
+    invocation_runner::{CoordinatorReply, InvocationRequest},
     preferences_routes::effective_preferences,
     routes::AppState,
     sessions_routes::{find_session_store_for_write, load_agents_vec_for_scope},
@@ -47,6 +51,34 @@ use crate::{
 
 const EMERGENCY_STOP: &str = "An emergency stop is under way, so nobody answers in this chat now.";
 const CUT: &str = "The reply was stopped before it was finished.";
+/// Added to a reply's system prompt when its commands cannot be reached this time.
+pub(crate) const NO_COMMANDS_THIS_REPLY: &str = "Your commands cannot be reached for this reply: \
+     answer in words only, and if you were asked to change something, say it was not done.";
+const NO_COMMANDS_NOTE: &str =
+    "This reply cannot use its commands, so it answers in words only and changes nothing.";
+
+/// The session chat replies in flight, by session: Stop now and Cancel cut them.
+#[derive(Debug, Default)]
+pub struct CoordinatorRuns(Mutex<Vec<(SessionId, CancellationToken)>>);
+
+impl CoordinatorRuns {
+    fn add(&self, session_id: SessionId, token: CancellationToken) {
+        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|(_, token)| !token.is_cancelled());
+        runs.push((session_id, token));
+    }
+
+    /// Cuts every reply in flight in session `session_id`.
+    pub fn cut(&self, session_id: &SessionId) {
+        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|(sid, token)| {
+            if sid == session_id {
+                token.cancel();
+            }
+            !token.is_cancelled()
+        });
+    }
+}
 
 /// What resolving who answers reads; no process starts and nothing is stored.
 pub(crate) struct Facts {
@@ -161,6 +193,13 @@ impl ChatDispatchHook for CoordinatorResponder {
         let state = &self.state;
         let found = find_session_store_for_write(state, &request.session_id).await;
         let (store, session) = found.map_err(|err| contract(err.0.detail))?;
+        let message = &request.message;
+        let mut reply = CoordinatorReply {
+            session_id: session.id.clone(),
+            chat_id: message.chat_id.clone(),
+            in_reply_to: message.id.clone(),
+            commands: Vec::new(),
+        };
         let reason = session.pause_reason.as_ref();
         let why = match check_coordinator_session_eligibility(session.status, reason) {
             Err(why) => why.to_owned(),
@@ -174,18 +213,22 @@ impl ChatDispatchHook for CoordinatorResponder {
                     match facts.resolve(responder.as_ref(), &settings) {
                         Err(why) => unavailable_words(&why),
                         Ok(resolved) => {
-                            let message = &request.message;
                             let thread = store.db().list_chat_messages(&message.chat_id).await;
                             let thread = thread.map_err(contract)?;
-                            let prompt = reply_prompt(&store, &session, &thread, message).await;
-                            let (state, message) = (state.clone(), message.clone());
+                            reply.commands = served_commands(&resolved);
+                            let prompt = reply_prompt(&store, &session, &thread, &reply).await;
+                            let cancel = loose.token().child_token();
+                            let runs = state.run_manager.coordinator_runs();
+                            runs.add(session.id.clone(), cancel.clone());
+                            let state = state.clone();
                             tokio::spawn(async move {
-                                let (sid, cancel) = (&session.id, loose.token());
+                                let (to, cut) = (reply.clone(), cancel.clone());
                                 let ran =
-                                    run_coordinator(&state, &store, sid, &resolved, prompt, cancel);
+                                    run_coordinator(&state, &store, &resolved, prompt, to, cut);
                                 let answer = ran.await;
+                                cancel.cancel();
                                 drop(loose);
-                                post_reply(&store, &session, &message, answer).await;
+                                post_reply(&store, &session, &reply, answer).await;
                             });
                             return Ok(true);
                         }
@@ -193,20 +236,20 @@ impl ChatDispatchHook for CoordinatorResponder {
                 }
             },
         };
-        post_reply(&store, &session, &request.message, Err((why, None))).await;
+        post_reply(&store, &session, &reply, Err((why, None))).await;
         Ok(false)
     }
 }
 
 /// The reply's prompt: the thread up to the message answered (the newest of it), the session
-/// state, and no command: a reply's CLI gets no tool server yet.
+/// state and the reply's commands.
 async fn reply_prompt(
     store: &WorkspaceStore,
     session: &Session,
     thread: &[ChatMessage],
-    message: &ChatMessage,
+    reply: &CoordinatorReply,
 ) -> ComposedPromptBundle {
-    let answered = thread.iter().position(|m| m.id == message.id);
+    let answered = thread.iter().position(|m| m.id == reply.in_reply_to);
     let history = &thread[..answered.map_or(thread.len(), |at| at + 1)];
     let filter = ArtifactFilter {
         session_id: Some(session.id.clone()),
@@ -214,15 +257,27 @@ async fn reply_prompt(
     };
     let artifacts = store.db().list_artifacts(&filter).await.unwrap_or_default();
     let summary = session_state_json(session, &artifacts).to_string();
-    build_coordinator_prompt(history, &summary, &[])
+    build_coordinator_prompt(history, &summary, &reply.commands)
+}
+
+/// The `System` note of a reply whose attempt `invocation_id` runs without its commands.
+pub(crate) async fn note_no_commands(
+    store: &WorkspaceStore,
+    reply: &CoordinatorReply,
+    invocation_id: &str,
+) {
+    if let Ok(Some(session)) = store.db().get_session(&reply.session_id, None).await {
+        let why = (NO_COMMANDS_NOTE.to_owned(), Some(invocation_id.to_owned()));
+        post_reply(store, &session, reply, Err(why)).await;
+    }
 }
 
 /// Stores the answer as the coordinator's message, or the sentence saying why there is none
-/// as a `System` note; either replies to `message`.
+/// as a `System` note; either replies to the message the reply answers.
 async fn post_reply(
     store: &WorkspaceStore,
     session: &Session,
-    message: &ChatMessage,
+    reply: &CoordinatorReply,
     answer: Result<Answered, (String, Option<String>)>,
 ) {
     let new = match answer {
@@ -237,11 +292,11 @@ async fn post_reply(
         },
     };
     let new = NewChatMessage {
-        in_reply_to: Some(message.id.clone()),
+        in_reply_to: Some(reply.in_reply_to.clone()),
         ..new
     };
-    if let Err(err) = post_chat_message(store, session, &message.chat_id, new).await {
-        tracing::warn!(chat_id = %message.chat_id, error = %err, "a chat reply was not stored");
+    if let Err(err) = post_chat_message(store, session, &reply.chat_id, new).await {
+        tracing::warn!(chat_id = %reply.chat_id, error = %err, "a chat reply was not stored");
     }
 }
 
@@ -249,15 +304,15 @@ async fn post_reply(
 pub(crate) type Answered = (String, AgentAttribution, String);
 
 /// One read-only CLI run of `resolved` on a prompt in the session's own folder, with no shell
-/// and no network tools, cut by its token. `Err`: the sentence to show instead (a cut run's is
-/// [`CUT`]) and the run, if any. Who answered is the CLI and model of the attempt that did: a
-/// fallback's when the run moved.
+/// and no network tools but the reply's commands, cut by its token. `Err`: the sentence to show
+/// instead (a cut run's is [`CUT`]) and the run, if any. Who answered is the CLI and model of
+/// the attempt that did: a fallback's when the run moved.
 pub(crate) async fn run_coordinator(
     state: &AppState,
     store: &WorkspaceStore,
-    session_id: &SessionId,
     resolved: &ResolvedCoordinator,
     mut prompt: ComposedPromptBundle,
+    reply: CoordinatorReply,
     cancel: CancellationToken,
 ) -> Result<Answered, (String, Option<String>)> {
     let registry = state.harness_registry.as_ref();
@@ -322,7 +377,7 @@ pub(crate) async fn run_coordinator(
         node_id,
         agent_id: profile.id.clone(),
         iteration: 1,
-        session_id: Some(session_id.clone()),
+        session_id: Some(reply.session_id.clone()),
         turn_id: None,
         card_id: None,
         parent_invocation_id: None,
@@ -341,6 +396,7 @@ pub(crate) async fn run_coordinator(
         check_command: None,
         publish_node_events: true,
         cancel,
+        coordinator: Some(reply),
     };
     let runner = state.run_manager.invocation_runner();
     let result = runner.run(store, request).await;

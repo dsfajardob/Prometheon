@@ -572,8 +572,9 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
-    /// Whoever answers session chat messages: the coordinator's responder, registered at boot.
-    /// With none, a message is stored and nobody is asked (`dispatched: false`).
+    /// Whoever answers session chat messages: the coordinator's responder. Production sets it
+    /// once, at start; only tests clear or replace it. With none, a message is stored and nobody
+    /// is asked (`dispatched: false`).
     pub chat_dispatch: Arc<std::sync::RwLock<Option<Arc<dyn flow_contracts::ChatDispatchHook>>>>,
 }
 
@@ -586,7 +587,8 @@ impl AppState {
             .clone()
     }
 
-    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody).
+    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody): once
+    /// at start in production, again only in tests.
     pub fn set_chat_dispatch(&self, hook: Option<Arc<dyn flow_contracts::ChatDispatchHook>>) {
         let slot = self.chat_dispatch.write();
         *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
