@@ -768,4 +768,19 @@ mod tests {
         assert_eq!(left, vec![(1, true, true), (2, true, false)]);
         assert!(state.held.is_empty());
     }
+
+    /// A command line is read for one process, when a person asks for it, and never kept. The
+    /// watch looks at every process of every run and stores what it sees, so neither it nor the
+    /// runner that drives it may ever call that read.
+    #[test]
+    fn the_watch_never_reads_a_command_line() {
+        // In two parts, so that this test does not find its own text.
+        let read = concat!("read_process_", "command_line");
+        for (file, source) in [
+            ("process_watch.rs", include_str!("process_watch.rs")),
+            ("runner.rs", include_str!("runner.rs")),
+        ] {
+            assert!(!source.contains(read), "{file} names {read}");
+        }
+    }
 }
