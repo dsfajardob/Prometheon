@@ -6,23 +6,23 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 
 ## RESUME HERE (active Line A session, 2026-12-22)
 Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in `.worktrees/_orchestration/recheck/`.
-- **First Steps 1–7 COMPLETE:**
-  - Merged & ticked (gate PASS + review SHIP): `CONTEXT-02B` (`d6356021`), `CONTEXT-03` (`a71fd5d1`), `MASKING-01` (`9ee0543b`), `KEYS-03C` (`fd08cb01`), `ASSET-01` (`5ad6f192`), `CONTEXT-02` (`825e6d1d`), `ENVIRONMENT-06B` (`decb2312`), `ASSETPATH-03F` (`3a5809d3`), `ATTENTION-02B` (`fffa0223`), `KEYS-03B` (`0425128f`, `FTR-KEYS` 6/6 done), `CUSTOM-02B` (`1d980847`, includes Decision 3 `HumanReview` plain-run refusal).
-  - Feature merges completed: `LIVE` into `feature/EPC-012-INSIDE` (`0e11c826`), `QUESTIONS` into `feature/EPC-011-ATTENTION` (`a5b31dcd`), `LIVE` into `feature/EPC-018-MASKING` (`e5d8e881`).
-  - `COACH` (`COACH-01..05`): review fix (`0af8f38e`), 10-shot browser check (both themes, 0 console errors), and full `--rust` gate PASSED; merged into `epic/EPC-014-prompt-lab-plugin` (`97e9bc67`). `COACH-06`, `COACH-07` remain.
-  - All 7 pre-build checks (`MIXED`, `NESTED`, `HANDOVER`, `TREE`, `ART`, `MEDIA`, `STUDIO`) finished and synced into `IMPLEMENTATION_PLAN.md` (+50 split rows -> 844 total plan rows).
-- **Building now (Step 8):** `ENVIRONMENT-07` (finishes `FTR-ENVIRONMENT`), `ATTENTION-02C` (finishes `FTR-ATTENTION` for H4), and `ORCHESTRATOR-03C` (`FTR-ORCHESTRATOR` for H4).
+- **Features Completed & Merged:**
+  - **`FTR-ENVIRONMENT` (`10/10`):** Merged onto `dev` (`e7397636`, **workspace schema 38**; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS). `fix/active-nodes-work-only` retired (both commits on `dev`).
+  - **`FTR-COACH` (`01..05` + `06`):** `01..05` on `epic/EPC-014-prompt-lab-plugin` (`97e9bc67`, 10-shot browser check + full gate PASS); `COACH-06` merged (`6fb03a2b`). Only `COACH-07` remains (awaits H4 `holds_tool_limits`).
+  - **`FTR-ATTENTION` (`8/8`):** Whole-feature reviews `SHIP`, 6-shot browser check (0 console errors), and full `--rust` gate PASSED; merged into `epic/EPC-011-human-coordination`.
+  - **`FTR-KEYS` (`6/6`) & `FTR-CUSTOM` (`7/7`):** `CUSTOM` passed whole-feature reviews `SHIP`, 4-shot browser check (0 console errors), and full `--rust` gate; merged into `epic/EPC-006-custom-and-composite-work` and `feature/EPC-006-CONTEXT`.
+  - **Other merged tasks:** `MASKING-01..04, 06` (`1a72680c`), `CONTEXT-01, 02, 02B, 03, 03B, 03C`, `ORCHESTRATOR-03C, 04B` (`99c5f3be`), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
+- **Building now:** `ORCHESTRATOR-03B` (then `07` + Decisions 1 & 2 -> H4), `MASKING-05` (then `07`), and `INSIDE-03C` (H6).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
-2. **Quota (2026-12-16):** pause only at 90% of a 5-hour window or 95% weekly.
+2. **Quota (2026-12-22):** check `agy usage`; wait at **95% of 5-hour window** (`<= 5%` remaining) and **stop all work at 97% weekly** (`<= 3%` remaining). Deliver high-level summary table at 1:00 PM.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 5. **Routing & CPU caps (`RULES.md`):** 16 shared cores; start nothing while 5-min load > 12; at most 3 building agents, 2 fast gates, 1 full gate; independent review on contracts, engine, storage, or security.
-6. **Load-fix branch:** merge `fix/active-nodes-work-only` (`ba59cdfd`, `a4916dd4`) into every task worktree at open and every in-flight branch before its gate until both commits reach `dev`.
 
 ## Line A state & active user decisions
-- **On `dev`:** EPC-007 (`a5c678f4`), EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3, **workspace schema 37**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
+- **On `dev`:** EPC-007 (`a5c678f4`), EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3, schema 37), EPC-018 `ENVIRONMENT` (`e7397636`, **workspace schema 38**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
 - **All 5 product decisions settled (2026-12-21 23:36):**
   1. Chat-made cards wait as drafts until user click before any agent takes them; returning a running card to Backlog asks for confirmation first (`ORCHESTRATOR`).
   2. Codex allowed in chat under its read-only sandbox (`holds_tool_limits = true`) with UI note that local Codex MCP/plugins remain reachable (`ORCHESTRATOR`).
@@ -45,5 +45,5 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-550 of 844 plan rows done (65%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+563 of 844 plan rows done (67%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
