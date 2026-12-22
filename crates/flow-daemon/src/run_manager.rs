@@ -1556,6 +1556,16 @@ impl RunManager {
                     Some((n.id.clone(), ov.clone()))
                 })
                 .collect(),
+            // A Prompt Lab run (a cell or the judge) starts no sub-agents: the person confirmed
+            // its cost from an estimate of its prompt alone, and the judge only reads. The same
+            // switch is set on the trial flow's own node below, which the binder reads.
+            RunLaunch::Trial { lab: Some(_), .. } => BTreeMap::from([(
+                NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
+                AgentOverride {
+                    sub_agents: Some(false),
+                    ..AgentOverride::default()
+                },
+            )]),
             RunLaunch::Config { .. } | RunLaunch::Trial { .. } => BTreeMap::new(),
         };
 
@@ -1686,12 +1696,17 @@ impl RunManager {
                 workspace_root: _,
                 brief,
                 agent,
-                lab: _,
+                lab,
             } => {
                 if let Some(agent) = agent {
                     agents_btree.insert(agent_id.clone(), *agent);
                 }
-                let authored = trial_flow(&agent_id, &brief);
+                let mut authored = trial_flow(&agent_id, &brief);
+                for node in &mut authored.nodes {
+                    if let (Some(_), NodeKind::Agent { overrides, .. }) = (&lab, &mut node.kind) {
+                        overrides.get_or_insert_default().sub_agents = Some(false);
+                    }
+                }
                 validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
                 let bound = bind_flow_graph(
                     authored,
