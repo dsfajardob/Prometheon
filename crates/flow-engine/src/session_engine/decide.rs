@@ -517,6 +517,13 @@ fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
     if let Some(failed) = failed.and_then(|((t, _), _)| state.turn(t)) {
         return hold(Some(failed), HoldReason::Failed);
     }
+    let pending: Vec<&super::state::EngineCard> = state
+        .open_cards()
+        .filter(|c| !state.succeeded(&turn.turn_id, Some(&c.id)) && !state.blocked_out(c))
+        .collect();
+    if !pending.is_empty() && pending.iter().all(|c| state.waits_on_chat_draft(c)) {
+        return hold(Some(turn), HoldReason::NoCards);
+    }
     let blocked = state
         .open_cards()
         .filter(|c| !state.succeeded(&turn.turn_id, Some(&c.id)))
@@ -581,6 +588,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: CardKind::Work,
+                chat_draft: false,
             },
         }
     }
@@ -1300,6 +1308,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: false,
                 kind: CardKind::Work,
+                chat_draft: false,
             },
         };
         let cards = [card("C1", &[]), left_out, card("C3", &["D"])];
@@ -1826,6 +1835,7 @@ pub(super) mod tests {
                 column: BoardColumn::InProgress,
                 selected: true,
                 kind: CardKind::Integration,
+                chat_draft: false,
             },
         }
     }
@@ -1839,6 +1849,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: CardKind::FollowUp,
+                chat_draft: false,
             },
         }
     }

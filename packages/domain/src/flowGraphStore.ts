@@ -179,6 +179,8 @@ export interface FlowGraphStoreState {
   readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
   /** Who answers a session chat message that mentions nobody; `null` removes the key (the app's orchestrator answers). */
   readonly setDefaultResponder: (agentId: AgentId | null) => void;
+  /** Updates both `default_pins` and `default_responder_agent_id` in one single undo step (or no-ops if unchanged). */
+  readonly setSessionDefaults: (pins: readonly FlowDefaultPinDef[] | null, responderAgentId: AgentId | null) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
@@ -693,6 +695,21 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return { ...nextPatch, validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: res.warnings };
       });
     };
+    const normalizeDefaultPins = (pins: readonly FlowDefaultPinDef[] | null): FlowDefaultPinDef[] | undefined => {
+      if (pins === null || pins.length === 0) return undefined;
+      return pins.map((pin) => ({
+        name: pin.name.trim(),
+        ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
+        source:
+          pin.source.kind === 'kpi'
+            ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
+            : pin.source.kind === 'step_output'
+              ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
+              : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
+        ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
+        ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
+      }));
+    };
     return {
     flowId: initialFlow.id,
     name: initialFlow.name,
@@ -768,19 +785,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const state = get();
       const snapshot = buildFlowGraph(state);
       const nextMeta = editableFlowUiMeta(state.flowUiMeta);
-      if (pins !== null && pins.length > 0) {
-        nextMeta.default_pins = pins.map((pin) => ({
-          name: pin.name.trim(),
-          ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
-          source:
-            pin.source.kind === 'kpi'
-              ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
-              : pin.source.kind === 'step_output'
-                ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
-                : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
-          ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
-          ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
-        }));
+      const normalized = normalizeDefaultPins(pins);
+      if (normalized !== undefined) {
+        nextMeta.default_pins = normalized;
       } else {
         delete nextMeta.default_pins;
       }
@@ -797,6 +804,36 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         delete nextMeta.default_responder_agent_id;
       }
       set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
+    setSessionDefaults(pins: readonly FlowDefaultPinDef[] | null, responderAgentId: AgentId | null): void {
+      const state = get();
+      const prevPins = normalizeDefaultPins(state.flowUiMeta?.default_pins ?? null);
+      const nextPins = normalizeDefaultPins(pins);
+      const prevResponder = state.flowUiMeta?.default_responder_agent_id ?? null;
+      const pinsChanged = JSON.stringify(prevPins ?? []) !== JSON.stringify(nextPins ?? []);
+      const responderChanged = prevResponder !== responderAgentId;
+      if (!pinsChanged && !responderChanged) {
+        return;
+      }
+      const snapshot = buildFlowGraph(state);
+      const nextMeta = editableFlowUiMeta(state.flowUiMeta);
+      if (nextPins !== undefined) {
+        nextMeta.default_pins = nextPins;
+      } else {
+        delete nextMeta.default_pins;
+      }
+      if (responderAgentId !== null) {
+        nextMeta.default_responder_agent_id = responderAgentId;
+      } else {
+        delete nextMeta.default_responder_agent_id;
+      }
+      set({
+        flowUiMeta: nextMeta,
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), snapshot],
+        redoStack: [],
+      });
     },
 
     addFlowTurn(title: string, description?: string): FlowTurnDef {

@@ -6289,8 +6289,11 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
-/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
-{ type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+ *  Backlog, with an optional comment kept on its move.
+ */
+{ type: "return_card"; card_id: CardId; comment?: string | null; from_chat?: boolean | null } | 
 /**
  *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
  *  added or taken off): refused, with nothing changed, while the run holds the card.

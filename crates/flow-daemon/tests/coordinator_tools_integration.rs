@@ -1692,6 +1692,10 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             .1
         );
         let manual_s = api(f, &format!("/api/sessions/{manual_sid}"), Value::Null).await?;
+        let ready_id = manual_s["cards"][0]["id"]
+            .as_str()
+            .ok_or("no ready id")?
+            .to_owned();
         let draft_id = manual_s["cards"][1]["id"]
             .as_str()
             .ok_or("no draft id")?
@@ -1700,6 +1704,19 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             .as_str()
             .ok_or("no draft code")?
             .to_owned();
+        // One-way `chat_draft` latch: a non-draft card cannot be marked `chat_draft: true`.
+        let (latch_st, latch_err) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{manual_sid}/cards/{ready_id}"),
+            json!({ "chat_draft": true }),
+        )
+        .await?;
+        assert_eq!(latch_st, StatusCode::UNPROCESSABLE_ENTITY, "{latch_err}");
+        assert!(
+            latch_err.to_string().contains("cannot_mark_chat_draft"),
+            "{latch_err}"
+        );
         let gate_wait = Instant::now();
         let (gate_id, gate_ver) = loop {
             let attn = api(f, "/api/attention", Value::Null).await?;
@@ -1734,6 +1751,144 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             )),
             "{sel_err}"
         );
+
+        // Gateless prerequisite order test: when C-2 depends on unaccepted chat_draft C-1,
+        // accepting C-2 first must keep C-2 waiting in Backlog (NOT falsely moved to Blocked),
+        // re-marking C-2 `chat_draft: true` is rejected with 422, and accepting C-1 afterwards
+        // runs C-1 -> C-2 to Done.
+        let mut gateless_flow = flow.clone();
+        let gateless_flow_id = "flw_decisions_gateless".to_owned();
+        gateless_flow["flow_id"] = json!(gateless_flow_id);
+        gateless_flow["turns"][0]
+            .as_object_mut()
+            .ok_or("turn obj")?
+            .remove("gate");
+        std::fs::write(
+            tpl_dir.join(format!("{gateless_flow_id}.json")),
+            serde_json::to_string_pretty(&gateless_flow)?,
+        )?;
+        cf.script(&[
+            ("FAKE_CLI_SLEEP_MS", "10".to_owned()),
+            ("FAKE_CLI_RESULT_TEXT", "Built.".to_owned()),
+        ])?;
+        let dep_launched = api(
+            f,
+            "/api/sessions",
+            json!({
+                "project_id": project_id,
+                "flow_id": gateless_flow_id,
+                "title": "Draft Prerequisite Order",
+                "brief": "Accept dependent card before prerequisite draft",
+                "cards_by": "user",
+                "yolo_enabled": true,
+                "turns": []
+            }),
+        )
+        .await?;
+        let dep_sid = SessionId::new(dep_launched["id"].as_str().ok_or("no dep sid")?);
+        let dep_scope = CoordinatorScope::new(dep_sid.clone(), None, vec![Kind::CreateCard], 0);
+        let mut dep_ctx = super::context(f);
+        dep_ctx.session_id = Some(dep_sid.clone());
+        let dep_ticket =
+            f.d.state()
+                .tool_service
+                .issue_coordinator(dep_ctx, dep_scope, Duration::from_secs(60))
+                .ok_or("no dep ticket")?;
+        assert!(
+            !tool(
+                f,
+                &dep_ticket,
+                "create_card",
+                json!({ "title": "Prereq draft" })
+            )
+            .await?
+            .1
+        );
+        let dep_s1 = api(f, &format!("/api/sessions/{dep_sid}"), Value::Null).await?;
+        let c1_id = dep_s1["cards"][0]["id"]
+            .as_str()
+            .ok_or("no c1 id")?
+            .to_owned();
+        let c1_code = dep_s1["cards"][0]["code"]
+            .as_str()
+            .ok_or("no c1 code")?
+            .to_owned();
+        assert!(
+            !tool(
+                f,
+                &dep_ticket,
+                "create_card",
+                json!({ "title": "Dependent draft" })
+            )
+            .await?
+            .1
+        );
+        let dep_s2 = api(f, &format!("/api/sessions/{dep_sid}"), Value::Null).await?;
+        let c2_id = dep_s2["cards"][1]["id"]
+            .as_str()
+            .ok_or("no c2 id")?
+            .to_owned();
+        let (dep_link_st, _) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{dep_sid}/cards/{c2_id}"),
+            json!({ "depends_on_codes": [c1_code] }),
+        )
+        .await?;
+        assert_eq!(dep_link_st, StatusCode::OK);
+        let (acc_c2_st, _) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{dep_sid}/cards/{c2_id}"),
+            json!({ "chat_draft": false }),
+        )
+        .await?;
+        assert_eq!(acc_c2_st, StatusCode::OK);
+        let (relatch_st, relatch_err) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{dep_sid}/cards/{c2_id}"),
+            json!({ "chat_draft": true }),
+        )
+        .await?;
+        assert_eq!(
+            relatch_st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{relatch_err}"
+        );
+        assert!(
+            relatch_err.to_string().contains("cannot_mark_chat_draft"),
+            "{relatch_err}"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let dep_waiting = api(f, &format!("/api/sessions/{dep_sid}"), Value::Null).await?;
+        assert_eq!(
+            dep_waiting["cards"][1]["column"],
+            json!("Backlog"),
+            "dependent card C-2 must wait in Backlog, NOT move to Blocked: {dep_waiting}"
+        );
+        let (acc_c1_st, _) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{dep_sid}/cards/{c1_id}"),
+            json!({ "chat_draft": false }),
+        )
+        .await?;
+        assert_eq!(acc_c1_st, StatusCode::OK);
+        let dep_done_wait = Instant::now();
+        loop {
+            let cur = api(f, &format!("/api/sessions/{dep_sid}"), Value::Null).await?;
+            if cur["cards"][0]["column"] == json!("Done")
+                && cur["cards"][1]["column"] == json!("Done")
+            {
+                break;
+            }
+            assert!(
+                dep_done_wait.elapsed() < Duration::from_secs(15),
+                "C-1 -> C-2 never completed after accepting C-1: {cur}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
 
         let launched = api(
             f,

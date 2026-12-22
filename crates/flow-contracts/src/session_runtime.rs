@@ -1719,11 +1719,14 @@ pub enum SessionCommand {
         card_id: CardId,
         confirm_delete_commits: bool,
     },
-    /// A person returns the card to the Backlog, with an optional comment kept on its move.
+    /// A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+    /// Backlog, with an optional comment kept on its move.
     ReturnCard {
         card_id: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_chat: Option<bool>,
     },
     /// A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
     /// added or taken off): refused, with nothing changed, while the run holds the card.

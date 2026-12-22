@@ -149,9 +149,25 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:4100/api/sessions/ses_dash/pins', expect.objectContaining({ method: 'PUT' }));
   });
 
-  it('opens FlowDefaultPinsDialog from DedicatedFlowGraphView ActionMenu and round-trips default_pins to FlowConfigFile', async () => {
-    useFlowGraphStore.getState().loadFlow(createBlankTurnAwareFlow('Test Flow'));
-    const firstStepId = useFlowGraphStore.getState().flowUiMeta?.turns[0]?.id ?? 'turn_1';
+  it('opens FlowDefaultPinsDialog from DedicatedFlowGraphView ActionMenu and round-trips default_pins + default_responder_agent_id in a single undo step', async () => {
+    const blank = createBlankTurnAwareFlow('Test Flow');
+    const firstStepId = blank.ui_meta?.turns[0]?.id ?? 'turn_1';
+    useFlowGraphStore.getState().loadFlow({
+      ...blank,
+      nodes: [
+        ...blank.nodes,
+        {
+          id: 'node_resp',
+          label: 'Lead Responder',
+          position: { x: 240, y: 0 },
+          inputs: [],
+          outputs: [],
+          kind: { Agent: { agent_id: 'agt_resp', output_globs: [] } },
+          ui_meta: { turn_id: firstStepId },
+        },
+      ],
+    });
+    expect(useFlowGraphStore.getState().undoStack).toHaveLength(0);
 
     render(
       <DedicatedFlowGraphView
@@ -174,6 +190,8 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     fireEvent.click(await screen.findByTestId('toolbar-default-pins'));
     expect(screen.getByTestId('flow-default-pins-dialog')).toBeTruthy();
 
+    fireEvent.change(screen.getByTestId('flow-chat-responder'), { target: { value: 'agt_resp' } });
+
     fireEvent.click(screen.getByTestId('default-pins-add-btn'));
     fireEvent.change(screen.getByTestId('default-pin-name-0'), { target: { value: 'pass_rate' } });
     fireEvent.change(screen.getByTestId('default-pin-label-0'), { target: { value: 'Pass rate' } });
@@ -188,11 +206,24 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     fireEvent.change(screen.getByTestId('default-pin-field-path-1'), { target: { value: 'summary.note' } });
     fireEvent.click(screen.getByTestId('default-pins-save-btn'));
 
+    const expectedPins = [
+      { name: 'pass_rate', label: 'Pass rate', source: { kind: 'kpi' as const, kpi_name: 'pass_rate' }, value_kind: 'number' as const, unit: '%' },
+      { name: 'summary_note', source: { kind: 'step_output' as const, step_id: firstStepId, field_path: 'summary.note' } },
+    ];
     const config = turnRoundFlowEngine.extractConfigFile(useFlowGraphStore.getState().toFlowGraph());
-    expect(config.default_pins).toEqual([
-      { name: 'pass_rate', label: 'Pass rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
-      { name: 'summary_note', source: { kind: 'step_output', step_id: firstStepId, field_path: 'summary.note' } },
-    ]);
+    expect(config.default_pins).toEqual(expectedPins);
+    expect(config.default_responder_agent_id).toBe('agt_resp');
+    expect(useFlowGraphStore.getState().undoStack).toHaveLength(1);
+
+    // Re-applying identical defaults pushes 0 extra undo steps.
+    useFlowGraphStore.getState().setSessionDefaults(expectedPins, 'agt_resp');
+    expect(useFlowGraphStore.getState().undoStack).toHaveLength(1);
+
+    // One undo restores both default_pins and default_responder_agent_id together.
+    useFlowGraphStore.getState().undoGraphMutation();
+    const undone = turnRoundFlowEngine.extractConfigFile(useFlowGraphStore.getState().toFlowGraph());
+    expect(undone.default_pins).toBeUndefined();
+    expect(undone.default_responder_agent_id).toBeUndefined();
   });
 
   it('enforces DESIGN.md semantic OKLCH token compliance across new UI files', () => {

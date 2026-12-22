@@ -43,7 +43,9 @@ use flow_engine::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
+        cards::{
+            CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
+        },
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -136,6 +138,12 @@ pub struct SessionDrivers {
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnCardOutcome {
+    Returned,
+    StagedPendingConfirm,
+}
+
 pub(crate) enum Answer {
     Delivered(FolderDeliveryResult),
     BroughtIn(MergeOutcome),
@@ -146,9 +154,9 @@ pub(crate) enum Answer {
     CardDeleted(Result<(), DriverRefusal>),
     /// The delivery's record with its taken-back mark, or why nothing was changed.
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
-    /// The cards went back to the Backlog (put back after a take-back, or returned by a
-    /// person), or why none did.
-    Requeued(Result<(), DriverRefusal>),
+    /// The cards went back to the Backlog (put back after a take-back, returned by a person,
+    /// or staged for Board confirmation from chat), or why none did.
+    Requeued(Result<ReturnCardOutcome, DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
     /// A person's change of a card (an edit, a merge tried again) was made, or why not.
@@ -1720,12 +1728,7 @@ impl Driver {
                 state.outputs.extend(output);
             }
         }
-        state.cards = session
-            .cards
-            .iter()
-            .filter(|c| c.chat_draft != Some(true))
-            .map(engine_card)
-            .collect();
+        state.cards = session.cards.iter().map(engine_card).collect();
         let mut linked = BTreeMap::new();
         for c in &session.cards {
             if c.kind == Some(CardKind::Integration) && c.round > 0 {
@@ -2838,9 +2841,21 @@ impl Driver {
         } else if let SessionCommand::TakeBack { delivery_id } = command {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
-            Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
-        } else if let SessionCommand::ReturnCard { card_id, comment } = command {
-            Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
+            let outcome = self
+                .requeue_taken_back(card_ids)
+                .await?
+                .map(|()| ReturnCardOutcome::Returned);
+            Ok(Answer::Requeued(outcome))
+        } else if let SessionCommand::ReturnCard {
+            card_id,
+            comment,
+            from_chat,
+        } = command
+        {
+            Ok(Answer::Requeued(
+                self.return_card(&card_id, comment, from_chat == Some(true))
+                    .await?,
+            ))
         } else if let SessionCommand::EditCard { .. } | SessionCommand::MergeCard { .. } = command {
             self.change_card(command).await
         } else if let SessionCommand::DeliveryTimingChanged = command {
@@ -2864,11 +2879,52 @@ impl Driver {
         &mut self,
         card_id: &CardId,
         comment: Option<String>,
-    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        from_chat: bool,
+    ) -> Result<Result<ReturnCardOutcome, DriverRefusal>, DaemonError> {
         let session = self.session().await?;
         let card = session.cards.iter().find(|c| &c.id == card_id);
         let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
         let run = (!is_ended(session.status)).then_some(&self.state);
+        if from_chat {
+            let kind = card.kind.unwrap_or_default();
+            let has_live_run = (self.run_ids.iter())
+                .any(|(k, r)| k.card_id.as_ref() == Some(card_id) && self.live.contains(r));
+            let has_running_work = !is_ended(session.status)
+                && (card.column == BoardColumn::InProgress
+                    || in_work(&self.state, card_id)
+                    || has_live_run
+                    || self.starts.iter().any(|st| &st.card_id == card_id));
+            if kind != CardKind::Integration && card.column != BoardColumn::Done && has_running_work
+            {
+                let staged = comment.unwrap_or_default();
+                let mut changed = false;
+                edit_session(self.store.db(), &self.sid, self.ended, |s| {
+                    let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id) else {
+                        return Ok(false);
+                    };
+                    if c.kind == Some(CardKind::Integration) || c.column == BoardColumn::Done {
+                        return Ok(false);
+                    }
+                    let next = Some(staged.clone());
+                    changed = c.pending_chat_return != next;
+                    c.pending_chat_return = next;
+                    c.updated_at_utc_ms = now_utc_ms();
+                    Ok(true)
+                })
+                .await?;
+                if changed {
+                    self.event(
+                        SessionEvent::CardUpdated {
+                            card_id: card_id.clone(),
+                            changed_fields: vec!["pending_chat_return".to_owned()],
+                        },
+                        None,
+                    )
+                    .await?;
+                }
+                return Ok(Ok(ReturnCardOutcome::StagedPendingConfirm));
+            }
+        }
         if check_edit(card, run) == Err(CardLocked::Chosen) {
             let card_id = card_id.clone();
             self.apply(EngineEvent::CardReturned {
@@ -2885,7 +2941,7 @@ impl Driver {
                 *entry = (self.state.round, BTreeSet::new());
             }
             entry.1.insert(card_id);
-            return Ok(Ok(()));
+            return Ok(Ok(ReturnCardOutcome::Returned));
         }
         let returned = CardMoveReason::Returned;
         let kind = card.kind.unwrap_or_default();
@@ -2901,7 +2957,7 @@ impl Driver {
         self.returned_runs.extend(cut);
         let card_id = card_id.clone();
         self.apply(EngineEvent::CardReturned { card_id })?;
-        Ok(Ok(()))
+        Ok(Ok(ReturnCardOutcome::Returned))
     }
 
     /// Cuts each run of the card going as a cancel cuts a run, its attempt recorded as stopped
@@ -6238,11 +6294,23 @@ impl Driver {
             }
         }
         for card in &session.cards {
-            let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
-            if let Some(known) = known {
-                known.depends_on_codes.clone_from(&card.depends_on_codes);
+            let was_draft = self
+                .state
+                .cards
+                .iter()
+                .find(|c| c.id == card.id)
+                .map(|c| c.chat_draft);
+            if let Some(was_draft) = was_draft {
+                if let Some(known) = self.state.cards.iter_mut().find(|c| c.id == card.id) {
+                    known.depends_on_codes.clone_from(&card.depends_on_codes);
+                }
+                if was_draft && card.chat_draft != Some(true) {
+                    self.apply(EngineEvent::CardAccepted {
+                        card_id: card.id.clone(),
+                    })?;
+                }
                 self.align_card(&card.id, card.column)?;
-            } else if card.chat_draft != Some(true) {
+            } else {
                 self.apply(EngineEvent::CardAdded {
                     card: engine_card(card),
                 })?;
@@ -8695,6 +8763,7 @@ async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
 
 fn engine_card(card: &SessionCard) -> EngineCard {
     let kind = card.kind.unwrap_or_default();
+    let chat_draft = card.chat_draft == Some(true);
     let (id, code, depends_on_codes) = (
         card.id.clone(),
         card.code.clone(),
@@ -8705,8 +8774,9 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         code,
         depends_on_codes,
         column: card.column,
-        selected: !matches!(kind, CardKind::Integration | CardKind::FollowUp),
+        selected: !chat_draft && !matches!(kind, CardKind::Integration | CardKind::FollowUp),
         kind,
+        chat_draft,
     }
 }
 

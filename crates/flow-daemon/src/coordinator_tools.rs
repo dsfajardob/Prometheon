@@ -59,11 +59,12 @@ use crate::{
     projects_db::WorkspaceListEntry,
     projects_routes::{build_project_from_parts, default_workspace_record},
     routes::AppState,
+    session_driver::ReturnCardOutcome,
     sessions_routes::{
         MAX_CARD_COMMENT_CHARS, RequestedCardsError, add_requested_card_drafts, add_session_card,
         cards_step_session_eligible, check_card_text, find_session_store_for_write,
         load_agents_vec_for_scope, load_launch_flow, load_probed_project_folders, owner_routes,
-        pause_session_as_coordinator, return_card_to_backlog, stage_chat_return_if_running,
+        pause_session_as_coordinator, return_card_from_chat,
     },
     settings::read_user_settings,
     tool_service::{
@@ -564,20 +565,14 @@ async fn run(
                 ));
             };
             let (card_id, code) = (card.id.clone(), card.code.clone());
-            let staged = Box::pin(stage_chat_return_if_running(
-                state,
-                sid,
-                &card_id,
-                comment.as_deref(),
-            ))
-            .await
-            .map_err(said)?;
-            if staged {
-                return Ok(Done::Changed(note_card_return_requested(&code)));
-            }
-            let returned = Box::pin(return_card_to_backlog(state, sid, card_id, comment)).await;
-            returned.map_err(said)?;
-            Ok(Done::Changed(note_card_returned(&code)))
+            let (_, outcome) = Box::pin(return_card_from_chat(state, sid, card_id, comment))
+                .await
+                .map_err(said)?;
+            let note = match outcome {
+                ReturnCardOutcome::Returned => note_card_returned(&code),
+                ReturnCardOutcome::StagedPendingConfirm => note_card_return_requested(&code),
+            };
+            Ok(Done::Changed(note))
         }
         CoordinatorCommand::RequestCardsStep { request } => {
             Box::pin(start_cards_step(state, ctx, scope, request))

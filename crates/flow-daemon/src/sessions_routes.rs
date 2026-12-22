@@ -92,8 +92,8 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, SessionDrivers, StoredCheck, edit_session, findings_note,
-        remove_session_card_worktrees,
+        Answer, RUN_GONE, ReturnCardOutcome, SessionDrivers, StoredCheck, edit_session,
+        findings_note, remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
@@ -3696,6 +3696,16 @@ pub(crate) async fn update_session_card_once(
         }
     }
 
+    if req.chat_draft == Some(true) && card_snapshot.chat_draft != Some(true) {
+        let why =
+            "Only a draft card from the chat can hold chat_draft; it cannot be turned back on.";
+        return Err(unprocessable_field(
+            "chat_draft",
+            "cannot_mark_chat_draft",
+            why,
+        ));
+    }
+
     let now = now_utc_ms();
     if let Some(card) = session.cards.get_mut(card_idx) {
         if let Some(raw_title) = req.title {
@@ -4254,6 +4264,44 @@ pub(crate) async fn return_card_to_backlog(
     card_id: CardId,
     raw_comment: Option<String>,
 ) -> Result<Session, Spec002ApiError> {
+    let (saved, _) = Box::pin(return_card_to_backlog_inner(
+        state,
+        session_id,
+        card_id,
+        raw_comment,
+        false,
+    ))
+    .await?;
+    Ok(saved)
+}
+
+/// Returns `card_id` on behalf of the chat coordinator (`from_chat = true`): on a driven
+/// session, `Driver::return_card` atomically checks whether the card has running work inside the
+/// driver's actor loop and stages `pending_chat_return` without cutting runs if so; on a
+/// driverless session, checks live work and `InProgress` under `SessionTries`.
+pub(crate) async fn return_card_from_chat(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+) -> Result<(Session, ReturnCardOutcome), Spec002ApiError> {
+    Box::pin(return_card_to_backlog_inner(
+        state,
+        session_id,
+        card_id,
+        raw_comment,
+        true,
+    ))
+    .await
+}
+
+async fn return_card_to_backlog_inner(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+    from_chat: bool,
+) -> Result<(Session, ReturnCardOutcome), Spec002ApiError> {
     let (store, session) = find_session_store_for_write(state, session_id).await?;
     let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
     if !session.cards.iter().any(|card| card.id == card_id) {
@@ -4262,24 +4310,26 @@ pub(crate) async fn return_card_to_backlog(
     if let Some(ref raw) = raw_comment {
         check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
     }
-    let comment = raw_comment
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
+    let staged_comment = raw_comment
+        .as_deref()
+        .map_or_else(String::new, |c| c.trim().to_owned());
+    let comment = (!staged_comment.is_empty()).then(|| staged_comment.clone());
     let refused = |why: String| {
         let field = field_err("card_id", "card_not_returned", why.clone());
         Spec002ApiError::conflict(why, vec![field])
     };
-    if session.launch_snapshot.is_some() {
+    let outcome = if session.launch_snapshot.is_some() {
         let command = SessionCommand::ReturnCard {
             card_id: card_id.clone(),
             comment,
+            from_chat: from_chat.then_some(true),
         };
         let runs = Arc::clone(&state.run_manager);
         let drivers = &state.session_drivers;
         let answers =
             (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
         match answers.into_iter().next() {
-            Some(Answer::Requeued(Ok(()))) => {}
+            Some(Answer::Requeued(Ok(outcome))) => outcome,
             Some(Answer::Requeued(Err((_, why)))) => return Err(refused(why)),
             Some(
                 Answer::Delivered(_)
@@ -4294,14 +4344,55 @@ pub(crate) async fn return_card_to_backlog(
             | None => return Err(crate::delivery_routes::unexpected()),
         }
     } else {
-        // No driver: the same rule, and the card with its `CardMoved` in one write. This repeats
-        // the body of the driver's `move_card`: the two change together.
+        let mut live_work = false;
+        if from_chat {
+            let checkpoints = store.db().list_checkpoints(session_id).await?;
+            for (cid, run_id) in running_card_runs(&checkpoints) {
+                if cid == card_id
+                    && let Ok(Some(sub)) = state.run_manager.subscribe_run(&run_id).await
+                    && sub.done_rx.is_some()
+                {
+                    live_work = true;
+                    break;
+                }
+            }
+            if !live_work {
+                let refreshed =
+                    refreshed_session(&store, &state.run_manager, session.clone()).await;
+                if let Ok(filled) = with_stopped_by(&store, &state.session_drivers, refreshed).await
+                {
+                    live_work = filled
+                        .active_nodes
+                        .as_ref()
+                        .is_some_and(|ns| ns.iter().any(|n| n.card_ids.contains(&card_id)));
+                }
+            }
+        }
+        // No driver: the same rule, and the card with its `CardMoved` in one write (or staged
+        // `pending_chat_return` when `from_chat` meets running work).
         let mut tries = SessionTries::new(&store, session);
-        loop {
+        let (outcome, staged_changed) = loop {
             let mut session = tries.next().await?;
             let read = session.updated_at_utc_ms;
             let card = session.cards.iter_mut().find(|c| c.id == card_id);
             let card = card.ok_or_else(missing)?;
+            let kind = card.kind.unwrap_or_default();
+            if from_chat
+                && kind != flow_contracts::CardKind::Integration
+                && card.column != BoardColumn::Done
+                && (card.column == BoardColumn::InProgress || live_work)
+            {
+                let prev = card.pending_chat_return.clone();
+                let next = Some(staged_comment.clone());
+                let now = now_utc_ms();
+                card.pending_chat_return.clone_from(&next);
+                card.updated_at_utc_ms = now;
+                session.updated_at_utc_ms = now;
+                if write_session(&store, &session, read).await?.is_some() {
+                    break (ReturnCardOutcome::StagedPendingConfirm, prev != next);
+                }
+                continue;
+            }
             let from = card.column;
             let reason = CardMoveReason::Returned;
             let to = check_move(reason, Mover::Person, from).map_err(|r| refused(r.to_string()))?;
@@ -4331,99 +4422,33 @@ pub(crate) async fn return_card_to_backlog(
                 Err(DaemonError::Conflict { .. }) => {}
                 written => {
                     written?.ok_or_else(missing)?;
-                    break;
+                    break (ReturnCardOutcome::Returned, false);
                 }
             }
+        };
+        if staged_changed {
+            let ev = SessionEvent::CardUpdated {
+                card_id: card_id.clone(),
+                changed_fields: vec!["pending_chat_return".to_owned()],
+            };
+            let _ = crate::session_driver::commit_session_event(
+                &store,
+                &state.run_manager,
+                session_id,
+                None,
+                ev,
+            )
+            .await;
         }
-    }
+        outcome
+    };
     let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(with_stopped_by(&store, &state.session_drivers, saved).await?)
-}
-
-/// When `card_id` currently has running work (`InProgress`, an active flow node working on it,
-/// or a live run in `run_manager` for its current checkpoint), stages `pending_chat_return` on
-/// the card instead of cutting its work and answers `Ok(true)`. Answers `Ok(false)` when the
-/// card is not running so [`return_card_to_backlog`] can handle it immediately.
-pub(crate) async fn stage_chat_return_if_running(
-    state: &AppState,
-    session_id: &SessionId,
-    card_id: &CardId,
-    raw_comment: Option<&str>,
-) -> Result<bool, Spec002ApiError> {
-    let (store, session) = find_session_store_for_write(state, session_id).await?;
-    let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
-    if !session.cards.iter().any(|card| &card.id == card_id) {
-        return Err(missing());
-    }
-    if let Some(raw) = raw_comment {
-        check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
-    }
-    let staged_comment = raw_comment.map_or_else(String::new, |c| c.trim().to_owned());
-    let checkpoints = store.db().list_checkpoints(session_id).await?;
-    let mut live_work = false;
-    for (cid, run_id) in running_card_runs(&checkpoints) {
-        if &cid == card_id
-            && let Ok(Some(sub)) = state.run_manager.subscribe_run(&run_id).await
-            && sub.done_rx.is_some()
-        {
-            live_work = true;
-            break;
-        }
-    }
-    if !live_work {
-        let refreshed = refreshed_session(&store, &state.run_manager, session.clone()).await;
-        if let Ok(filled) = with_stopped_by(&store, &state.session_drivers, refreshed).await {
-            live_work = filled
-                .active_nodes
-                .as_ref()
-                .is_some_and(|ns| ns.iter().any(|n| n.card_ids.contains(card_id)));
-        }
-    }
-    let mut tries = SessionTries::new(&store, session);
-    let changed = loop {
-        let mut s = tries.next().await?;
-        let read = s.updated_at_utc_ms;
-        let card = s
-            .cards
-            .iter_mut()
-            .find(|c| &c.id == card_id)
-            .ok_or_else(missing)?;
-        if card.kind == Some(flow_contracts::CardKind::Integration)
-            || matches!(card.column, BoardColumn::Backlog | BoardColumn::Done)
-        {
-            return Ok(false);
-        }
-        let is_running = card.column == BoardColumn::InProgress || live_work;
-        if !is_running {
-            return Ok(false);
-        }
-        let prev = card.pending_chat_return.clone();
-        let next = Some(staged_comment.clone());
-        let now = now_utc_ms();
-        card.pending_chat_return.clone_from(&next);
-        card.updated_at_utc_ms = now;
-        s.updated_at_utc_ms = now;
-        if write_session(&store, &s, read).await?.is_some() {
-            break prev != next;
-        }
-    };
-    if changed {
-        let ev = SessionEvent::CardUpdated {
-            card_id: card_id.clone(),
-            changed_fields: vec!["pending_chat_return".to_owned()],
-        };
-        let _ = crate::session_driver::commit_session_event(
-            &store,
-            &state.run_manager,
-            session_id,
-            None,
-            ev,
-        )
-        .await;
-    }
-    Ok(true)
+    Ok((
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+        outcome,
+    ))
 }
 
 /// Tries the merge of a card that a failed merge left in Blocked again, through the session's
@@ -4474,7 +4499,7 @@ async fn requeue_taken_back_cards(
     let drivers = &state.session_drivers;
     let asked = drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command]);
     match asked.await?.into_iter().next() {
-        Some(Answer::Requeued(Ok(()))) => {
+        Some(Answer::Requeued(Ok(_))) => {
             let saved = store.db().get_session(&session_id, None).await?;
             let saved = saved.ok_or_else(|| {
                 Spec002ApiError::not_found(format!("Session '{session_id}' not found"))

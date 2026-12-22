@@ -178,7 +178,11 @@ describe('chatStore', () => {
 
     for (const [id, content] of [
       ['cmg_n1', 'Added card C-1 to the Backlog from the chat: Write tests'],
+      ['cmg_n1d', 'Added draft card C-1 to the Backlog from the chat (accept it on the Board to run): Write tests'],
+      ['cmg_n1s', 'Added 1 draft card from Zebra to the Backlog (accept it on the Board to run): C-2.'],
+      ['cmg_n1a', 'Asked Zebra for more cards; they will arrive in the Backlog when ready.'],
       ['cmg_n2', 'Returned card C-2 to the Backlog from the chat.'],
+      ['cmg_n2r', 'Asked to return running card C-2 to the Backlog from the chat — confirm on the Board before stopping its work.'],
       ['cmg_n3', 'Moved card C-3 to the Backlog from the chat.'],
       ['cmg_n4', 'Paused the session from the chat. Work already started finishes first.'],
       ['cmg_n5', 'This reply cannot use its commands, so it answers in words only and changes nothing.'],

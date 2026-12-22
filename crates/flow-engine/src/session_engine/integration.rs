@@ -604,6 +604,7 @@ mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind,
+                chat_draft: false,
             },
         };
         // Mixed board in round 1: A (Done), B (Blocked), C (returned), D (sent back),
@@ -624,6 +625,7 @@ mod tests {
                     column: BoardColumn::Backlog,
                     selected: false,
                     kind: CardKind::FollowUp,
+                    chat_draft: false,
                 },
             },
         ];
@@ -667,6 +669,7 @@ mod tests {
             column: BoardColumn::InProgress,
             selected: false,
             kind: CardKind::Work,
+            chat_draft: false,
         });
         assert_eq!(integration_due(&with_unselected), expected);
         let mut retrying_blocked = s.clone();
