@@ -57,6 +57,12 @@ impl CliHarnessBackend for FakeBackend {
     fn capabilities(&self) -> Vec<String> {
         Vec::new()
     }
+    fn harness_capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sub_agents: ClaudeCodeHarness.harness_capabilities().sub_agents,
+            ..HarnessCapabilities::default()
+        }
+    }
     fn build_agent_invocation_args(
         &self,
         _: &str,
