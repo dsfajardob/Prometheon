@@ -262,14 +262,19 @@ pub struct ImpactRecord {
 /// workspace's invocations (read-only) and never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProposalImpact {
-    /// Invocations that started before `Proposal::accepted_at_utc_ms`.
+    /// Invocations that started before `Proposal::accepted_at_utc_ms` and since the previous
+    /// accepted or undone change of the same target (or the start of the record).
     pub before: ImpactRecord,
-    /// Invocations that started after it and, once undone, before the undo
-    /// (`Proposal::settled_at_utc_ms`).
+    /// Invocations that started after it and before its undo (`Proposal::settled_at_utc_ms`) or
+    /// the next accepted or undone change of the same target, whichever is first.
     pub after: ImpactRecord,
     /// With fewer runs than this on either side, a screen shows the counts and compares
     /// nothing (the same threshold as `AgentPerformanceRecord::min_runs_threshold`).
     pub min_runs_threshold: u32,
+    /// The runs counted are those around the setting, not its own (a round limit: every step of
+    /// its flow; a talk line: the steps at its two ends), so a screen draws no success rate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_around: bool,
 }
 
 /// Where a review is.

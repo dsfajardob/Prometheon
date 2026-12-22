@@ -9,10 +9,11 @@
 //! A person's answer to the coach's proposals, through the routes and never a CLI: accepting
 //! writes the definition file through its own update path with a version naming the proposal, an
 //! edited value is written and checked like a proposed one, refusing changes no byte, an undo puts
-//! the value before back once; a target changed since, a target gone, control characters, a model
-//! outside the catalog, a key-shaped prompt and a second click write nothing; a shipped agent
-//! becomes the user's file; the plugin off closes every route; the list shows each accepted
-//! proposal's impact and changes nothing.
+//! the value before back once; a target changed since, a target gone, control or hidden
+//! characters, a model outside the catalog, a key-shaped prompt, a second click and a lab record
+//! that cannot be written write nothing; a retry of a half-written accept completes it only with
+//! the text written; a shipped agent becomes the user's file; the plugin off closes every route;
+//! the list shows each accepted proposal's impact and changes nothing.
 
 mod support;
 
@@ -30,7 +31,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, CliProviderDetector, HarnessDetection, HarnessId, LabReview, LoginState, PluginId,
-    Proposal, Session, SessionId,
+    Proposal, Session, SessionId, WorkspacePaths,
     session_runtime::{EventFilter, EventPayload, SessionEvent},
     traits::EventStore,
 };
@@ -41,6 +42,7 @@ use flow_daemon::{
     start_daemon_with_detector,
 };
 use serde_json::{Value, json};
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -304,6 +306,14 @@ fn files(dir: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
     Ok(out)
 }
 
+/// Runs `sql` on the lab's file directly, as another program or a newer build would.
+async fn on_lab(b: &Booted, sql: &'static str) -> TestResult {
+    let dir = WorkspacePaths::of(&b.ws).plugin_data_dir("prompt-lab");
+    let opts = SqliteConnectOptions::new().filename(dir.ok_or("dir")?.join("lab.db"));
+    sqlx::query(sql).execute(&mut opts.connect().await?).await?;
+    Ok(())
+}
+
 fn target(kind: &str, agent: &str) -> Value {
     json!({"kind": kind, "agent_id": agent})
 }
@@ -386,6 +396,10 @@ async fn accept_edit_refuse_and_undo_write_only_through_the_definition_path() ->
     );
     assert_eq!(refused, (&json!(0), &json!(1)), "{impact}");
     assert!(impact["min_runs_threshold"].as_u64() > Some(0), "{impact}");
+    assert!(
+        impact.get("runs_around").is_none(),
+        "a prompt's own runs: {impact}"
+    );
     assert!(view("prp_limit").ok_or("listed")?["impact"].is_null());
 
     // Undo: the value before comes back as a new version, once.
@@ -453,21 +467,24 @@ async fn a_changed_or_missing_target_and_a_value_that_may_not_be_written_change_
             Some("Be careful."),
             "Be \u{7}careful.",
         ),
+        (
+            "prp_zw",
+            target("agent_system_prompt", a),
+            Some("Be careful."),
+            "Be care\u{200b}ful.",
+        ),
     ];
     b.propose("rev_1", &rows).await?;
     let before = b.file(a)?;
     let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789FAKEKEY";
+    let hidden = ["\u{200b}", "\u{e0041}", "\u{feff}", "\u{2028}", "\u{202e}"]
+        .map(|c| json!({"edited_value": format!("Be {c}careful.")}));
+    let hidden = hidden.map(|body| ("prp_bell", body, 422, "edited_value", "hidden_character"));
     let refused = [
         ("prp_old", json!({}), 409, "target", "target_changed"),
         ("prp_gone", json!({}), 409, "target", "target_changed"),
         ("prp_bell", json!({}), 422, "proposed", "control_characters"),
-        (
-            "prp_old",
-            json!({"edited_value": "Be \u{202e}careful."}),
-            422,
-            "edited_value",
-            "control_characters",
-        ),
+        ("prp_zw", json!({}), 422, "proposed", "hidden_character"),
         ("prp_model", json!({}), 422, "proposed", "not_in_catalog"),
         (
             "prp_model",
@@ -484,7 +501,7 @@ async fn a_changed_or_missing_target_and_a_value_that_may_not_be_written_change_
             "forbidden_secret",
         ),
     ];
-    for (id, body, status, field, want) in refused {
+    for (id, body, status, field, want) in refused.into_iter().chain(hidden) {
         let (s, r) = b.act(id, "accept", body).await?;
         assert_eq!(
             (s, r["fields"][0]["field"].as_str(), code(&r)),
@@ -493,6 +510,10 @@ async fn a_changed_or_missing_target_and_a_value_that_may_not_be_written_change_
         );
         assert!(!r.to_string().contains(key), "the key is echoed: {r}");
         assert_eq!(b.file(a)?, before, "{id} wrote");
+        if want == "hidden_character" {
+            let said = "The text holds a hidden character that the comparison does not show. Remove it and try again.";
+            assert_eq!(r["detail"], said, "{r}");
+        }
     }
     let list = b.list().await?;
     let pending = |v: &&Value| v["proposal"]["status"] == "pending";
@@ -627,5 +648,58 @@ async fn of_two_accepts_one_wins_the_list_changes_nothing_and_the_plugin_off_clo
     assert_eq!(call(&b.d, Method::GET, &uri, Value::Null).await?.0, 404);
     assert_eq!(b.file(a)?, file);
     assert!(!tmp.path().join("cli.log").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_written_changes_nothing_and_a_retry_completes_only_the_text_written()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let b = boot(tmp.path()).await?;
+    let a = b.agent.as_str();
+    let rows = [
+        (
+            "prp_main",
+            target("agent_main_prompt", a),
+            Some("Fix it."),
+            "Fix it now.",
+        ),
+        (
+            "prp_sys",
+            target("agent_system_prompt", a),
+            Some("Be careful."),
+            "Be brief.",
+        ),
+    ];
+    b.propose("rev_1", &rows).await?;
+    assert_eq!(b.act("prp_main", "accept", json!({})).await?.0, 200);
+    let (file, revisions) = (b.file(a)?, b.versions(a).await?.len());
+
+    // A newer build's lab file: neither an accept nor an undo touches the definition.
+    on_lab(&b, "PRAGMA user_version = 99").await?;
+    for (id, act) in [("prp_sys", "accept"), ("prp_main", "undo")] {
+        let (s, r) = b.act(id, act, json!({})).await?;
+        assert_eq!(s, 409, "{act}: {r}");
+        assert_eq!(b.file(a)?, file, "{act} wrote");
+    }
+    assert_eq!(b.versions(a).await?.len(), revisions);
+
+    // Written but not recorded: a retry with another text is refused, the text written completes it.
+    on_lab(&b, "PRAGMA user_version = 1").await?;
+    on_lab(
+        &b,
+        "UPDATE proposals SET json = json_set(json, '$.status', 'pending') WHERE k = 'prp_main'",
+    )
+    .await?;
+    let other = json!({"edited_value": "Fix it later."});
+    let (s, r) = b.act("prp_main", "accept", other).await?;
+    assert_eq!((s, code(&r)), (409, "already_applied"), "{r}");
+    let (s, p) = b.act("prp_main", "accept", json!({})).await?;
+    assert_eq!((s, p["status"].as_str()), (200, Some("accepted")), "{p}");
+    assert_eq!(
+        (b.file(a)?, b.versions(a).await?.len()),
+        (file, revisions),
+        "no second write"
+    );
     Ok(())
 }

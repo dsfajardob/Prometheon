@@ -12,7 +12,7 @@ use flow_contracts::{
 use serde::Deserialize;
 
 use crate::{
-    MIN_RUNS_FOR_STATS, collect_secret_pattern_hits, lab_review::ReviewSnapshot,
+    MIN_RUNS_FOR_STATS, adds_hidden_char, collect_secret_pattern_hits, lab_review::ReviewSnapshot,
     prompt_lab::is_unsafe_id,
 };
 
@@ -92,6 +92,8 @@ pub enum ProposalRefusal {
         target: ProposalTarget,
         pattern: String,
     },
+    #[error("The proposal for {} holds a hidden character that the comparison does not show.", label(.0))]
+    HiddenCharacter(ProposalTarget),
     #[error("The change to {} was not undone: the setting was changed since it was accepted.", label(.0))]
     Changed(ProposalTarget),
     #[error("This proposal was not accepted, so there is nothing to undo.")]
@@ -162,6 +164,9 @@ fn draft(
         return Err(ProposalRefusal::DuplicateTarget(target));
     }
     patch(&target, Some(&wire.proposed), snapshot, true)?;
+    if adds_hidden_char("", &reason) {
+        return Err(ProposalRefusal::HiddenCharacter(target));
+    }
     if let Some(pattern) = collect_secret_pattern_hits(&reason).into_iter().next() {
         return Err(ProposalRefusal::Secret { target, pattern });
     }
@@ -193,8 +198,9 @@ pub fn target_value(
 /// other field as it was; `None` unsets an optional setting.
 ///
 /// # Errors
-/// The target is missing or has no such setting, or the value changes nothing, is empty, holds
-/// a secret pattern, is an unsafe model or effort id, or is a limit out of its range.
+/// The target is missing or has no such setting, or the value changes nothing, is empty, adds a
+/// hidden character, holds a secret pattern, is an unsafe model or effort id, or is a limit out
+/// of its range.
 pub fn apply_proposal(
     target: &ProposalTarget,
     value: Option<&str>,
@@ -230,7 +236,8 @@ fn patch(
 ) -> Result<PatchedDefinition, ProposalRefusal> {
     let mut definition = definition(target, snapshot)?;
     let slot = slot(target, &mut definition)?;
-    if slot.get().as_deref() == value {
+    let held = slot.get();
+    if held.as_deref() == value {
         return Err(ProposalRefusal::NoChange(target.clone()));
     }
     let min = u32::from(!matches!(slot, Slot::OptWhole(_)));
@@ -239,6 +246,9 @@ fn patch(
     if let Some(value) = value.filter(|_| check) {
         if value.trim().is_empty() {
             return Err(ProposalRefusal::EmptyValue(target));
+        }
+        if adds_hidden_char(held.as_deref().unwrap_or(""), value) {
+            return Err(ProposalRefusal::HiddenCharacter(target));
         }
         if let Some(pattern) = collect_secret_pattern_hits(value).into_iter().next() {
             return Err(ProposalRefusal::Secret { target, pattern });
@@ -503,23 +513,28 @@ fn line_ops<'t>(a: &[&'t str], b: &[&'t str]) -> Vec<(char, &'t str)> {
 }
 
 /// The invocations behind an accepted proposal counted before and after it, each outcome its
-/// own count. Before: started before `accepted_at_utc_ms`; after: from then on and, once
-/// undone, before `undone_at_utc_ms`. Nothing is compared: with fewer runs than
-/// `min_runs_threshold` on either side, a screen shows the counts and says not enough runs yet.
+/// own count. Before: started from `since_utc_ms` (the previous change of the same setting;
+/// `None`: the start of the record) until `accepted_at_utc_ms`; after: from then until
+/// `until_utc_ms` (its undo or the next change of the same setting; `None`: now). Nothing is
+/// compared: with fewer runs than `min_runs_threshold` on either side, a screen shows the counts
+/// and says not enough runs yet.
 #[must_use]
 pub fn compute_proposal_impact(
     samples: &[ImpactSample],
+    since_utc_ms: Option<i64>,
     accepted_at_utc_ms: i64,
-    undone_at_utc_ms: Option<i64>,
+    until_utc_ms: Option<i64>,
 ) -> ProposalImpact {
     let (mut before, mut after) = (ImpactRecord::default(), ImpactRecord::default());
     for s in samples {
-        let side = if s.started_at_utc_ms < accepted_at_utc_ms {
-            &mut before
-        } else if undone_at_utc_ms.is_none_or(|undone| s.started_at_utc_ms < undone) {
-            &mut after
-        } else {
+        let at = s.started_at_utc_ms;
+        let side = if since_utc_ms.is_some_and(|t| at < t) || until_utc_ms.is_some_and(|t| at >= t)
+        {
             continue;
+        } else if at < accepted_at_utc_ms {
+            &mut before
+        } else {
+            &mut after
         };
         let add = |n: u32, yes: bool| n.saturating_add(u32::from(yes));
         side.runs = add(side.runs, true);
@@ -532,6 +547,7 @@ pub fn compute_proposal_impact(
         before,
         after,
         min_runs_threshold: MIN_RUNS_FOR_STATS,
+        runs_around: false,
     }
 }
 
@@ -737,6 +753,7 @@ mod tests {
             ProposalRefusal::EmptyValue(_) => "empty".to_owned(),
             ProposalRefusal::Malformed(_) => "malformed".to_owned(),
             ProposalRefusal::DuplicateTarget(_) => "duplicate".to_owned(),
+            ProposalRefusal::HiddenCharacter(_) => "hidden".to_owned(),
             ProposalRefusal::ReplyTooLarge
             | ProposalRefusal::ReplyNotReadable
             | ProposalRefusal::TooManyProposals { .. }
@@ -755,6 +772,40 @@ mod tests {
         for text in refusals.iter().map(ToString::to_string) {
             assert!(text.ends_with('.') && !text.contains("agt_gone"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_hidden_character_is_refused_unless_the_text_before_already_holds_it() {
+        let sys: ProposalTarget =
+            serde_json::from_value(json!({"kind": "agent_system_prompt", "agent_id": "agt_1"}))
+                .unwrap();
+        let refusal = ProposalRefusal::HiddenCharacter(sys.clone());
+        let hidden = Err(refusal.clone());
+        let parts = parts();
+        for c in ['\u{200b}', '\u{e0041}', '\u{feff}', '\u{2028}'] {
+            let value = format!("Be{c} careful.");
+            assert_eq!(
+                apply_proposal(&sys, Some(&value), &snap(&parts)),
+                hidden,
+                "{c:?}"
+            );
+        }
+        let mut joined = parts.clone();
+        let mut held = serde_json::to_value(&joined.0[0]).unwrap();
+        held["runtime"]["system_prompt"] = json!("Ask the 👩\u{200d}💻.");
+        joined.0[0] = serde_json::from_value(held).unwrap();
+        let kept = apply_proposal(&sys, Some("Ask the 👩\u{200d}💻 twice."), &snap(&joined));
+        assert!(kept.is_ok());
+        let added = apply_proposal(&sys, Some("Ask the \u{200c}👩\u{200d}💻."), &snap(&joined));
+        assert_eq!(added, hidden);
+        // Creation: a proposed value that adds one, and a reason holding any, are not kept.
+        let entry = |proposed: &str, reason: &str| json!({"target": sys, "proposed": proposed, "reason": reason});
+        let reply = json!({"proposals": [entry("Be\u{200b} brief.", "Two runs failed."),
+            entry("Be brief.", "Two runs\u{e0041} failed.")]});
+        let (drafts, refusals) =
+            parse_and_validate_proposals(&reply.to_string(), &snap(&parts), &[]);
+        assert!(drafts.is_empty());
+        assert_eq!(refusals, [refusal.clone(), refusal]);
     }
 
     #[test]
@@ -870,16 +921,24 @@ mod tests {
             fallback_moves: r[4],
         };
         // Above the minimum on both sides; the undo ends the record after.
-        let impact = compute_proposal_impact(&samples, 100, Some(160));
+        let impact = compute_proposal_impact(&samples, None, 100, Some(160));
         assert_eq!(
             (impact.before, impact.after),
             (record([5, 2, 3, 1, 0]), record([6, 3, 3, 0, 1]))
         );
         assert_eq!(impact.min_runs_threshold, MIN_RUNS_FOR_STATS);
         // Below it the counts are still the real ones, never zeros standing for "unknown".
-        let early = compute_proposal_impact(&samples, 100, Some(130));
+        let early = compute_proposal_impact(&samples, None, 100, Some(130));
         assert_eq!(early.after, record([3, 2, 1, 0, 1]));
         assert!(early.after.runs < early.min_runs_threshold);
-        assert_eq!(compute_proposal_impact(&samples, 100, None).after.runs, 10);
+        assert_eq!(
+            compute_proposal_impact(&samples, None, 100, None)
+                .after
+                .runs,
+            10
+        );
+        // The previous change of the same setting starts the record before.
+        let since = compute_proposal_impact(&samples, Some(30), 100, None);
+        assert_eq!(since.before, record([3, 1, 2, 1, 0]));
     }
 }

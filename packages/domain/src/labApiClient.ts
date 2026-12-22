@@ -302,7 +302,8 @@ const parseImpactRecord: P<ImpactRecord> = (v, f) => {
 };
 const parseImpact: P<ProposalImpact> = (v, f) => {
   const r = expectRecord(v, f);
-  return { before: at(r, 'before', parseImpactRecord, f), after: at(r, 'after', parseImpactRecord, f), min_runs_threshold: at(r, 'min_runs_threshold', num, f) };
+  const around = r['runs_around'] === true ? { runs_around: true } : {};
+  return { before: at(r, 'before', parseImpactRecord, f), after: at(r, 'after', parseImpactRecord, f), min_runs_threshold: at(r, 'min_runs_threshold', num, f), ...around };
 };
 const parseProposal: P<Proposal> = (v, f) => {
   const r = expectRecord(v, f);

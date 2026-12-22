@@ -205,6 +205,15 @@ fn is_format_char(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
+/// Whether `after` adds a hidden character to `before`: a format character or a line or paragraph
+/// separator that `before` does not already hold, so a comparison of the two cannot show it. Text
+/// that already uses the joiners of its script keeps them; text without one cannot gain one unseen.
+#[must_use]
+pub fn adds_hidden_char(before: &str, after: &str) -> bool {
+    let hidden = |c: char| is_format_char(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    after.chars().any(|c| hidden(c) && !before.contains(c))
+}
+
 /// Plugin-provided text as one quoted line: control and format characters, quotes and backticks
 /// become spaces, whitespace is folded, at most [`MAX_HELPER_DESCRIPTION_CHARS`] characters.
 fn quoted_line(text: &str) -> String {

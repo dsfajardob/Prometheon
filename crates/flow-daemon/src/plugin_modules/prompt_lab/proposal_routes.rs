@@ -1,9 +1,10 @@
 //! A person's answer to the coach's proposals (FTR-COACH): accept (the proposed value or their
-//! own), refuse, undo; only a click reaches these routes. Accept and undo write a definition only
-//! through the daemon's update path for an agent or a flow (`save_agent` / `save_flow_update`, as
-//! `PUT`: file first, schema and secret checks, then a version naming the proposal or the undo),
-//! under the definition lock, and only while the target, read once there, still holds the value
-//! the proposal was made against (an undo: what the acceptance wrote). A shipped agent or flow is
+//! own), refuse, undo; only through the app's write routes, never through an agent's tools. Accept
+//! and undo write a definition only through the daemon's update path for an agent or a flow
+//! (`save_agent` / `save_flow_update`, as `PUT`: file first, schema and secret checks, then a
+//! version naming the proposal or the undo), under the definition lock, once the lab's record is
+//! known to be writable, and only while the target, read once there, still holds the value the
+//! proposal was made against (an undo: what the acceptance wrote). A shipped agent or flow is
 //! saved, as by any edit, as the user's file that wins by id; its undo writes the shipped value
 //! back into that file. The record is then settled from the status read under the same lock (of
 //! two clicks one wins) and `ProposalSettled` is logged last in the reviewed session.
@@ -28,7 +29,7 @@ use flow_engine::{
 };
 use sqlx::Row;
 
-use super::{proposals, review_runner::conflict, routes};
+use super::{proposals, review_runner::conflict, routes, store::LabStore};
 use crate::{
     WorkspaceDb,
     definition_history::{
@@ -52,6 +53,10 @@ type Answer = ApiResult<Json<Proposal>>;
 const CHANGED: &str = "This changed since the proposal was made, so nothing was written.";
 const GONE: &str = "The agent, flow, node or talk line this proposal changes is no longer there, so nothing was written.";
 const SETTLED: &str = "This proposal was already settled.";
+const HIDDEN: &str =
+    "The text holds a hidden character that the comparison does not show. Remove it and try again.";
+const APPLIED: &str =
+    "This proposal was already applied with another text, so nothing was written.";
 
 /// A target's work runs in the workspace's sessions (so never a demo, trial, lab or review run):
 /// `?1` an agent's; else those of flow `?2`, at the nodes of the JSON array `?3` (`NULL`: all).
@@ -71,9 +76,10 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 /// `POST /proposals/{id}/accept`: 200 accepted (or after an edit) | 404 | 409 `target_changed`,
-/// `already_settled` | 422 on `proposed` or `edited_value` (`control_characters`,
-/// `forbidden_secret`, `no_change`, `empty`, `out_of_range`, `unsafe_id`, `not_in_catalog`, or a
-/// check of the definition's own save). Every refusal leaves the proposal pending.
+/// `already_settled`, `already_applied` | 422 on `proposed` or `edited_value`
+/// (`control_characters`, `hidden_character`, `forbidden_secret`, `no_change`, `empty`,
+/// `out_of_range`, `unsafe_id`, `not_in_catalog`, or a check of the definition's own save). Every
+/// refusal leaves the proposal pending.
 async fn accept(
     st: State<AppState>,
     scope: Scope,
@@ -112,6 +118,9 @@ async fn settle(State(st): State<AppState>, scope: Scope, AxumPath(id): Id, act:
             .await?
             .ok_or_else(missing)?;
         let (from, now) = (p.status, now_utc_ms());
+        // A record that cannot be written (read-only, or from a newer build) refuses before any
+        // definition changes.
+        drop(store.write().await?);
         let done = match act {
             Move::Accept(edited) => Box::pin(accepted(&st, p, edited, now)).await?,
             Move::Refuse if from == S::Pending => Proposal {
@@ -141,7 +150,7 @@ async fn accepted(
         return Err(conflict("status", "already_settled", SETTLED));
     }
     let field = edited.as_ref().map_or("proposed", |_| "edited_value");
-    let mut value = edited.unwrap_or_else(|| p.proposed.clone());
+    let value = edited.unwrap_or_else(|| p.proposed.clone());
     writable(field, &value)?;
     let def = definition(st, &p.target).await?;
     let snapshot = def.snapshot();
@@ -158,7 +167,9 @@ async fn accepted(
         // Written but not recorded (the daemon stopped between the two): complete the record.
         match (def.latest(st), held) {
             (Some(v), Some(held)) if v.origin.as_ref() == Some(&origin) => {
-                value = held;
+                if held != value {
+                    return Err(conflict(field, "already_applied", APPLIED));
+                }
                 v.revision
             }
             _ => return Err(conflict("target", "target_changed", CHANGED)),
@@ -196,15 +207,14 @@ async fn undone(st: &AppState, p: Proposal, now: i64) -> ApiResult<Proposal> {
 }
 
 /// What a value may not hold, whoever wrote it: a control character (but a line break or a tab), a
-/// text-direction mark, a key shape or a key variable with a value (the secret scan's sentence,
-/// which names the field, never the value).
+/// key shape or a key variable with a value (the secret scan's sentence, which names the field,
+/// never the value). A hidden character it adds is refused by the engine's patch.
 fn writable(field: &str, value: &str) -> ApiResult<()> {
-    let hidden = |c: char| {
-        (c.is_control() && !matches!(c, '\n' | '\t'))
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    if value.chars().any(hidden) {
-        let msg = "The value holds control characters or text-direction marks, which are not written into a definition.";
+    if value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        let msg = "The value holds control characters, which are not written into a definition.";
         return Err(field_err(field, "control_characters", msg));
     }
     let named: serde_json::Map<String, serde_json::Value> =
@@ -274,6 +284,7 @@ fn refused(field: &str, r: ProposalRefusal) -> Spec002ApiError {
         R::OutOfRange { .. } => "out_of_range",
         R::UnsafeId(_) => "unsafe_id",
         R::Secret { .. } => "forbidden_secret",
+        R::HiddenCharacter(_) => return field_err(field, "hidden_character", HIDDEN),
         R::ReplyTooLarge
         | R::ReplyNotReadable
         | R::TooManyProposals { .. }
@@ -438,30 +449,56 @@ impl Def {
     }
 }
 
-/// What each accepted or undone proposal changed: its target's work runs before and after it was
-/// accepted (until it was undone), each outcome its own count; `None` for the others, and when the
+/// What each accepted or undone proposal changed: its target's work runs since the previous
+/// accepted or undone change of the same target and before its acceptance, and from then until its
+/// undo or the next such change, each outcome its own count; `None` for the others, and when the
 /// runs cannot be read. A read: the workspace's store is looked up, never opened to write.
 pub(super) async fn impacts(
     st: &AppState,
     root: &Path,
+    store: &LabStore,
     all: &[Proposal],
 ) -> Vec<Option<ProposalImpact>> {
-    let Ok(WorkspaceLookup::Open(ws)) = st.workspaces.lookup(root).await else {
+    let lookup = st.workspaces.lookup(root).await;
+    let (Ok(WorkspaceLookup::Open(ws)), Ok(every)) =
+        (lookup, proposals::proposals(store, None).await)
+    else {
         return vec![None; all.len()];
     };
     let mut out = Vec::with_capacity(all.len());
     for p in all {
-        let counted = matches!(p.status, S::Accepted | S::AcceptedAfterEdit | S::Undone);
-        let undone = p.settled_at_utc_ms.filter(|_| p.status == S::Undone);
-        let Some(at) = p.accepted_at_utc_ms.filter(|_| counted) else {
+        let [Some(at), undone] = changes(p) else {
             out.push(None);
             continue;
         };
+        let near = every
+            .iter()
+            .filter(|q| q.target == p.target && q.proposal_id != p.proposal_id);
+        let times: Vec<i64> = near.flat_map(changes).flatten().collect();
+        let since = times.iter().copied().filter(|t| *t < at).max();
+        let until = times
+            .iter()
+            .copied()
+            .filter(|t| *t > at)
+            .chain(undone)
+            .min();
+        // A round limit's or a talk line's runs are those around it: no rate is drawn from them.
+        let runs_around = matches!(behind(&p.target), Behind::Nodes(_, None) | Behind::Line(..));
         let found = samples(st, ws.db(), &p.target).await;
         let found = found.inspect_err(|error| tracing::warn!(%error, "an impact was not read"));
-        out.push(found.ok().map(|s| compute_proposal_impact(&s, at, undone)));
+        out.push(found.ok().map(|s| ProposalImpact {
+            runs_around,
+            ..compute_proposal_impact(&s, since, at, until)
+        }));
     }
     out
+}
+
+/// When `p` changed its target: its acceptance (once accepted) and its undo.
+fn changes(p: &Proposal) -> [Option<i64>; 2] {
+    let counted = matches!(p.status, S::Accepted | S::AcceptedAfterEdit | S::Undone);
+    let undone = p.settled_at_utc_ms.filter(|_| p.status == S::Undone);
+    [p.accepted_at_utc_ms.filter(|_| counted), undone]
 }
 
 async fn samples(

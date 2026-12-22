@@ -611,7 +611,7 @@ async fn list(
         }
         (all, proposals::proposals(&store, source.as_ref()).await?)
     };
-    let impacts = proposal_routes::impacts(&st, root, &kept).await;
+    let impacts = proposal_routes::impacts(&st, root, &store, &kept).await;
     let views =
         (kept.into_iter().zip(impacts)).map(|(proposal, impact)| ProposalView { proposal, impact });
     let (coach, proposals) = (coach(&st, root, &scope).await, views.collect());
