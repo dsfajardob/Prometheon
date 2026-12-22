@@ -188,7 +188,8 @@ pub fn build_turns_from_flow(
                     expected_kind: step.output_kind,
                     description: step.description.clone(),
                 },
-                human_gate: step.gate.is_some(),
+                // A gate after, or "wait for me" in either spelling.
+                human_gate: step.gate.is_some() || step.waits_for_me(),
                 loop_label: None,
                 status,
                 started_at_utc_ms: None,
@@ -598,6 +599,18 @@ mod tests {
             assert_eq!(turns[2].agents[0].status, TurnStatus::Pending);
             assert!(turns[1].agents.is_empty(), "a2 is off");
         }
+        // A turn ticks "wait for me" for a step that waits, in either spelling, or has a gate.
+        let mut gated = flow();
+        gated.turns[0].wait_for_me = Some(true);
+        gated.turns[1].gate = serde_json::from_value(json!({ "kind": "approve_output" })).ok();
+        let req = CreateSessionRequest::default();
+        let none = BTreeSet::new();
+        let turns =
+            build_turns_from_flow(&SessionId::new("s"), &gated, &req, &none, &agents, || {
+                TurnId::new("trn")
+            });
+        let ticks: Vec<_> = turns.iter().map(|t| t.human_gate).collect();
+        assert_eq!(ticks, [true, true, false]);
     }
 
     #[test]

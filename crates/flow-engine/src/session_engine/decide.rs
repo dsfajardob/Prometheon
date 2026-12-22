@@ -1103,6 +1103,95 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// The gates `decide` asks to open.
+    fn opens(s: &SessionState) -> Vec<GateKind> {
+        let opened = |c: &EngineCommand| {
+            let EngineCommand::OpenGate { kind, .. } = c else {
+                return None;
+            };
+            Some(*kind)
+        };
+        decide(s).iter().filter_map(opened).collect()
+    }
+
+    /// Completes `turn` with card `C<round>` Done, then starts the next round with a new card.
+    pub(crate) fn next_round(s: SessionState, turn: &str, round: u32) -> Res<SessionState> {
+        let completed = EngineEvent::TurnCompleted {
+            turn_id: TurnId::new(format!("trn_{turn}")),
+        };
+        let done = EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_C{round}")),
+            to: BoardColumn::Done,
+        };
+        let (next, round) = (card(&format!("C{}", round + 1), &[]), round + 1);
+        run(
+            s,
+            &[completed, done, next, EngineEvent::RoundStarted { round }],
+        )
+    }
+
+    /// "Wait for me" beside an approval: the step waits before it starts and after its output
+    /// in every round of its loop. A retry runs again the attempt the person let start this
+    /// round, asking nothing; the next round waits again.
+    #[test]
+    fn wait_for_me_beside_an_approval_waits_before_and_after_in_every_round() -> Res<()> {
+        let extra = json!({ "step_mode": "per_card_loop", "wait_for_me": true,
+            "gate": { "kind": "approve_output" } });
+        let mut s = sess(vec![turn("build", 1, extra)?], &[card("C1", &[])])?;
+        let unit = |round: u32, attempt| {
+            let card = Some(format!("crd_C{round}"));
+            ("trn_build".to_owned(), card, attempt)
+        };
+        for round in 1..=3u32 {
+            let (wait, review, code) = (
+                format!("w{round}"),
+                format!("r{round}"),
+                format!("C{round}"),
+            );
+            assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe], "round {round}");
+            s = run(s, &[opened(&wait, "build", GateKind::PreTurnWaitForMe)?])?;
+            assert!(started(&decide(&s)).is_empty(), "round {round}");
+            s = run(s, &[decided(&wait, 1, GateDecision::Approve)?])?;
+            assert_eq!(started(&decide(&s)), [unit(round, 1)], "round {round}");
+            let mut k = key("build", Some(&code), 1)?;
+            if round == 2 {
+                // Its checks fail twice; the person's retry runs it again at once.
+                let (go, end) = (
+                    EngineEvent::TurnStarted { key: k.clone() },
+                    EngineEvent::RunFinished { key: k.clone() },
+                );
+                s = run(
+                    s,
+                    &[
+                        go,
+                        end.clone(),
+                        checked(&k, false, 1)?,
+                        end,
+                        checked(&k, false, 2)?,
+                    ],
+                )?;
+                s = run(
+                    s,
+                    &[EngineEvent::TurnRetried {
+                        turn_id: k.turn_id.clone(),
+                    }],
+                )?;
+                assert_eq!(
+                    (opens(&s), started(&decide(&s))),
+                    (vec![], vec![unit(round, 2)])
+                );
+                k = key("build", Some(&code), 2)?;
+            }
+            s = pass(s, &k)?;
+            assert_eq!(opens(&s), [GateKind::ApproveOutput], "round {round}");
+            s = run(s, &[opened(&review, "build", GateKind::ApproveOutput)?])?;
+            assert!(opens(&s).is_empty() && started(&decide(&s)).is_empty());
+            s = run(s, &[decided(&review, 1, GateDecision::Approve)?])?;
+            s = next_round(s, "build", round)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn round_limit_stops_at_limit_or_completes() -> Res<()> {
         let end = |status| Some(EngineCommand::EndSession { status });
