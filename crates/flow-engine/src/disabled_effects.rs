@@ -258,22 +258,21 @@ pub fn predict_disabled_node_effects(
             if orig_agents > 0 && rem_agents == 0 && matches!(node.kind, NodeKind::Agent { .. }) {
                 errors.push("Disabling leaves zero executable agent nodes in the flow".to_owned());
             }
-            if matches!(node.kind, NodeKind::Agent { .. })
-                && let Some(tid) = turn_id(node)
-                && turns.iter().any(|t| {
-                    t.id == *tid
-                        && (t.output_name.is_some() || t.gate.is_some())
-                        && orig_turns.get(&t.id).copied().unwrap_or(0) > 0
-                        && rem_turns.get(&t.id).copied().unwrap_or(0) == 0
-                })
-            {
+            // One sentence a step, by its name. A step whose agents are all off still runs while
+            // a code node gives its value (the launch check agrees), so that case says nothing.
+            if let Some(step) = step_left_without_value(&run, node, turns) {
+                let agents =
+                    |counts: &BTreeMap<&StepId, usize>| counts.get(&step.id).copied().unwrap_or(0);
+                let last_agent_off = matches!(node.kind, NodeKind::Agent { .. })
+                    && agents(&orig_turns) > 0
+                    && agents(&rem_turns) == 0;
+                let missing = if last_agent_off {
+                    "agents"
+                } else {
+                    "node that returns its value"
+                };
                 errors.push(format!(
-                    "Step '{tid}' requires an output or gate and has no remaining agents"
-                ));
-            } else if let Some(step) = step_left_without_value(&run, node, turns) {
-                errors.push(format!(
-                    "Step '{}' requires an output or gate and has no remaining node that returns \
-                     its value",
+                    "Step '{}' requires an output or gate and has no remaining {missing}",
                     step.title.trim()
                 ));
             }
@@ -461,7 +460,8 @@ mod tests {
 
     /// A run takes a step's value from one of its nodes that returned something: turning the
     /// last node off breaks the flow only when the step keeps none of them, whatever is passed
-    /// through. The sentence names the step; a step with no agent left keeps its own, once.
+    /// through. The sentence names the step; a step with no agent left keeps its own, once, and
+    /// says nothing while a code node still gives its value.
     #[test]
     fn a_step_left_with_no_node_that_returns_its_value_breaks_the_flow() {
         let e = |src: &str, dst: &str| {
@@ -470,7 +470,7 @@ mod tests {
         };
         let no_value = "Step 'Build' requires an output or gate and has no remaining node that \
                         returns its value";
-        let no_agent = "Step 's' requires an output or gate and has no remaining agents";
+        let no_agent = "Step 'Build' requires an output or gate and has no remaining agents";
         let (a, b) = (agent_node("a", Some("s")), agent_node("b", Some("s")));
         let [k, k1, k2] = ["k", "k1", "k2"].map(|id| code_node(id, "s"));
         // (case, the nodes of step `s`, edges, what `s` declares, the node off, its errors)
@@ -514,6 +514,14 @@ mod tests {
                 "gate",
                 "k",
                 vec![no_value],
+            ),
+            (
+                "the only agent off, the code node after it still gives the value",
+                vec![a.clone(), k.clone()],
+                vec![e("a", "k"), e("k", "next")],
+                "output",
+                "a",
+                vec![],
             ),
             (
                 "no output and no gate",
