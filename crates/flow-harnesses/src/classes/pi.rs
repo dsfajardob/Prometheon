@@ -56,6 +56,12 @@ pub enum PiBillingMode {
 /// (their tools stay hidden through `--tools mcp__<server>__*`). Pi 1.8.0 has no flag that turns
 /// off only the file-configured servers (`--no-mcp` also drops the ones the run's extension
 /// registers), and a `mcp.json` server with the same name as the run's takes precedence over it.
+///
+/// Clean runs: every run passes `--no-skills --no-prompt-templates --no-context-files` (the last
+/// one keeps `AGENTS.md` and `CLAUDE.md` out), and `--no-mcp` when the run has no MCP server of
+/// its own, all read in `pi --help` 1.8.0. Not held: the user's own extensions, which stay on,
+/// and Pi's own folder of settings and sign-in, which every run reads. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PiHarness;
 

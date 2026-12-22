@@ -2,7 +2,7 @@ use std::{fmt, sync::Arc};
 
 use flow_contracts::{
     CliHarnessBackend, HarnessCommandDef, HarnessCommandSpec, HarnessDefinitionFile,
-    HarnessDescriptor, HarnessId, HarnessRegistry,
+    HarnessDescriptor, HarnessEnvFacts, HarnessId, HarnessRegistry,
 };
 
 use crate::classes::{
@@ -48,6 +48,7 @@ struct RegisteredHarness {
     backend: Arc<dyn CliHarnessBackend>,
     descriptor: HarnessDescriptor,
     estimate_defaults: Option<flow_contracts::catalog::HarnessEstimateDefaults>,
+    env_facts: Option<HarnessEnvFacts>,
 }
 
 impl RegisteredHarness {
@@ -69,6 +70,7 @@ impl RegisteredHarness {
             backend,
             descriptor,
             estimate_defaults: None,
+            env_facts: None,
         }
     }
 }
@@ -187,6 +189,7 @@ impl DefaultHarnessRegistry {
                         {
                             *slot = candidate_bin.to_owned();
                         }
+                        let env_facts = def.env_facts();
                         let descriptor = HarnessDescriptor {
                             harness_id: id,
                             harness_class: backend.class_name().to_owned(),
@@ -206,6 +209,7 @@ impl DefaultHarnessRegistry {
                                 backend,
                                 descriptor,
                                 estimate_defaults: def.estimate_defaults,
+                                env_facts,
                             },
                         ));
                     }
@@ -250,6 +254,13 @@ impl HarnessRegistry for DefaultHarnessRegistry {
             .iter()
             .find(|entry| entry.descriptor.harness_id == *id)
             .and_then(|entry| entry.estimate_defaults)
+    }
+
+    fn env_facts(&self, id: &HarnessId) -> Option<HarnessEnvFacts> {
+        self.entries
+            .iter()
+            .find(|entry| entry.descriptor.harness_id == *id)
+            .and_then(|entry| entry.env_facts.clone())
     }
 }
 
@@ -309,6 +320,9 @@ mod tests {
                 checked_versions: Some(">=0.114".to_owned()),
                 polling_tools: Vec::new(),
                 estimate_defaults: None,
+                login_env_names: None,
+                billing_env_vars: None,
+                isolation_limits: None,
                 commands: vec![
                     HarnessCommandDef {
                         command: "/usage".to_owned(),
@@ -345,6 +359,9 @@ mod tests {
                 checked_versions: None,
                 polling_tools: Vec::new(),
                 estimate_defaults: None,
+                login_env_names: None,
+                billing_env_vars: None,
+                isolation_limits: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -400,6 +417,9 @@ mod tests {
                 checked_versions: None,
                 polling_tools: Vec::new(),
                 estimate_defaults: None,
+                login_env_names: None,
+                billing_env_vars: None,
+                isolation_limits: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -415,6 +435,9 @@ mod tests {
                 checked_versions: None,
                 polling_tools: Vec::new(),
                 estimate_defaults: None,
+                login_env_names: None,
+                billing_env_vars: None,
+                isolation_limits: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -475,6 +498,9 @@ mod tests {
             checked_versions: None,
             polling_tools: Vec::new(),
             estimate_defaults: None,
+            login_env_names: None,
+            billing_env_vars: None,
+            isolation_limits: None,
             commands: Vec::new(),
             models: Vec::new(),
             default_model: None,

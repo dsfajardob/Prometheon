@@ -303,6 +303,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     // A run whose CLI hits its quota and has nowhere to move waits for it.
     let adapter = Arc::new(Scripted::default());
     let runner = InvocationRunner {
+        environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
         adapter: adapter.clone(),
         tools: state.tool_service.clone(),
@@ -478,6 +479,7 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
         Mutex::default(),
     ));
     let runner = InvocationRunner {
+        environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
         adapter: adapter.clone(),
         tools: state.tool_service.clone(),
@@ -539,6 +541,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
 
     let adapter = Arc::new(Scripted::default());
     let probe = AdapterProbe {
+        environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
         adapter: adapter.clone(),
         detection: state.detection_cache.clone(),

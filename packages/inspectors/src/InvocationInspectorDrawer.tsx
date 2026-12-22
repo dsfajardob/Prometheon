@@ -26,6 +26,19 @@ const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTon
   PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
 };
 
+type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
+/** Why a variable was not given to the process, in the words the inspector shows. */
+function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string {
+  switch (reason) {
+    case 'secret_name': return 'Looks like a secret';
+    case 'password_url': return 'Holds an address with a password';
+    case 'billing': return 'Changes who pays';
+    case 'strict': return 'Not on the strict list';
+    case 'project_rule': return 'Held back by this project';
+    default: return reason satisfies never;
+  }
+}
+
 const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
 const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
@@ -267,9 +280,43 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   ) : detail.log_blob == null ? <p className="text-muted-foreground">No CAS logs or artifacts attached.</p> : null}
                 </div>
               </Panel>
+              {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
             </div>
           )}
     </DrawerShell>
+  );
+}
+
+/** The names of the user's variables the process was given and those held back, with why; never a value. */
+function EnvironmentAuditPanel(props: { readonly audit: EnvAudit }): ReactElement {
+  const { audit } = props;
+  const [open, setOpen] = useState<boolean>(false);
+  const billing = new Set(audit.billing_passed ?? []);
+  return (
+    <Panel
+      title="Environment" testId="invocation-env-panel"
+      headerRight={<Button variant="secondary" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{open ? 'Hide names' : 'Show names'}</Button>}
+    >
+      <p data-testid="invocation-env-counts" className="text-xs text-muted-foreground">
+        <span className="tabular-nums">{audit.passed.length}</span>{' passed on · '}<span className="tabular-nums">{audit.held_back.length}</span>{' held back'}{audit.strict_mode ? ' · strict' : ''}
+      </p>
+      {open ? (
+        <div className="mt-2.5 grid grid-cols-2 gap-4 text-xs">
+          <div className="space-y-1">
+            <h4 className="font-medium text-muted-foreground">Passed on</h4>
+            <ul data-testid="invocation-env-passed" className="space-y-0.5">
+              {audit.passed.map((name) => <li key={name} className="font-mono text-foreground">{name}{billing.has(name) ? <span className="font-sans text-muted-foreground"> · changes who pays</span> : null}</li>)}
+            </ul>
+          </div>
+          <div className="space-y-1">
+            <h4 className="font-medium text-muted-foreground">Held back</h4>
+            <ul data-testid="invocation-env-held-back" className="space-y-0.5">
+              {audit.held_back.map((h) => <li key={h.name}><span className="font-mono text-foreground">{h.name}</span><span className="text-muted-foreground">{` · ${heldBackWords(h.reason)}`}</span></li>)}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </Panel>
   );
 }
 

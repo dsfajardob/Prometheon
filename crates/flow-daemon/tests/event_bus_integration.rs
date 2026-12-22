@@ -934,6 +934,7 @@ mod e2e_session_events {
         });
         let addr: SocketAddr = "127.0.0.1:18080".parse()?;
         let runner = InvocationRunner {
+            environment: Default::default(),
             holds: Some(holds.clone()),
             detection: Some(detection.clone()),
             harnesses: Arc::clone(&harnesses),
@@ -996,6 +997,7 @@ mod e2e_session_events {
             ))),
             git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(id_probe)).await,
             plugin_clone_dir: std::env::temp_dir(),
+            environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(&data)),
         };
         let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 

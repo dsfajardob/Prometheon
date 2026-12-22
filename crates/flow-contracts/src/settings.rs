@@ -81,6 +81,11 @@ pub struct AppSettings {
     /// The confirmations the user turned off (only those of actions with an undo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<ConfirmationPreferences>,
+    /// The billing variables the person ticked for the Builder, which works in no project: by
+    /// NAME only, never a value, each one a CLI declares. The Builder's CLI is passed a ticked
+    /// name it is held to; nothing is ticked when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_billing_opt_in: Option<Vec<String>>,
     /// The execution disclaimer version the user accepted on this computer. Written only by
     /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

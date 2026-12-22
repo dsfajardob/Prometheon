@@ -14,6 +14,10 @@
     "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
     "cache_read_ratio": 0.95
   },
+  "isolation_limits": [
+    "A run gets a private OpenCode configuration folder and has project configuration switched off through two variables OpenCode's help does not list, so neither can be confirmed.",
+    "Your global OpenCode settings, MCP servers and instruction files may still reach a run, and the run may be served by your background OpenCode service."
+  ],
   "commands": [
     {
       "command": "/status",

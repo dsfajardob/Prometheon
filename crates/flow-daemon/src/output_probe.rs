@@ -39,6 +39,9 @@ pub struct OutputProbeRequest<'a> {
     pub owned_paths: Option<Vec<String>>,
     /// The linked folder's `check_command`.
     pub check_command: Option<&'a str>,
+    /// The only variables of the daemon's environment the check command inherits, by name: what
+    /// the run environment filter passed for checks.
+    pub check_env: &'a [String],
     pub check_timeout: Duration,
 }
 
@@ -93,7 +96,8 @@ impl OutputProbeAdapter {
         };
         let check_command = match req.check_command.map(str::trim) {
             Some(cmd) if !cmd.is_empty() => {
-                Some(run_check_command(req.folder, cmd, req.check_timeout).await)
+                let env = req.check_env;
+                Some(run_check_command(req.folder, cmd, env, req.check_timeout).await)
             }
             Some(_) | None => None,
         };
@@ -163,10 +167,12 @@ async fn hash_file(path: &Path) -> Option<Blake3Hash> {
 }
 
 /// Runs `command` through the shell inside `folder`, stdin closed, stderr merged into stdout,
-/// in its own process tree that is ended after `timeout`.
+/// in its own process tree that is ended after `timeout`. Of the daemon's environment it gets
+/// only the variables named in `env`.
 async fn run_check_command(
     folder: &Path,
     command: &str,
+    env: &[String],
     timeout: Duration,
 ) -> CheckCommandEvidence {
     let failed = |why: String| CheckCommandEvidence {
@@ -196,7 +202,13 @@ async fn run_check_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .env_clear();
+    for name in env {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     configure_process_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -316,6 +328,7 @@ mod tests {
             ),
             (None, None, true, false, "Uncommitted"),
         ];
+        let path = ["PATH".to_owned()];
         for (cmd, owned, dirty, passes, finding) in cases {
             if dirty {
                 std::fs::write(dir.join("stray.txt"), "y")?;
@@ -327,6 +340,7 @@ mod tests {
                 expected_files: &[],
                 owned_paths: owned,
                 check_command: cmd,
+                check_env: &path,
                 check_timeout: Duration::from_millis(300),
             };
             let record = OutputProbeAdapter::check(&contract, None, &req, one).await?;
@@ -353,6 +367,7 @@ mod tests {
             expected_files: files,
             owned_paths: None,
             check_command: None,
+            check_env: &[],
             check_timeout: Duration::from_secs(1),
         }
     }

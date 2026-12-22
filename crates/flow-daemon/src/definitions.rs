@@ -572,6 +572,22 @@ fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String
             "default_model '{default_model}' must match a model id"
         ));
     }
+    let billing = def.billing_env_vars.as_deref().unwrap_or_default();
+    let billing_names: Vec<String> = billing.iter().map(|var| var.name.clone()).collect();
+    for (field, names) in [
+        (
+            "login_env_names",
+            def.login_env_names.as_deref().unwrap_or_default(),
+        ),
+        ("billing_env_vars", billing_names.as_slice()),
+    ] {
+        if let Some(err) = flow_engine::agent_profile_rules::validate_env_names(names).first() {
+            return Err(format!("{field}: {}", err.message));
+        }
+    }
+    if billing.iter().any(|var| var.effect.trim().is_empty()) {
+        return Err("every billing_env_vars entry needs a non-empty effect".to_owned());
+    }
     Ok(())
 }
 
@@ -604,7 +620,7 @@ fn merge_array_by_key(
     }
 }
 
-fn merge_json_objects(
+pub(crate) fn merge_json_objects(
     base: &mut serde_json::Map<String, serde_json::Value>,
     overlay: serde_json::Map<String, serde_json::Value>,
     root_level: bool,
@@ -1316,6 +1332,46 @@ mod tests {
             added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
             vec!["low", "xhigh"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn harness_env_names_and_billing_effects_are_checked() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let data_dir = TempDir::new()?;
+        let user_dir = data_dir.path().join("harnesses");
+        std::fs::create_dir_all(&user_dir)?;
+        for (id, body) in [
+            (
+                "Codex",
+                r#"{"login_env_names": ["CODEX_LOGIN"], "billing_env_vars": [{"name": "CODEX_BILLING", "effect": "Bills another account."}]}"#,
+            ),
+            ("ClaudeCode", r#"{"login_env_names": ["1BAD"]}"#),
+            (
+                "Pi",
+                r#"{"billing_env_vars": [{"name": "PI_BILLING", "effect": " "}]}"#,
+            ),
+        ] {
+            std::fs::write(user_dir.join(format!("{id}.json")), body)?;
+        }
+        let facts = |loaded: &[LoadedHarnessDefinition], id: &str| {
+            (loaded.iter())
+                .find(|h| h.definition.harness_id.as_str() == id)
+                .map(|h| h.definition.env_facts())
+        };
+        let (shipped, loaded) = (
+            load_harness_definitions(None),
+            load_harness_definitions(Some(data_dir.path())),
+        );
+        let codex = facts(&loaded, "Codex")
+            .flatten()
+            .ok_or("Codex facts missing")?;
+        assert_eq!(codex.login_env_names, ["CODEX_LOGIN"]);
+        assert_eq!(codex.billing_env_vars[0].name, "CODEX_BILLING");
+        // A refused override leaves the shipped definition as it is.
+        for id in ["ClaudeCode", "Pi"] {
+            assert_eq!(facts(&loaded, id), facts(&shipped, id), "{id}");
+        }
         Ok(())
     }
 

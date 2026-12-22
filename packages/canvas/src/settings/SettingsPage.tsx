@@ -4,12 +4,15 @@ import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview, PluginRegistry,
   SettingsSectionPlugin, SettingsSectionProps,
 } from '@prometheon/contracts';
-import { useNavigationStore, useProjectStore } from '@prometheon/domain';
-import type { CatalogApiClient, HarnessConfigApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient } from '@prometheon/domain';
+import { createEnvironmentApiClient, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import type {
+  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
+} from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn,
 } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
 import { searchSettings } from './settingsSearch';
 
 /** The clients and folder callbacks the host holds; sections read them from `SettingsClientsContext`. */
@@ -21,6 +24,8 @@ export interface SettingsClients {
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** Re-detects the installed CLIs; without one nothing offers to check again. */
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  /** What each CLI declares about the run environment; with a worker client and none given, the daemon's. */
+  readonly environmentClient?: Pick<EnvironmentApiClient, 'getHarnessFacts'> | undefined;
   readonly spec003Client?: Pick<Spec003ApiClient, 'getGeneralSettings' | 'updateGeneralSettings'> | undefined;
   /** Opens a project from the Projects section; without one its rows only list the projects. */
   readonly spec002Client?: Spec002ApiClient | undefined;
@@ -54,9 +59,13 @@ const LIST_ITEM = 'rounded-md px-2 py-1.5 text-left text-sm transition-colors ou
 
 export function SettingsPage(props: SettingsPageProps): ReactElement {
   const { registry, harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const environmentClient = useMemo(
+    () => props.environmentClient ?? (workerClient != null ? createEnvironmentApiClient(resolveApiBaseUrl()) : undefined),
+    [props.environmentClient, workerClient],
+  );
   const clients = useMemo<SettingsClients>(
-    () => ({ harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
-    [harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
+    () => ({ harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
+    [harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
   );
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const requestedId = useNavigationStore((s) => s.settingsSectionId);

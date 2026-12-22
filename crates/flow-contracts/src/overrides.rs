@@ -196,6 +196,11 @@ pub struct ProjectSettingsFile {
     /// This project's change to each plugin (turn it on or off, settings, context providers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<PluginId, PluginOverride>>,
+    /// What the project's processes inherit of the user's environment. Names and name patterns
+    /// only. `None`: the default policy (not strict, no rules, nothing ticked). Written by
+    /// `PUT /api/projects/{id}/environment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::environment::ProjectEnvPolicy>,
 }
 
 /// Origin and harness-support status for a single resolved agent setting.

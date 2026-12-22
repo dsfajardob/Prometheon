@@ -89,6 +89,7 @@ import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityC
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
 import { deriveActivePluginGrants } from '../workspace/ProjectAgentsOverridesView';
+import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
 function setSessionNodeGrant(
   req: CreateSessionRequest,
@@ -1667,6 +1668,7 @@ function NewSessionModalBody(
                   {`Author: ${chosenProject.settings.commit_author_mode}`}
                 </span>
               ) : null}
+              <EnvironmentStartLine projectId={chosenProject?.id ?? null} harnessIds={sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames))} />
               {!hasChosenProject ? (
                 <p
                   data-testid="new-session-project-hint"

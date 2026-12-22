@@ -206,6 +206,7 @@ function parseArgs(argv) {
         break;
       }
       case '--format':
+      case '--disable':
       case '--setting-sources':
       case '--permission-mode':
       case '--tools':

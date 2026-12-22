@@ -49,9 +49,11 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// [`DeliveryDriver`] over the local `git` CLI. Shares its per-repository locks with
 /// [`crate::GitWorktreeDriver`] so ref writes of both never interleave.
+#[derive(Clone)]
 pub struct GitDeliveryDriver {
     repo_locks: SharedRepoLocks,
     identity_env: IdentityEnv,
+    hook_env: Option<Vec<String>>,
 }
 
 impl GitDeliveryDriver {
@@ -61,6 +63,7 @@ impl GitDeliveryDriver {
         Self {
             repo_locks,
             identity_env: IdentityEnv::Process,
+            hook_env: None,
         }
     }
 
@@ -68,6 +71,15 @@ impl GitDeliveryDriver {
     #[must_use]
     pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
         self.identity_env = env;
+        self
+    }
+
+    /// For commits of this driver that run the repository's hooks, starts `git` from a cleared
+    /// environment and inherits only these variable names from the process (before this driver's
+    /// own Git and identity settings). Git calls that run no hook are unchanged.
+    #[must_use]
+    pub fn with_hook_env(mut self, inherit_only: Vec<String>) -> Self {
+        self.hook_env = Some(inherit_only);
         self
     }
 
@@ -150,7 +162,13 @@ impl GitDeliveryDriver {
         }
         let message = format!("--message={message}");
         let commit = literal(&["commit", "-q", "--only", &message]);
-        let out = git_with_hooks(worktree, commit, &self.identity_env.vars()).await?;
+        let out = git_with_hooks(
+            worktree,
+            commit,
+            &self.identity_env.vars(),
+            self.hook_env.as_deref(),
+        )
+        .await?;
         if out.code != Some(0) {
             return Err(missing_identity(repo, &out.stderr).unwrap_or_else(|| {
                 ContractError::Git(format!(
@@ -479,9 +497,11 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(git_exec(cwd, args, ceiling, envs, timeout, false, None)
-        .await?
-        .trimmed())
+    Ok(
+        git_exec(cwd, args, ceiling, envs, timeout, Hooks::Off, None)
+            .await?
+            .trimmed(),
+    )
 }
 
 /// How a git process ended, with its stdout exactly as written.
@@ -511,7 +531,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git_exec(cwd, args, None, envs, GIT_TIMEOUT, false, None).await
+    git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, None).await
 }
 
 /// [`git_bytes`] that reads at most `max` bytes of stdout: past that git is stopped and the
@@ -526,7 +546,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    match git_exec(cwd, args, None, envs, GIT_TIMEOUT, false, Some(max)).await {
+    match git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, Some(max)).await {
         Err(ContractError::Io(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
         other => other.map(Some),
     }
@@ -586,20 +606,38 @@ pub async fn branch_changed_paths(
     Ok(git_paths(repo, &args).await?.into_iter().collect())
 }
 
+/// Whether a git process runs repository hooks (its own process group, plus an optional list of
+/// the only variable names to inherit from the process).
+#[derive(Clone, Copy)]
+enum Hooks<'a> {
+    Off,
+    On(Option<&'a [String]>),
+}
+
 /// [`git_raw_env`] for a git that runs the user's hooks: on Unix it gets a process group of its
-/// own, and the whole group is ended when it runs too long or the call is dropped.
+/// own, and the whole group is ended when it runs too long or the call is dropped. With
+/// `inherit_only`, starts from a cleared environment and inherits only those variable names.
 pub(crate) async fn git_with_hooks<I, S>(
     cwd: &Path,
     args: I,
     envs: &[(&str, Option<&OsStr>)],
+    inherit_only: Option<&[String]>,
 ) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(git_exec(cwd, args, None, envs, GIT_TIMEOUT, true, None)
-        .await?
-        .trimmed())
+    Ok(git_exec(
+        cwd,
+        args,
+        None,
+        envs,
+        GIT_TIMEOUT,
+        Hooks::On(inherit_only),
+        None,
+    )
+    .await?
+    .trimmed())
 }
 
 /// Kills a process group when dropped, unless disarmed once its leader ended normally.
@@ -621,14 +659,23 @@ async fn git_exec<I, S>(
     ceiling: Option<&Path>,
     envs: &[(&str, Option<&OsStr>)],
     timeout: Duration,
-    own_group: bool,
+    hooks: Hooks<'_>,
     stdout_cap: Option<usize>,
 ) -> ContractResult<GitBytes>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let own_group = matches!(hooks, Hooks::On(_));
     let mut cmd = Command::new("git");
+    if let Hooks::On(Some(names)) = hooks {
+        cmd.env_clear();
+        for name in names {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
     if let Some(ceiling) = ceiling {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }
@@ -1729,7 +1776,9 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
         refuse_symbolic(repo, &session_ref).await?;
         let env = &self.identity_env;
-        crate::documents::commit_documents(repo, &session_ref, documents, message, env).await
+        let hook_env = self.hook_env.as_deref();
+        crate::documents::commit_documents(repo, &session_ref, documents, message, env, hook_env)
+            .await
     }
 }
 
@@ -2532,6 +2581,122 @@ mod read_branch_file_tests {
         );
         assert_eq!(read("docs", 1024).await, None);
         assert_eq!(read("docs/spec.md", 4).await, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hook_commits_clear_the_environment_and_plain_git_calls_do_not()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{DeliveryDriver, SessionId};
+        use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, process::Stdio};
+
+        const SECRET: &str = "ENV07_GIT_CAS_SECRET_TOKEN";
+        const SIGN: &str = "GPG_TTY";
+        if std::env::var_os(SECRET).is_none() {
+            let out = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "delivery::read_branch_file_tests::hook_commits_clear_the_environment_and_plain_git_calls_do_not",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(SECRET, "never-printed-env07")
+                .env("SSH_AUTH_SOCK", "/tmp/env07-cas.sock")
+                .env(SIGN, "/dev/ttys000")
+                .stdin(Stdio::null())
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(!text.contains("never-printed-env07"));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return Ok(());
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(dir.path())?.join("repo");
+        let seen_file = dir.path().join("hook.names");
+        std::fs::create_dir_all(repo.join(".githooks"))?;
+        std::fs::write(
+            repo.join(".githooks/pre-commit"),
+            format!(
+                "#!/bin/sh\n{{ echo '---RUN---'; awk 'BEGIN {{ for (k in ENVIRON) print k }}'; }} >> '{}'\n",
+                seen_file.display()
+            ),
+        )?;
+        std::fs::set_permissions(
+            repo.join(".githooks/pre-commit"),
+            std::fs::Permissions::from_mode(0o755),
+        )?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "init"],
+            &["config", "core.hooksPath", ".githooks"],
+        ] {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::null())
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        // Plain Git calls without hooks remain unfiltered.
+        let plain = super::git_raw(
+            &repo,
+            [
+                "-c",
+                "alias.envnames=!sh -c 'awk \"BEGIN { for (k in ENVIRON) print k }\"'",
+                "envnames",
+            ],
+        )
+        .await?;
+        assert!(plain.stdout.lines().any(|k| k == SECRET));
+
+        let passed = ["PATH", "HOME", "SSH_AUTH_SOCK", SIGN].map(str::to_owned);
+        let driver = super::GitDeliveryDriver::new(crate::SharedRepoLocks::default())
+            .with_hook_env(passed.to_vec());
+        let session = driver
+            .ensure_session_branch(&repo, &SessionId::new("s1"), "main", None)
+            .await?;
+        let docs = BTreeMap::from([("docs/spec.md".to_owned(), b"# Spec\n".to_vec())]);
+        let doc_commit = driver
+            .commit_documents_to_session_branch(&repo, &session, &docs, "docs")
+            .await?;
+        assert!(doc_commit.is_some());
+
+        let wt = driver
+            .card_worktree(
+                &repo,
+                &session,
+                "prometheon/card-00000001-k1",
+                &dir.path().join("wt"),
+                false,
+            )
+            .await?;
+        let files = BTreeMap::from([("docs/spec.md".to_owned(), b"# Locked\n".to_vec())]);
+        let wt_commit = driver
+            .commit_files_in_worktree(&repo, &wt.path, &files, "put back")
+            .await?;
+        assert!(wt_commit.is_some());
+
+        let runs: Vec<std::collections::BTreeSet<String>> = std::fs::read_to_string(&seen_file)?
+            .split("---RUN---\n")
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| r.lines().map(str::to_owned).collect())
+            .collect();
+        assert_eq!(runs.len(), 2);
+        for ran in &runs {
+            for keep in ["PATH", "HOME", "SSH_AUTH_SOCK", SIGN] {
+                assert!(ran.contains(keep), "hook missed {keep}");
+            }
+            assert!(!ran.contains(SECRET), "hook saw {SECRET}");
+        }
         Ok(())
     }
 }

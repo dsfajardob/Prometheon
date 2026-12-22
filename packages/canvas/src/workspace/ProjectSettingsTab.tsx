@@ -35,6 +35,7 @@ import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
+import { ProjectEnvironmentPanel } from './ProjectEnvironmentPanel';
 
 type PreferencesClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 type OverriddenKey = 'default_cli' | 'default_max_parallel_cards';
@@ -674,6 +675,8 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </div>
         </form>
+
+        <ProjectEnvironmentPanel key={project.id} projectId={project.id} />
 
         <ProjectPluginsBlock project={project} />
       </PageContainer>

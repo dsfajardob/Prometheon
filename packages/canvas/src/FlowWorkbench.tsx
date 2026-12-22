@@ -69,6 +69,7 @@ import { LimitHoldsProvider } from '@prometheon/nodes';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
+import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { AppSidebar } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
@@ -1212,6 +1213,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
           <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <RecoveryBannerStrip client={resolvedSpec003Client} />
+            <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (

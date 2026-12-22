@@ -130,6 +130,14 @@ pub fn spec002_router() -> Router<AppState> {
             "/agents/{id}",
             get(get_agent).put(update_agent).delete(delete_agent),
         )
+        .route(
+            "/projects/{id}/environment",
+            get(crate::env_policy::get_environment).put(crate::env_policy::put_environment),
+        )
+        .route(
+            "/projects/{id}/environment/preview",
+            get(crate::env_policy::get_environment_preview),
+        )
 }
 
 fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder {

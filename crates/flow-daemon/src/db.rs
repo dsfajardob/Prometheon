@@ -97,10 +97,11 @@ CREATE INDEX IF NOT EXISTS idx_events_invocation_id ON events(invocation_id, seq
 ALTER TABLE invocations ADD COLUMN final_text TEXT; \
 ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
+const MIGRATION_EPC018_ENV_AUDIT: &str = include_str!("../migrations/epc018_env_audit.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 37;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 38;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1304,6 +1305,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
     // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
+    // The environment audit of each invocation, names only (this branch's next step; the
+    // orchestrator sets its number at the merge).
+    apply_additive_migration(pool, MIGRATION_EPC018_ENV_AUDIT).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2729,7 +2733,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (38, 38));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
