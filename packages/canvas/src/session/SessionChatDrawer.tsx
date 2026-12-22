@@ -45,6 +45,9 @@ const STRINGS = {
 } as const;
 
 const DRAWER_WIDTH_KEY = 'prometheon.session-chat.drawer-width.v1';
+const DRAWER_TEST_ID = 'session-chat-drawer';
+/** The design system's ring for a raw focusable element, in place of the browser's outline. */
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
 const ROLE_SURFACE: Readonly<Record<Exclude<ChatRole, 'system'>, string>> = {
   user: 'ml-10 bg-secondary',
@@ -53,7 +56,12 @@ const ROLE_SURFACE: Readonly<Record<Exclude<ChatRole, 'system'>, string>> = {
 };
 
 /** What was typed and chosen in a session's composer, kept while its drawer is closed. */
-export interface ChatDraft { readonly text: string; readonly files: readonly File[] }
+export interface ChatDraft {
+  readonly text: string;
+  readonly files: readonly File[];
+  /** Sends still on their way when a drawer closed: one that fails gives back what it took. */
+  readonly pending?: readonly Promise<ChatDraft | null>[] | undefined;
+}
 /** The drafts of the sessions, held above the drawer by whoever opens it. */
 export type ChatDrafts = Map<SessionId, ChatDraft>;
 
@@ -117,8 +125,10 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
       {message.attachment_ids.map((id) => {
         const name = fileNames[id] ?? STRINGS.file;
         return (
-          <li key={id} className="truncate">
-            {artifacts === null ? name : <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">{name}</a>}
+          <li key={id} className="min-w-0 max-w-full">
+            {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : (
+              <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block truncate rounded-sm text-primary underline-offset-2 hover:underline', FOCUS_RING)}>{name}</a>
+            )}
           </li>
         );
       })}
@@ -145,8 +155,9 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
 });
 
 /**
- * The header button that opens and closes the chat; `C` does the same while nobody types and
- * no diff line has the key (`c` comments on it there). A chat that closes gives the focus back.
+ * The header button that opens and closes the chat; `C` does the same while nobody types, no diff
+ * line has the key (`c` comments on it there) and the focus is outside the chat (only Escape
+ * closes it from inside). A chat that closes gives the focus back.
  */
 export function SessionChatToggle(props: { readonly open: boolean; readonly onToggle: () => void }): ReactElement {
   const { open, onToggle } = props;
@@ -157,7 +168,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
       if (event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
       const source = event.target instanceof Element ? event.target : document.activeElement;
-      if (source?.closest('[data-diff-new-line]') != null) return;
+      if (source?.closest(`[data-diff-new-line], [data-testid="${DRAWER_TEST_ID}"]`) != null) return;
       if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
       event.preventDefault();
       onToggle();
@@ -188,6 +199,8 @@ export interface SessionChatDrawerProps {
   readonly streamClient?: EventStreamClient | null | undefined;
   /** Where the composer's draft waits while the drawer is closed; without it, it is dropped. */
   readonly drafts?: ChatDrafts | undefined;
+  /** A new value puts the focus back in the composer (the chat came out from under another drawer). */
+  readonly focusKey?: number | undefined;
   readonly onClose: () => void;
 }
 
@@ -195,7 +208,7 @@ interface SentMessage { readonly chatId: ChatId; readonly id: ChatMessageId; rea
 
 /** The session's conversation: one thread at a time, its messages, and one composer. */
 export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
-  const { sessionId, client, streamClient, drafts, onClose } = props;
+  const { sessionId, client, streamClient, drafts, focusKey, onClose } = props;
   const storeStream = useSessionStore((s) => s.eventStreamClient);
   const stream = streamClient ?? storeStream;
   const artifacts = useSessionStore((s) => s.artifactsClient);
@@ -205,21 +218,27 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const chatId = chosenId ?? listing?.chats.find((c) => c.is_default)?.id ?? listing?.chats[0]?.id ?? null;
   const thread = useChatStore(selectChatThread(chatId ?? ''));
   const messages = useChatStore(selectChatMessages(chatId ?? ''));
-  const [draft, setDraft] = useState(() => drafts?.get(sessionId)?.text ?? '');
+  const [opened] = useState(() => drafts?.get(sessionId));
+  const [draft, setDraft] = useState(opened?.text ?? '');
   const [caret, setCaret] = useState(draft.length);
-  const [files, setFiles] = useState<readonly File[]>(() => drafts?.get(sessionId)?.files ?? []);
+  const [files, setFiles] = useState<readonly File[]>(opened?.files ?? []);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<SentMessage | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  // A reopened draft that ends in an `@` word keeps its list closed until the person types.
+  const [dismissedAt, setDismissedAt] = useState<string | null>(`${draft}\0${String(draft.length)}`);
   const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>({});
   const awaiting = useChatStore(lastSent === null ? (): boolean => false : selectIsAwaitingReply(lastSent.chatId, lastSent.id));
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
-  const pendingCaret = useRef<number | null>(null);
+  // A reopened draft gets its caret at the end.
+  const pendingCaret = useRef<number | null>(draft.length);
+  /** This drawer's send while it is on its way, and the sends an earlier drawer left on theirs. */
+  const inFlight = useRef<Promise<ChatDraft | null> | null>(null);
+  const waiting = useRef<readonly Promise<ChatDraft | null>[]>(opened?.pending ?? []);
   const listId = useId();
 
   useEffect(() => {
@@ -245,12 +264,40 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   useEffect(() => {
     if (chatId !== null && thread?.loaded === false) void useChatStore.getState().loadMessages(client, chatId);
   }, [client, chatId, thread?.loaded]);
-  useEffect(() => { composerRef.current?.focus(); }, []);
+  // Focus on opening, and again for each new focusKey.
+  const focusedFor = useRef<number | undefined | null>(null);
+  useEffect(() => {
+    if (focusedFor.current === focusKey) return;
+    focusedFor.current = focusKey;
+    composerRef.current?.focus();
+  }, [focusKey]);
   const keptDraft = useRef<ChatDraft>({ text: draft, files });
   useEffect(() => { keptDraft.current = { text: draft, files }; }, [draft, files]);
   useEffect(() => {
+    // A send an earlier drawer left on its way that fails puts its text back here.
+    let live = true;
+    for (const pending of opened?.pending ?? []) {
+      void pending.then((back) => {
+        if (!live) return;
+        waiting.current = waiting.current.filter((p) => p !== pending);
+        if (back === null) return;
+        setDraft((text) => [back.text, text].filter((t) => t !== '').join('\n'));
+        setFiles((held) => [...back.files, ...held]);
+        setNotice(STRINGS.sendFailed);
+      });
+    }
+    return (): void => { live = false; };
+  }, [opened]);
+  useEffect(() => {
     const kept = keptDraft;
-    return (): void => { drafts?.set(sessionId, kept.current); };
+    const own = inFlight;
+    const older = waiting;
+    return (): void => {
+      // Text on its way is no draft; the sends still out go with the draft to the next drawer.
+      const pending = own.current === null ? older.current : [...older.current, own.current];
+      const saved = own.current === null ? kept.current : { text: '', files: [] };
+      drafts?.set(sessionId, pending.length === 0 ? saved : { ...saved, pending });
+    };
   }, [drafts, sessionId]);
 
   const feedState = thread?.loaded !== true
@@ -294,6 +341,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     const created = await useChatStore.getState().createThread(client, sessionId, {});
     if (created === null) setNotice(STRINGS.createFailed);
     else switchThread(created.id);
+    composerRef.current?.focus();
   };
   const editDraft = (text: string, at: number): void => {
     setDraft(text);
@@ -309,6 +357,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     editDraft(`${draft.slice(0, mention.start)}${word}${draft.slice(mention.end).replace(/^ /, '')}`, mention.start + word.length);
   };
   const addFiles = (added: readonly File[]): void => {
+    composerRef.current?.focus();
     if (added.length === 0) return;
     setFiles((held) => [...held, ...added]);
     setNotice(null);
@@ -332,6 +381,10 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       setNotice(problem);
       return;
     }
+    // Until it answers, what it took is no draft; if it fails, it goes back to whichever drawer is open.
+    let settle: (back: ChatDraft | null) => void = () => undefined;
+    inFlight.current = new Promise((resolve) => { settle = resolve; });
+    let back: ChatDraft | null = { text: draft, files };
     setSending(true);
     try {
       const attachments = await Promise.all(files.map(readAttachment));
@@ -341,11 +394,10 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
         setNotice(useChatStore.getState().sessions[sessionId]?.error ?? STRINGS.sendFailed);
         return;
       }
+      back = null;
       followRef.current = true;
       editDraft('', 0);
       setFiles([]);
-      // A drawer closed while this was on its way kept the text as a draft: it is sent now.
-      drafts?.set(sessionId, { text: '', files: [] });
       const unknown = answer.route.kind === 'unknown_mention';
       setLastSent({ chatId, id: answer.message.id, unanswered: !answer.dispatched && !unknown });
       // The note listing whom one can ask is stored with the message: fetch it if the stream is late.
@@ -353,6 +405,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     } catch {
       setNotice(STRINGS.readFailed);
     } finally {
+      inFlight.current = null;
+      settle(back);
       setSending(false);
     }
   };
@@ -393,11 +447,12 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const showFiles = limits !== null && files.length > 0 && nearLimit(files.length, limits.max_attachments);
 
   // The switcher only once there is a thread to switch to; the default one is named here, so
-  // the header never says "Chat" twice. A new thread comes only from the button.
+  // the header never says "Chat" twice. A new thread comes only from the button. The switcher is
+  // 4px taller than the buttons: its negative margins keep the header at one height either way.
   const threadActions = listing === null ? null : (
     <>
       {listing.chats.length < 2 ? null : (
-        <Select value={chatId ?? ''} onValueChange={switchThread} ariaLabel={STRINGS.threads} testId="chat-thread-switcher" className="w-40">
+        <Select value={chatId ?? ''} onValueChange={switchThread} ariaLabel={STRINGS.threads} testId="chat-thread-switcher" className="-my-0.5 w-40">
           {listing.chats.map((c) => <SelectItem key={c.id} value={c.id}>{c.is_default ? STRINGS.mainThread : c.title}</SelectItem>)}
         </Select>
       )}
@@ -408,7 +463,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   );
 
   return (
-    <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={threadActions} testId="session-chat-drawer" defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
+    <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={threadActions} testId={DRAWER_TEST_ID} defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
         <div
           ref={feedRef}
@@ -447,13 +502,22 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             <ul className="flex flex-wrap gap-1" data-testid="chat-composer-files">
               {files.map((file, index) => (
                 <li key={`${file.name}-${String(index)}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-[11px] text-secondary-foreground">
-                  <span className="truncate">{file.name}</span>
-                  <button type="button" aria-label={STRINGS.remove(file.name)} onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); }} className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
+                  <span className="truncate" title={file.name}>{file.name}</span>
+                  <button
+                    type="button"
+                    aria-label={STRINGS.remove(file.name)}
+                    onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); composerRef.current?.focus(); }}
+                    className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
+                  >
                     <X className="size-3" aria-hidden="true" />
                   </button>
                 </li>
               ))}
             </ul>
+          )}
+          {/* Above the text it is about: the composer and its buttons stay where they are. */}
+          {notice === null ? null : (
+            <p role="alert" data-testid="chat-composer-notice" title={notice} className="line-clamp-3 break-words text-[11px] text-muted-foreground">{notice}</p>
           )}
           <textarea
             ref={composerRef}
@@ -474,12 +538,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           />
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-            <Button variant="ghost" size="icon-sm" ariaLabel={STRINGS.attach} title={STRINGS.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }}>
+            <Button variant="ghost" size="icon-sm" ariaLabel={STRINGS.attach} title={STRINGS.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
               <Paperclip />
             </Button>
-            <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground" role={notice === null ? undefined : 'alert'} data-testid="chat-composer-notice">
-              {notice ?? ''}
-            </span>
             {showFiles ? (
               <span data-testid="chat-file-count" className={cn('shrink-0 text-[11px] tabular-nums', files.length > (limits?.max_attachments ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
                 {STRINGS.files(files.length, limits?.max_attachments ?? 0)}

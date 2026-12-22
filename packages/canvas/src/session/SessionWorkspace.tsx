@@ -410,12 +410,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [controlError, setControlError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
-  const toggleChat = useCallback((): void => { setChatOpen((open) => !open); }, []);
+  const [chatFocusKey, setChatFocusKey] = useState<number>(0);
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
+  // One drawer on the right at a time: asked for over the inspector, the chat closes it and takes the focus.
+  const toggleChat = useCallback((): void => {
+    if (inspectedInvocationId === null) {
+      setChatOpen((open) => !open);
+      return;
+    }
+    setInspectedInvocation(null);
+    setChatOpen(true);
+    setChatFocusKey((key) => key + 1);
+  }, [inspectedInvocationId]);
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -991,8 +1001,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         )}
       </main>
       {chatOpen && chatClient !== undefined ? (
-        <div data-testid="session-chat-slot" className="flex shrink-0 max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
-          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} onClose={closeChat} />
+        // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top).
+        <div data-testid="session-chat-slot" className="flex shrink-0 max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
+          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} focusKey={chatFocusKey} onClose={closeChat} />
         </div>
       ) : null}
       </div>
