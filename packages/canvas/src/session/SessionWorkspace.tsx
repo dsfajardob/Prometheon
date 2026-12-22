@@ -41,7 +41,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { parseInvocationRecord, useAttentionStore, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
@@ -437,12 +437,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, counted by the same function.
-  const attentionGates = useSessionStore((state) => state.gates);
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-  const waitingItemsCount =
-    computeAttentionItems([session], [], attentionGates ?? []).length +
-    daemonAttention.filter((item) => item.session_id === session.id).length;
+  // The rows Home's "Needs you" lists for this session, as the daemon listed them.
+  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).length);
 
   const progressSummaryText =
     session.cards.length > 0

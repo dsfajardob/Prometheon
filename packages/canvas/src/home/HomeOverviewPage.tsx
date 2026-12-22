@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentProfile,
-  AttentionItem,
   AttentionKind,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
@@ -21,7 +20,6 @@ import type {
 import { gateGoOnLabel } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
-  computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   createBuilderApiClient,
@@ -33,6 +31,7 @@ import {
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
   useAgentRosterStore,
+  useAttentionStore,
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -41,6 +40,7 @@ import {
 } from '@prometheon/domain';
 import type {
   AttentionResolutionDecision,
+  AttentionRow,
   BuilderApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -96,7 +96,7 @@ export interface HomeOverviewPageProps {
   ) => void;
   readonly onResolveAttention?:
     | ((
-        itemId: string,
+        item: AttentionRow,
         decision: AttentionResolutionDecision,
       ) => void | Promise<void>)
     | undefined;
@@ -164,16 +164,18 @@ function formatCompactTokens(tokens: number): string {
 }
 
 function getAttentionDecision(
-  kind: AttentionKind,
+  kind: AttentionKind | null,
 ): { readonly decision: AttentionResolutionDecision; readonly label: string } | null {
   switch (kind) {
     case 'HumanReviewGate':
       return { decision: 'approve', label: 'Approve' };
     case 'TurnWaitingForYou':
-    case 'AgentQuestion':
       return { decision: 'continue', label: 'Continue' };
     case 'FailedTurn':
       return { decision: 'retry', label: 'Retry' };
+    // Questions are answered in their session; a kind this build does not know opens it too.
+    case 'AgentQuestion':
+    case null:
     case 'BlockedCard':
     case 'QuotaWarning':
     case 'ModelRemoved':
@@ -191,7 +193,7 @@ function getAttentionDecision(
   }
 }
 
-function getAttentionDotClass(kind: AttentionKind): string {
+function getAttentionDotClass(kind: AttentionKind | null): string {
   switch (kind) {
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
@@ -211,6 +213,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'QuotaExhausted':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
+    case null:
       return 'bg-status-warning';
     default:
       return kind satisfies never;
@@ -375,16 +378,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     }
   };
 
-  // Triggers that fired but did not start their session are known only to the daemon.
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-
-  const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents, gates ?? []), ...daemonAttention],
-    [sessions, agents, gates, daemonAttention],
-  );
-  // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
-  const daemonNotices = useSessionStore((state) => state.daemonNotices);
-  const listedItems = useMemo(() => [...attentionItems, ...daemonNotices], [attentionItems, daemonNotices]);
+  // What waits for the person, as the daemon listed it; what only informs comes after, never counted.
+  const attentionItems = useAttentionStore((state) => state.items);
+  const attentionNotices = useAttentionStore((state) => state.notices);
+  const listedItems = useMemo(() => [...attentionItems, ...attentionNotices], [attentionItems, attentionNotices]);
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   const resumableSessions = useMemo<readonly Session[]>(
@@ -479,7 +476,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   }
 
   async function handleResolveClick(
-    item: AttentionItem,
+    item: AttentionRow,
     decision: AttentionResolutionDecision,
   ): Promise<void> {
     if (onResolveAttention === undefined) {
@@ -487,7 +484,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     }
     setResolvingAttentionId(item.id);
     try {
-      await onResolveAttention(item.id, decision);
+      await onResolveAttention(item, decision);
       // The read may have found a select-cards gate, which is never decided here: its cards are
       // chosen on the Board.
       const found = findGateForAttention(item, useSessionStore.getState().gates ?? [], sessions);

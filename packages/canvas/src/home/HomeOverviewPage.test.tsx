@@ -27,10 +27,11 @@ import {
   createSpec003ApiClient,
   createStarterAgents,
   useNavigationStore,
+  useAttentionStore,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import type { AttentionRow, Spec003ApiClient } from '@prometheon/domain';
 import {
   makeCard,
   makeExec,
@@ -103,6 +104,17 @@ function makeBrowseMock(): (
       ],
     };
   });
+}
+
+/** What the daemon lists for `makeHomeSessionsFixture`: its waiting review turn and its card in Human review. */
+function seedDaemonRows(nowUtcMs: number = Date.now()): readonly AttentionRow[] {
+  const base = { session_id: 'ses_fixture_active', session_title: 'create a simple web calculator with graphics plot feature', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' };
+  const items: AttentionRow[] = [
+    { ...base, id: 'att_turn_trn_review', kind: 'HumanReviewGate', turn_id: 'trn_review', sentence: "Turn '2 Review' requires human review", action_label: 'Review', waiting_since_utc_ms: nowUtcMs },
+    { ...base, id: 'att_card_review_crd_2', kind: 'HumanReviewGate', card_id: 'crd_2', card_code: 'C-2', sentence: "Card C-2 is ready for human review", action_label: 'Review', waiting_since_utc_ms: nowUtcMs - 1 },
+  ];
+  useAttentionStore.setState({ items, loaded: true });
+  return items;
 }
 
 function makeHomeSessionsFixture(nowUtcMs: number = Date.now()): readonly Session[] {
@@ -300,6 +312,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
       (sessionId: string, tab?: Session['turns'][number]['status'] extends string ? 'summary' | 'turn' | 'board' | 'plan' | 'graph' | 'usage' | 'assets' | 'timeline' | 'replay' : never) => void
     >();
     const onResolveAttention = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    seedDaemonRows();
 
     render(
       <HomeOverviewPage
@@ -482,8 +495,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
   it('wires Needs you attention pill on Home nav item, renders SessionWorkspace slot when openSession is called, and shows Starter Packs on Library without legacy template buttons', async () => {
     const fixtureSessions = makeHomeSessionsFixture();
     useSessionStore.getState().setSessions(fixtureSessions);
-    // A review gate of the whole session speaks for its Human review card: Home and the sidebar leave it out.
-    useSessionStore.setState({ gates: [{ gate_id: 'gat_rev', session_id: 'ses_fixture_active', kind: 'approve_output', version: 1, prompt: 'Approve the review', turn_id: 'trn_review', card_id: null, opened_at_utc_ms: 1 }] });
+    // The sidebar counts what the daemon listed, as Home does.
+    const rows = seedDaemonRows();
 
     render(
       <FlowWorkbench
@@ -496,8 +509,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     // Home nav item displays attention badge
     const attnBadge = screen.getByTestId('nav-home-attention-count');
-    expect(Number(attnBadge.textContent)).toBeGreaterThan(0);
-    expect(screen.queryByTestId('attention-item-attn-review-ses_fixture_active-crd_2')).toBeNull();
+    expect(Number(attnBadge.textContent)).toBe(rows.length);
     expect(attnBadge.textContent).toBe(screen.getByTestId('home-needs-you-count').textContent);
 
     // Clicking Continue opens renderSessionWorkspace
@@ -656,9 +668,9 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
       id: 'att_trigger_trg_1', trigger_id: 'trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',
       project_name: 'calculadora', sentence: "Trigger 'Nightly build' did not start its session.", action_label: 'Open trigger', waiting_since_utc_ms: Date.now(),
     };
-    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => [held] });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => ({ items: [held], notices: [], activity: [] }) });
     await useSessionStore.getState().loadGates();
-    expect(useSessionStore.getState().daemonAttention).toEqual([held]);
+    expect(useAttentionStore.getState().items).toEqual([held]);
     const workbench = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
     expect(screen.getByTestId('attention-item-att_trigger_trg_1').textContent).toContain('calculadora · ');
@@ -697,8 +709,15 @@ describe('Needs you offers for a card only what the daemon does', () => {
     ],
   });
   const gate = (over: Partial<OpenGate>): OpenGate => ({ gate_id: 'gat_1', session_id: 'ses_c', kind: 'approve_card', version: 1, prompt: 'Approve C-2', turn_id: 'trn_rev', card_id: 'crd_r', opened_at_utc_ms: 1, ...over });
-  function show(gates: readonly OpenGate[]): { readonly onOpenSession: ReturnType<typeof vi.fn>; readonly onResolveAttention: ReturnType<typeof vi.fn> } {
+  // Rows as the daemon words them; Home only chooses which of its buttons each row gets.
+  const daemonRow = (id: string, over: Partial<AttentionRow>): AttentionRow => ({
+    id, kind: 'HumanReviewGate', session_id: 'ses_c', session_title: 'S', project_name: 'P', sentence: id, action_label: 'Review', waiting_since_utc_ms: 1, ...over,
+  });
+  const blockedRow = daemonRow('att_card_blocked_crd_b', { kind: 'BlockedCard', card_id: 'crd_b', card_code: 'C-1', action_label: 'Look' });
+  const cardRow = daemonRow('att_card_review_crd_r', { card_id: 'crd_r', card_code: 'C-2' });
+  function show(gates: readonly OpenGate[], rows: readonly AttentionRow[]): { readonly onOpenSession: ReturnType<typeof vi.fn>; readonly onResolveAttention: ReturnType<typeof vi.fn> } {
     useSessionStore.setState({ gates: [...gates] });
+    useAttentionStore.setState({ items: rows, loaded: true });
     const onOpenSession = vi.fn();
     const onResolveAttention = vi.fn().mockResolvedValue(undefined);
     render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={onOpenSession} onResolveAttention={onResolveAttention} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
@@ -706,8 +725,8 @@ describe('Needs you offers for a card only what the daemon does', () => {
   }
 
   it('a Blocked card only opens the board and calls no route', () => {
-    const { onOpenSession, onResolveAttention } = show([]);
-    const row = screen.getByTestId('attention-item-attn-blocked-ses_c-crd_b');
+    const { onOpenSession, onResolveAttention } = show([], [blockedRow]);
+    const row = screen.getByTestId('attention-item-att_card_blocked_crd_b');
     expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open the board']);
     fireEvent.click(within(row).getByText('Open the board'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'board');
@@ -715,18 +734,17 @@ describe('Needs you offers for a card only what the daemon does', () => {
   });
 
   it.each([
-    ['its own gate', [gate({})], ['Open the board', 'Approve']],
-    ['a review gate of the session', [gate({ kind: 'approve_output', card_id: null })], null],
-    ['no gate', [], ['Open the board']],
-  ] as const)('a card in Human review with %s', (_name, gates, buttons) => {
-    show(gates);
-    const row = screen.queryByTestId('attention-item-attn-review-ses_c-crd_r');
-    expect(row === null ? null : within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(buttons);
+    ['its own gate', [gate({})], daemonRow('att_gate_gat_1', { card_id: 'crd_r', card_code: 'C-2', turn_id: 'trn_rev', gate: gate({}) }), ['Open the board', 'Approve']],
+    ['no gate', [], cardRow, ['Open the board']],
+  ] as const)('a card in Human review with %s', (_name, gates, listed, buttons) => {
+    show(gates, [listed]);
+    const row = screen.getByTestId(`attention-item-${listed.id}`);
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(buttons);
   });
 
   it('the turn that waits at a card gate only opens the board: the daemon refuses to go on with it', () => {
-    const { onOpenSession, onResolveAttention } = show([gate({})]);
-    const row = screen.getByTestId('attention-item-attn-turn-ses_c-trn_rev');
+    const { onOpenSession, onResolveAttention } = show([gate({})], [daemonRow('att_turn_trn_rev', { kind: 'TurnWaitingForYou', turn_id: 'trn_rev', action_label: 'Continue' })]);
+    const row = screen.getByTestId('attention-item-att_turn_trn_rev');
     expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open the board']);
     fireEvent.click(within(row).getByText('Open the board'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'board');

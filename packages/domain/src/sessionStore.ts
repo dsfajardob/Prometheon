@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  AttentionItem,
   GitIdentitySource,
   BreakpointActionRequest,
   BreakpointTarget,
@@ -46,10 +45,10 @@ import {
   getUnmetCardDependencies,
   synchronizeSessionTurnCards,
 } from './kanbanRules';
-import {
-  computeAttentionItems,
-  recomputeSessionStatus,
-} from './sessionRules';
+import { recomputeSessionStatus } from './sessionRules';
+import type { AttentionRow } from './attentionApiClient';
+import { useAttentionStore } from './attentionStore';
+import type { AttentionReader } from './attentionStore';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import type { DurableEventFrame, EventStreamClient } from './eventStreamClient';
 import { GateConflictError } from './spec003ApiClient';
@@ -68,18 +67,8 @@ interface SessionStoreData {
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
   readonly eventStreamClient: EventStreamClient | null;
-  /** The open gates the daemon reported with its attention items; null until first read. */
+  /** The open gates of the daemon's attention items (`useAttentionStore`); null until first read. */
   readonly gates: readonly OpenGate[] | null;
-  /**
-   * Triggers whose latest firing was held back and sessions held at a breakpoint: the attention
-   * items only the daemon knows, from the same read as the gates.
-   */
-  readonly daemonAttention: readonly AttentionItem[];
-  /**
-   * Sessions whose work went past their appetite: information from the same read, not a task,
-   * so they are kept apart from `daemonAttention` and never counted with what needs the user.
-   */
-  readonly daemonNotices: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -440,8 +429,9 @@ export interface SessionStoreState extends SessionStoreData {
   readonly watchGlobalSessions: () => () => void;
   /** Follows an invocation's ephemeral stream on its session WebSocket (ref-counted); call disposer to unfollow. */
   readonly followInvocation: (sessionId: SessionId, invocationId: string) => () => void;
+  /** Acts on the item it is given (one of `useAttentionStore`'s), as its kind and its open gate say. */
   readonly resolveAttentionItem: (
-    itemId: string,
+    item: AttentionRow,
     decision: AttentionResolutionDecision,
     client?: Spec003ApiClient,
   ) => Promise<void>;
@@ -507,7 +497,7 @@ export interface SessionStoreState extends SessionStoreData {
 
 /** The open gate an attention item of Home waits on: its turn's gate, or its card's. */
 export function findGateForAttention(
-  item: AttentionItem,
+  item: AttentionRow,
   gates: readonly OpenGate[],
   sessions: readonly Session[],
 ): OpenGate | null {
@@ -521,9 +511,10 @@ export function findGateForAttention(
     : turnId !== null && g.turn_id === turnId && (g.card_id ?? null) === null)) ?? null;
 }
 
-/** The session events after which the open gates are read again. */
-// The events that change what the daemon's attention read reports (gates and held breakpoints).
-const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished', 'appetite_exceeded']);
+/** The gates still open among what waits for the person. */
+function openGatesOf(items: readonly AttentionRow[]): OpenGate[] {
+  return items.flatMap((item) => item.gate !== undefined && item.gate !== null && (item.gate.closed_note ?? null) === null ? [item.gate] : []);
+}
 
 let localIdCounter = 0;
 
@@ -628,8 +619,6 @@ function createInitialData(): SessionStoreData {
     artifactsClient: null,
     eventStreamClient: null,
     gates: null,
-    daemonAttention: [],
-    daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
     lastGateError: null,
@@ -1628,16 +1617,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     async resolveAttentionItem(
-      itemId: string,
+      item: AttentionRow,
       decision: AttentionResolutionDecision,
       client?: Spec003ApiClient,
     ): Promise<void> {
-      const items = computeAttentionItems(get().sessions);
-      const item = items.find((entry) => entry.id === itemId);
-      if (item === undefined) {
-        return;
-      }
-
       const session = get().sessions.find((s) => s.id === item.session_id);
       if (session === undefined) {
         return;
@@ -1686,30 +1669,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }
           return;
         }
-        case 'AgentQuestion': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            await get().updateTurn(
-              session.id,
-              item.turn_id,
-              {
-                add_conversation: {
-                  id: createLocalId('conv'),
-                  speaker: 'You',
-                  role: 'Operator',
-                  text:
-                    decision === 'approve'
-                      ? 'Approved — proceed.'
-                      : 'Continue with recommended defaults.',
-                  timestamp_utc_ms: Date.now(),
-                },
-                add_activity: 'Operator answered agent question',
-              },
-              client,
-            );
-          }
-          return;
-        }
-        // A blocked card is answered on the Board, which knows why it is blocked.
+        // Questions are answered in their session; a blocked card on the Board, which knows why.
+        // A kind this build does not know (null) is done where the daemon's button leads.
+        case 'AgentQuestion':
         case 'BlockedCard':
         case 'QuotaWarning':
         case 'ModelRemoved':
@@ -1721,6 +1683,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'QuotaExhausted':
         case 'UnreadProgram':
         case 'UnreadCodeNode':
+        case null:
           return;
         default: {
           const unreachable: never = item.kind;
@@ -1892,7 +1855,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           if (frame.type === 'node_queue_updated') return;
           queueRefresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
-          if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
           if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
         },
       });
@@ -1935,7 +1897,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           queueGlobalRefresh();
         },
       });
-      globalSessionWatch = { count: 1, stop };
+      // What waits for the person rides on the same socket (D2); the open gates follow its lists.
+      const attentionReader: AttentionReader = {
+        listAttention: () => get().client?.listAttention() ?? Promise.reject(new Error('No daemon client.')),
+      };
+      const stopAttention = useAttentionStore.getState().watch(attentionReader, streamClient);
+      const stopGates = useAttentionStore.subscribe((next, prev) => {
+        if (next.loaded && next.items !== prev.items) set({ gates: openGatesOf(next.items) });
+      });
+      globalSessionWatch = { count: 1, stop: (): void => { stopGates(); stopAttention(); stop(); } };
       return release;
     },
 
@@ -1960,25 +1930,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async loadGates(client?: Spec003ApiClient): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient === undefined) return false;
-      try {
-        const items = await activeClient.listAttention();
-        const gates = items.flatMap((item) =>
-          item.gate !== undefined && item.gate !== null && (item.gate.closed_note ?? null) === null ? [item.gate] : [],
-        );
-        // A notice about a gate that is no longer open has nothing left to explain.
-        set((state) => ({
-          gates,
-          daemonAttention: items.filter((item) => item.kind === 'BlockedTrigger' || item.kind === 'BreakpointReached'),
-          daemonNotices: items.filter((item) => item.kind === 'AppetiteExceeded'),
-          gatesReadFailed: false,
-          gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
-        }));
-        return true;
-      } catch {
+      // One read of what waits for the person: Home lists the same answer, unless a newer frame came first.
+      if (!(await useAttentionStore.getState().read(activeClient))) {
         // A failed read keeps the gates shown; a decision on a moved gate answers 409 and reloads.
         set({ gatesReadFailed: true });
         return false;
       }
+      const gates = openGatesOf(useAttentionStore.getState().items);
+      // A notice about a gate that is no longer open has nothing left to explain.
+      set((state) => ({
+        gates,
+        gatesReadFailed: false,
+        gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
+      }));
+      return true;
     },
 
     async decideGate(
@@ -2295,6 +2260,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         globalSessionWatch.stop();
         globalSessionWatch = null;
       }
+      useAttentionStore.getState().reset();
       invocationFollowCounts.clear();
       deliveryReads.clear();
       planReads.clear();

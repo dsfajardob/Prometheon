@@ -1,14 +1,15 @@
-import type { AgentProfile, NotificationKind, NotificationPreferences, Session, SessionStatus } from '@prometheon/contracts';
-import { computeAttentionItems } from './sessionRules';
+import type { NotificationKind, NotificationPreferences, Session, SessionStatus } from '@prometheon/contracts';
+import type { AttentionRow } from './attentionApiClient';
+import { useAttentionStore } from './attentionStore';
 import { useSessionStore } from './sessionStore';
-import { useAgentRosterStore } from './agentRosterStore';
 import { useAppSettingsStore } from './settingsStore';
 import { useNavigationStore } from './navigationStore';
 
 /** What the app knows at one moment; null before the sessions were first read. */
 export interface NotificationSnapshot {
   readonly sessions: readonly Session[];
-  readonly agents: readonly AgentProfile[];
+  /** The items of "Needs you" as the daemon listed them; null before they were first read. */
+  readonly attention: readonly AttentionRow[] | null;
 }
 
 /** One notification to show: a title and the session's name, never prompt text or file contents. */
@@ -43,8 +44,8 @@ export function resolveNotificationPreferences(prefs: NotificationPreferences | 
 
 /**
  * The notifications that the change from `previous` to `next` calls for: one per newly waiting
- * item of a session already known, one per session that left Running for an end, one per new
- * quota warning. Nothing on the first load, for a kind that is off, or while turned off.
+ * item (a new id) of a session already known, one per session that left Running for an end.
+ * Nothing on the first load or the first list read, for a kind that is off, or while turned off.
  */
 export function planNotifications(
   previous: NotificationSnapshot | null,
@@ -55,13 +56,9 @@ export function planNotifications(
   if (previous === null || !prefs.enabled) return [];
   const plans: PlannedNotification[] = [];
   const known = new Map(previous.sessions.map((s) => [s.id, s.status]));
-  const seen = new Set(computeAttentionItems(previous.sessions, previous.agents).map((item) => item.id));
-  for (const item of computeAttentionItems(next.sessions, next.agents)) {
-    if (seen.has(item.id)) continue;
-    if (item.kind === 'QuotaWarning') {
-      // A quota item of agents read for the first time is not new.
-      if (previous.agents.length > 0) plans.push({ kind: 'quota_exhausted', title: KIND_TITLES.quota_exhausted, body: item.session_title, sessionId: null });
-    } else if (known.has(item.session_id)) {
+  const seen = new Set((previous.attention ?? []).map((item) => item.id));
+  for (const item of previous.attention === null ? [] : next.attention ?? []) {
+    if (!seen.has(item.id) && known.has(item.session_id)) {
       plans.push({ kind: 'needs_you', title: KIND_TITLES.needs_you, body: item.session_title, sessionId: item.session_id });
     }
   }
@@ -178,7 +175,7 @@ export function browserNotificationPort(): NotificationPort {
   };
 }
 
-/** Connects the notifier to the session, agent and settings stores; returns the stop function. */
+/** Connects the notifier to the session, attention and settings stores; returns the stop function. */
 export function startDesktopNotifications(notifier: DesktopNotifier = createDesktopNotifier(browserNotificationPort())): () => void {
   let previous: NotificationSnapshot | null = null;
   let sawLoad = false;
@@ -187,7 +184,8 @@ export function startDesktopNotifications(notifier: DesktopNotifier = createDesk
     if (loading) { sawLoad = true; return; }
     // The empty list before the first read is no baseline: the first read would notify everything.
     if (!sawLoad && sessions.length === 0) return;
-    const next: NotificationSnapshot = { sessions, agents: useAgentRosterStore.getState().agents };
+    const attention = useAttentionStore.getState();
+    const next: NotificationSnapshot = { sessions, attention: attention.loaded ? attention.items : null };
     const prefs = useAppSettingsStore.getState().settings.notifications;
     const plans = planNotifications(previous, next, prefs);
     previous = next;
@@ -199,7 +197,7 @@ export function startDesktopNotifications(notifier: DesktopNotifier = createDesk
       openSession: (id) => { useNavigationStore.getState().openSession(id); },
     });
   };
-  const stops = [useSessionStore.subscribe(update), useAgentRosterStore.subscribe(update)];
+  const stops = [useSessionStore.subscribe(update), useAttentionStore.subscribe(update)];
   update();
   return () => { stops.forEach((stop) => { stop(); }); };
 }

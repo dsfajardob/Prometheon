@@ -2815,11 +2815,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         url.endsWith('/api/flows') ||
         url.endsWith('/api/projects') ||
         url.endsWith('/api/agents') ||
-        url.endsWith('/api/sessions') ||
-        url.endsWith('/api/attention')
+        url.endsWith('/api/sessions')
       ) {
         return jsonResponse([]);
       }
+      if (url.endsWith('/api/attention')) return jsonResponse({ items: [], notices: [], activity: [] });
       return jsonResponse([]);
     });
 
