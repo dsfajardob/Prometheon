@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -10,10 +10,10 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
-    HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
-    RawLogChunk, ScratchFile, StreamSource, TokenUsage, TrackedProcessRecord, TrackedProcessState,
-    UsageScope, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    ASSET_FILE_MAX_BYTES, CliHarnessBackend, ContractError, ContractResult, EnvChanges,
+    HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream,
+    NodeId, QuotaStatus, RawLogChunk, ScratchFile, StreamSource, TokenUsage, TrackedProcessRecord,
+    TrackedProcessState, UsageScope, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
     traits::ProcessRegistrySink,
 };
 use serde_json::Value;
@@ -475,8 +475,9 @@ async fn stage_scratch_files(scratch_dir: &Path, files: &[ScratchFile]) -> Contr
     Ok(())
 }
 
-/// The files under `workdir` that `patterns` match (a pattern that leaves it is skipped), at
-/// most `limit` of them: the walk stops at the `limit`-th distinct file.
+/// The real regular files under `workdir` (within [`ASSET_FILE_MAX_BYTES`], never through a
+/// symbolic link or outside `workdir`) that `patterns` match, at most `limit` of them: the walk
+/// stops at the `limit`-th distinct file.
 ///
 /// # Errors
 /// A pattern that is not a valid glob.
@@ -485,6 +486,15 @@ pub fn collect_output_globs(
     patterns: &[String],
     limit: usize,
 ) -> ContractResult<Vec<PathBuf>> {
+    let clean_workdir: PathBuf = workdir.components().collect();
+    let trimmed_workdir: PathBuf = workdir
+        .components()
+        .skip_while(|c| matches!(c, Component::CurDir))
+        .collect();
+    let canonical_workdir = std::fs::symlink_metadata(&clean_workdir)
+        .ok()
+        .filter(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        .and_then(|_| std::fs::canonicalize(&clean_workdir).ok());
     let mut matched = BTreeSet::new();
 
     for pattern in patterns {
@@ -505,23 +515,72 @@ pub fn collect_output_globs(
             pattern: pattern.clone(),
             message: err.to_string(),
         })?;
+        let Some(ref canonical_root) = canonical_workdir else {
+            continue;
+        };
 
         for entry in paths {
-            match entry {
-                Ok(path) if path.is_file() => {
-                    matched.insert(path);
-                    if matched.len() >= limit {
-                        break;
-                    }
-                }
-                Ok(_) => {}
+            let path = match entry {
+                Ok(path) => path,
                 Err(err) => {
                     tracing::warn!(
                         pattern = %pattern,
                         error = %err,
                         "skipping unreadable glob entry"
                     );
+                    continue;
                 }
+            };
+            let Ok(rel) = path
+                .strip_prefix(&clean_workdir)
+                .or_else(|_| path.strip_prefix(&trimmed_workdir))
+            else {
+                continue;
+            };
+            let mut cursor = clean_workdir.clone();
+            let mut leaf_meta: Option<std::fs::Metadata> = None;
+            let mut valid = true;
+            for component in rel.components() {
+                match component {
+                    Component::Normal(segment) => {
+                        if leaf_meta
+                            .as_ref()
+                            .is_some_and(|meta| !meta.file_type().is_dir())
+                        {
+                            valid = false;
+                            break;
+                        }
+                        cursor.push(segment);
+                        match std::fs::symlink_metadata(&cursor) {
+                            Ok(meta) if !meta.file_type().is_symlink() => leaf_meta = Some(meta),
+                            Ok(_) | Err(_) => {
+                                valid = false;
+                                break;
+                            }
+                        }
+                    }
+                    Component::CurDir => {}
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            let Some(meta) = leaf_meta.filter(|_| valid) else {
+                continue;
+            };
+            if !meta.file_type().is_file() || meta.len() > ASSET_FILE_MAX_BYTES {
+                continue;
+            }
+            let Ok(canonical_path) = std::fs::canonicalize(&cursor) else {
+                continue;
+            };
+            if !canonical_path.starts_with(canonical_root) || canonical_path == *canonical_root {
+                continue;
+            }
+            matched.insert(cursor);
+            if matched.len() >= limit {
+                break;
             }
         }
     }
@@ -1140,6 +1199,91 @@ mod tests {
         std::fs::write(workdir.join("more.txt"), "ok")?;
         assert_eq!(collect_output_globs(&workdir, &patterns, 1)?.len(), 1);
         assert_eq!(collect_output_globs(&workdir, &patterns, 3)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn collect_output_globs_refuses_symlinks_linked_folders_and_outside_targets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let workdir = tmp.path().join("work");
+        let real_dir = workdir.join("real_dir");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&real_dir)?;
+        std::fs::create_dir_all(&outside_dir)?;
+
+        let outside_secret = tmp.path().join("secret.txt");
+        let outside_nested_secret = outside_dir.join("nested_secret.txt");
+        let plain = workdir.join("plain.txt");
+        let nested = real_dir.join("nested.txt");
+        std::fs::write(&outside_secret, "top-secret")?;
+        std::fs::write(&outside_nested_secret, "dir-secret")?;
+        std::fs::write(&plain, "ok")?;
+        std::fs::write(&nested, "ok-nested")?;
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_secret, workdir.join("a_outside_link.txt"))?;
+            std::os::unix::fs::symlink(&plain, workdir.join("a_inside_link.txt"))?;
+            std::os::unix::fs::symlink(&outside_dir, workdir.join("linked_out"))?;
+            std::os::unix::fs::symlink(&real_dir, workdir.join("linked_in"))?;
+            std::os::unix::fs::symlink(&outside_dir, tmp.path().join("work_link"))?;
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(
+                &outside_secret,
+                workdir.join("a_outside_link.txt"),
+            )?;
+            std::os::windows::fs::symlink_file(&plain, workdir.join("a_inside_link.txt"))?;
+            std::os::windows::fs::symlink_dir(&outside_dir, workdir.join("linked_out"))?;
+            std::os::windows::fs::symlink_dir(&real_dir, workdir.join("linked_in"))?;
+            std::os::windows::fs::symlink_dir(&outside_dir, tmp.path().join("work_link"))?;
+        }
+
+        let patterns = vec![
+            "*.txt".to_owned(),
+            "**/*.txt".to_owned(),
+            "linked_out/*.txt".to_owned(),
+            "linked_in/*.txt".to_owned(),
+        ];
+        assert_eq!(
+            collect_output_globs(&workdir, &patterns, usize::MAX)?,
+            vec![plain.clone(), nested]
+        );
+        // Rejected file links do not consume the match limit.
+        assert_eq!(
+            collect_output_globs(&workdir, &["*.txt".to_owned()], 1)?,
+            vec![plain]
+        );
+        // A symlinked working folder itself matches nothing.
+        assert!(
+            collect_output_globs(
+                &tmp.path().join("work_link"),
+                &["*.txt".to_owned()],
+                usize::MAX
+            )?
+            .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collect_output_globs_enforces_asset_file_max_bytes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::TempDir::new()?;
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir)?;
+
+        let at_max = workdir.join("at_max.bin");
+        let over_max = workdir.join("over_max.bin");
+        std::fs::File::create(&at_max)?.set_len(ASSET_FILE_MAX_BYTES)?;
+        std::fs::File::create(&over_max)?.set_len(ASSET_FILE_MAX_BYTES + 1)?;
+
+        assert_eq!(
+            collect_output_globs(&workdir, &["*.bin".to_owned()], usize::MAX)?,
+            vec![at_max]
+        );
         Ok(())
     }
 
