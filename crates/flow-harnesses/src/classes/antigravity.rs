@@ -1,7 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    ReportMeter, ReportTone, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
+    ReportMeter, ReportTone, StreamSource, SubAgentStart, SubAgentStreamEvent,
     TelemetryReportingState, UsageScope, live_line,
 };
 use serde_json::{Map, Value};
@@ -21,10 +21,10 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 ///
 /// An agent run asks for `--output-format stream-json`, which `agy --help` lists at the checked
 /// version (1.6.1): it prints the run's steps, its sub-agents among them, and ends with the
-/// object `--output-format json` prints alone (`tests/fixtures/subagents/README.md`). The agent's
-/// sub-agent switch is not held: agy starts sub-agents with its `invoke_subagent` tool and the
-/// class knows no flag of 1.6.1 that takes that tool away, so `sub_agents` stays false in
-/// [`HarnessCapabilities`] and the switch reads as unsupported.
+/// object `--output-format json` prints alone (`tests/fixtures/subagents/README.md`). The class
+/// offers no sub-agent switch (`sub_agents` stays false in [`HarnessCapabilities`]): agy starts
+/// sub-agents with its `invoke_subagent` tool and the class knows no flag of 1.6.1 that takes
+/// that tool away, so a run asks it nothing about them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AntigravityHarness;
 
@@ -421,17 +421,18 @@ fn parse_antigravity_object(
 /// (`tests/fixtures/subagents/agy-first.stdout.jsonl`). A `step_update` of `step_type`
 /// `subagent` (an `invoke_subagent` call) is one sub-agent, known by its `step_index` in the
 /// run's `conversation_id`. `ACTIVE` starts it with the `type_name`, `role` and `initial_prompt`
-/// of its `subagent_info.subagents` entry (read only when there is exactly one); `DONE` ends it
-/// and says neither how nor with what. No failed state was recorded, so any other state ends
-/// nothing. The recorded steps were `DONE` within a second: whether the sub-agent's own work
-/// had finished then is not shown. It works in a conversation of its own whose steps the stream
-/// does not print, so nothing of its activity and none of its tokens are known here.
+/// of its `subagent_info.subagents` entry (read only when there is exactly one). Nothing ends
+/// it: the step's `DONE` (0.97 s and 0.75 s in the recording, while the run went on) is the
+/// return of the call that started it, not the end of its work, which the stream never states;
+/// the fold closes it when the run ends. It works in a conversation of its own whose steps the
+/// stream does not print, so nothing of its activity and none of its tokens are known here.
 fn antigravity_sub_agent_event(map: &Map<String, Value>) -> Option<SubAgentStreamEvent> {
     if map.get("event").and_then(Value::as_str) != Some("step_update") {
         return None;
     }
     let step = map.get("step_update")?.as_object()?;
-    if step.get("step_type").and_then(Value::as_str) != Some("subagent") {
+    let field = |key: &str| step.get(key).and_then(Value::as_str);
+    if field("step_type") != Some("subagent") || field("state") != Some("ACTIVE") {
         return None;
     }
     let cli_ref = live_line(&format!(
@@ -439,31 +440,22 @@ fn antigravity_sub_agent_event(map: &Map<String, Value>) -> Option<SubAgentStrea
         first_non_empty_str(step, &["conversation_id"])?,
         step.get("step_index")?.as_u64()?
     ));
-    match step.get("state").and_then(Value::as_str) {
-        Some("ACTIVE") => {
-            let only = step
-                .get("subagent_info")
-                .and_then(|info| info.get("subagents"))
-                .and_then(Value::as_array)
-                .and_then(|list| match list.as_slice() {
-                    [only] => only.as_object(),
-                    _ => None,
-                });
-            let text = |key: &str| only.and_then(|entry| first_non_empty_str(entry, &[key]));
-            Some(SubAgentStreamEvent::Started(SubAgentStart {
-                cli_ref,
-                kind: text("type_name").map(live_line),
-                name: text("role").map(live_line),
-                prompt: text("initial_prompt").map(str::to_owned),
-                ..SubAgentStart::default()
-            }))
-        }
-        Some("DONE") => Some(SubAgentStreamEvent::Ended(SubAgentEnd {
-            cli_ref,
-            ..SubAgentEnd::default()
-        })),
-        Some(_) | None => None,
-    }
+    let only = step
+        .get("subagent_info")
+        .and_then(|info| info.get("subagents"))
+        .and_then(Value::as_array)
+        .and_then(|list| match list.as_slice() {
+            [only] => only.as_object(),
+            _ => None,
+        });
+    let text = |key: &str| only.and_then(|entry| first_non_empty_str(entry, &[key]));
+    Some(SubAgentStreamEvent::Started(SubAgentStart {
+        cli_ref,
+        kind: text("type_name").map(live_line),
+        name: text("role").map(live_line),
+        prompt: text("initial_prompt").map(str::to_owned),
+        ..SubAgentStart::default()
+    }))
 }
 
 #[cfg(test)]

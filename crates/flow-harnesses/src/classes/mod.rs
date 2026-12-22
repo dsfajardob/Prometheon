@@ -1254,8 +1254,9 @@ mod tests {
                     .scratch_files
                     .iter()
                     .any(|f| f.relative_path == "mcp.json"),
-            // A class offers the sub-agent switch only when it reads its CLI's sub-agents; one
-            // that reads them but cannot turn them off does not offer it.
+            // A class offers the switch for its CLI's sub-agents (a run with it off starts none)
+            // only when it reads them; one that reads them but cannot keep its CLI from starting
+            // them offers no switch.
             sub_agents: actual.sub_agents && h.reports_sub_agents(),
             plan_windows: has_meters,
             list_models: h.output_parsers().iter().any(|p| p.contains("model")),

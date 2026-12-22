@@ -40,11 +40,16 @@ fn detected_path(detection: &HarnessDetection) -> Option<PathBuf> {
 }
 
 /// The agent's switch for its CLI's own sub-agents as a run's request carries it
-/// ([`AgentInvocation::sub_agents`]): what its merged override layers say, and off when its CLI
-/// cannot start sub-agents. `None`: no layer set it, so the CLI class's default applies.
+/// ([`AgentInvocation::sub_agents`]): what its merged override layers say when its CLI offers
+/// the switch (`HarnessCapabilities::sub_agents`), else `None`: its CLI offers no switch, so
+/// nothing is asked of it and nothing can be started while off. `None` from the layers: no
+/// layer set it, so the CLI class's default applies.
 #[must_use]
-pub const fn invocation_sub_agents(layers_say: Option<bool>, cli_can: bool) -> Option<bool> {
-    if cli_can { layers_say } else { Some(false) }
+pub const fn invocation_sub_agents(
+    layers_say: Option<bool>,
+    cli_offers_switch: bool,
+) -> Option<bool> {
+    if cli_offers_switch { layers_say } else { None }
 }
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
@@ -803,6 +808,46 @@ mod tests {
         }
     }
 
+    /// [`FakeHarness`] without the sub-agent switch.
+    struct NoSwitch;
+
+    impl CliHarnessBackend for NoSwitch {
+        fn harness_id(&self) -> HarnessId {
+            FakeHarness.harness_id()
+        }
+
+        fn class_name(&self) -> &'static str {
+            "NoSwitch"
+        }
+
+        fn display_name(&self) -> &'static str {
+            "No switch"
+        }
+
+        fn binary_name(&self) -> &'static str {
+            FakeHarness.binary_name()
+        }
+
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn build_agent_invocation_args(
+            &self,
+            _model: &str,
+            _effort: Option<EffortId>,
+            _system_prompt: &str,
+            _rendered_main_prompt: &str,
+            _capabilities: &[String],
+        ) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+            FakeHarness.build_invocation(invocation)
+        }
+    }
+
     struct FakeRegistry(Option<Arc<dyn CliHarnessBackend>>);
 
     impl HarnessRegistry for FakeRegistry {
@@ -1475,12 +1520,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_agent_switch_turned_off_reaches_the_request_and_an_unset_one_stays_unset() {
+    fn a_sub_agent_switch_reaches_the_request_and_a_cli_without_one_is_asked_nothing() {
         let profile = base_profile("agt_1", "FakeCli");
         let agents = BTreeMap::from([(profile.id.clone(), profile)]);
-        let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
         let binaries = BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/fake"))]);
-        let switch_of = |setting: Option<bool>| {
+        let switch_of = |harness: Arc<dyn CliHarnessBackend>, setting: Option<bool>| {
+            let registry = FakeRegistry(Some(harness));
             let kind = NodeKind::Agent {
                 agent_id: Some(AgentId::new("agt_1")),
                 overrides: Some(AgentOverride {
@@ -1518,12 +1563,14 @@ mod tests {
                 other => panic!("expected one bound node, got {other:?}"),
             }
         };
-        assert_eq!(switch_of(Some(false)).as_deref(), Some("false"));
-        assert_eq!(switch_of(Some(true)).as_deref(), Some("true"));
-        assert_eq!(switch_of(None), None);
-        // A CLI that cannot start sub-agents turns the switch off whatever the layers say.
-        assert_eq!(invocation_sub_agents(Some(true), false), Some(false));
-        assert_eq!(invocation_sub_agents(None, false), Some(false));
+        // The layers' value reaches a CLI that offers the switch; one that offers none is asked
+        // nothing, whatever the layers say.
+        for setting in [Some(false), Some(true), None] {
+            let want = setting.map(|on| on.to_string());
+            assert_eq!(switch_of(Arc::new(FakeHarness), setting), want);
+            assert_eq!(switch_of(Arc::new(NoSwitch), setting), None);
+            assert_eq!(invocation_sub_agents(setting, false), None);
+        }
     }
 
     #[test]

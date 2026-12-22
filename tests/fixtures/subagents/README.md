@@ -65,7 +65,9 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   `opencode run` 2.6.5 lists no `--tools` flag in its help.
 - **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
   type `subagent` (an `invoke_subagent` call with its `role` and `initial_prompt`), `ACTIVE` then
-  `DONE` within a second; its own steps, tokens and answer are not printed. `result.usage` is one
+  `DONE` within a second (0.97 s, 0.75 s) while the run went on: `DONE` is the return of the call
+  that started the sub-agent, not the end of its work, and the stream never says when that work
+  ends. Its own steps, tokens and answer are not printed. `result.usage` is one
   total, the sum of the run's own `agent_response` steps (every count); no line gives a
   sub-agent's tokens, so whether the total leaves them out is not shown and `Antigravity.json`
   declares no accounting mode. The class asks for `stream-json` for an agent run; `json` (a

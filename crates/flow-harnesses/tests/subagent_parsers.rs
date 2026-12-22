@@ -524,10 +524,10 @@ mod claude {
 mod antigravity {
     use flow_contracts::{
         CliHarnessBackend, HarnessDefinitionFile, HarnessId, HarnessRegistry, HarnessStreamEvent,
-        StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting,
-        SubRunId, SubRunState, TokenUsage, UsageScope,
+        StreamSource, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting, SubRunId,
+        SubRunState, TokenUsage, UsageScope,
     };
-    use flow_engine::{SubRunChange, SubRunFold, reconcile_sub_agent_usage};
+    use flow_engine::{SubRunChange, SubRunFold, invocation_sub_agents, reconcile_sub_agent_usage};
     use flow_harnesses::{
         AntigravityHarness, DefaultHarnessRegistry, preview_invocation, runner::StreamSummary,
     };
@@ -567,13 +567,6 @@ mod antigravity {
         })
     }
 
-    fn end(step: u32) -> SubAgentStreamEvent {
-        SubAgentStreamEvent::Ended(SubAgentEnd {
-            cli_ref: format!("{RUN}#{step}"),
-            ..SubAgentEnd::default()
-        })
-    }
-
     /// The fold of `sub_runs.rs` over what the reader gives for `lines`, finished as the run
     /// ended, and how many sub-agents it started.
     fn fold(lines: &[&str], run_was_cut: bool) -> (SubRunFold, usize) {
@@ -603,7 +596,7 @@ mod antigravity {
     }
 
     #[test]
-    fn the_stream_gives_two_sub_agents_each_started_once_and_ended_in_order() {
+    fn the_stream_gives_two_sub_agents_each_started_once_and_no_end() {
         let got: Vec<(usize, SubAgentStreamEvent)> = (STREAM.lines().enumerate())
             .flat_map(|(i, l)| sub_events(l).into_iter().map(move |ev| (i + 1, ev)))
             .collect();
@@ -614,17 +607,16 @@ mod antigravity {
             got,
             [
                 (4, start(2, "Notes Reader", notes)),
-                (5, end(2)),
                 (6, start(3, "File Counter", count)),
-                (7, end(3)),
             ]
         );
         // The ten-second command is a tool step (lines 8, 9), not a sub-agent; the one object
         // shows no step at all.
         assert!(line(8).contains("\"step_type\":\"tool\"") && line(9).contains("sleep 10"));
         assert!(sub_events(OBJECT).is_empty());
-        // Each step is seen twice and starts one sub-agent; both end done, with no tokens, no
-        // result and no activity (the stream prints none of a sub-agent's own steps).
+        // Each step is seen twice and starts one sub-agent. `DONE` (lines 5, 7) is the return of
+        // the call that started it: no end is reported, so the fold closes both when the run
+        // ends, with no tokens, no result and no activity.
         let (fold, starts) = fold(&STREAM.lines().collect::<Vec<_>>(), false);
         assert_eq!(starts, 2);
         let records: Vec<_> = (fold.records().iter())
@@ -641,8 +633,20 @@ mod antigravity {
         assert_eq!(
             records,
             [
-                (Some("Notes Reader"), SubRunState::Done, None, None, None),
-                (Some("File Counter"), SubRunState::Done, None, None, None),
+                (
+                    Some("Notes Reader"),
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    Some("File Counter"),
+                    SubRunState::EndNotReported,
+                    None,
+                    None,
+                    None
+                ),
             ]
         );
     }
@@ -808,7 +812,7 @@ mod antigravity {
     }
 
     #[test]
-    fn a_stream_cut_after_line_6_has_no_answer_and_its_running_sub_agent_stops_with_it() {
+    fn a_stream_cut_after_line_6_has_no_answer_and_its_sub_agents_stop_with_it() {
         let cut: Vec<&str> = STREAM.lines().take(6).collect();
         let mut summary = StreamSummary::default();
         for l in &cut {
@@ -825,7 +829,7 @@ mod antigravity {
         assert_eq!(
             states,
             [
-                (Some("Notes Reader"), SubRunState::Done, false),
+                (Some("Notes Reader"), SubRunState::StoppedWithRun, true),
                 (Some("File Counter"), SubRunState::StoppedWithRun, true),
             ]
         );
@@ -853,7 +857,7 @@ mod antigravity {
                 .to_owned(),
             workflow.clone(),
             progress.clone(),
-            // An unknown state on a sub-agent's step ends nothing.
+            // Only `ACTIVE` starts a sub-agent; no state ends one.
             started.replacen("\"state\":\"ACTIVE\"", "\"state\":\"PAUSED\"", 1),
             ended.replacen("\"state\":\"DONE\"", "\"state\":\"CANCELLED\"", 1),
             started.replacen("\"step_index\":2", "\"step_index\":\"2\"", 1),
@@ -883,9 +887,9 @@ mod antigravity {
         );
     }
 
-    /// The reader is trusted at the recorded version only, and the switch is not held.
+    /// The reader is trusted at the recorded version only, and the class offers no switch.
     #[test]
-    fn the_reader_is_pinned_to_1_6_1_and_the_switch_says_it_is_not_held() {
+    fn the_reader_is_pinned_to_1_6_1_and_the_class_offers_no_sub_agent_switch() {
         let file: HarnessDefinitionFile = serde_json::from_str(include_str!(
             "../../../definitions/harnesses/Antigravity.json"
         ))
@@ -895,9 +899,13 @@ mod antigravity {
         assert!(README.contains("| `agy-first.stdout.jsonl` | agy 1.6.1 |"));
         assert!(AntigravityHarness.reports_sub_agents());
         // agy lists `invoke_subagent` (line 1) and the class passes no tool list, so it cannot
-        // turn sub-agents off: it says so, and its command line is the same either way.
+        // keep agy from starting sub-agents: it offers no switch, a run's request asks nothing
+        // whatever the layers say, and its command line is the same either way.
         assert!(line(1).contains("\"invoke_subagent\""));
-        assert!(!AntigravityHarness.harness_capabilities().sub_agents);
+        let offers = AntigravityHarness.harness_capabilities().sub_agents;
+        for setting in [Some(false), Some(true), None] {
+            assert_eq!(invocation_sub_agents(setting, offers), None, "{setting:?}");
+        }
         let mut off = preview_invocation(None, None, String::new(), "Go".to_owned());
         let unset = AntigravityHarness.build_invocation(&off).args;
         off.sub_agents = Some(false);

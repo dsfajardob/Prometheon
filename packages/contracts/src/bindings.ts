@@ -2799,7 +2799,10 @@ export type HarnessCapabilities = {
 	reasoning_stream?: boolean,
 	/**  Accepts per-run MCP servers (the transport for agent tools). */
 	mcp?: boolean,
-	/**  Can start its own sub-agents. */
+	/**
+	 *  Offers the switch for its CLI's own sub-agents: a run with the switch off cannot start
+	 *  them. Whether they can be read is `CliHarnessBackend::reports_sub_agents`.
+	 */
 	sub_agents?: boolean,
 	/**  Has a command that reports subscription plan windows. */
 	plan_windows?: boolean,
