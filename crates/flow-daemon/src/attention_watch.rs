@@ -5,7 +5,7 @@
 //! one read, reads start at least a second apart, an unchanged snapshot is sent to nobody, and
 //! with no subscriber nothing is read or kept. In memory only: never stored nor replayed.
 //!
-//! A tab subscribes in its upgrade, before it is answered, and is sent the snapshot kept then;
+//! A tab subscribes once its socket listens to the stores, and is sent the snapshot kept then;
 //! the first tab while nothing is kept causes one read, sent to every tab. A change commits,
 //! then pokes, and the read starts after the poke. A read that left a project out for a passing
 //! reason, or failed, is followed by another one by itself after [`AttentionTiming::retry`].
@@ -32,8 +32,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    attention_routes::{KeptFacts, WORKSPACE_READ_BOUND, read_attention_cached},
+    attention_routes::{KEEP_FOR, KeptFacts, WORKSPACE_READ_BOUND, read_attention_cached},
     routes::AppState,
+    workspace_stores::warn_due,
 };
 
 /// What a subscriber is handed: the snapshot last published, none while nothing is kept.
@@ -52,7 +53,7 @@ pub struct AttentionTiming {
     pub retry: Duration,
 }
 
-/// [`AttentionTiming::retry`] once every project left out has failed for ten minutes.
+/// [`AttentionTiming::retry`] once what failed has kept failing for ten minutes.
 const SLOW_RETRY: Duration = Duration::from_secs(60);
 
 impl Default for AttentionTiming {
@@ -100,11 +101,10 @@ impl AttentionWatch {
     pub fn subscribe(&self) -> AttentionReceiver {
         let _pace = self.pace();
         let mut rx = self.snapshot.subscribe();
-        if rx.borrow().is_none() {
-            self.poked.notify_one();
-        } else {
+        if rx.borrow().is_some() {
             rx.mark_changed();
         }
+        self.poked.notify_one();
         rx
     }
 
@@ -161,8 +161,13 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let watch = Arc::clone(&state.attention);
         let nobody = || watch.snapshot.receiver_count() == 0;
-        let (mut kept, mut served, mut last, mut again) =
-            (KeptFacts::default(), 0, None::<Instant>, None);
+        let (mut kept, mut served, mut last, mut again, mut err_since) = (
+            KeptFacts::default(),
+            0,
+            None::<Instant>,
+            None,
+            None::<Instant>,
+        );
         loop {
             let keeps = watch.keeps_snapshot();
             tokio::select! {
@@ -171,7 +176,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> JoinHandle<()> {
                 // The last tab left: nothing is kept, nothing is read again.
                 () = watch.snapshot.closed(), if keeps || again.is_some() => {
                     if watch.forget() {
-                        (kept, again) = (KeptFacts::default(), None);
+                        (kept, again, err_since) = (KeptFacts::default(), None, None);
                     }
                     continue;
                 }
@@ -208,18 +213,28 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> JoinHandle<()> {
             };
             // Counted before it is published: a tab that got a frame finds its read counted.
             watch.reads.fetch_add(1, Ordering::SeqCst);
+            let wait = |slow| if slow { SLOW_RETRY } else { t.retry };
             (kept, again) = match done {
                 Ok((facts, Ok(read))) => {
+                    err_since = None;
                     let passing = read.left_out.iter().any(|l| l.why.passes());
                     let slow = facts.failing_long(std::time::Instant::now());
-                    let wait = if slow { SLOW_RETRY } else { t.retry };
                     watch.publish(read.snapshot);
-                    (facts, passing.then_some(wait))
+                    (facts, passing.then(|| wait(slow)))
                 }
-                Ok((facts, Err(_))) => (facts, Some(t.retry)),
+                Ok((facts, Err(_))) => {
+                    let since = *err_since.get_or_insert_with(Instant::now);
+                    (facts, Some(wait(since.elapsed() >= KEEP_FOR)))
+                }
                 Err(err) => {
-                    tracing::warn!(error = %err, "a read of Needs you failed; the watch goes on");
-                    (KeptFacts::default(), Some(t.retry))
+                    if warn_due(":attention_watch") {
+                        tracing::warn!(error = %err, "a read of Needs you failed; the watch goes on");
+                    }
+                    let since = *err_since.get_or_insert_with(Instant::now);
+                    (
+                        KeptFacts::default(),
+                        Some(wait(since.elapsed() >= KEEP_FOR)),
+                    )
                 }
             };
         }

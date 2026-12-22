@@ -633,12 +633,10 @@ async fn ws_global_events(
     ws: WebSocketUpgrade,
 ) -> Result<Response, Spec002ApiError> {
     let (db, workspaces) = (state.db.clone(), Arc::clone(&state.workspaces));
-    let watch = Arc::clone(&state.attention);
-    // Subscribed before the socket is answered, so before the tab reads the route.
-    let frames = query.attention.then(|| watch.subscribe());
+    let attention = Arc::clone(&state.attention);
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
-        drive_global_stream(tx, rx, db, workspaces, query, (watch, frames))
+        drive_global_stream(tx, rx, db, workspaces, query, attention)
     }))
 }
 
@@ -657,7 +655,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
     query: WsCursorQuery,
-    (attention, mut frames): (Arc<AttentionWatch>, Option<AttentionReceiver>),
+    attention: Arc<AttentionWatch>,
 ) where
     Tx: Sink<Message, Error = E> + Unpin,
     Rx: Stream<Item = Result<Message, E>> + Unpin,
@@ -676,6 +674,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     if !hub.sync(true, &mut ws_tx).await {
         return;
     }
+    let mut frames = query.attention.then(|| hub.attention.subscribe());
     let mut tick = tokio::time::interval(GLOBAL_DISCOVERY_INTERVAL);
     loop {
         let mut resync = false;
@@ -1247,7 +1246,7 @@ mod tests {
                 tail: false,
                 attention: false,
             },
-            (Arc::default(), None),
+            Arc::default(),
         ));
 
         // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:

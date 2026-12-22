@@ -37,7 +37,7 @@ pub const WORKSPACE_READ_BOUND: Duration = Duration::from_secs(2);
 /// How many workspaces are read at a time.
 const READS_AT_ONCE: usize = 8;
 /// How long the last whole facts of a project stand in while its reads keep failing.
-const KEEP_FOR: Duration = Duration::from_secs(10 * 60);
+pub(crate) const KEEP_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// The attention route (nested under `/api`).
 pub fn attention_router() -> Router<AppState> {
@@ -154,9 +154,11 @@ impl WorkspaceRead {
     }
 }
 
-/// The kept facts of a part that was lost, else the fresh ones.
-fn pick<T: Clone>(lost: bool, kept: &[T], fresh: Vec<T>) -> Vec<T> {
-    if lost { kept.to_vec() } else { fresh }
+/// Keeps `kept` when `lost`, else replaces it with `fresh`.
+fn refresh<T>(lost: bool, kept: &mut Vec<T>, fresh: Vec<T>) {
+    if !lost {
+        *kept = fresh;
+    }
 }
 
 /// What the watch keeps between its reads, in memory only: the facts (never the rows) of each
@@ -188,7 +190,7 @@ impl KeptFacts {
             return read;
         }
         let since = *self.failing.entry(id.clone()).or_insert(now);
-        let Some(facts) = self.whole.get(id) else {
+        let Some(facts) = self.whole.get_mut(id) else {
             return read;
         };
         if now.duration_since(since) >= KEEP_FOR {
@@ -203,10 +205,13 @@ impl KeptFacts {
         };
         let (sessions, triggers) = (lost("sessions"), lost("triggers"));
         let gates = sessions || lost("gates");
+        refresh(sessions, &mut facts.sessions, read.sessions);
+        refresh(gates, &mut facts.gates, read.gates);
+        refresh(triggers, &mut facts.triggers, read.triggers);
         WorkspaceRead {
-            sessions: pick(sessions, &facts.sessions, read.sessions),
-            gates: pick(gates, &facts.gates, read.gates),
-            triggers: pick(triggers, &facts.triggers, read.triggers),
+            sessions: facts.sessions.clone(),
+            gates: facts.gates.clone(),
+            triggers: facts.triggers.clone(),
             left_out: read.left_out,
         }
     }
@@ -288,7 +293,9 @@ async fn read_with(
     mut kept: Option<&mut KeptFacts>,
 ) -> Result<AttentionRead, Spec002ApiError> {
     let entries = state.db.list_workspaces().await.map_err(|err| {
-        tracing::warn!(error = %err, "known workspaces unreadable; Needs you not read");
+        if warn_due(":workspaces") {
+            tracing::warn!(error = %err, "known workspaces unreadable; Needs you not read");
+        }
         unavailable()
     })?;
     let read_one = async |at: usize, entry: &WorkspaceListEntry| {
@@ -353,7 +360,9 @@ async fn read_with(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::TriggerId;
+    use std::num::NonZeroU32;
+
+    use flow_contracts::{GateId, GateKind, SessionId, TriggerId};
 
     use super::*;
 
@@ -405,5 +414,72 @@ mod tests {
         assert_eq!(shown(&gone), (0, 1));
         let after = kept.stand_in(&entry, failed(LeftOutReason::TimedOut), t0);
         assert_eq!(shown(&after), (0, 1));
+    }
+
+    /// A partly fresh read writes the fresh parts back into the kept facts, so a later timeout
+    /// does not bring back a gate that already left while another part kept failing.
+    #[test]
+    fn partly_fresh_read_updates_kept_facts_before_later_timeout() {
+        let entry = WorkspaceListEntry {
+            id: ProjectId("prj_1".to_owned()),
+            name: "Shop".to_owned(),
+            root_path: "/nowhere".into(),
+            created_at_utc_ms: 1,
+            updated_at_utc_ms: 1,
+        };
+        let gate = OpenGate {
+            gate_id: GateId::new("gt_1"),
+            session_id: SessionId::new("ses_1"),
+            kind: GateKind::ApproveOutput,
+            version: NonZeroU32::MIN,
+            prompt: "Ship?".to_owned(),
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            opened_at_utc_ms: 5,
+            closed_note: None,
+            run_id: None,
+            sends_back: None,
+        };
+        let trigger = BlockedTriggerFact {
+            project_id: Some(entry.id.clone()),
+            project_name: entry.name.clone(),
+            trigger_id: TriggerId::new("trg_1"),
+            trigger_name: "Nightly".to_owned(),
+            detail: None,
+            fired_at_utc_ms: 5,
+        };
+        let (mut kept, t0, min) = (
+            KeptFacts::default(),
+            Instant::now(),
+            Duration::from_secs(60),
+        );
+        let whole = WorkspaceRead {
+            gates: vec![gate.clone()],
+            triggers: vec![trigger],
+            ..WorkspaceRead::default()
+        };
+        let counts = |r: &WorkspaceRead| (r.gates.len(), r.triggers.len());
+        assert_eq!(counts(&kept.stand_in(&entry, whole, t0)), (1, 1));
+
+        let still_open = WorkspaceRead {
+            gates: vec![gate],
+            ..WorkspaceRead::default()
+        }
+        .without(&entry, LeftOutReason::ReadFailed("triggers"));
+        assert_eq!(counts(&kept.stand_in(&entry, still_open, t0 + min)), (1, 1));
+
+        let gate_left =
+            WorkspaceRead::default().without(&entry, LeftOutReason::ReadFailed("triggers"));
+        assert_eq!(
+            counts(&kept.stand_in(&entry, gate_left, t0 + 2 * min)),
+            (0, 1)
+        );
+
+        let timed_out = WorkspaceRead::default().without(&entry, LeftOutReason::TimedOut);
+        assert_eq!(
+            counts(&kept.stand_in(&entry, timed_out, t0 + 3 * min)),
+            (0, 1)
+        );
     }
 }

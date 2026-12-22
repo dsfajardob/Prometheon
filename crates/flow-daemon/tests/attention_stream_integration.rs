@@ -23,8 +23,8 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AttentionChangedFrame, AttentionSnapshot, EventStore, NewEvent, PauseReason, Session,
-    SessionEvent, SessionStatus, TriggerConfig, now_utc_ms,
+    AttentionChangedFrame, AttentionSnapshot, EventStore, LimitKind, NewEvent, PauseReason,
+    Session, SessionEvent, SessionStatus, TriggerConfig, now_utc_ms,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceStore, WorkspaceStores, attention_watch::AttentionTiming,
@@ -532,6 +532,41 @@ async fn a_store_attached_late_pokes_once_it_is_replayed() -> TestResult {
         rows(&next(&mut tab).await?),
         [(s.id.0.clone(), "Waits".to_owned())]
     );
+    drop(tab);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The tab is subscribed only once its socket's first pass listens to every open store: while a
+/// long replay blocks on the socket, no read runs yet, and a change made before the pass ends is
+/// in the tab's first frame even with no poke.
+#[tokio::test]
+async fn a_tab_is_not_read_for_until_its_first_pass_listens_to_the_stores() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data"), quick()).await?;
+    let (id, store) = project(&d, "Alpha", &tmp.path().join("a")).await?;
+    let s = session(&d, &id, "Waits").await?;
+    let watch = Arc::clone(&d.state().attention);
+    let detail = "x".repeat(64 * 1024);
+    for _ in 0..200 {
+        let ev = SessionEvent::LimitReached {
+            kind: LimitKind::Rounds,
+            detail: detail.clone(),
+            turn_id: None,
+        };
+        let new = NewEvent::session(s.id.clone(), None, ev);
+        store.db().event_store().append(new).await?;
+    }
+    let mut tab = global(&d, "attention=1").await?;
+    tokio::time::sleep(ms(300)).await;
+    assert_eq!(
+        watch.reads(),
+        0,
+        "no read while the first pass still replays"
+    );
+    edit(&store, &s, paused).await?;
+    assert_eq!(rows(&next(&mut tab).await?), [(s.id.0, "Waits".to_owned())]);
+    assert_eq!(watch.reads(), 1);
     drop(tab);
     d.shutdown().await;
     Ok(())
