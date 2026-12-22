@@ -24,7 +24,9 @@ use flow_contracts::{
     InvocationPreview, InvocationPreviewRequest, LoginState, RunHarnessCommandRequest,
     ToolPermissions, now_utc_ms,
 };
-use flow_engine::{TurnRoundFlowEngine, agent_profile_rules::loop_guard_errors};
+use flow_engine::{
+    TurnRoundFlowEngine, agent_profile_rules::loop_guard_errors, validate_coordinator_commands,
+};
 use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
     provider_detect::with_checked_version_notice, run_harness_command,
@@ -287,6 +289,9 @@ pub fn agent_profile_from_config_file(
     if trimmed_role.is_empty() {
         return Err("agent config 'role' must not be empty".to_owned());
     }
+    if let Some(err) = validate_coordinator_commands(cfg).into_iter().next() {
+        return Err(err.message);
+    }
     if cfg.runtime_kind.as_deref() == Some("custom_program") {
         let src = cfg
             .source_path
@@ -467,6 +472,7 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
     .into_iter()
     .chain(typed_fallback_id_errors("", typed))
     .chain(loop_guard_errors(config.loop_guard.as_ref()))
+    .chain(validate_coordinator_commands(config))
     .next()
     {
         return Err(invalid(err.message));
@@ -1914,6 +1920,14 @@ mod tests {
         assert!(rebuilt_meta.brain_write);
         assert_eq!(rebuilt_meta.coordinator_commands, commands);
         assert_eq!(rebuilt_meta.avatar_file, None);
+        // A custom program cannot declare commands: refused on file load and on write.
+        let mut custom = parsed.clone();
+        custom.runtime_kind = Some("custom_program".to_owned());
+        custom.source_path = Some("agent.py".to_owned());
+        let names_field = |msg: String| msg.contains("coordinator_commands");
+        let loaded = agent_profile_from_config_file(&custom, registry.as_ref(), 42);
+        assert!(loaded.is_err_and(names_field));
+        assert!(agent_file_body(&custom, None).is_err_and(|err| names_field(err.to_string())));
 
         let merged = preserve_agent_app_state(&profile, rebuilt.clone(), parsed.brain_write);
         assert_eq!(

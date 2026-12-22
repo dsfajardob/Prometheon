@@ -7,14 +7,23 @@
 
 //! Talk-line conversations in the workspace store (HC8): the message budget of each
 //! conversation, reserved and refunded atomically, its messages, and the output an invocation
-//! handed in.
+//! handed in with the decisions read back from it.
 
 use flow_contracts::{
-    AgentMessageRecord, CardId, ConversationRecord, ConversationsResponse, NodeId, RunId, StepId,
-    TurnId, projects_agents::SubmitOutputPayload,
+    AgentDecisionRecord, AgentMessageRecord, CardId, ConversationRecord, ConversationsResponse,
+    NodeId, RunId, SessionId, StepId, TurnId, projects_agents::SubmitOutputPayload,
 };
+use futures_util::TryStreamExt;
+use sqlx::Row;
 
 use crate::{WorkspaceDb, error::DaemonError};
+
+/// The most invocations of one session whose output [`WorkspaceDb::session_decisions`] reads:
+/// the newest ones that hold an output.
+pub const DECISION_OUTPUTS_READ_MAX: u32 = 1_000;
+/// The most decisions [`WorkspaceDb::session_decisions`] answers (the question store's pending
+/// feed is bounded at 200 too).
+pub const DECISIONS_LIST_MAX: usize = 200;
 
 /// Reads rows that SQLite already shaped as the wire type's JSON.
 fn rows<T: serde::de::DeserializeOwned>(json: Vec<String>) -> Result<Vec<T>, DaemonError> {
@@ -195,5 +204,60 @@ impl WorkspaceDb {
             .execute(self.pool())
             .await?;
         Ok(())
+    }
+
+    /// What the agents of `session_id` decided themselves and handed in with their output: one
+    /// record per decision of each stored `submit_output` payload, oldest first by the end of
+    /// the deciding run. Reads the outputs of the newest [`DECISION_OUTPUTS_READ_MAX`]
+    /// invocations of the session (by start) that hold one, one output at a time, and keeps the
+    /// newest [`DECISIONS_LIST_MAX`] records of them: in a very long session the oldest
+    /// decisions are left out (the answer does not say so). An output that does not read as the
+    /// payload gives none, with a warning naming only its invocation.
+    pub async fn session_decisions(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<AgentDecisionRecord>, DaemonError> {
+        let mut rows = sqlx::query(
+            "SELECT id, turn_id, card_id, node_id, started_at_utc_ms + duration_ms AS ended_at,
+                output_json FROM invocations
+             WHERE session_id = ?1 AND turn_id IS NOT NULL AND output_json IS NOT NULL
+             ORDER BY started_at_utc_ms DESC, rowid DESC LIMIT ?2",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(DECISION_OUTPUTS_READ_MAX))
+        .fetch(self.pool());
+        let mut found = Vec::new();
+        while found.len() < DECISIONS_LIST_MAX
+            && let Some(row) = rows.try_next().await?
+        {
+            let invocation_id: String = row.try_get("id")?;
+            let output: String = row.try_get("output_json")?;
+            let Ok(payload) = serde_json::from_str::<SubmitOutputPayload>(&output) else {
+                tracing::warn!(invocation_id = %invocation_id, "unreadable output left out");
+                continue;
+            };
+            let (turn_id, node_id) = (
+                TurnId(row.try_get("turn_id")?),
+                NodeId(row.try_get("node_id")?),
+            );
+            let card_id = row.try_get::<Option<String>, _>("card_id")?.map(CardId);
+            let decided_at_utc_ms: i64 = row.try_get("ended_at")?;
+            // Newest first while reading: a run's last decision first.
+            let newest_first = payload.decisions.into_iter().flatten().rev();
+            found.extend(newest_first.map(|decision| AgentDecisionRecord {
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+                card_id: card_id.clone(),
+                node_id: node_id.clone(),
+                invocation_id: invocation_id.clone(),
+                summary: decision.summary,
+                rationale: decision.rationale,
+                decided_at_utc_ms,
+            }));
+        }
+        found.truncate(DECISIONS_LIST_MAX);
+        found.reverse();
+        found.sort_by_key(|decision| decision.decided_at_utc_ms);
+        Ok(found)
     }
 }

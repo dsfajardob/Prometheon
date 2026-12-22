@@ -55,6 +55,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
+pub mod question_rules;
 pub mod review_comments;
 pub mod session_engine;
 pub mod spec_rules;
@@ -195,7 +196,8 @@ pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
     DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation, ResolvedFallbacks,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_origin_labeled_prompts,
-    compose_system_prompt, compose_system_prompt_for_output, compose_system_prompt_with_skills,
+    compose_system_prompt, compose_system_prompt_for_output,
+    compose_system_prompt_with_runtime_parts, compose_system_prompt_with_skills,
     estimate_token_count, evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
     is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
     render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
@@ -208,6 +210,11 @@ pub use prompt_lab::{
     BlindJudgePrompt, LabPlanStep, LabPreflightInput, LabRefusal, baseline_agent,
     build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
     resolve_variant_agent, unblind_judge_verdict,
+};
+pub use question_rules::{
+    AcceptedAsking, NO_PROSE_QUESTIONS_RULE, QuestionInputError, answers_part,
+    effective_question_policy, is_ask_user_enabled, question_cap, question_dedup_key,
+    question_instructions, validate_and_dedup_questions, validate_question_answer,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use session_engine::gates::{
@@ -239,3 +246,18 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod chat_rules;
+pub use chat_rules::{
+    ChatInputError, chat_limits, chat_mention_targets, default_chat_id, default_chat_thread,
+    resolve_chat_route, session_of_default_chat, validate_chat_message_input,
+};
+
+pub mod coordinator_rules;
+pub use coordinator_rules::{
+    COORDINATOR_QUOTE_MAX_CHARS, COORDINATOR_STATE_MAX_CHARS, CardsProducingStep,
+    ResolvedCoordinator, build_coordinator_prompt, check_coordinator_session_eligibility,
+    coordinator_attribution, coordinator_commands_in_order, find_cards_producing_step,
+    forbidden_action_direction, resolve_coordinator_profile, resolve_responder_profile,
+    validate_coordinator_commands,
+};

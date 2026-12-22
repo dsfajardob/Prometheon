@@ -1152,14 +1152,14 @@ fn decode_base64(raw: &str) -> Option<Vec<u8>> {
 
 /// The MIME type of a `data:<mime>;base64,` prefix when it is an allow-listed passive type;
 /// anything else (HTML, SVG, unknown) is stored as a download.
-fn data_url_mime(raw: &str) -> Option<&'static str> {
+pub(crate) fn data_url_mime(raw: &str) -> Option<&'static str> {
     let mime = raw.strip_prefix("data:")?.split_once(";base64,")?.0;
     passive_mime(mime)
 }
 
 /// The launch's files, decoded and checked; nothing is written. A file is named by a plain
 /// file name and carries its content as base64 in `path`.
-fn decode_attachments(
+pub(crate) fn decode_attachments(
     list: &[SessionAttachment],
 ) -> Result<Vec<(SessionAttachment, Vec<u8>)>, Spec002ApiError> {
     if list.len() > MAX_ATTACHMENTS {
