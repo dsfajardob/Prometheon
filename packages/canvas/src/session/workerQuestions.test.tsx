@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InvocationRecord, SessionViewTab, UserQuestion } from '@prometheon/contracts';
+import { createFakeQuestionApiClient, useSessionStore } from '@prometheon/domain';
+import type { EventStreamClient, EventStreamListener, QuestionApiClient } from '@prometheon/domain';
+import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { invocationAsked } from './AnswerGatePanel';
+import { SessionWorkspace } from './SessionWorkspace';
+
+const FORBIDDEN = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
+const SESSION = 'ses_q';
+const CARD = 'crd_C-1';
+const q = (id: string, extra: Partial<UserQuestion> = {}): UserQuestion => ({
+  id, session_id: SESSION, turn_id: 'trn_1', node_id: 'node_dev', invocation_id: 'inv_1', round_number: 1, dedup_key: `k_${id}`,
+  prompt_text: `Which ${id}?`, rationale: `Why ${id}`, choices: ['Left', 'Right'], default_answer: 'Left', asked_at_utc_ms: Number(id.slice(-1)), ...extra,
+});
+const FREE = q('qst_2', { choices: [], default_answer: 'Use SQLite' });
+const ON_CARD = q('qst_3', { card_id: CARD });
+
+function harness(questions: readonly UserQuestion[], first: SessionViewTab, invocations?: readonly InvocationRecord[]) {
+  const fake = createFakeQuestionApiClient({ questions });
+  const client = { ...fake, answerQuestions: vi.fn(fake.answerQuestions), answerCardQuestions: vi.fn(fake.answerCardQuestions) } satisfies QuestionApiClient;
+  const listeners: EventStreamListener[] = [];
+  const stream: EventStreamClient = {
+    openSessionStream: (sessionId, listener) => {
+      listeners.push(listener);
+      return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: vi.fn() };
+    },
+    follow: vi.fn(), unfollow: vi.fn(), subscribeGlobal: () => () => {}, subscribeInvocation: () => () => {},
+    getSessionLastSeq: () => 0, getGlobalLastSeq: () => 0, closeAll: vi.fn(),
+  };
+  const session = makeSession({
+    id: SESSION, status: 'Running',
+    turns: [makeTurn({ id: 'trn_1', session_id: SESSION, title: 'Plan' }), makeTurn({ id: 'trn_2', session_id: SESSION, title: 'Build' })],
+    cards: [makeCard({ code: 'C-1', session_id: SESSION, column: 'InProgress' })],
+  });
+  function Harness(): ReactElement {
+    const [tab, setTab] = useState<SessionViewTab>(first);
+    return (
+      <SessionWorkspace session={session} activeTab={tab} agents={[]} onChangeTab={setTab} onBackToHome={() => {}}
+        questionClient={client} eventStreamClient={stream} {...(invocations === undefined ? {} : { invocations })} />
+    );
+  }
+  render(<Harness />);
+  let seq = 0;
+  const push = (type: 'question_asked' | 'question_answered', question: UserQuestion): void => {
+    seq += 1;
+    act(() => {
+      for (const listener of listeners) {
+        listener.onEvent?.({
+          seq, ts_utc_ms: seq, session_id: SESSION, run_id: null, turn_id: null, card_id: null, node_id: null, invocation_id: null,
+          top_session_id: null, session_path: null, stream: 'session', eventType: type, event: { type, question_id: question.id, question },
+        });
+      }
+    });
+  };
+  return { fake, client, push, streams: () => listeners.length };
+}
+
+const panel = (): HTMLElement => screen.getByTestId('answer-panel');
+const block = (id: string): HTMLElement => screen.getByTestId(`answer-question-${id}`);
+const choose = (id: string, name: RegExp): HTMLElement => {
+  const radio = within(block(id)).getByRole('radio', { name });
+  fireEvent.click(radio);
+  return radio;
+};
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  window.innerHeight = 900;
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+  useSessionStore.getState().reset();
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+
+describe('worker questions on the session screen', () => {
+  it('answers the turn own questions with a choice and a free text, sends Ask me more, and keeps a card question out', async () => {
+    const { client, streams } = harness([q('qst_1'), FREE, ON_CARD], 'turn');
+    await screen.findByTestId('answer-question-qst_1');
+    expect(streams()).toBe(1);
+    expect(screen.queryByTestId('answer-question-qst_3')).toBeNull();
+    expect(within(block('qst_1')).getByText('Why qst_1')).toBeTruthy();
+    // Nothing is preselected; the default is tagged on its choice, or offered as its own option.
+    expect(within(panel()).getAllByRole('radio').every((radio) => !(radio instanceof HTMLInputElement) || !radio.checked)).toBe(true);
+    expect(within(block('qst_1')).getByRole('radio', { name: /^Left/ }).closest('label')?.textContent).toBe('LeftDefault');
+    expect(within(block('qst_2')).getByRole('radio', { name: 'Default: Use SQLite' })).toBeTruthy();
+    const send = screen.getByTestId('answer-send');
+    expect(send.hasAttribute('disabled')).toBe(true);
+    expect(FORBIDDEN.test(panel().outerHTML)).toBe(false);
+
+    choose('qst_1', /^Right/);
+    choose('qst_2', /Something else/);
+    expect(send.hasAttribute('disabled')).toBe(false);
+    fireEvent.change(screen.getByTestId('answer-text-qst_2'), { target: { value: ' Use Postgres ' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ask me more if needed' }));
+    fireEvent.click(send);
+    await waitFor(() => { expect(document.activeElement?.textContent).toBe('Nothing waits for your answer.'); });
+    expect(client.answerQuestions).toHaveBeenCalledWith(SESSION, {
+      answers: [{ question_id: 'qst_1', mode: 'choice', answer: 'Right' }, { question_id: 'qst_2', mode: 'free_text', answer: 'Use Postgres' }],
+      ask_more: true,
+    });
+    expect(screen.getByTestId('session-questions-banner').textContent).toContain('1 question waits for your answer');
+  });
+
+  it('moves the focus to the next question after a send, and You decide the rest names the turn own questions', async () => {
+    const { client } = harness([q('qst_1'), q('qst_4')], 'turn');
+    await screen.findByTestId('answer-question-qst_4');
+    choose('qst_1', /^Left/);
+    expect(panel().textContent).toContain('The agent goes on once every question is answered.');
+    fireEvent.click(screen.getByTestId('answer-send'));
+    await waitFor(() => { expect(block('qst_4').contains(document.activeElement)).toBe(true); });
+    expect(screen.queryByTestId('answer-question-qst_1')).toBeNull();
+    fireEvent.click(screen.getByTestId('answer-you-decide-rest'));
+    await waitFor(() => { expect(document.activeElement?.textContent).toBe('Nothing waits for your answer.'); });
+    // The session route's you_decide_rest would also answer the cards' and other turns' questions.
+    expect(client.answerQuestions).toHaveBeenLastCalledWith(SESSION, { answers: [{ question_id: 'qst_4', mode: 'you_decide' }] });
+  });
+
+  it('opens the card panel from its badge, answers on the card route without Ask me more, and the badge follows the stream', async () => {
+    const { client, push } = harness([ON_CARD], 'board');
+    fireEvent.click(await screen.findByTestId('board-card-question-C-1'));
+    await waitFor(() => { expect(block('qst_3').contains(document.activeElement)).toBe(true); });
+    expect(screen.queryByRole('checkbox', { name: 'Ask me more if needed' })).toBeNull();
+    choose('qst_3', /^Right/);
+    fireEvent.click(screen.getByTestId('answer-you-decide-rest'));
+    await waitFor(() => { expect(screen.queryByTestId('board-card-question-C-1')).toBeNull(); });
+    expect(client.answerQuestions).not.toHaveBeenCalled();
+    expect(client.answerCardQuestions).toHaveBeenCalledWith(SESSION, CARD, { answers: [{ question_id: 'qst_3', mode: 'choice', answer: 'Right' }], you_decide_rest: true });
+    const next = q('qst_5', { card_id: CARD, invocation_id: 'inv_2' });
+    push('question_asked', next);
+    expect(screen.getByTestId('board-card-question-C-1')).toBeTruthy();
+    push('question_answered', { ...next, answer_mode: 'you_decide', answered_by: 'orchestrator', answer_reason: 'The spec says so' });
+    expect(screen.queryByTestId('board-card-question-C-1')).toBeNull();
+  });
+
+  it.each([
+    { name: 'a secret', underQuestion: true, sentence: /forbidden secret/ },
+    { name: 'a conflict', underQuestion: false, sentence: /already answered/ },
+  ])('shows $name in place and keeps what was typed', async ({ underQuestion, sentence }) => {
+    const { fake, push } = harness([q('qst_1')], 'turn');
+    await screen.findByTestId('answer-question-qst_1');
+    // Answered meanwhile (the automatic answer): the store learns it only from the stream.
+    if (!underQuestion) await fake.answerQuestions(SESSION, { answers: [{ question_id: 'qst_1', mode: 'default' }] });
+    const radio = choose('qst_1', /Something else/);
+    const text = underQuestion ? 'use sk-ant-a1a1a1a1a1a1a1a1a1a1' : 'Keep it';
+    fireEvent.change(screen.getByTestId('answer-text-qst_1'), { target: { value: text } });
+    fireEvent.click(screen.getByTestId('answer-send'));
+    const alert = await within(panel()).findByRole('alert');
+    expect(alert.textContent).toMatch(sentence);
+    expect(block('qst_1').contains(alert)).toBe(underQuestion);
+    expect(screen.getByTestId('answer-text-qst_1')).toHaveProperty('value', text);
+    expect(radio).toHaveProperty('checked', true);
+    if (underQuestion) return;
+    push('question_answered', { ...q('qst_1'), answer: 'Left', answer_mode: 'default', answered_by: 'orchestrator', answer_reason: 'r' });
+    expect(screen.queryByTestId('answer-question-qst_1')).toBeNull();
+    expect(within(panel()).getByRole('alert').textContent).toMatch(sentence);
+  });
+
+  it('shows a question with markup as plain text', async () => {
+    const markup = 'Pick <b>one</b> of <a href="https://example.test">these</a>';
+    harness([q('qst_1', { prompt_text: markup, rationale: '<i>because</i>', choices: ['<b>A</b>', 'B'], default_answer: 'B' })], 'turn');
+    await screen.findByTestId('answer-question-qst_1');
+    expect(screen.getByText(markup)).toBeTruthy();
+    expect(within(panel()).queryByRole('link')).toBeNull();
+    expect(panel().querySelector('b, i, a')).toBeNull();
+  });
+
+  it('counts the waiting questions in one line and jumps to the first, a turn one then a card one', async () => {
+    harness([q('qst_1', { turn_id: 'trn_2' }), ON_CARD], 'summary');
+    const banner = await screen.findByTestId('session-questions-banner');
+    expect(banner.textContent).toContain('2 questions wait for your answer');
+    expect(within(banner).getByText('2').className).toContain('tabular-nums');
+    fireEvent.click(screen.getByTestId('session-questions-go-first'));
+    await waitFor(() => { expect(block('qst_1').contains(document.activeElement)).toBe(true); });
+    expect(screen.getByTestId('session-tab-turn').getAttribute('aria-current')).toBe('page');
+    expect(within(screen.getByTestId('session-view-turn')).getByRole('heading', { name: 'Build' })).toBeTruthy();
+    choose('qst_1', /^Right/);
+    fireEvent.click(screen.getByTestId('answer-send'));
+    await waitFor(() => { expect(banner.textContent).toContain('1 question waits for your answer'); });
+    fireEvent.click(screen.getByTestId('session-questions-go-first'));
+    await waitFor(() => { expect(block('qst_3').contains(document.activeElement)).toBe(true); });
+    expect(screen.getByTestId('session-tab-board').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
+  });
+
+  it('calls a run that asked "Asked a question", never failed, cancelled or stopped', async () => {
+    const run = (id: string): InvocationRecord => ({
+      id, run_id: 'run_1', node_id: 'node_dev', agent_id: 'agt_dev', iteration: 1, is_demo: false, succeeded: false, started_at_utc_ms: 1,
+      duration_ms: 5, input_tokens: 1, output_tokens: 1, incomplete_metrics: false, error_class: 'cancelled', turn_id: 'trn_1',
+    });
+    expect(invocationAsked([q('qst_1')], 'inv_1')).toBe(true);
+    expect(invocationAsked([q('qst_1')], 'inv_9')).toBe(false);
+    harness([q('qst_1')], 'turn', [run('inv_1'), run('inv_9')]);
+    const asked = await screen.findByTestId('turn-invocation-row-inv_1');
+    await waitFor(() => { expect(asked.textContent).toContain('Asked a question'); });
+    expect(asked.textContent).not.toMatch(/Failed|Cancelled|Stopped/);
+    expect(screen.getByTestId('turn-invocation-row-inv_9').textContent).toContain('Failed');
+  });
+
+  it('is reached, chosen and sent by keyboard alone', async () => {
+    const { client } = harness([q('qst_1')], 'turn');
+    const group = await screen.findByRole('radiogroup', { name: 'Which qst_1?' });
+    const radios = within(group).getAllByRole('radio');
+    expect([...radios, screen.getByTestId('answer-you-decide-rest'), screen.getByRole('checkbox', { name: 'Ask me more if needed' })].every((el) => el.tabIndex >= 0)).toBe(true);
+    radios[0]?.focus();
+    fireEvent.keyDown(document.activeElement ?? group, { key: 'ArrowDown' });
+    fireEvent.keyDown(document.activeElement ?? group, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(radios[2]);
+    expect(radios[2]).toHaveProperty('checked', true);
+    const box = screen.getByRole('textbox', { name: 'Your answer' });
+    fireEvent.change(box, { target: { value: 'Both' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(client.answerQuestions).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => { expect(client.answerQuestions).toHaveBeenCalledWith(SESSION, { answers: [{ question_id: 'qst_1', mode: 'free_text', answer: 'Both' }] }); });
+  });
+});
