@@ -5491,6 +5491,47 @@ export type RunHarnessCommandRequest = {
 
 export type RunId = string;
 
+/**
+ *  The key of one node's work inside a [`RunKeyScope`].
+ * 
+ *  As text (`Display`): `<scope>/n=<node>/i=<iteration>`. The text is what
+ *  `node_runs.run_key` and [`RUN_KEY_ENV_VAR`] hold; it is the same for every try of the work
+ *  and holds nothing of a run id or an attempt number.
+ */
+export type RunKey = {
+	scope: RunKeyScope,
+	node_id: NodeId,
+	/**
+	 *  The node's iteration inside its run (`NodeExecutionRequest::iteration`): each round of a
+	 *  loop inside the step is its own work.
+	 */
+	iteration: number,
+};
+
+/**
+ *  One asking of one unit's work: what every node of the unit's flow slice shares in its key.
+ * 
+ *  As text (`Display`): `s=<session>/r=<round>/t=<turn>[/c=<card>]/v=<revision>`, where `/` and
+ *  `%` inside an id are written `%2F` and `%25`, so two different scopes never give one text.
+ */
+export type RunKeyScope = {
+	session_id: SessionId,
+	/**
+	 *  The session round the work belongs to ([`SessionCheckpoint::round`]; 0 for a checkpoint
+	 *  that recorded none).
+	 */
+	round: number,
+	turn_id: TurnId,
+	/**  The card, when the step runs once per card. */
+	card_id?: CardId | null,
+	/**
+	 *  Which asking of this work in this round: 1 at first, one more each time the work was
+	 *  delivered and then asked for again. Never the number of the try: see
+	 *  [`RunKeyScope::of_attempt`], the one place that derives it.
+	 */
+	revision: number,
+};
+
 /**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
 export type RunOverrideAudit = {
 	overrides: RunOverrideKind[],

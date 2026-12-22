@@ -763,6 +763,8 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // KEYS-01: the key of a piece of work in a session run.
+        .register::<crate::RunKey>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.
