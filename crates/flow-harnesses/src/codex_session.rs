@@ -120,19 +120,21 @@ impl RecordFollower {
         let Some(dir) = resolved else {
             return Vec::new();
         };
-        let (mut record, started) = (None, self.run_started);
+        let (mut found, started) = (None, self.run_started);
         for look in 0..MAX_LOOKS {
             if look > 0 && wait_or_stop(&self.stop).await {
                 return Vec::new();
             }
             let (dir, suffix) = (dir.clone(), locator.file_name_suffix.clone());
             let search = move || find_record(&dir, &suffix, started);
-            record = tokio::task::spawn_blocking(search).await.ok().flatten();
-            if record.is_some() {
+            found = tokio::task::spawn_blocking(search).await.ok().flatten();
+            if found.is_some() {
                 break;
             }
         }
-        let Some(mut record) = record else {
+        // A record made before the run is a resumed session's: its counts are the whole
+        // session's, not this run's, so the run's count is not reported until the end.
+        let Some(Some(mut record)) = found else {
             return Vec::new();
         };
         let mut sent = Picture::default();
@@ -261,24 +263,25 @@ impl Record {
     }
 }
 
-/// The newest file whose name ends with `suffix` below `dir`.
-fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Record> {
+/// The newest file whose name ends with `suffix` below `dir`: `None` while there is none,
+/// `Some(None)` when it was made before the run (it is not followed), else the record to read
+/// from its start. On a file system that keeps whole seconds a new record can look older than
+/// the run: then it is not followed either, and the run's count waits for its end.
+fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Option<Record>> {
     let (mut budget, mut newest) = (MAX_ENTRIES_PER_LOOK, None);
     walk(dir, suffix, MAX_SEARCH_DEPTH, &mut budget, &mut newest);
     let (_, path) = newest?;
     let meta = std::fs::metadata(&path).ok()?;
-    // A record made during the run is read from its start. On a file system that keeps whole
-    // seconds a new record can look older than the run: then it is read from where it ends when
-    // found, which skips nothing, as the CLI counts no tokens before its first answer.
     let made = meta.created().or_else(|_| meta.modified()).ok();
-    let made_before_run = made.is_some_and(|made| made < run_started);
-    Some(Record {
-        path,
-        offset: if made_before_run { meta.len() } else { 0 },
-        pending: Vec::new(),
-        skipping: false,
-        picture: Picture::default(),
-    })
+    Some(
+        (!made.is_some_and(|made| made < run_started)).then(|| Record {
+            path,
+            offset: 0,
+            pending: Vec::new(),
+            skipping: false,
+            picture: Picture::default(),
+        }),
+    )
 }
 
 fn walk(
@@ -318,7 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_record_is_found_below_the_resolved_folder_and_read_from_where_it_ended_at_the_start()
+    fn a_record_is_found_below_the_resolved_folder_and_one_made_before_the_run_is_not_followed()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::TempDir::new()?;
         let mut cmd = std::process::Command::new("cli");
@@ -337,12 +340,13 @@ mod tests {
             std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
             std::fs::write(file, "an earlier run\n")?;
         }
-        // Made before the run: what it holds is an earlier run's, so reading starts at its end.
+        // Made before the run: a resumed session, whose counts are the whole session's.
         let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::now()).ok_or("none")?;
-        assert_eq!((found.path, found.offset), (record, 15));
+        assert!(found.is_none());
         // Made during the run: all of it is this run's.
         let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::UNIX_EPOCH).ok_or("-")?;
-        assert_eq!(found.offset, 0);
+        let found = found.ok_or("not followed")?;
+        assert_eq!((found.path, found.offset), (record, 0));
         assert!(find_record(&sessions, "-thr_2.jsonl", SystemTime::now()).is_none());
         assert!(find_record(&sessions, "-thr_9.jsonl", SystemTime::now()).is_none());
         Ok(())

@@ -202,7 +202,8 @@ async fn active_invocation_buffers_deltas_for_late_followers_and_seals_joined_re
             EphemeralPayload::TextDelta { text } => follower_text.push_str(&text),
             EphemeralPayload::Log { .. }
             | EphemeralPayload::Progress { .. }
-            | EphemeralPayload::InsideChanged { .. } => {}
+            | EphemeralPayload::InsideChanged { .. }
+            | EphemeralPayload::ReplayDone => {}
         }
     }
     assert_eq!(follower_reasoning, "plan A; plan B.");

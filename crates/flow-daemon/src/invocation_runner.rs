@@ -513,6 +513,16 @@ async fn node_state(
     emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await
 }
 
+/// Takes the invocation out of the store's running list when `run` ends, however it ends: a
+/// panic or an early return never reaches the end of its stream, which does it otherwise.
+struct ForgetRunning<'a>(&'a crate::event_store::WorkspaceEventStore, String);
+
+impl Drop for ForgetRunning<'_> {
+    fn drop(&mut self) {
+        self.0.forget_running(&self.1);
+    }
+}
+
 impl InvocationRunner {
     /// Runs `req.plan` once (plus at most one same-session repair) and records it in `store`.
     /// A quota or outage cut moves the work to the agent's next usable fallback (a consult once),
@@ -522,6 +532,7 @@ impl InvocationRunner {
     /// prepared command line, which cannot carry the hint, so it ends as stuck at once.
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
+        let _running = ForgetRunning(store.db().event_store(), req.plan.invocation_id.clone());
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, mut clock) = (now_utc_ms(), Instant::now());
         let mut tried_at = started_at;

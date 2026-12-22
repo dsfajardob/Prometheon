@@ -1992,7 +1992,14 @@ export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active
  */
 {
 	type: "progress",
-} & InvocationProgressEvent | ({ type: "inside_changed"; active_subagents: number }) & { line?: never; stream?: never; text?: never };
+} & InvocationProgressEvent | ({ type: "inside_changed"; active_subagents: number }) & { line?: never; stream?: never; text?: never } | 
+/**
+ *  Sent once on a session stream, after its last replayed event (at once to a subscriber
+ *  that tails). Its `invocation_id` is empty. Every start before it is covered by
+ *  `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+ *  that read and from the starts and ends that come after this frame.
+ */
+({ type: "replay_done" }) & { active_subagents?: never; line?: never; stream?: never; text?: never };
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
@@ -3945,6 +3952,11 @@ export type LiveRunningInvocation = {
 	card_id?: CardId | null,
 	/**  When its `invocation_started` was stored, in Unix milliseconds. */
 	started_at_utc_ms: number,
+	/**
+	 *  The `kind` of its `invocation_started`: a screen shows the work run where a consult of
+	 *  the same agent runs too. Absent from an older daemon.
+	 */
+	kind?: InvocationKind | null,
 };
 
 /**

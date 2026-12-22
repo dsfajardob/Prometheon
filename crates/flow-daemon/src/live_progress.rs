@@ -52,13 +52,15 @@ pub fn refusal(args: &TaskProgressToolArgs) -> Option<&'static str> {
     }
 }
 
-/// `text` as one line of the live picture: [`live_line`], without control characters.
+/// `text` as one line of the live picture: [`live_line`], without control characters. A text
+/// that holds a key-shaped value is withheld, as every preview is; the check comes before the
+/// cut, since half a key no longer has a key's shape.
 #[must_use]
 pub fn clean_line(text: &str) -> String {
     let kept: String = (text.chars())
         .filter(|c| c.is_whitespace() || !c.is_control())
         .collect();
-    live_line(&kept)
+    live_line(&crate::event_store::preview_240(&kept))
 }
 
 fn clean_state(mut state: LiveWorkerState) -> LiveWorkerState {
@@ -507,6 +509,35 @@ mod tests {
         assert_eq!(frame.elapsed_ms, hours - 1_000);
         assert_eq!(frame.tightest_limit, Some(LiveLimitKind::Time));
         assert_eq!(frame.tightest_limit_ratio, LimitRatio::of(60_000, 100_000));
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_that_holds_a_key_is_withheld_before_it_is_cut() -> TestResult {
+        use LiveWorkerState as S;
+        let key = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
+        let withheld = "Preview withheld because it looked like a secret.";
+        let mut live = LiveProgress::default();
+        live.begin(0, TelemetryReportingState::Unreported);
+        let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": format!("curl -H 'Authorization: token {key}' https://example.test")});
+        live.observe(&serde_json::from_value(call)?);
+        let frame = live.frame(500, 500, None, 0, &budgets(None, None));
+        assert_eq!(frame.last_action.as_deref(), Some(withheld));
+        let summaries: Vec<Option<&str>> = (frame.recent_tool_calls.iter())
+            .map(|c| c.summary.as_deref())
+            .collect();
+        assert_eq!(summaries, [Some(withheld)]);
+        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+
+        // A key that the cut to one line would halve is still found: the check comes first.
+        live.input(LiveInput::Report(TaskProgressToolArgs {
+            state: Some(S::Writing),
+            last_action: Some(format!("{} {key}", "x".repeat(150))),
+            ..TaskProgressToolArgs::default()
+        }));
+        let frame = live.frame(1_000, 1_000, None, 0, &budgets(None, None));
+        assert_eq!(frame.last_action.as_deref(), Some(withheld));
+        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
         Ok(())
     }
 

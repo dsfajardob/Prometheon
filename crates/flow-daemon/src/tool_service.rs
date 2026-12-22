@@ -1476,4 +1476,48 @@ mod tests {
         }
         assert!(matches!(last, Some(LiveInput::AskClosed { counted: true })));
     }
+
+    #[tokio::test]
+    async fn ask_agent_holds_its_run_at_waiting_while_the_question_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let service = AgentToolService::default();
+        let ctx = ToolContext {
+            invocation_id: "inv_ask".into(),
+            run_id: RunId::from("run_ask"),
+            node_id: NodeId::from("node_ask"),
+            kind: InvocationKind::Work,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            workspace_root: tmp.path().to_path_buf(),
+            grants: ToolGrantSet {
+                tools: vec![AgentToolName::AskAgent],
+                ask_agents: vec!["peer".into()],
+                writable_paths: Vec::new(),
+            },
+            output_contract: OutputContract::Any,
+        };
+        let ticket = service.issue(ctx, Duration::from_secs(60));
+        let (live, mut rx) = mpsc::channel(4);
+        service.attach_live("inv_ask", &live);
+        let question = serde_json::json!({ "agent_id": "peer", "question": "Ready?" });
+        let asked = service
+            .call(
+                &WorkspaceStores::new(),
+                ticket.expose(),
+                AgentToolName::AskAgent,
+                question,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        // No peer answers here: the question opened, then ended without making a consult.
+        assert!(asked.is_error, "{:?}", asked.payload);
+        assert!(matches!(rx.try_recv(), Ok(LiveInput::AskOpened)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(LiveInput::AskClosed { counted: false })
+        ));
+        Ok(())
+    }
 }

@@ -147,15 +147,16 @@ fn tool_def(tool: AgentToolName) -> Value {
 /// The `tools/list` entry of `task_progress`, which every ticket is offered (FTR-LIVE).
 fn task_progress_def() -> Value {
     let count = json!({ "type": "integer", "minimum": 0 });
-    let kind = |kinds: &[&str]| json!({ "type": "string", "enum": kinds });
+    // A flat object with a `type`: a client that rewrites a schema for a narrower dialect keeps
+    // it. The type in Rust refuses a `tool_call` without `tool_name`, with a reason.
     json!({
         "name": TASK_PROGRESS_TOOL_NAME,
         "description": "Say what this run is doing now. It is shown live, at most twice a second, and never stored.",
         "inputSchema": { "type": "object", "required": [], "properties": {
-            "state": { "description": "Thinking, writing, or calling the tool named.", "anyOf": [
-                { "type": "object", "properties": { "kind": kind(&["thinking", "writing"]) }, "required": ["kind"] },
-                { "type": "object", "properties": { "kind": kind(&["tool_call"]), "tool_name": { "type": "string" } }, "required": ["kind", "tool_name"] }
-            ] },
+            "state": { "type": "object", "description": "Thinking, writing, or calling the tool named.", "properties": {
+                "kind": { "type": "string", "enum": ["thinking", "writing", "tool_call"] },
+                "tool_name": { "type": "string", "description": "Needed when kind is tool_call." }
+            }, "required": ["kind"] },
             "last_action": { "type": "string", "description": "One line; longer text is cut." },
             "reported_tokens": { "type": "object", "description": "Tokens used so far in this run: the running total.",
                 "properties": { "input_tokens": count, "output_tokens": count }, "required": ["input_tokens", "output_tokens"] },

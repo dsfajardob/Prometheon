@@ -155,6 +155,46 @@ impl HarnessAdapter for Lines {
     }
 }
 
+/// Writes `.1` after `.0`, then runs until it is cancelled.
+struct LineAfter(Duration, String);
+
+#[async_trait]
+impl HarnessAdapter for LineAfter {
+    async fn execute(
+        &self,
+        req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        tokio::time::sleep(self.0).await;
+        let chunk = RawLogChunk {
+            node_id: req.node_id.clone(),
+            stream: LogStream::Stdout,
+            bytes: format!("{}\n", self.1).into_bytes(),
+            timestamp_unix_ms: 0,
+        };
+        let _ = log_tx.send(chunk).await;
+        cancel.cancelled().await;
+        Err(ContractError::Cancelled)
+    }
+}
+
+/// Waits for its go, then panics: the run unwinds before it reaches its end.
+struct PanicsOnGo(Arc<Notify>);
+
+#[async_trait]
+impl HarnessAdapter for PanicsOnGo {
+    async fn execute(
+        &self,
+        _: HarnessRequest,
+        _: mpsc::Sender<RawLogChunk>,
+        _: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        self.0.notified().await;
+        panic!("the adapter broke");
+    }
+}
+
 /// An agent that calls the app's tools over `POST /mcp` with its ticket, then runs until it is
 /// cancelled. The replies are kept in call order.
 struct McpAgent {
@@ -676,6 +716,20 @@ async fn task_progress_over_mcp_updates_the_picture_and_never_sets_a_daemon_stat
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(names.contains(&TASK_PROGRESS_TOOL_NAME), "{names:?}");
+    // `state` is a flat object with a type, which a client that rewrites schemas keeps.
+    let state = (listed["result"]["tools"].as_array().into_iter().flatten())
+        .find(|t| t["name"] == json!(TASK_PROGRESS_TOOL_NAME))
+        .map(|t| t["inputSchema"]["properties"]["state"].clone())
+        .ok_or("no task_progress")?;
+    assert_eq!(
+        (&state["type"], state.get("anyOf")),
+        (&json!("object"), None),
+        "{state}"
+    );
+    assert_eq!(
+        state["properties"]["kind"]["enum"],
+        json!(["thinking", "writing", "tool_call"])
+    );
     assert_eq!(stuck["result"]["isError"], json!(true), "{stuck}");
     assert_eq!(accepted["result"]["isError"], json!(false), "{accepted}");
     // Only the question left a tool call row.
@@ -762,6 +816,7 @@ async fn the_running_read_names_a_fake_cli_run_while_it_runs_and_nothing_after_i
         now.card_id.as_ref(),
     );
     assert_eq!(scope, (Some("turn_live"), None));
+    assert_eq!(now.kind, Some(InvocationKind::Work));
     assert!(now.started_at_utc_ms > 0);
     assert_eq!(running_now(&daemon, "ses_other").await?, []);
     // The read stores nothing: the invocation row is still written only when the run ends.
@@ -804,5 +859,60 @@ async fn the_running_read_names_a_fake_cli_run_while_it_runs_and_nothing_after_i
     let daemon = support::start_daemon_without_clis(config).await?;
     assert_eq!(running_now(&daemon, "ses_live").await?, []);
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_panics_leaves_no_entry_in_the_running_list() -> TestResult {
+    let tmp = TempDir::new()?;
+    let store = WorkspaceStores::new().open(tmp.path()).await?;
+    let go = Arc::new(Notify::new());
+    let adapter = Arc::new(PanicsOnGo(Arc::clone(&go)));
+    let detection = support::nowhere_detection(&["fake"]);
+    let runner = runner(adapter, AgentToolService::default(), detection);
+    let events = Arc::clone(store.db().event_store());
+    let (session, mut rx) = (SessionId::new("ses_live"), events.subscribe_ephemeral());
+    let (run, _cancel) = spawn_run(runner, &store, plan(tmp.path(), "inv_panic", Vec::new())?);
+    frame_where(&mut rx, "inv_panic", |_| true).await?;
+    let named: Vec<String> = (events.running_invocations(&session).into_iter())
+        .map(|r| r.invocation_id)
+        .collect();
+    assert_eq!(named, ["inv_panic"]);
+    go.notify_one();
+    let ended = run.await;
+    assert!(ended.as_ref().is_err_and(|e| e.is_panic()), "{ended:?}");
+    assert_eq!(events.running_invocations(&session), []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_time_ring_counts_the_time_the_run_used_against_its_budget() -> TestResult {
+    let tmp = TempDir::new()?;
+    let store = WorkspaceStores::new().open(tmp.path()).await?;
+    let line = json!({ "type": "text_delta", "text": "Half done." }).to_string();
+    let adapter = Arc::new(LineAfter(Duration::from_millis(1_000), line));
+    let detection = support::nowhere_detection(&["fake"]);
+    let runner = runner(adapter, AgentToolService::default(), detection);
+    let mut timed = plan(tmp.path(), "inv_time", Vec::new())?;
+    timed.budgets.timeout_secs = std::num::NonZeroU32::new(4).ok_or("not zero")?;
+    let mut rx = store.db().event_store().subscribe_ephemeral();
+    let (run, cancel) = spawn_run(runner, &store, timed);
+    let writing = |f: &InvocationProgressEvent| f.state == Some(LiveWorkerState::Writing);
+    let frame = frame_where(&mut rx, "inv_time", writing).await?;
+    cancel.cancel();
+    run.await?;
+    // The line came about a second into a 4 s budget: the ring shows that share, by the run's
+    // own clock, as the frame's time does.
+    assert_eq!(frame.tightest_limit, Some(LiveLimitKind::Time));
+    let ratio = frame
+        .tightest_limit_ratio
+        .map(LimitRatio::get)
+        .ok_or("no ratio")?;
+    let (used, elapsed) = (ratio * 4_000.0, f64::from(u32::try_from(frame.elapsed_ms)?));
+    assert!((900.0..2_500.0).contains(&used), "{used} ms of 4000");
+    assert!(
+        (used - elapsed).abs() < 400.0,
+        "{used} ms used, {elapsed} ms shown"
+    );
     Ok(())
 }

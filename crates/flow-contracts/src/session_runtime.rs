@@ -1978,6 +1978,11 @@ pub enum EphemeralPayload {
     InsideChanged {
         active_subagents: u32,
     },
+    /// Sent once on a session stream, after its last replayed event (at once to a subscriber
+    /// that tails). Its `invocation_id` is empty. Every start before it is covered by
+    /// `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+    /// that read and from the starts and ends that come after this frame.
+    ReplayDone,
 }
 
 /// An ephemeral streaming frame (`seq` is always `0` so clients tell it apart from durable
@@ -3047,6 +3052,7 @@ mod tests {
                     active_subagents: 2,
                 },
             ),
+            ("replay_done", EphemeralPayload::ReplayDone),
         ];
         for (expected_tag, payload) in payloads {
             let mut frame = EphemeralEvent::new(1234, "inv_1", payload);

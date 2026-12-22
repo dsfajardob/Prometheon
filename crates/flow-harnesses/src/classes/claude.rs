@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
     HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
-    LoginState, StreamSource, TelemetryReportingState, UsageScope,
+    LoginState, QuotaStatus, StreamSource, TelemetryReportingState, UsageScope,
 };
 
 use serde_json::{Map, Value};
@@ -13,9 +13,7 @@ use super::{
     finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
     push_optional_flags, read_only_paths, resolve_resume_id,
 };
-use crate::parser::{
-    detect_quota_in_text, first_non_empty_str, parse_generic_json_events, value_summary,
-};
+use crate::parser::{first_non_empty_str, parse_generic_json_events, value_summary};
 
 const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 
@@ -454,15 +452,29 @@ fn parse_claude_json(
                 .and_then(Value::as_u64)
                 .map(|secs| secs.saturating_mul(1000))
                 .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
-            let mut events = vec![HarnessStreamEvent::LimitHit {
-                kind,
-                message: message.clone(),
-                reset_unix_ms,
-            }];
-            if let Some(status) = message.as_deref().and_then(detect_quota_in_text) {
-                events.push(HarnessStreamEvent::Quota { status });
+            // Sent whenever the plan's limit information changes: only a refusal is a hit, and a
+            // status word this class does not know is none.
+            match info.get("status").and_then(Value::as_str) {
+                Some("rejected") => vec![
+                    HarnessStreamEvent::LimitHit {
+                        kind,
+                        message,
+                        reset_unix_ms,
+                    },
+                    HarnessStreamEvent::Quota {
+                        status: QuotaStatus::Exhausted {
+                            provider: "cli".to_owned(),
+                            reset_unix_ms,
+                        },
+                    },
+                ],
+                Some("allowed_warning") => vec![HarnessStreamEvent::Quota {
+                    status: QuotaStatus::Warning {
+                        message: message.unwrap_or(kind),
+                    },
+                }],
+                Some(_) | None => Vec::new(),
             }
-            events
         }
         Some("result") => {
             let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
@@ -489,7 +501,7 @@ mod tests {
 
     use flow_contracts::{
         AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, HarnessStreamEvent,
-        McpServerSpec, StreamSource, TokenUsage, ToolPermissions, UsageScope,
+        McpServerSpec, QuotaStatus, StreamSource, TokenUsage, ToolPermissions, UsageScope,
     };
 
     use super::ClaudeCodeHarness;
@@ -730,6 +742,44 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
         );
+
+        // A limit event is sent on every change of the plan's limits: only a refusal is a hit.
+        let limit = |status: &str| {
+            ClaudeCodeHarness.parse_stream_line(
+                &format!(
+                    r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","rateLimitType":"five_hour","resetsAt":1700000000}}}}"#
+                ),
+                StreamSource::Stdout,
+            )
+        };
+        let reset_unix_ms = Some(1_700_000_000_000);
+        assert_eq!(
+            limit("rejected"),
+            vec![
+                HarnessStreamEvent::LimitHit {
+                    kind: "five_hour".to_owned(),
+                    message: Some("rejected".to_owned()),
+                    reset_unix_ms,
+                },
+                HarnessStreamEvent::Quota {
+                    status: QuotaStatus::Exhausted {
+                        provider: "cli".to_owned(),
+                        reset_unix_ms,
+                    },
+                },
+            ]
+        );
+        assert_eq!(
+            limit("allowed_warning"),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "allowed_warning".to_owned(),
+                },
+            }]
+        );
+        for quiet in ["allowed", "a_word_from_a_later_version"] {
+            assert_eq!(limit(quiet), Vec::new(), "{quiet}");
+        }
 
         let unknown_evs = ClaudeCodeHarness
             .parse_stream_line(r#"{"type":"future_claude_ev","x":1}"#, StreamSource::Stdout);

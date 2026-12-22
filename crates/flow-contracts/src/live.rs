@@ -326,6 +326,10 @@ pub struct LiveRunningInvocation {
     /// When its `invocation_started` was stored, in Unix milliseconds.
     #[specta(type = specta_typescript::Number)]
     pub started_at_utc_ms: i64,
+    /// The `kind` of its `invocation_started`: a screen shows the work run where a consult of
+    /// the same agent runs too. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::session_runtime::InvocationKind>,
 }
 
 /// Arguments of the progress tool ([`TASK_PROGRESS_TOOL_NAME`]): what a custom program, or any
@@ -453,6 +457,14 @@ mod tests {
             ),
             (r#"{"type":"final","text":"done"}"#, checking),
             (full, r#"{"kind":"waiting_plan"}"#),
+            (
+                r#"{"type":"limit_hit","kind":"five_hour"}"#,
+                r#"{"kind":"waiting_plan"}"#,
+            ),
+            (
+                r#"{"type":"quota","status":{"Warning":{"message":"80% used"}}}"#,
+                "null",
+            ),
             (r#"{"type":"quota","status":"Healthy"}"#, "null"),
             (r#"{"type":"conversation","conversation_id":"c1"}"#, "null"),
         ] {
@@ -535,6 +547,16 @@ mod tests {
         let whole = r#"{"type":"progress","elapsed_ms":1,"tightest_limit_ratio":1}"#;
         let whole = serde_json::to_string(&serde_json::from_str::<EphemeralPayload>(whole)?)?;
         assert!(whole.ends_with(r#""tightest_limit_ratio":1.0}"#), "{whole}");
+
+        // An entry of the running list: no `kind` from an older daemon, the start's word when given.
+        let entry =
+            r#"{"invocation_id":"inv_1","node_id":"n1","agent_id":"agt_1","started_at_utc_ms":5"#;
+        let old: LiveRunningInvocation = round_trip(&format!("{entry}}}"))?;
+        let consult: LiveRunningInvocation = round_trip(&format!(r#"{entry},"kind":"consult"}}"#))?;
+        assert_eq!(
+            (old.kind, consult.kind),
+            (None, Some(crate::session_runtime::InvocationKind::Consult))
+        );
         Ok(())
     }
 

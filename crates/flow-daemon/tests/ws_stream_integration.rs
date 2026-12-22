@@ -217,11 +217,15 @@ async fn ws_next_frame(stream: &mut TcpStream, idle: Duration) -> TestResult<Opt
     }
 }
 
+/// The next stored event. The frame that says a session socket's replay is over is passed.
 async fn next_durable(stream: &mut TcpStream, idle: Duration) -> TestResult<StoredEvent> {
-    match ws_next_frame(stream, idle).await? {
-        Some(WsInbound::Durable(ev)) => Ok(*ev),
-        other @ (Some(WsInbound::Ephemeral(_) | WsInbound::Close(..)) | None) => {
-            Err(format!("expected durable StoredEvent, got {other:?}").into())
+    loop {
+        match ws_next_frame(stream, idle).await? {
+            Some(WsInbound::Durable(ev)) => return Ok(*ev),
+            Some(WsInbound::Ephemeral(ev)) if ev.payload == EphemeralPayload::ReplayDone => {}
+            other @ (Some(WsInbound::Ephemeral(_) | WsInbound::Close(..)) | None) => {
+                return Err(format!("expected durable StoredEvent, got {other:?}").into());
+            }
         }
     }
 }
@@ -344,6 +348,16 @@ async fn localhost_delivery_under_300ms_and_forced_reconnect_cursor_replay() -> 
     .await?;
     let mut global_re = ws_open(&d, &format!("/ws/global?since_seq={cut_seq}")).await?;
 
+    let mut ses_seqs = Vec::new();
+    for _ in 0..3 {
+        ses_seqs.push(next_durable(&mut ses_re, Duration::from_secs(2)).await?.seq);
+    }
+    // The replay is over before the live event, and said once.
+    let done = ws_next_frame(&mut ses_re, Duration::from_secs(2)).await?;
+    assert!(
+        matches!(&done, Some(WsInbound::Ephemeral(ev)) if ev.payload == EphemeralPayload::ReplayDone),
+        "{done:?}"
+    );
     let e7 = event_store
         .append(NewEvent::session(
             session.id.clone(),
@@ -354,10 +368,7 @@ async fn localhost_delivery_under_300ms_and_forced_reconnect_cursor_replay() -> 
         ))
         .await?;
 
-    let mut ses_seqs = Vec::new();
-    for _ in 0..4 {
-        ses_seqs.push(next_durable(&mut ses_re, Duration::from_secs(2)).await?.seq);
-    }
+    ses_seqs.push(next_durable(&mut ses_re, Duration::from_secs(2)).await?.seq);
     assert_eq!(ses_seqs, vec![e4.seq, e5.seq, e6.seq, e7.seq]);
     assert!(
         ws_next_frame(&mut ses_re, Duration::from_millis(80))
