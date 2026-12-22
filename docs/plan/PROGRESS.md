@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 737 | 532 | 72% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 287 | 181 | 63% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 753 | 532 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 303 | 181 | 60% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -52,7 +52,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 52 | 6 | 12% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
 | 016 Workspace navigation | 22 | 0 | 0% | — |
-| 015 Asset production | 25 | 0 | 0% | — |
+| 015 Asset production | 41 | 0 | 0% | — |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
 
 ## 3. Line A features
@@ -82,7 +82,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 0 | 0% | 01 (the mask function) built, gate PASS, security review running; 02 to 06 need LIVE in the branch; 07 last | `feature/EPC-018-MASKING` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 6 | 86% | 04 built, gate PASS, Fable review FIX (2 small: hidden characters in an accepted text; nothing changes when the record cannot be written): fix round running; then the feature gate and review | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 52 | 6 | 12% | KEYS-02 and 02B merged; KEYS-03: review FIX small, applied, tests being added; CUSTOM-02: one more required fix in work; new row CUSTOM-02C (a step's value is its last node's); CONTEXT: pre-build check done, eight rows in the plan, the contract task starting | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
-| A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
+| A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 41 | 0 | 0% | ASSET: pre-build check done, 23 rows in the plan, the contract task starting; the others queued | — | |
 
 When a feature starts, A8 and A9 get split into one line per feature.
 
