@@ -464,6 +464,27 @@ impl WorkspaceEventStore {
 }
 
 impl WorkspaceEventStore {
+    /// The newest `limit` events of `kind` in this workspace, newest first (`ORDER BY seq DESC`).
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn latest_of_kind(&self, kind: &str, limit: u32) -> ContractResult<Vec<StoredEvent>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE kind = ?1
+             ORDER BY seq DESC LIMIT ?2"
+        )))
+        .bind(kind)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
     /// The session's breakpoint holds and decisions, oldest first.
     ///
     /// # Errors
@@ -943,5 +964,56 @@ mod tests {
         for (event, want) in cases {
             assert_eq!(event_kind_label(&EventPayload::Session(event)), want);
         }
+    }
+
+    #[tokio::test]
+    async fn latest_of_kind_reads_newest_first_over_kind_seq_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store();
+        let sid = SessionId::from("ses_kind");
+        for round in 1..=3 {
+            store
+                .append(NewEvent::session(
+                    sid.clone(),
+                    None,
+                    SessionEvent::RoundStarted { round },
+                ))
+                .await?;
+        }
+        store
+            .append(NewEvent::session(
+                sid,
+                None,
+                SessionEvent::SessionFinished {
+                    status: flow_contracts::SessionStatus::Completed,
+                },
+            ))
+            .await?;
+
+        let got = store.latest_of_kind("session.round_started", 2).await?;
+        let seqs: Vec<u64> = got.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [3, 2]);
+        assert!(
+            store
+                .latest_of_kind("session.round_started", 0)
+                .await?
+                .is_empty()
+        );
+
+        let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT seq FROM events \
+             WHERE kind = 'session.round_started' ORDER BY seq DESC LIMIT 2",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert!(
+            plan_rows
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("idx_events_kind_seq")),
+            "expected idx_events_kind_seq in query plan, got: {plan_rows:?}"
+        );
+        Ok(())
     }
 }
