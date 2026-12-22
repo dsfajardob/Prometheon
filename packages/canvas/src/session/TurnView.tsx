@@ -35,8 +35,8 @@ import { ConversationThreadsPanel, buildConversationLabeler } from './Conversati
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import {
-  formatDateTimeStamp,
   formatDurationCompact,
+  formatLocalDateTimeStamp,
   formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
@@ -616,13 +616,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div>
             <dt className="text-xs text-muted-foreground">Started</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
-              {formatDateTimeStamp(turn.started_at_utc_ms)}
+              {formatLocalDateTimeStamp(turn.started_at_utc_ms)}
             </dd>
           </div>
           <div>
             <dt className="text-xs text-muted-foreground">Ended</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
-              {formatDateTimeStamp(turn.ended_at_utc_ms)}
+              {formatLocalDateTimeStamp(turn.ended_at_utc_ms)}
             </dd>
           </div>
           <div>
@@ -894,8 +894,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}>
+                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
                       <span>
                         {exec.duration_ms > 0
                           ? formatDurationCompact(exec.duration_ms)

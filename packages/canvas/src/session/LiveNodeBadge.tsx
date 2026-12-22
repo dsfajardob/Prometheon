@@ -1,26 +1,19 @@
 import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { InvocationRecord, LiveLimitKind, SessionCard, SessionId } from '@prometheon/contracts';
+import type { InvocationRecord, LiveLimitKind, Session, SessionCard, SessionId } from '@prometheon/contracts';
 import {
   liveElapsedMs, liveStateLabel, selectLiveInvocation, selectLiveOverflow, selectLiveText, useRunTelemetryStore,
 } from '@prometheon/domain';
-import type { LiveInvocationView } from '@prometheon/domain';
+import type { LiveInvocationView, RunningInvocation } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
 import { useNodeId, useStore } from '@xyflow/react';
 import type { ReactFlowState } from '@xyflow/react';
 import { useRunningInvocations } from './LiveActivityLine';
+import { formatLastAction, formatLiveElapsed } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
 type LiveActivityView = NonNullable<InvocationInspectorDrawerProps['live']>;
-
-/** Elapsed time as a clock (`m:ss`, `h:mm:ss`), so a ticking count keeps its width. */
-export function formatLiveElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1_000));
-  const hours = Math.floor(total / 3_600), minutes = Math.floor((total % 3_600) / 60);
-  const seconds = String(total % 60).padStart(2, '0');
-  return hours > 0 ? `${String(hours)}:${String(minutes).padStart(2, '0')}:${seconds}` : `${String(minutes)}:${seconds}`;
-}
 
 const LIMIT_WORDS: Readonly<Record<LiveLimitKind, string>> = {
   time: 'Time limit', turns: 'Turn limit', questions: 'Question limit', plan_window: 'Plan window',
@@ -57,19 +50,22 @@ export interface LiveNodeBadgeProps {
   readonly invocationId: string;
   /** The session's cards, to name the card the worker is on. */
   readonly cards: readonly SessionCard[];
+  /** The cards the node's own chips show: their code is not written a second time. */
+  readonly shownCardIds?: readonly string[] | undefined;
   /** What the row shows while there is no live picture (no frame yet, not followed, or ended). */
   readonly fallback: ReactNode;
 }
 
 /** One quiet row on an agent of a graph node: the tightest-limit ring, its state, the elapsed time and the card it is on. */
 export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement {
-  const { sessionId, invocationId, cards, fallback } = props;
+  const { sessionId, invocationId, cards, shownCardIds, fallback } = props;
   const nodeId = useNodeId();
   const onScreen = useStore(nodeOnScreen(nodeId));
   const view = useLiveView(sessionId, invocationId, onScreen, false);
   const nowMs = useLiveClock(view !== undefined);
   if (view === undefined) return <>{fallback}</>;
-  const cardCode = view.activeCardId === null ? undefined : cards.find((card) => card.id === view.activeCardId)?.code;
+  const cardId = view.activeCardId;
+  const cardCode = cardId === null || shownCardIds?.includes(cardId) === true ? undefined : cards.find((card) => card.id === cardId)?.code;
   return (
     <span data-testid={`graph-live-badge-${invocationId}`} className="inline-flex max-w-full min-w-0 items-center gap-1 align-top tabular-nums">
       {view.limitRatio !== null ? (
@@ -95,27 +91,35 @@ export function LiveOverflowNote(): ReactElement | null {
  * run (the running list does not name it, or it has a record), or no frame came yet.
  */
 function useLiveActivity(
-  sessionId: SessionId,
+  session: Session,
   invocationId: string | null,
   records: readonly InvocationRecord[],
 ): LiveActivityView | undefined {
-  const running = useRunningInvocations(sessionId);
-  const runs = invocationId !== null && running.some((r) => r.invocationId === invocationId) && !records.some((record) => record.id === invocationId);
-  const watched = runs ? invocationId : null;
-  const view = useLiveView(sessionId, watched, true, true);
+  const running = useRunningInvocations(session.id);
+  const entry = invocationId === null || records.some((record) => record.id === invocationId) ? undefined : running.find((r) => r.invocationId === invocationId);
+  const watched = entry === undefined ? null : invocationId;
+  const view = useLiveView(session.id, watched, true, true);
   const texts = useRunTelemetryStore(selectLiveText(watched ?? ''));
   const nowMs = useLiveClock(view !== undefined);
-  if (view === undefined) return undefined;
+  if (view === undefined || entry === undefined) return undefined;
+  const cardId = view.activeCardId ?? entry.cardId;
   return {
     stateLabel: view.state === null ? null : liveStateLabel(view.state),
     elapsedLabel: formatLiveElapsed(liveElapsedMs(view, nowMs)),
-    tokens: view.tokens, lastAction: view.lastAction, text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
+    tokens: view.tokens, lastAction: view.lastAction === null ? null : formatLastAction(view.lastAction), text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
     toolCalls: view.toolCalls, toolCallsTotal: view.toolCallsTotal, incomplete: view.telemetry === 'incomplete',
+    agentName: runningAgentName(session, entry), cardCode: session.cards.find((card) => card.id === cardId)?.code ?? null,
   };
 }
 
+/** The name of the agent a running invocation belongs to, from the session's turns or its round team. */
+function runningAgentName(session: Session, running: RunningInvocation): string | null {
+  const exec = running.agentId === null ? undefined : session.turns.flatMap((turn) => turn.agents).find((agent) => agent.agent_id === running.agentId);
+  return exec?.agent_name ?? session.round_team?.members.find((member) => member.node_id === running.nodeId)?.agent_name ?? null;
+}
+
 export interface LiveActivityScopeProps {
-  readonly sessionId: SessionId;
+  readonly session: Session;
   readonly invocationId: string | null;
   readonly records: readonly InvocationRecord[];
   readonly children: (live: LiveActivityView | undefined) => ReactNode;
@@ -123,5 +127,5 @@ export interface LiveActivityScopeProps {
 
 /** Hands the inspector its live picture: the one place that reads it, so a frame or a streamed word renders only what is inside. */
 export function LiveActivityScope(props: LiveActivityScopeProps): ReactElement {
-  return <>{props.children(useLiveActivity(props.sessionId, props.invocationId, props.records))}</>;
+  return <>{props.children(useLiveActivity(props.session, props.invocationId, props.records))}</>;
 }

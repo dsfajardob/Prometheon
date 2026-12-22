@@ -75,6 +75,8 @@ export interface RunTelemetryStoreState {
   readonly liveRunningBySession: Readonly<Record<string, readonly RunningInvocation[]>>;
   /** Answer and reasoning of the invocations open in an inspector (pinned watches), the newest part of each. */
   readonly liveTextByInvocationId: Readonly<Record<string, LiveText>>;
+  /** The watched sessions whose event socket lost the daemon: set while it tries again or gave up, gone at the next frame. */
+  readonly liveUnreachableBySession: Readonly<Record<string, true>>;
   /**
    * A screen wants to know which invocations of a session run now. The first watch of a session
    * asks the daemon which run now (when the client has that route) and listens on its shared
@@ -421,6 +423,7 @@ export const useRunTelemetryStore: UseBoundStore<
   liveOverflow: 0,
   liveRunningBySession: {},
   liveTextByInvocationId: {},
+  liveUnreachableBySession: {},
   watchLiveSession,
   watchLiveInvocation: watchLive,
 
@@ -657,6 +660,13 @@ function seedLiveRunning(sessionId: SessionId, entry: LiveSession, retry: boolea
   );
 }
 
+function setUnreachable(sessionId: SessionId, lost: boolean): void {
+  useRunTelemetryStore.setState((state) => {
+    if ((state.liveUnreachableBySession[sessionId] === true) === lost) return state;
+    return { liveUnreachableBySession: putEntry(state.liveUnreachableBySession, sessionId, lost ? true : undefined) };
+  });
+}
+
 function openLiveSession(sessionId: SessionId): boolean {
   const open = liveSessions.get(sessionId);
   if (open !== undefined) { open.refs += 1; return true; }
@@ -666,14 +676,17 @@ function openLiveSession(sessionId: SessionId): boolean {
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
     onEphemeral: (event): void => {
+      setUnreachable(sessionId, false);
       if (event.payload.type !== 'replay_done') { receiveLiveEphemeral(event); return; }
       // Every socket, first or after a restart or a lag, reads what runs now once its replay is
       // over: the read then covers every start the replay held.
       entry.replayed = true;
       seedLiveRunning(sessionId, entry);
     },
-    onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
+    onEvent: (frame): void => { setUnreachable(sessionId, false); receiveLiveEvent(sessionId, frame); },
     onStateChange: (state): void => {
+      // The socket lost the daemon: said until a frame comes again.
+      if ((state === 'disconnected' || state === 'error') && liveSessions.get(sessionId) === entry) setUnreachable(sessionId, true);
       // A read still asked belongs to a connection that ended: its answer is dropped.
       if (state !== 'connected') entry.pending = null;
       // A new socket replays again: a start counts only after its own end of the replay.
@@ -697,6 +710,7 @@ function closeLiveSession(sessionId: SessionId): void {
   liveSessions.delete(sessionId);
   open.close();
   setRunning(sessionId, () => undefined);
+  setUnreachable(sessionId, false);
 }
 
 function watchLiveSession(sessionId: SessionId): () => void {
@@ -761,6 +775,11 @@ export function selectLiveInvocation(
 ): (state: RunTelemetryStoreState) => LiveInvocationView | undefined {
   return (state: RunTelemetryStoreState): LiveInvocationView | undefined =>
     state.liveByInvocationId[invocationId];
+}
+
+/** Whether the session's event socket lost the daemon (see `liveUnreachableBySession`). */
+export function selectLiveUnreachable(sessionId: SessionId): (state: RunTelemetryStoreState) => boolean {
+  return (state: RunTelemetryStoreState): boolean => state.liveUnreachableBySession[sessionId] === true;
 }
 
 export function selectLiveOverflow(state: RunTelemetryStoreState): number {

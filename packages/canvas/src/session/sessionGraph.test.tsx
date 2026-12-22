@@ -1555,6 +1555,9 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     }));
     fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
     await screen.findByTestId('live-activity-section');
+    // While it runs the drawer is titled with the agent and its card, not "Invocation" over an id.
+    send(progress('inv_arch', { state: { kind: 'tool_call', tool_name: 'Read' }, telemetry: 'not_reported_until_end', elapsed_ms: 1_200, active_card_id: 'crd_C-7', last_action: 'Read src/app.ts' }));
+    expect([document.querySelector('[data-testid="invocation-inspector-drawer"] h2')?.textContent, screen.getByTestId('invocation-card-badge').textContent]).toEqual(['Architect', 'C-7']);
     send(ephemeral('inv_arch', { type: 'reasoning_delta', text: 'Check the layout' }));
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'Hello ' }));
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'world' }));
@@ -1564,6 +1567,8 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(screen.queryByTestId('live-activity-tokens')).toBeNull();
     expect(screen.getByTestId('live-activity-reasoning').textContent).toBe('Check the layout');
     expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    // Seven whole lines and one padding high: pinned to its newest line, no half line shows under the label.
+    expect(screen.getByTestId('live-activity-text').className.split(' ')).toEqual(expect.arrayContaining(['max-h-37', 'p-2', 'leading-5']));
     expect(toolSeqs()).toEqual(['live-tool-call-1', 'live-tool-call-2']);
     expect(screen.queryByTestId('live-activity-incomplete')).toBeNull();
     expect(getInvocationDetail).not.toHaveBeenCalled();
@@ -1584,6 +1589,25 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(screen.getByTestId('invocation-tokens').textContent).toContain('900');
     expect(useRunTelemetryStore.getState().liveByInvocationId['inv_arch']).toBeUndefined();
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('writes the card code once on a node: the live badge leaves it out when the node\'s card chip shows that card', () => {
+    const flow: FlowConfigFile = {
+      schema_version: 1, flow_id: 'flw_live', name: 'Live', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } }, end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+      turns: [], inputs: [], loops: [], connections: [], agents: [{ node_id: 'n_arch', label: 'Architect', agent_id: 'agt_arch', position: { x: 0, y: 0 } }],
+    };
+    const session: Session = {
+      ...makeLiveSession(), launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      active_nodes: [{ node_id: 'n_arch', card_ids: ['crd_C-7'], active_count: 1 }],
+    };
+    render(<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 48_000, active_card_id: 'crd_C-7' }));
+    expect(screen.getByTestId('graph-card-chip-C-7')).toBeTruthy();
+    expect(screen.getByTestId('graph-live-elapsed-inv_arch').textContent).toBe('0:48');
+    expect(screen.queryByTestId('graph-live-card-inv_arch')).toBeNull();
   });
 
   it('Inspect on a running node opens its running invocation when the graph opened after the start', async () => {

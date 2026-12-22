@@ -867,7 +867,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             )}
           </div>
           <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
-            {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} fallback={exec.model_label} /> : exec.model_label}
+            {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}

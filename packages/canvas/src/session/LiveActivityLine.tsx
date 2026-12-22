@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { SessionId } from '@prometheon/contracts';
 import { liveElapsedMs, liveStateLabel, selectLiveInvocation, selectRunningInvocations, useRunTelemetryStore } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
-import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatLastAction, formatLiveElapsed, formatTokensCompact } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
 /**
@@ -15,16 +15,13 @@ export function useRunningInvocations(sessionId: SessionId): readonly RunningInv
   return useRunTelemetryStore(selectRunningInvocations(sessionId));
 }
 
-// Whole seconds: the time moves once a second, so a part of one would only flicker.
-const elapsedText = (ms: number): string => formatDurationCompact(Math.floor(ms / 1_000) * 1_000);
-
 export interface LiveActivityLineProps {
   readonly sessionId: SessionId;
   /** The running invocation of this row or card; `null` when none runs. */
   readonly invocationId: string | null;
   /** What the slot shows while nothing live is known: the row's or card's usual facts. */
   readonly children?: ReactNode;
-  /** How wide the line may be in its slot; default at most 20 rem. */
+  /** How wide the line may be in its slot; default at most 20 rem, `''` for the free width of the slot. */
   readonly widthClassName?: string;
 }
 
@@ -45,8 +42,8 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
   const nowMs = useLiveClock(live !== null);
   if (live === null) return <>{children}</>;
   const tokens = live.tokens === null ? null : `${formatTokensCompact(live.tokens.input_tokens + live.tokens.output_tokens)} tok`;
-  const action = live.lastAction !== null && live.lastAction.length > 0 ? live.lastAction : null;
-  const parts = [live.state === null ? null : liveStateLabel(live.state), elapsedText(liveElapsedMs(live, nowMs)), tokens, action];
+  const action = live.lastAction !== null && live.lastAction.length > 0 ? formatLastAction(live.lastAction) : null;
+  const parts = [live.state === null ? null : liveStateLabel(live.state), formatLiveElapsed(liveElapsedMs(live, nowMs)), tokens, action];
   return (
     <span
       data-testid={`live-activity-${live.invocationId}`}

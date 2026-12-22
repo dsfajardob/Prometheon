@@ -21,9 +21,14 @@ export interface LiveActivityView {
   readonly toolCallsTotal: number | null;
   /** The run was cut: the counts are what was collected until then. */
   readonly incomplete: boolean;
+  /** The running agent's name and the code of its card, for the drawer's title while there is no record. */
+  readonly agentName?: string | null | undefined;
+  readonly cardCode?: string | null | undefined;
 }
 
-const WELL = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
+// Seven whole lines of 20 px and one 8 px padding: pinned to its newest line, the top padding has
+// scrolled away and no half line shows under the label.
+const WELL = 'max-h-37 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
 
 /** Streamed text in a bounded well that stays on its newest line unless the reader scrolled up. */
 function StreamWell(props: { readonly label: string; readonly content: string; readonly testId: string }): ReactElement | null {

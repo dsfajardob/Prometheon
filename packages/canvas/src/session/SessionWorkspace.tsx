@@ -41,7 +41,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { computeAttentionItems, parseInvocationRecord, selectLiveUnreachable, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
@@ -419,6 +419,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   });
   // Holds the session's live socket across tab changes and reads nothing: a frame renders only what shows it.
   useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
+  // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
+  const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -611,9 +613,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             Home
           </Button>
 
+          {/* Not connected, the status is what was last known: the dot claims no run. */}
           <span
-            className={`size-2 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
-            title={session.status}
+            data-testid="session-status-dot"
+            className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : getSessionStatusDotClass(session.status)}`}
+            title={unreachable ? `Last known: ${session.status}` : session.status}
           />
 
           {editingTitle ? (
@@ -665,6 +669,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </Button>
             </div>
           )}
+
+          {unreachable ? (
+            <span role="status" data-testid="session-not-connected" className="shrink-0 text-xs text-muted-foreground">
+              Not connected to the app. Trying again…
+            </span>
+          ) : null}
 
           <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
             <span className="tabular-nums">{progressSummaryText}</span>
@@ -1018,7 +1028,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {inspectedInvocationId !== null ? (
         <div className="fixed inset-y-0 right-0 z-40 flex">
-          <LiveActivityScope sessionId={session.id} invocationId={inspectedInvocationId} records={resolvedInvocations}>
+          <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
             {(live) => (
               <Suspense fallback={null}>
                 <LazyInvocationInspectorDrawer
