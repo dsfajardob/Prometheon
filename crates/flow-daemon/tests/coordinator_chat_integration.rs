@@ -828,7 +828,7 @@ async fn three_messages_in_a_row_start_two_clis_one_after_the_other() -> TestRes
     assert_eq!(reply_to(&f, &first).await?.content, "First answer.");
     started(&f, "claude", Some(&pid)).await?;
     let prompt = std::fs::read_to_string(f.rec().join("claude.rec.stdin"))?;
-    let follow_up = "The last message was sent before the replies above it were finished.";
+    let follow_up = "The last message was sent before the replies above it were finished. Answer it, and any earlier message of the person that has no reply yet.";
     for text in [
         "Message one.",
         "Message two.",

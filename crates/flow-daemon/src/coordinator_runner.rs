@@ -71,7 +71,7 @@ const STOPPING: &str = "The app is stopping, so nobody answers in this chat now.
 /// How long a stopping daemon waits for the replies it cut to end and store their notes.
 const REPLY_STOP_WAIT: Duration = Duration::from_secs(5);
 /// Added to a follow-up's prompt: its message is shown last though it came earlier.
-const FOLLOW_UP_NOTE: &str = "The last message was sent before the replies above it were finished.";
+const FOLLOW_UP_NOTE: &str = "The last message was sent before the replies above it were finished. Answer it, and any earlier message of the person that has no reply yet.";
 
 /// The chat replies in flight: at most one per chat thread, each with the newest message that
 /// came meanwhile. It lives in the app state and holds ids, tokens and task handles only: the
@@ -222,14 +222,14 @@ impl CoordinatorRuns {
         }
     }
 
-    /// For tests: a reply's longest time, [`CONSULT_TIMEOUT_SECS`] until set.
+    /// For tests: a reply's longest time, [`CONSULT_TIMEOUT_SECS`] until set and never above it.
     pub fn set_time_cap(&self, secs: NonZeroU32) {
         lock(&self.0).time_cap = Some(secs);
     }
 
     fn time_cap(&self) -> NonZeroU32 {
         let consult = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
-        lock(&self.0).time_cap.unwrap_or(consult)
+        (lock(&self.0).time_cap).map_or(consult, |set| set.min(consult))
     }
 
     fn is_closed(&self) -> bool {
@@ -542,7 +542,9 @@ async fn answer_thread(
         let (reply, cancel) = (now.reply.clone(), now.cancel.clone());
         let answer = run_coordinator(&state, &store, &now.resolved, now.prompt, reply, now.cancel);
         let answer = answer.await;
-        drop(now.loose);
+        // Held until the hand-over is decided: a stop that comes while the answer is stored
+        // still cancels this reply's token, so no new reply starts after it.
+        let _held = now.loose;
         post_reply(&store, &now.session, &now.to, answer).await;
         while ready.is_none() {
             let waiting = match runs.next(&chat_id, claim.id, cancel.is_cancelled()) {
