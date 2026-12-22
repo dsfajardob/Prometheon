@@ -1,18 +1,14 @@
 # STATUS
 
-Updated 2026-12-21. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-22. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
-## RESUME HERE (session stopped for quota on 2026-12-21, about 23:25)
-Every sub-agent was stopped and wrote where it stands. Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md`
-(the state of each piece of work, its next step, the five open decisions) and then the note of the task you
-pick up in the same folder. In short: finished but not gated: CONTEXT-02B, CONTEXT-03, KEYS-03C, MASKING-01;
-stopped mid-way with a note: CONTEXT-02, KEYS-03B, CUSTOM-02B, ENVIRONMENT-06B, ATTENTION-02B, the merge of LIVE
-into INSIDE (IN PROGRESS in `.worktrees/INSIDE-LIVE`: never abort it unread), the pre-build checks MIXED, NESTED,
-ART; gates that were running: ASSET-01 and COACH (read their logs). A load-only test fix lives on
-`fix/active-nodes-work-only` (merge it into every worktree at open). The text below "Line A now" is older
-than this block where they differ.
+## RESUME HERE (active Line A session, 2026-12-22)
+Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and each task's handover note.
+- **Merged after gate & review:** `CONTEXT-02B` (`d6356021`), `CONTEXT-03` (`a71fd5d1`), `MASKING-01` (`9ee0543b`), `KEYS-03C` (`fd08cb01`), `ASSET-01` (`5ad6f192`, `AssetFolder` hardened `1e100c0b`).
+- **Gating now:** `INSIDE-LIVE` (`8a2a94b6` + load fix) and `COACH-GATE` (`0af8f38e`, 3-line review fix applied; browser check + full gate next).
+- **Next:** `ASSETPATH-03F` (symlink/size guard in `runner.rs::collect_output_globs`), mid-way tasks (`CONTEXT-02`, `CUSTOM-02B` + Decision 3, `ENVIRONMENT-06B`, `KEYS-03B`, `ATTENTION-02B`), and pre-build checks (`MIXED` done; `NESTED`, `ART`, `HANDOVER` running; `TREE`, `MEDIA`, `STUDIO` next).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A keeps the core spine and reviews Line B before `dev`; Line B
@@ -64,6 +60,7 @@ than this block where they differ.
 - One more `claude` run (allowed): a sub-agent keeps its run's tool list and deny rules at 2.1.352, so `Task` is
   listed beside any other tool unless the agent's switch is off.
 - Keep the commit identity fallback ("Prometheon <prometheon@local>") and the estimates' same-model preference.
+- Five late-evening decisions (23:36): (1) chat-made cards wait for the user's click before an agent takes them, and returning a running card asks first; (2) Codex allowed in chat under its read-only sandbox with a UI note on reachable local Codex MCP/plugins; (3) plain editor Run refuses flows with human review steps ("Start it as a session"); (4) one single `agy` recording run approved for `ASSET-07B`; (5) 200-round compaction approved (`ROUND-03D`), keeping summary, pins, and usage totals.
 
 ## Line A backlog (small, not in the plan rows)
 - `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
@@ -100,5 +97,5 @@ than this block where they differ.
   the gate measures a task against its feature.
 
 ## Tracker
-539 of 794 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
-003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
+544 of 794 plan rows done (69%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
