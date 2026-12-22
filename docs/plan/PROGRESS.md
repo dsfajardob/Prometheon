@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 730 | 513 | 70% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 280 | 162 | 58% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 730 | 518 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 280 | 167 | 60% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 38 | 22 | 58% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 72 | 27 | 38% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 44 | 21 | 48% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
+| 011 Human coordination | 44 | 25 | 57% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 46 | 2 | 4% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
@@ -73,11 +73,11 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 8 | 100% | two Fable feature reviews: FIX (daemon 4 required, UI 8 required); rulings in the feature note §7; one fix round running on `gate/EPC-012-LIVE`; then the full gate and the browser proof | `feature/EPC-012-LIVE` | 2026-12-21 |
-| A4 | 011 | CHAT (01-05, 04B) | 6 | 5 | 83% | third full gate PASS (`78d78850`); browser check (Fable): 3 fixes and a draft defect, round running on `gate/EPC-011-CHAT`; then the merge into the epic | `feature/EPC-011-CHAT` | 2026-12-21 |
+| A4 | 011 | CHAT (01-05, 04B) | 6 | 6 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`82511e31`) after three full gates, two feature reviews and three browser checks with their fix rounds | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 05B) | 12 | 6 | 50% | 04 reviewed (FIX, 6 required: a private key could pass the scrub; read-only was not true on every CLI; the app state held itself): fix round running; 04C built on it, takes the bound of one reply per thread; then 03C, 04B, 03B, 07 | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
-| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 7 | 54% | 01, 02, 03, 03B, 06, 07B, 08 merged; 02B reviewed and fixed, one lab test file that fails only under load is re-run before the merge; 04 needs ORCHESTRATOR-04 and LIVE in the branch | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
-| A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 3 | 38% | 01, 01B, 03 merged; 03C (notifications) built, at its gate; 03B (Home) building; 02 (the route) next, then 02B, 02C | `feature/EPC-011-ATTENTION` | 2026-12-21 |
-| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 5 | 20% | 01, 02, 02B, 06, 07 merged; 05 (process list) gate PASS, reviewed FIX (3 small, Linux and tests): fix round next; 03 (Claude) at its gate and review; 06B (read routes) at its gate; 06C, 06D, 04B wait for LIVE in the branch | `feature/EPC-012-INSIDE` | 2026-12-21 |
+| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 8 | 62% | 01, 02, 02B, 03, 03B, 06, 07B, 08 merged; 04 needs ORCHESTRATOR-04 and LIVE in the branch | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
+| A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 5 | 62% | 01, 01B, 03, 03B, 03C merged (the derivation, the store, Home, notifications); 02 (the route) implementing; then 02B, 02C and the feature gate with a browser check | `feature/EPC-011-ATTENTION` | 2026-12-21 |
+| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 6 | 24% | 01, 02, 02B, 06, 06B, 07 merged; 03 (Claude) and 05 (process list) reviewed FIX (small), both fix rounds running; 06C, 06D, 04B wait for LIVE in the branch | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B) | 9 | 7 | 78% | 04B merged; next 06 (the Builder tick, decided) then 07 | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 0 | 0% | pre-flight done with the orchestrator's rulings; branch cut from ENVIRONMENT; 01 (the mask function) next; 02 to 06 need LIVE in the branch; 07 cleans old records | `feature/EPC-018-MASKING` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 5 | 71% | 01, 02, 02B, 03, 05 merged (`c9dcd95a`); 03B next (worktree open), then 04 | `feature/EPC-014-COACH` | 2026-12-21 |
@@ -162,7 +162,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ENVIRONMENT-04 | A | merged (`a32defdc`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-04B | A | merged (`6d8d8a85`) | PASS (fast) after two fix rounds | FIX twice (Fable), every required fix applied | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-03B | A | merged (`259f2763`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
-| QUESTIONS-02B | A | built and fixed (`3feda9ca`) | fast: every step ok but one test under load; rerun of that file queued | FIX (Fable; 1 required), applied with four polish items | `task/QUESTIONS-02B` | 2026-12-21 |
+| QUESTIONS-02B | A | merged (`2f044abb`) | fast: all ok but one lab test file under load; 3 of 3 green on a calm rerun | FIX (Fable; 1 required), applied | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | QUESTIONS-03 | A | merged (`ede87755`) | fast: every step ok; size +656 against a cap of 650, allowed (the review's fixes) | FIX (Fable; 2 required), both applied | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | QUESTIONS-08 | A | merged (`528a46d6`) | PASS (fast, +25 non-test) | SHIP (orchestrator read the diff and raised the templates' versions) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | COACH-05 | A | merged (`c9dcd95a`) | PASS (fast, +434 non-test) | SHIP (orchestrator) | `feature/EPC-014-COACH` | 2026-12-21 |
@@ -175,16 +175,18 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ATTENTION-01B | A | merged (`6344bd67`) | PASS (fast); the follow-up by fmt, clippy and its tests | SHIP (Fable); five polish items applied | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | ATTENTION-03 | A | merged (`6b658310`) | PASS (fast, 951 UI tests) | orchestrator look; one fix (overlapping reads) applied | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | INSIDE-02B | A | merged (`3735a15f`) | PASS (fast, +155 non-test) | SHIP (orchestrator) | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| INSIDE-03 | A | built and fixed (`361ed238`): the switch reaches the class, Task listed beside any other tool | fast gate queued | Fable review running | `task/INSIDE-03` | 2026-12-21 |
-| INSIDE-05 | A | built (`94cd109f`); fix round next (Linux name and read, tests) | PASS (fast) | FIX (Fable; 3 small required) | `task/INSIDE-05` | 2026-12-21 |
-| INSIDE-06B | A | built (`f723aca4`, +225 non-test) | fast gate queued | — | `task/INSIDE-06B` | 2026-12-21 |
+| INSIDE-03 | A | fix round running (Opus xhigh) | stopped: a daemon test pinned the old checked version (in the fix round) | FIX (Fable; small), all ruled | `task/INSIDE-03` | 2026-12-21 |
+| INSIDE-05 | A | fix round running (Opus xhigh) | PASS (fast) on the first commit | FIX (Fable; 3 small required) | `task/INSIDE-05` | 2026-12-21 |
+| INSIDE-06B | A | merged (`bd37a481`) | PASS (fast) | orchestrator look | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | ORCHESTRATOR-04C | A | built (`0035f116`, +285 non-test); takes the 04 fixes by merge and the bound of one reply per thread | — | Fable review after the fix round | `task/ORCHESTRATOR-04C` | 2026-12-21 |
 | QUESTIONS-03B | A | merged (`f864ac2b`) | PASS (fast) | orchestrator look | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | COACH-03B | A | built (`1bc32c38`, +649 non-test) | fast gate queued | Fable review running | `task/COACH-03B` | 2026-12-21 |
-| ATTENTION-03C | A | built (`7ab8e6a7`, +179 non-test) | fast gate queued | — | `task/ATTENTION-03C` | 2026-12-21 |
-| ATTENTION-03B | A | implementing (Opus xhigh): Home, the sidebar count, the tab title, the global watch | — | — | `task/ATTENTION-03B` | 2026-12-21 |
+| ATTENTION-03C | A | merged (`6adade5e`) | PASS (fast, 753 UI tests) | orchestrator look | `feature/EPC-011-ATTENTION` | 2026-12-21 |
+| ATTENTION-03B | A | merged (`edbc516d`) | PASS (fast, 199 UI tests) | orchestrator look; browser check with the feature | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | KEYS-02 | A | implementing (Opus xhigh): which recorded work a repeated run takes again | — | Fable review before its merge | `task/KEYS-02` | 2026-12-21 |
-| CUSTOM-03 | A | implementing (Opus xhigh): the step rules in TypeScript | — | — | `task/CUSTOM-03` | 2026-12-21 |
+| CUSTOM-03 | A | built (`8c7e70e8`, +293 non-test); one fix round: the name rule in every script, pinned by one fixture on both sides | — | orchestrator ruling on the name rule | `task/CUSTOM-03` | 2026-12-21 |
+| ATTENTION-02 | A | implementing (Opus xhigh): the route on the one derivation | — | Fable review before its merge | `task/ATTENTION-02` | 2026-12-21 |
+| MASKING-01 | A | implementing (Opus xhigh): the mask function | — | Fable review before its merge | `task/MASKING-01` | 2026-12-21 |
 
 ## 7. Waiting on the user
 

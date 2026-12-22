@@ -19,8 +19,7 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **On `dev`:** EPC-007, EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3;
   **workspace schema 37**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
 - **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; both fix rounds in; full gate and
-  fix-only review on `gate/EPC-012-LIVE`), `CHAT` (two browser fix rounds in; gate and a short re-check on
-  `gate/EPC-011-CHAT`), `ORCHESTRATOR` (04 reviewed FIX, fix round running; 04C built on it), `QUESTIONS` (03 and
+  fix-only review on `gate/EPC-012-LIVE`), `CHAT` (DONE: on the epic branch, `82511e31`), `ORCHESTRATOR` (04 reviewed FIX, fix round running; 04C built on it), `QUESTIONS` (03 and
   03B merged; 02B fixed, waits for a calm re-run), `ATTENTION` (01, 01B, 03 merged; 03B, 03C in work; 02 next),
   `COACH` (014; 03B at gate and review), `ENVIRONMENT` (018; 04B merged; 06, 07 next), `MASKING` (018; 7 rows,
   01 next), `INSIDE` (012; 25 rows, 5 merged; 03, 05, 06B at gate or review), `KEYS` (006; holds the CUSTOM
@@ -91,5 +90,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-513 of 730 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+518 of 730 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
