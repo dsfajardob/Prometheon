@@ -132,6 +132,23 @@ describe('useAttentionStore', () => {
     expect(selectAttentionCount(store.getState())).toBe(2);
     expect(ids(store.getState().forSession('ses_a'))).toEqual(['a']);
   });
+
+  it('dropItem removes an answered row and blocks an older in-flight read from restoring it', async () => {
+    const store = createAttentionStore();
+    const route = heldRoute();
+    store.setState({ items: [row('a'), row('b')], notices: [row('n1'), row('n2')], loaded: true });
+    const staleRead = store.getState().read(route.reader);
+    store.getState().dropItem('a');
+    store.getState().dropItem('n1');
+    expect([ids(store.getState().items), ids(store.getState().notices)]).toEqual([['b'], ['n2']]);
+    route.answer(0, lists([row('a'), row('b')], [row('n1'), row('n2')]));
+    expect(await staleRead).toBe(true);
+    expect([ids(store.getState().items), ids(store.getState().notices)]).toEqual([['b'], ['n2']]);
+    const freshRead = store.getState().read(route.reader);
+    route.answer(1, lists([row('c')], []));
+    expect(await freshRead).toBe(true);
+    expect([ids(store.getState().items), ids(store.getState().notices)]).toEqual([['c'], []]);
+  });
 });
 
 describe('the session store reads it', () => {

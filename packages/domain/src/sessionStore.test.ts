@@ -12,8 +12,10 @@ import {
 import { parseFlowTurnDef } from './apiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClient';
+import { GateConflictError, createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClient';
 import type { SessionEventHandlers } from './spec003ApiClient';
+import { useAttentionStore } from './attentionStore';
+import type { AttentionRow } from './attentionApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
   computeContinueSessions,
@@ -554,6 +556,99 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       .sessions.find((s) => s.id === fixtureWithPendingFollowup.id);
     expect(updated?.cards.find((c) => c.code === 'C-3')?.column).toBe('HumanReview');
     expect(useSessionStore.getState().errorMessage).toBe('Nothing waits for your approval on C-3 now.');
+  });
+
+  it('resolves cross-workspace unloaded sessions, drops 409 answered rows without error, and throws on real failures', async () => {
+    const unloaded = makeSession({
+      id: 'ses_other_ws',
+      project_name: 'other',
+      status: 'NeedsYou',
+      turns: [makeTurn({ id: 'trn_wait', session_id: 'ses_other_ws', title: '1 Spec', status: 'WaitingForYou' })],
+    });
+    const attentionRow = (id: string, over: Partial<AttentionRow>): AttentionRow => ({
+      id,
+      kind: 'TurnWaitingForYou',
+      session_id: unloaded.id,
+      session_title: unloaded.title,
+      project_name: unloaded.project_name,
+      turn_id: 'trn_wait',
+      sentence: id,
+      action_label: 'Continue',
+      waiting_since_utc_ms: 1,
+      ...over,
+    });
+
+    // 1. Unloaded session waiting turn: loads session via getSession, advances turn, drops row.
+    const doneSession: Session = {
+      ...unloaded,
+      status: 'Completed',
+      turns: unloaded.turns.map((t) => ({ ...t, status: 'Done' as const })),
+    };
+    const getSession = vi.fn<() => Promise<Session>>().mockResolvedValue(unloaded);
+    const updateSessionTurn = vi.fn<() => Promise<Session>>().mockResolvedValue(doneSession);
+    const listAttention = vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] }));
+    const baseClient = createSpec003ApiClient('http://127.0.0.1:4321');
+    const waitRow = attentionRow('att_turn_wait', {});
+    useAttentionStore.setState({ items: [waitRow], loaded: true });
+    expect(useSessionStore.getState().sessions).toEqual([]);
+    await useSessionStore.getState().resolveAttentionItem(waitRow, 'continue', {
+      ...baseClient,
+      getSession,
+      updateSessionTurn,
+      listAttention,
+    });
+    expect(getSession).toHaveBeenCalledWith('ses_other_ws');
+    expect(updateSessionTurn).toHaveBeenCalledWith('ses_other_ws', 'trn_wait', {
+      status: 'Done',
+      add_output: null,
+      add_activity: 'Completed 1 Spec',
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().sessions[0]?.id).toBe('ses_other_ws');
+
+    // 2. Closed gate 409 conflict: drops row cleanly with no error.
+    const gate = {
+      gate_id: 'gat_closed',
+      session_id: 'ses_other_ws',
+      kind: 'approve_output' as const,
+      version: 1,
+      prompt: 'Approve spec',
+      turn_id: 'trn_wait',
+      opened_at_utc_ms: 1,
+    };
+    const gateRow = attentionRow('att_gate_closed', { kind: 'HumanReviewGate', gate, action_label: 'Approve' });
+    useSessionStore.getState().reset();
+    useAttentionStore.setState({ items: [gateRow], loaded: true });
+    await useSessionStore.getState().resolveAttentionItem(gateRow, 'approve', {
+      ...baseClient,
+      decideGate: vi.fn().mockRejectedValue(new GateConflictError({ error: 'Already decided', reason: 'closed', current_version: 2 })),
+      getSession,
+      listAttention,
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+    expect(useSessionStore.getState().lastGateError).toBeNull();
+
+    // 3. Turn retry on unloaded session + 409 already-retried conflict drops row, while 500 throws and keeps row.
+    const failRow = attentionRow('att_turn_fail', { kind: 'FailedTurn', action_label: 'Retry' });
+    useSessionStore.getState().reset();
+    useAttentionStore.setState({ items: [failRow], loaded: true });
+    await expect(
+      useSessionStore.getState().resolveAttentionItem(failRow, 'retry', {
+        ...baseClient,
+        retrySessionTurn: vi.fn().mockRejectedValue(new Spec002ApiError(500, 'Disk full')),
+        getSession,
+      }),
+    ).rejects.toThrow('Disk full');
+    expect(useAttentionStore.getState().items.map((r) => r.id)).toEqual(['att_turn_fail']);
+
+    await useSessionStore.getState().resolveAttentionItem(failRow, 'retry', {
+      ...baseClient,
+      retrySessionTurn: vi.fn().mockRejectedValue(new Spec002ApiError(409, 'The turn has no failed attempt to retry')),
+      getSession,
+    });
+    expect(useAttentionStore.getState().items).toEqual([]);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
   });
 
   it('uses the stored client fallback when addCard is called without a client argument', async () => {

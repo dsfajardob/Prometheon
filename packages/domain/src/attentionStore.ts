@@ -30,6 +30,8 @@ export interface AttentionStoreState extends AttentionLists {
   readonly read: (client: AttentionReader) => Promise<boolean>;
   /** The items of one session, in the daemon's order (never the notices). Count them with `.length`. */
   readonly forSession: (sessionId: SessionId) => readonly AttentionRow[];
+  /** Drops one answered or gone row from `items` and `notices` so a read already out cannot put it back. */
+  readonly dropItem: (itemId: string) => void;
   /** Ends any subscription and drops the snapshot. */
   readonly reset: () => void;
 }
@@ -102,6 +104,18 @@ export function createAttentionStore(): UseBoundStore<StoreApi<AttentionStoreSta
         };
       },
       forSession: (sessionId) => get().items.filter((item) => item.session_id === sessionId),
+      dropItem: (itemId) => {
+        mark += 1;
+        const current = get();
+        const items = current.items.filter((item) => item.id !== itemId);
+        const notices = current.notices.filter((item) => item.id !== itemId);
+        if (items.length !== current.items.length || notices.length !== current.notices.length) {
+          set({
+            ...(items.length !== current.items.length ? { items } : {}),
+            ...(notices.length !== current.notices.length ? { notices } : {}),
+          });
+        }
+      },
       reset: drop,
     };
   });

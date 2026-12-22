@@ -11,11 +11,13 @@ import type {
   TriggerId,
 } from '@prometheon/contracts';
 import {
+  Spec002ApiError,
   createLimitsApiClient,
   findGateForAttention,
   selectAttentionCount,
   specCheckWaits,
   useAttentionStore,
+  useDisclaimerStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
@@ -53,14 +55,15 @@ function dotClass(kind: AttentionRow['kind']): string {
     case 'QuotaExhausted':
     case 'BlockedCard':
       return 'bg-status-error';
+    case 'QuotaWarning':
+    case 'AppetiteExceeded':
+      return 'bg-status-idle';
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
     case 'AgentQuestion':
-    case 'QuotaWarning':
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
-    case 'AppetiteExceeded':
     case 'SessionPaused':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
@@ -215,13 +218,41 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       case 'resume':
         run(item, async () => {
           const store = useSessionStore.getState();
-          const session = sessions.find((s) => s.id === sessionId) ?? (await store.client?.getSession(sessionId));
+          let session = sessions.find((s) => s.id === sessionId) ?? store.sessions.find((s) => s.id === sessionId);
+          if (session === undefined && store.client !== null) {
+            try {
+              session = await store.client.getSession(sessionId);
+            } catch (err: unknown) {
+              if (err instanceof Spec002ApiError && (err.status === 404 || err.status === 409)) {
+                useAttentionStore.getState().dropItem(item.id);
+                return;
+              }
+              throw err;
+            }
+          }
           // Resumed, a session held for the disclaimer only pauses again: its banner asks for the disclaimer.
           if (session?.pause_reason?.reason === 'disclaimer_required') {
             onOpenSession(sessionId);
             return;
           }
-          if (!(await store.controlSession(sessionId, 'resume'))) throw new Error(useSessionStore.getState().errorMessage ?? '');
+          if (session !== undefined && session.status !== 'Paused') {
+            useAttentionStore.getState().dropItem(item.id);
+            return;
+          }
+          if (await store.controlSession(sessionId, 'resume')) {
+            useAttentionStore.getState().dropItem(item.id);
+            return;
+          }
+          const after = useSessionStore.getState();
+          if (after.lastControlConflict) {
+            after.clearError();
+            useAttentionStore.getState().dropItem(item.id);
+            return;
+          }
+          if (useDisclaimerStore.getState().promptOpen) {
+            return;
+          }
+          throw new Error(after.errorMessage ?? '');
         });
         return;
       case 'try-now':
@@ -264,7 +295,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
           press(item, action);
         }}
       >
-        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass(item.kind)}`} />
+        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${quiet ? 'bg-status-idle' : dotClass(item.kind)}`} />
         <div className="min-w-0 flex-1 break-words">
           <p className={`text-[13px] ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
           {reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}

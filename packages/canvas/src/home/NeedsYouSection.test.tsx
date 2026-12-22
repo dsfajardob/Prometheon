@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, PauseReason, Session } from '@prometheon/contracts';
-import { createSpec003ApiClient, useAttentionStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createSpec003ApiClient, useAttentionStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { ActivityRow, AttentionRow, LimitsApiClient } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from './HomeOverviewPage';
@@ -61,14 +61,33 @@ describe('Needs you on Home', () => {
     fireEvent.click(within(screen.getByTestId('attention-item-new')).getByText('Open'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_a');
     expect(within(screen.getByTestId('attention-item-nowhere')).queryByRole('button')).toBeNull();
-    // A notice without a project name draws no empty label.
-    expect(screen.getByTestId('attention-item-quota').textContent).not.toContain('·');
+    // A notice without a project name draws no empty label, and notices use the idle status dot.
+    const quotaRow = screen.getByTestId('attention-item-quota');
+    expect(quotaRow.textContent).not.toContain('·');
+    expect(quotaRow.querySelector('span[aria-hidden="true"]')?.className).toContain('bg-status-idle');
+    expect(old.querySelector('span[aria-hidden="true"]')?.className).toContain('bg-status-error');
+    expect(screen.getByTestId('attention-item-new').querySelector('span[aria-hidden="true"]')?.className).toContain('bg-status-warning');
     const page = screen.getByTestId('home-section-needs-you');
     const order = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(order(page, screen.getByTestId('home-section-what-happened'))).toBe(true);
     expect(order(screen.getByTestId('home-section-what-happened'), screen.getByTestId('home-section-continue'))).toBe(true);
     expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|bg-(zinc|gray|slate|neutral|black|white)|dark:|transition-all/i);
     expect(page.textContent).not.toMatch(/\b(gate|kind|hold|snapshot|frame|attention|derive|notice)\b/i);
+  });
+
+  it('uses bg-status-idle for every notice row, including AppetiteExceeded and future notice kinds', () => {
+    useAttentionStore.setState({
+      items: [],
+      notices: [
+        row('app', { kind: 'AppetiteExceeded', sentence: 'Session passed its appetite' }),
+        row('unk', { kind: null, sentence: 'Future notice from daemon' }),
+      ],
+      activity: [],
+      loaded: true,
+    });
+    renderHome();
+    expect(screen.getByTestId('attention-item-app').querySelector('span[aria-hidden="true"]')?.className).toContain('bg-status-idle');
+    expect(screen.getByTestId('attention-item-unk').querySelector('span[aria-hidden="true"]')?.className).toContain('bg-status-idle');
   });
 
   it('shows 50 rows, then Show all', () => {
@@ -143,9 +162,41 @@ describe('what a Needs you button does', () => {
     const controlSession = vi.fn().mockResolvedValue(session);
     useSessionStore.setState({ sessions: [session], client: { ...createSpec003ApiClient('http://127.0.0.1:1'), controlSession } });
     const { onOpenSession } = mount(row('s', { kind: 'SessionPaused', action_label: 'Resume' }), [session]);
-    await waitFor(() => { expect(screen.getByTestId('attention-resume-s').textContent).toBe('Resume'); });
+    await waitFor(() => {
+      if (resumes) expect(screen.queryByTestId('attention-item-s')).toBeNull();
+      else expect(screen.getByTestId('attention-resume-s').textContent).toBe('Resume');
+    });
     expect(controlSession.mock.calls).toEqual(resumes ? [['ses_a', 'resume']] : []);
     expect(onOpenSession.mock.calls).toEqual(resumes ? [] : [['ses_a']]);
+  });
+
+  it('Resume drops an already-resumed or 409 row with no error, and shows a real failure on the row', async () => {
+    // 1. Unloaded session already Running when read: dropped without calling controlSession or showing an error.
+    const runningSession = makeSession({ id: 'ses_a', status: 'Running' });
+    const getSession = vi.fn().mockResolvedValue(runningSession);
+    const controlSession = vi.fn();
+    useSessionStore.setState({ sessions: [], client: { ...createSpec003ApiClient('http://127.0.0.1:1'), getSession, controlSession } });
+    mount(row('s_run', { kind: 'SessionPaused', action_label: 'Resume' }), []);
+    await waitFor(() => { expect(screen.queryByTestId('attention-item-s_run')).toBeNull(); });
+    expect(controlSession).not.toHaveBeenCalled();
+    cleanup();
+
+    // 2. controlSession hits 409 (resumed elsewhere meanwhile): dropped with no alert.
+    const pausedSession = paused({ reason: 'restart' });
+    const conflictControl = vi.fn().mockRejectedValue(new Spec002ApiError(409, 'Session is not paused'));
+    useSessionStore.setState({ sessions: [pausedSession], client: { ...createSpec003ApiClient('http://127.0.0.1:1'), controlSession: conflictControl } });
+    mount(row('s_409', { kind: 'SessionPaused', action_label: 'Resume' }), [pausedSession]);
+    await waitFor(() => { expect(screen.queryByTestId('attention-item-s_409')).toBeNull(); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    cleanup();
+
+    // 3. controlSession hits 500: row stays and shows the error beside it.
+    const failControl = vi.fn().mockRejectedValue(new Spec002ApiError(500, 'Workspace store is locked'));
+    useSessionStore.setState({ sessions: [pausedSession], client: { ...createSpec003ApiClient('http://127.0.0.1:1'), controlSession: failControl } });
+    mount(row('s_500', { kind: 'SessionPaused', action_label: 'Resume' }), [pausedSession]);
+    await waitFor(() => {
+      expect(within(screen.getByTestId('attention-item-s_500')).getByRole('alert').textContent).toBe('Workspace store is locked');
+    });
   });
 
   it('Try now works once at a time on the pressed row only, and says why it failed beside the row, which stays', async () => {

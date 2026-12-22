@@ -54,6 +54,7 @@ import type { DurableEventFrame, EventStreamClient } from './eventStreamClient';
 import { GateConflictError } from './spec003ApiClient';
 import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
+import { isRecord } from './wireHelpers';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
 import { parseBackToBacklogRefusal, parseTakeBackRefusal, refusalText } from './gitDeliveryApiClient';
@@ -77,6 +78,8 @@ interface SessionStoreData {
   readonly lastGateError: string | null;
   /** The conflict reason when the last gate decision answered 409; null otherwise. */
   readonly lastGateConflictReason: GateConflictReason | null;
+  /** True when the last `controlSession` failed with HTTP 409 (excluding the disclaimer prompt). */
+  readonly lastControlConflict: boolean;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
   /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
@@ -503,12 +506,21 @@ export function findGateForAttention(
 ): OpenGate | null {
   if (item.gate !== undefined && item.gate !== null) return item.gate;
   const turnId = item.turn_id ?? null;
-  const cardId = item.card_code === null || item.card_code === undefined
+  const cardId = item.card_id ?? (item.card_code === null || item.card_code === undefined
     ? null
-    : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null;
+    : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null);
   return gates.find((g) => g.session_id === item.session_id && (cardId !== null
     ? g.card_id === cardId
     : turnId !== null && g.turn_id === turnId && (g.card_id ?? null) === null)) ?? null;
+}
+
+function isGateOpenConflict(err: Spec002ApiError): boolean {
+  try {
+    const parsed: unknown = JSON.parse(err.detail);
+    return isRecord(parsed) && parsed['reason'] === 'gate_open';
+  } catch {
+    return false;
+  }
 }
 
 /** The gates still open among what waits for the person. */
@@ -623,6 +635,7 @@ function createInitialData(): SessionStoreData {
     gateNotice: null,
     lastGateError: null,
     lastGateConflictReason: null,
+    lastControlConflict: false,
     recoveryBanner: null,
     emergencyStopReport: null,
     yoloFlips: {},
@@ -1621,54 +1634,14 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       decision: AttentionResolutionDecision,
       client?: Spec003ApiClient,
     ): Promise<void> {
-      const session = get().sessions.find((s) => s.id === item.session_id);
-      if (session === undefined) {
+      if (item.session_id.length === 0) {
         return;
       }
-      let gate = findGateForAttention(item, get().gates ?? [], get().sessions);
-      const gateClient = client ?? get().client ?? undefined;
-      if (gate === null && gateClient?.decideGate !== undefined) {
-        // The daemon may have opened a gate since the last read: read again before choosing a
-        // path, and never mark the turn done while a gate for it may be open.
-        if (!(await get().loadGates(gateClient))) {
-          set({ errorMessage: 'Could not read the open decisions from the daemon. Try again.' });
-          return;
-        }
-        gate = findGateForAttention(item, get().gates ?? [], get().sessions);
-      }
-      // Cards are chosen on the Board: an approve here would let every card go on unchosen.
-      if (gate?.kind === 'select_items') return;
-      if (gate !== null && (decision === 'approve' || decision === 'continue')) {
-        await get().decideGate(gate, { decision: 'approve' }, client);
-        return;
-      }
-
       switch (item.kind) {
         case 'HumanReviewGate':
-        case 'TurnWaitingForYou': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            if (decision === 'approve' || decision === 'continue') {
-              await get().executeOrAdvanceTurn(
-                session.id,
-                item.turn_id,
-                null,
-                client,
-              );
-            }
-            return;
-          }
-          // A card is approved only at its gate, handled above; with none open nothing waits on it.
-          if (item.card_code !== null && item.card_code !== undefined) set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
-          return;
-        }
-        case 'FailedTurn': {
-          if (item.turn_id !== null && item.turn_id !== undefined) {
-            if (decision === 'retry' || decision === 'continue') {
-              await get().retryTurn(session.id, item.turn_id, client);
-            }
-          }
-          return;
-        }
+        case 'TurnWaitingForYou':
+        case 'FailedTurn':
+          break;
         // Questions are answered in their session; a blocked card on the Board, which knows why.
         // A kind this build does not know (null) is done where the daemon's button leads.
         case 'AgentQuestion':
@@ -1689,6 +1662,137 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           const unreachable: never = item.kind;
           return unreachable;
         }
+      }
+
+      const activeClient = client ?? get().client ?? undefined;
+      let gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      if (gate === null && (decision === 'approve' || decision === 'continue') && activeClient?.decideGate !== undefined) {
+        // The daemon may have opened a gate since the last read: read again before choosing a
+        // path, and never mark the turn done while a gate for it may be open.
+        if (!(await get().loadGates(activeClient))) {
+          const msg = 'Could not read the open decisions from the daemon. Try again.';
+          set({ errorMessage: msg });
+          throw new Error(msg);
+        }
+        gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      }
+      // Cards are chosen on the Board: an approve here would let every card go on unchosen.
+      if (gate?.kind === 'select_items') return;
+      if (gate !== null && (decision === 'approve' || decision === 'continue')) {
+        const ok = await get().decideGate(gate, { decision: 'approve' }, client);
+        if (ok) {
+          useAttentionStore.getState().dropItem(item.id);
+          return;
+        }
+        const reason = get().lastGateConflictReason;
+        if (reason === 'closed') {
+          set({ errorMessage: null, lastGateError: null });
+          useAttentionStore.getState().dropItem(item.id);
+          return;
+        }
+        if (reason === 'stale') {
+          return;
+        }
+        throw new Error(get().lastGateError ?? get().errorMessage ?? 'That did not work. Try again.');
+      }
+
+      if (item.kind === 'FailedTurn') {
+        const turnId = item.turn_id ?? null;
+        if (turnId === null || (decision !== 'retry' && decision !== 'continue')) {
+          return;
+        }
+        if (activeClient?.retrySessionTurn === undefined) {
+          const msg = 'Retrying a turn needs the Prometheon daemon.';
+          set({ errorMessage: msg });
+          throw new Error(msg);
+        }
+        set({ errorMessage: null });
+        try {
+          await activeClient.retrySessionTurn(item.session_id, turnId);
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError && err.status === 409) {
+            set({ errorMessage: null });
+            useAttentionStore.getState().dropItem(item.id);
+            const fresh = await activeClient.getSession(item.session_id).catch(() => null);
+            if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+            return;
+          }
+          const msg = extractErrorMessage(err);
+          set({ errorMessage: msg });
+          throw new Error(msg, { cause: err });
+        }
+        useAttentionStore.getState().dropItem(item.id);
+        const fresh = await activeClient.getSession(item.session_id).catch(() => null);
+        if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+        return;
+      }
+
+      const turnId = item.turn_id ?? null;
+      if (turnId !== null) {
+        if (decision !== 'approve' && decision !== 'continue') {
+          return;
+        }
+        let targetSession = get().sessions.find((s) => s.id === item.session_id);
+        if (targetSession === undefined && activeClient !== undefined) {
+          try {
+            const loaded = await activeClient.getSession(item.session_id);
+            set((state) => ({ sessions: putSessionRead(state.sessions, loaded) }));
+            targetSession = loaded;
+          } catch (err: unknown) {
+            if (err instanceof Spec002ApiError && err.status === 409) {
+              set({ errorMessage: null });
+              useAttentionStore.getState().dropItem(item.id);
+              return;
+            }
+            const msg = extractErrorMessage(err);
+            set({ errorMessage: msg });
+            throw new Error(msg, { cause: err });
+          }
+        }
+        if (targetSession === undefined) {
+          return;
+        }
+        if (activeClient !== undefined) {
+          const targetTurn = targetSession.turns.find((t) => t.id === turnId);
+          if (targetTurn === undefined) {
+            return;
+          }
+          set({ errorMessage: null });
+          try {
+            const updated = await activeClient.updateSessionTurn(targetSession.id, turnId, {
+              status: 'Done',
+              add_output: null,
+              add_activity: `Completed ${targetTurn.title}`,
+            });
+            set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+            useAttentionStore.getState().dropItem(item.id);
+            return;
+          } catch (err: unknown) {
+            if (err instanceof Spec002ApiError && err.status === 409) {
+              set({ errorMessage: null });
+              useAttentionStore.getState().dropItem(item.id);
+              if (isGateOpenConflict(err) && activeClient.decideGate !== undefined) {
+                await get().loadGates(activeClient);
+              }
+              const fresh = await activeClient.getSession(targetSession.id).catch(() => null);
+              if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
+              return;
+            }
+            const msg = extractErrorMessage(err);
+            set({ errorMessage: msg });
+            throw new Error(msg, { cause: err });
+          }
+        }
+        const updated = await get().executeOrAdvanceTurn(targetSession.id, turnId, null);
+        if (updated !== null) {
+          useAttentionStore.getState().dropItem(item.id);
+        }
+        return;
+      }
+
+      // A card is approved only at its gate, handled above; with none open nothing waits on it.
+      if (item.card_code !== null && item.card_code !== undefined) {
+        set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
       }
     },
 
@@ -1742,7 +1846,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
-      set({ errorMessage: null });
+      set({ errorMessage: null, lastControlConflict: false });
       if (activeClient?.controlSession !== undefined) {
         try {
           const fresh = await activeClient.controlSession(sessionId, action);
@@ -1755,7 +1859,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }));
           return true;
         } catch (err: unknown) {
-          if (!useDisclaimerStore.getState().promptIfRequired(err)) set({ errorMessage: extractErrorMessage(err) });
+          if (useDisclaimerStore.getState().promptIfRequired(err)) {
+            return false;
+          }
+          const lastControlConflict = err instanceof Spec002ApiError && err.status === 409;
+          set({ errorMessage: extractErrorMessage(err), lastControlConflict });
           return false;
         }
       }
@@ -2107,7 +2215,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     clearError(): void {
-      set({ errorMessage: null, ownerRouteRefusal: null });
+      set({ errorMessage: null, ownerRouteRefusal: null, lastControlConflict: false });
     },
 
     async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
