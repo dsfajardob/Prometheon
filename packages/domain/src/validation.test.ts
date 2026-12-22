@@ -5,6 +5,9 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  DashboardPinSource,
+  DataFieldDef,
+  FlowDefaultPinDef,
   FlowEdge,
   FlowGraph,
   FlowNode,
@@ -12,6 +15,7 @@ import type {
   NodeId,
   NodeKind,
   OutputContract,
+  OutputKind,
   ValidateFlowResponse,
   ValidationDiagnostic,
 } from '@prometheon/contracts';
@@ -713,5 +717,64 @@ describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problem
     expect(narrowed([{ mode: 'none', source: 'input' }, { mode: 'selected_fields', source: 'a', fields: ['price'] }])).toEqual([]);
     expect(narrowed([{ mode: 'selected_fields', source: 'a', fields: [' '] }])).toEqual(['step_input_no_fields']);
     expect(narrowed([{ mode: 'whole', source: 'b' }])).toEqual(['step_input_unused']);
+  });
+});
+
+// The names of values say what `crates/flow-engine/src/flow_context.rs::context_problems` says, word for word.
+describe('validateFlowDiagnostics names of values (twin of flow_context::context_problems)', () => {
+  const CONTEXT_CODES = new Set(['step_input_field_unknown', 'step_input_field_unchecked', 'step_input_not_data', 'pin_field_unknown', 'code_fields_without_data', 'code_fields_invalid', 'agent_fields_invalid', 'context_name_shadowed']);
+
+  it('gives each of the eight codes with the sentence, the severity and the place of the engine', () => {
+    const fields: DataFieldDef[] = [{ name: 'total_eur', field_type: 'number' }];
+    const agents = [
+      makeAgentProfile('agt_pricer', 'Pricer', 'ClaudeCode', { kind: 'data', fields }),
+      makeAgentProfile('agt_scout', 'Scout', 'ClaudeCode', { kind: 'data' }),
+      makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' }),
+      makeAgentProfile('agt_bad', 'Bad', 'ClaudeCode', { kind: 'data', fields: [] }),
+    ];
+    const code = (id: string, kind: OutputKind, data_fields: DataFieldDef[]): FlowNode => ({
+      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, data_fields } }), ui_meta: { turn_id: 'one' },
+    });
+    const pin = (name: string, source: DashboardPinSource): FlowDefaultPinDef => ({ name, source });
+    const res = validateFlowDiagnostics({
+      id: 'f', name: 'F', description: '',
+      nodes: [
+        makeNode('start', 'Start', { Start: {} }),
+        makeAgentNode('pricer', 'agt_pricer', 'one'), makeAgentNode('scout', 'agt_scout', 'one'), makeAgentNode('qa', 'agt_qa', 'one'),
+        makeAgentNode('input', 'agt_bad', 'one'), makeAgentNode('reader', 'agt_pricer', 'two'), makeAgentNode('off', 'agt_bad', 'two'),
+        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]),
+      ],
+      edges: [],
+      ui_meta: {
+        is_template: false,
+        turns: [makeTurn('one', 1, { title: 'One' }), makeTurn('two', 2, {
+          title: 'Two',
+          inputs: [
+            { mode: 'selected_fields', source: 'pricer', fields: ['total_eur', 'vat'] }, { mode: 'selected_fields', source: 'scout', fields: ['x'] },
+            { mode: 'selected_fields', source: 'qa', fields: ['verdict'] }, { mode: 'selected_fields', source: 'input', fields: ['x'] },
+          ],
+        })],
+        default_pins: [
+          pin('vat', { kind: 'node_output', node_id: 'pricer', field_path: 'vat' }), pin('total', { kind: 'step_output', step_id: 'two', field_path: 'total_eur' }),
+          pin('tax', { kind: 'step_output', step_id: 'two', field_path: '/tax/0' }), pin('any', { kind: 'node_output', node_id: 'scout', field_path: 'x' }),
+        ],
+      },
+    }, { agents, disabledNodes: new Set(['off']) });
+    const pick = (list: readonly ValidationDiagnostic[]): string[][] => list.filter((d) => CONTEXT_CODES.has(d.code)).map((d) => [d.code, d.turn_id ?? '', d.node_id ?? '', d.message]);
+    expect({ errors: pick(res.errors), warnings: pick(res.warnings) }).toEqual({
+      errors: [
+        ['step_input_field_unknown', 'two', '', "Step 'Two' takes the field 'vat' of 'pricer', which 'pricer' does not declare"],
+        ['code_fields_without_data', '', 'calc', "The code node 'calc' lists fields but does not return data"],
+        ['code_fields_invalid', '', 'sum', "Code node 'sum': Data field name 'Total' must start with a lowercase letter and contain only lowercase letters, digits, and underscores."],
+      ],
+      warnings: [
+        ['step_input_field_unchecked', 'two', '', "Step 'Two' takes some fields of 'scout', which declares no fields: their names are not checked"],
+        ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'qa', which returns a verdict: nothing will be handed"],
+        ['pin_field_unknown', '', 'pricer', "The pin 'vat' reads the field 'vat', which no node it reads from declares"],
+        ['pin_field_unknown', 'two', '', "The pin 'tax' reads the field 'tax', which no node it reads from declares"],
+        ['agent_fields_invalid', '', 'input', "Agent 'Bad': Data output contract must declare at least one field."],
+        ['context_name_shadowed', '', 'input', "The node id 'input' is also a reserved name, so nothing can read its output by name"],
+      ],
+    });
   });
 });

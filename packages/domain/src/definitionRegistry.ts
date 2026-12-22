@@ -25,7 +25,7 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath } from '@prometheon/contracts';
+import { isSafeRelativePath, validateDataFields } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -400,6 +400,11 @@ export function parseAndValidateAgentConfigJson(
 
   if (config.budgets.timeout_secs <= 0) {
     errors.push('Agent budgets.timeout_secs must be greater than 0.');
+  }
+  // An imported agent's data fields keep the agent form's rule; data with no field list takes any fields.
+  const contract = config.output_contract;
+  if (contract.kind === 'data' && contract.fields != null) {
+    for (const [field, why] of Object.entries(validateDataFields(contract.fields))) errors.push(`${field}: ${why}`);
   }
 
   if (errors.length > 0) {
