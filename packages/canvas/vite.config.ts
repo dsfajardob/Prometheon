@@ -26,6 +26,12 @@ const config: UserConfig = defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      // The event stream: without it nothing live shows through the dev server.
+      '/ws': {
+        target: process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:3000',
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
   build: {
