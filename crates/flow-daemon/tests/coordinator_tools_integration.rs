@@ -144,6 +144,8 @@ async fn fixture() -> TestResult<Fixture> {
         ..DaemonConfig::default()
     };
     let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    // The commands are called with tickets made here: nobody answers the fixture's message.
+    d.state().set_chat_dispatch(None);
     let mut f = Fixture {
         _data: data,
         ws,

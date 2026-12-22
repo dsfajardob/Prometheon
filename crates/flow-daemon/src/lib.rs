@@ -35,6 +35,8 @@ pub mod concurrency_pool;
 pub mod consultations;
 pub mod conversations_db;
 pub mod conversations_routes;
+pub mod coordinator_runner;
+pub mod coordinator_settings;
 pub mod coordinator_tools;
 pub mod custom_agents_routes;
 pub mod dashboard_db;
@@ -519,6 +521,14 @@ async fn start_daemon_inner(
             state: state.clone(),
         })
     });
+    // The coordinator answers plain chat messages; an emergency stop cuts a reply's loose CLI.
+    state.set_chat_dispatch_maker(Some(Arc::new(|state: &routes::AppState| {
+        let responder: Arc<dyn flow_contracts::ChatDispatchHook> =
+            Arc::new(coordinator_runner::CoordinatorResponder {
+                state: state.clone(),
+            });
+        responder
+    })));
 
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.

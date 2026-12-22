@@ -815,6 +815,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/settings/concurrency".to_owned(),
             StatusCode::OK,
         ),
+        (
+            "/api/settings/orchestrator",
+            "/api/settings/orchestrator".to_owned(),
+            StatusCode::OK,
+        ),
         ("/api/catalog", "/api/catalog".to_owned(), StatusCode::OK),
         (
             "/api/fs/browse",

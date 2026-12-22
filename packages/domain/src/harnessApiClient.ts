@@ -314,6 +314,10 @@ function parseHarnessCapabilities(
       rec['live_tool_events'],
       `${field}.live_tool_events`,
     ),
+    holds_tool_limits: parseOptionalCapability(
+      rec['holds_tool_limits'],
+      `${field}.holds_tool_limits`,
+    ),
   };
 }
 

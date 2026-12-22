@@ -8,12 +8,12 @@ use std::fmt::Write as _;
 
 use flow_contracts::{
     AgentAttribution, AgentConfigFile, AgentId, AgentNotRunnableReason, AgentOverride,
-    AgentProfile, AgentRuntimeConfig, AppSettings, COORDINATOR_CHAT_HISTORY_MAX, ChatMessage,
-    ChatRole, ComposedPromptBundle, ComposedPromptPart, CoordinatorCommandKind,
-    CoordinatorForbiddenAction, CoordinatorSettings, CoordinatorUnavailable, DefaultCli, EffortId,
-    FallbackList, FieldValidationError, FlowAgentBindingDef, FlowConfigFile, FlowTurnDef,
-    HarnessDescriptor, HarnessId, OutputKind, OverrideLayer, PromptPartOrigin,
-    ResolvedAgentSettings, SessionStatus,
+    AgentProfile, AgentRuntimeConfig, AppSettings, CHAT_MESSAGE_MAX_CHARS,
+    COORDINATOR_CHAT_HISTORY_MAX, ChatMessage, ChatRole, ComposedPromptBundle, ComposedPromptPart,
+    CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
+    CoordinatorUnavailable, DefaultCli, EffortId, FallbackList, FieldValidationError,
+    FlowAgentBindingDef, FlowConfigFile, FlowTurnDef, HarnessDescriptor, HarnessId, OutputKind,
+    OverrideLayer, PauseReason, PromptPartOrigin, ResolvedAgentSettings, SessionStatus,
 };
 
 use crate::default_cli::resolve_model;
@@ -115,6 +115,38 @@ pub struct ResolvedCoordinator {
     pub commands: Vec<CoordinatorCommandKind>,
 }
 
+/// How a resolve treats a CLI that cannot be given the commands (its class has no `mcp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolServerRule {
+    /// What Settings shows: such a CLI is [`CoordinatorUnavailable::NoToolServer`].
+    Required,
+    /// A chat reply: such a CLI answers, with no commands.
+    Optional,
+}
+
+/// A chat reply runs only on a CLI whose class holds a run to the tool limits it is given
+/// (`holds_tool_limits`, set in the class's code): `None` when the resolved CLI does not;
+/// otherwise `resolved` without the fallbacks on such a CLI, so a quota cut never moves the
+/// reply onto one.
+#[must_use]
+pub fn read_only_reply(
+    mut resolved: ResolvedCoordinator,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> Option<ResolvedCoordinator> {
+    let holds =
+        |id: &HarnessId| (harnesses.get(id)).is_some_and(|d| d.capabilities.holds_tool_limits);
+    if !holds(&resolved.settings.provider) {
+        return None;
+    }
+    let kept = resolved
+        .fallbacks
+        .entries()
+        .iter()
+        .filter(|e| holds(&e.harness_id));
+    resolved.fallbacks = FallbackList::new(kept.cloned().collect()).unwrap_or_default();
+    Some(resolved)
+}
+
 /// `declared` without repeats, in [`CoordinatorCommandKind::ALL`] order.
 #[must_use]
 pub fn coordinator_commands_in_order(
@@ -144,13 +176,15 @@ fn declared_commands(profile: &AgentProfile) -> Vec<CoordinatorCommandKind> {
 ///
 /// # Errors
 /// [`CoordinatorUnavailable`]: nobody declares commands, the named agent does not exist or
-/// declares none, the agent cannot run on its CLI, or that CLI takes no tool server.
+/// declares none, the agent cannot run on its CLI, or (under [`ToolServerRule::Required`])
+/// that CLI takes no tool server.
 pub fn resolve_coordinator_profile(
     settings: &CoordinatorSettings,
     agents: &[AgentProfile],
     default_cli: Option<&DefaultCli>,
     harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
     installed: &BTreeSet<HarnessId>,
+    rule: ToolServerRule,
 ) -> Result<ResolvedCoordinator, CoordinatorUnavailable> {
     let mut candidates = (agents.iter())
         .filter(|agent| agent.project_id.is_none() && !declared_commands(agent).is_empty());
@@ -210,7 +244,7 @@ pub fn resolve_coordinator_profile(
     let layers = [(OverrideLayer::FlowNode, &layer)];
     let resolved = resolve_agent_settings(profile, &layers, harnesses, installed);
     let fallbacks = resolve_agent_fallbacks(profile, &layers).fallbacks;
-    finish(profile, resolved, fallbacks, harnesses)
+    finish(profile, resolved, fallbacks, harnesses, rule)
 }
 
 /// Who answers a plain message in a session whose flow names `responder` (its
@@ -227,14 +261,18 @@ pub fn resolve_responder_profile(
     default_cli: Option<&DefaultCli>,
     harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
     installed: &BTreeSet<HarnessId>,
+    rule: ToolServerRule,
 ) -> Result<ResolvedCoordinator, CoordinatorUnavailable> {
     match responder.and_then(|id| agents.iter().find(|agent| &agent.id == id)) {
         Some(profile) => {
             let resolved = resolve_agent_settings(profile, &[], harnesses, installed);
             let fallbacks = resolve_agent_fallbacks(profile, &[]).fallbacks;
-            finish(profile, resolved, fallbacks, harnesses)
+            finish(profile, resolved, fallbacks, harnesses, rule)
         }
-        None => resolve_coordinator_profile(settings, agents, default_cli, harnesses, installed),
+        None => {
+            let cli = default_cli;
+            resolve_coordinator_profile(settings, agents, cli, harnesses, installed, rule)
+        }
     }
 }
 
@@ -263,6 +301,7 @@ fn finish(
     settings: ResolvedAgentSettings,
     fallbacks: FallbackList,
     harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+    rule: ToolServerRule,
 ) -> Result<ResolvedCoordinator, CoordinatorUnavailable> {
     let harness_id = settings.provider.clone();
     if !settings.runnable {
@@ -277,12 +316,17 @@ fn finish(
         };
         return Err(CoordinatorUnavailable::NotRunnable { reason });
     }
-    let commands = declared_commands(profile);
+    let mut commands = declared_commands(profile);
     let tool_server = harnesses
         .get(&harness_id)
         .is_some_and(|d| d.capabilities.mcp);
     if !commands.is_empty() && !tool_server {
-        return Err(CoordinatorUnavailable::NoToolServer { harness_id });
+        match rule {
+            ToolServerRule::Required => {
+                return Err(CoordinatorUnavailable::NoToolServer { harness_id });
+            }
+            ToolServerRule::Optional => commands.clear(),
+        }
     }
     Ok(ResolvedCoordinator {
         profile: profile.clone(),
@@ -353,11 +397,18 @@ pub fn build_coordinator_prompt(
         format!("## Chat\n\nThe chat's {shown} messages, oldest first. {CHAT_LAST}")
     } else {
         format!(
-            "## Chat\n\nThe newest {shown} of the chat's {total} messages, oldest first. {CHAT_LAST}"
+            "## Chat\n\nThe chat's newest {shown} messages, oldest first; older ones are left out. {CHAT_LAST}"
         )
     }];
+    // The message answered is quoted whole, up to the chat's own limit.
+    let last = usize::try_from(CHAT_MESSAGE_MAX_CHARS).unwrap_or(usize::MAX);
     for (index, message) in newest.iter().enumerate() {
-        let text = quote(&message.content, COORDINATOR_QUOTE_MAX_CHARS);
+        let max = if index + 1 == shown {
+            last
+        } else {
+            COORDINATOR_QUOTE_MAX_CHARS
+        };
+        let text = quote(&message.content, max);
         let text = text.as_deref().unwrap_or("(no text)");
         chat.push(format!(
             "Message {} from {}:\n\n{text}",
@@ -431,19 +482,23 @@ fn plain_id(id: &str) -> String {
 
 // ─── Guards ─────────────────────────────────────────────────────────────────
 
-/// Whether the coordinator answers in a session of this status. `Err` holds the sentence the
-/// chat shows instead: a paused session stays quiet (no CLI starts) and an ended one is over.
+/// Whether the coordinator answers in a session of this status and pause reason. `Err` holds
+/// the sentence the chat shows instead: a session paused for a reason (the person's, a quota's,
+/// a limit's) stays quiet (no CLI starts) and an ended one is over. `Paused` with no reason is
+/// a session between turns: it is answered.
 ///
 /// # Errors
-/// For `Paused` and every ended status.
+/// For `Paused` with a reason and every ended status.
 pub const fn check_coordinator_session_eligibility(
     status: SessionStatus,
+    pause_reason: Option<&PauseReason>,
 ) -> Result<(), &'static str> {
     match status {
         SessionStatus::Running
         | SessionStatus::NeedsYou
         | SessionStatus::Pausing
         | SessionStatus::BlockedNeedsYou => Ok(()),
+        SessionStatus::Paused if pause_reason.is_none() => Ok(()),
         SessionStatus::Paused => Err(PAUSED),
         SessionStatus::Completed
         | SessionStatus::Failed
@@ -451,6 +506,58 @@ pub const fn check_coordinator_session_eligibility(
         | SessionStatus::StoppedAtLimit
         | SessionStatus::Cancelled => Err(ENDED),
     }
+}
+
+/// What `PATCH /api/settings/orchestrator` refuses, by key: an agent that is no global one
+/// declaring commands, a CLI the registry does not know, an id a CLI would read as an option.
+#[must_use]
+pub fn validate_coordinator_settings(
+    settings: &CoordinatorSettings,
+    agents: &[AgentProfile],
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> Vec<FieldValidationError> {
+    let refuse = |field: &str, code: &str, message: String| FieldValidationError {
+        field: field.to_owned(),
+        code: code.to_owned(),
+        message,
+    };
+    let mut errors = Vec::new();
+    let coordinates = |a: &AgentProfile| a.project_id.is_none() && !declared_commands(a).is_empty();
+    if let Some(id) = &settings.agent_id
+        && !agents.iter().any(|a| &a.id == id && coordinates(a))
+    {
+        let message = format!("No global agent '{id}' declares coordinator_commands");
+        errors.push(refuse("agent_id", "unknown_agent", message));
+    }
+    let entries = settings
+        .fallback_models
+        .iter()
+        .flat_map(FallbackList::entries);
+    let chosen = settings
+        .default_harness_id
+        .iter()
+        .map(|id| ("default_harness_id", id));
+    let clis = chosen.chain(entries.clone().map(|f| ("fallback_models", &f.harness_id)));
+    for (field, id) in clis.filter(|(_, id)| !harnesses.contains_key(*id)) {
+        let message = format!("No CLI named '{id}' is known");
+        errors.push(refuse(field, "unknown_harness", message));
+    }
+    let own_effort = settings.effort_override.as_ref().map(EffortId::as_str);
+    let own = [("model_override", settings.model_override.as_deref())];
+    let own = own.into_iter().chain([("effort_override", own_effort)]);
+    let theirs = entries.flat_map(|f| {
+        [
+            Some(f.model.as_str()),
+            f.effort.as_ref().map(EffortId::as_str),
+        ]
+    });
+    let ids = own.chain(theirs.map(|id| ("fallback_models", id)));
+    let option_like = |id: &str| id.starts_with('-') || id.chars().any(char::is_whitespace);
+    for (field, _) in ids.filter(|(_, id)| id.is_some_and(option_like)) {
+        let message = "An id cannot start with '-' or contain whitespace".to_owned();
+        errors.push(refuse(field, "unsafe_cli_value", message));
+    }
+    errors
 }
 
 /// A flow's step that makes cards and the agent node of it that runs.
@@ -646,11 +753,30 @@ mod tests {
                 },
             ),
         ];
+        let required = ToolServerRule::Required;
         for (raw, agents, expected) in refusals {
-            let got =
-                resolve_coordinator_profile(&settings(raw)?, &agents, None, &harnesses, &installed);
+            let got = resolve_coordinator_profile(
+                &settings(raw)?,
+                &agents,
+                None,
+                &harnesses,
+                &installed,
+                required,
+            );
             assert_eq!(got.err(), Some(expected));
         }
+        // A chat reply on a CLI without a tool server answers, with no commands.
+        let nomcp = [agent("agt_lead", "nomcp", "m-other", &commands)];
+        let optional = ToolServerRule::Optional;
+        let reply = resolve_coordinator_profile(
+            &settings(json!({}))?,
+            &nomcp,
+            None,
+            &harnesses,
+            &installed,
+            optional,
+        );
+        assert_eq!(reply.map(|r| r.commands), Ok(Vec::new()));
 
         let cli = |harness: &str| DefaultCli {
             harness_id: harness.into(),
@@ -714,6 +840,7 @@ mod tests {
                 default_cli.as_ref(),
                 &harnesses,
                 &installed,
+                required,
             )
             .map_err(|e| format!("{label}: {e:?}"))?;
             assert_eq!(
@@ -749,8 +876,10 @@ mod tests {
         }
         let agents = [with_fallbacks];
         for (raw, count) in [(json!({}), 1), (json!({ "fallback_models": [] }), 0)] {
-            let got =
-                resolve_coordinator_profile(&settings(raw)?, &agents, None, &harnesses, &installed);
+            let settings = settings(raw)?;
+            let got = resolve_coordinator_profile(
+                &settings, &agents, None, &harnesses, &installed, required,
+            );
             assert_eq!(got.map(|r| r.fallbacks.entries().len()), Ok(count));
         }
         let who = coordinator_attribution(&lead, &"b".into(), Some("m-other"), &harnesses);
@@ -758,6 +887,37 @@ mod tests {
             (who.agent_name.as_str(), who.harness_display_name.as_str()),
             ("Agent agt_lead", "b")
         );
+        Ok(())
+    }
+
+    /// A reply runs only on a CLI whose class holds it to its tool limits, and moves only to
+    /// such a CLI.
+    #[test]
+    fn a_reply_runs_and_moves_only_where_its_tool_limits_hold() -> TestResult {
+        let (mut harnesses, installed) = catalog();
+        if let Some(a) = harnesses.get_mut(&HarnessId::from("a")) {
+            a.capabilities.holds_tool_limits = true;
+        }
+        let entry = |id: &str| FallbackEntry {
+            harness_id: id.into(),
+            model: "m-other".to_owned(),
+            effort: None,
+        };
+        let mut lead = agent("agt_lead", "a", "m-other", &[Kind::SessionState]);
+        if let Some(meta) = lead.ui_meta.as_mut() {
+            meta.fallbacks = Some(FallbackList::new(vec![entry("b"), entry("a")])?);
+        }
+        let none = settings(json!({}))?;
+        let resolve = |agents: &[AgentProfile]| {
+            let rule = ToolServerRule::Optional;
+            resolve_coordinator_profile(&none, agents, None, &harnesses, &installed, rule)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let held = read_only_reply(resolve(std::slice::from_ref(&lead))?, &harnesses);
+        let held = held.ok_or("a CLI that holds its limits was refused")?;
+        assert_eq!(held.fallbacks.entries(), [entry("a")]);
+        let on_b = agent("agt_lead", "b", "m-other", &[Kind::SessionState]);
+        assert_eq!(read_only_reply(resolve(&[on_b])?, &harnesses), None);
         Ok(())
     }
 
@@ -780,6 +940,7 @@ mod tests {
                 None,
                 &harnesses,
                 &installed,
+                ToolServerRule::Required,
             )
         };
         let own = resolve(Some("agt_flow")).map_err(|e| format!("{e:?}"))?;
@@ -853,7 +1014,7 @@ mod tests {
         }
 
         let chat = &chat.content;
-        assert!(chat.contains("The newest 20 of the chat's 25 messages"));
+        assert!(chat.contains("The chat's newest 20 messages, oldest first; older ones"));
         assert!(!chat.contains("note-04") && chat.contains("note-05"));
         let order = ["note-05", "note-20", "Paused the session.", "What is left?"];
         let at: Vec<usize> = order.iter().filter_map(|t| chat.find(t)).collect();
@@ -896,13 +1057,14 @@ mod tests {
             S::StoppedAtLimit,
             S::Cancelled,
         ];
-        for status in answers {
-            assert_eq!(check_coordinator_session_eligibility(status), Ok(()));
+        for status in answers.into_iter().chain([S::Paused]) {
+            assert_eq!(check_coordinator_session_eligibility(status, None), Ok(()));
         }
-        let paused = check_coordinator_session_eligibility(S::Paused);
+        let held = PauseReason::User;
+        let paused = check_coordinator_session_eligibility(S::Paused, Some(&held));
         assert!(paused.is_err_and(|why| why.contains("paused") && why.contains("Resume")));
         for status in ended {
-            let why = check_coordinator_session_eligibility(status);
+            let why = check_coordinator_session_eligibility(status, None);
             assert!(why.is_err_and(|why| why.contains("ended")), "{status:?}");
         }
     }
