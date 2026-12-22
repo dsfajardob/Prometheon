@@ -16,6 +16,7 @@ pub mod flow_schema;
 pub mod harness;
 pub mod invocations;
 pub mod library;
+pub mod live;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
@@ -78,6 +79,7 @@ pub use harness::{
 };
 pub use invocations::*;
 pub use library::*;
+pub use live::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,

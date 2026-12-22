@@ -1971,14 +1971,26 @@ pub enum EphemeralPayload {
         stream: LogStream,
         line: String,
     },
-    Progress {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last_action: Option<String>,
-        #[specta(type = specta_typescript::Number)]
-        elapsed_ms: u64,
-    },
+    /// The live picture of the invocation (the spec's `invocation.progress`): at most two a
+    /// second per invocation, never stored. On the wire its fields sit next to `type`, so a
+    /// frame that holds only `last_action` and `elapsed_ms` still decodes.
+    Progress(crate::live::InvocationProgressEvent),
     InsideChanged {
         active_subagents: u32,
+    },
+    /// Sent once on a session stream, after its last replayed event (at once to a subscriber
+    /// that tails). Its `invocation_id` is empty. Every start before it is covered by
+    /// `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+    /// that read and from the starts and ends that come after this frame.
+    ReplayDone,
+    /// The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+    /// text a client holds, where a `text_delta` adds to it.
+    TextSoFar {
+        text: String,
+    },
+    /// The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer.
+    ReasoningSoFar {
+        text: String,
     },
 }
 
@@ -3044,15 +3056,28 @@ mod tests {
             ),
             (
                 "progress",
-                EphemeralPayload::Progress {
+                EphemeralPayload::Progress(crate::live::InvocationProgressEvent {
                     last_action: Some("reading".to_owned()),
-                    elapsed_ms: 900,
-                },
+                    ..crate::live::InvocationProgressEvent::at(900)
+                }),
             ),
             (
                 "inside_changed",
                 EphemeralPayload::InsideChanged {
                     active_subagents: 2,
+                },
+            ),
+            ("replay_done", EphemeralPayload::ReplayDone),
+            (
+                "text_so_far",
+                EphemeralPayload::TextSoFar {
+                    text: "hi there".to_owned(),
+                },
+            ),
+            (
+                "reasoning_so_far",
+                EphemeralPayload::ReasoningSoFar {
+                    text: "hmm".to_owned(),
                 },
             ),
         ];

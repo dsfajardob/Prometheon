@@ -20,9 +20,11 @@ import type {
 import {
   specCheckWaits,
   parseStructuredCardsPayload,
+  runningInvocationOf,
   useAppSettingsStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { RunningInvocation } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -31,6 +33,7 @@ import { TurnGateBanner } from './TurnGateBanner';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -209,6 +212,7 @@ interface TurnViewBodyProps {
   readonly turn: SessionTurn;
   readonly agents: readonly AgentProfile[];
   readonly invocations: readonly InvocationRecord[];
+  readonly running: readonly RunningInvocation[];
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   readonly boardVisible: boolean;
   readonly onOpenBoard: () => void;
@@ -225,6 +229,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     turn,
     agents,
     invocations,
+    running,
     onInspectInvocation,
     boardVisible,
     onOpenBoard,
@@ -889,13 +894,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <span>
-                      {exec.duration_ms > 0
-                        ? formatDurationCompact(exec.duration_ms)
-                        : '—'}
-                    </span>
-                    <span>{formatTokensCompact(totalTok)} tok</span>
+                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
+                      <span>
+                        {exec.duration_ms > 0
+                          ? formatDurationCompact(exec.duration_ms)
+                          : '—'}
+                      </span>
+                      {/* A model run never totals 0: none were reported, which is never shown as 0. */}
+                      <span>{totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
+                    </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}
                     </span>
@@ -1072,6 +1080,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);
+  const running = useRunningInvocations(session.id);
 
   const handleUpdateTurn = async (
     turnId: TurnId,
@@ -1099,6 +1108,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
         turn={turn}
         agents={agents}
         invocations={turnInvocations}
+        running={running}
         onInspectInvocation={effectiveOnInspectInvocation}
         boardVisible={visibleViewIds.includes('board')}
         onOpenBoard={() => {

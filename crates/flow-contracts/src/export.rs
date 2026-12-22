@@ -784,6 +784,15 @@ pub fn collect_types() -> Types {
         .register::<StartupWarningKind>()
         .register::<StartupWarning>()
         .register::<DaemonHealth>()
+        // LIVE-01: live activity
+        .register::<crate::live::LiveWorkerState>()
+        .register::<crate::live::TelemetryReportingState>()
+        .register::<crate::live::LiveLimitKind>()
+        .register::<crate::live::LiveToolCall>()
+        .register::<crate::live::InvocationProgressEvent>()
+        .register::<crate::live::TaskProgressToolArgs>()
+        // LIVE-07: the invocations that run now
+        .register::<crate::live::LiveRunningInvocation>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

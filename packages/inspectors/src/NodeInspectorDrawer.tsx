@@ -120,7 +120,7 @@ function presentQuotaStatus(quota: QuotaStatus): QuotaPresentation {
     if (resetMs !== undefined && resetMs !== null) {
       return {
         kind: 'Exhausted',
-        detail: `${quota.Exhausted.provider} (resets ${new Date(resetMs).toISOString()})`,
+        detail: `${quota.Exhausted.provider} (resets ${new Date(resetMs).toLocaleString()})`,
       };
     }
     return { kind: 'Exhausted', detail: quota.Exhausted.provider };
