@@ -31,7 +31,8 @@ const CLAUDE_SUB_AGENT_TOOL: &str = "Task";
 /// forms `claude --help` documents at the checked version. They bind Claude's file tools only: a
 /// shell tool (`Bash`) can still write there. A folder the rule syntax cannot hold exactly fails
 /// closed: `validate_invocation` refuses it by name, and `build_invocation` drops `Edit` and
-/// `Write` rather than run without its deny rule.
+/// `Write` rather than run without its deny rule. `claude --help` at the checked version
+/// (2.1.352) lists every flag this class passes (`tests/fixtures/subagents/README.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeCodeHarness;
 
@@ -116,9 +117,11 @@ impl_cli_harness_backend! {
                 Some("--system-prompt"),
             );
 
+            let tools = self.tool_names(invocation);
             args.push("--tools".to_owned());
-            args.push(self.tool_names(invocation).join(","));
+            args.push(tools.join(","));
             args.extend(read_only.unwrap_or_default());
+            args.extend(sub_agent_deny_rules(&tools));
 
             let is_fork = invocation.fork_session == Some(true)
                 || matches!(invocation.conversation, ConversationMode::Fork { .. });
@@ -243,6 +246,29 @@ impl ClaudeCodeHarness {
 /// user's ruling, 2026-12-21).
 const fn lists_sub_agent_tool(setting: Option<bool>, other_tools: usize) -> bool {
     !matches!(setting, Some(false)) && other_tools > 0
+}
+
+/// The tool families a run may not hold: the name [`ClaudeCodeHarness::tool_names`] lists each
+/// under, and every tool of it as the init line of 2.1.352 names them (`Monitor` runs a command).
+const TOOL_FAMILIES: [(&str, &[&str]); 3] = [
+    ("Bash", &["Bash", "Monitor"]),
+    ("Edit", &["Edit", "Write", "NotebookEdit"]),
+    ("WebFetch", &["WebFetch", "WebSearch"]),
+];
+
+/// For a run that lists the sub-agent tool, one deny rule per tool of each family it does not
+/// list. A sub-agent type declares its own tools and no recording shows a typed one cut down to
+/// its run's `--tools`; a deny rule binds every sub-agent (`claude-limits.stdout.jsonl`, lines 7
+/// and 8). A run that cannot start a sub-agent needs none.
+fn sub_agent_deny_rules(tools: &[&str]) -> Vec<String> {
+    if !tools.contains(&CLAUDE_SUB_AGENT_TOOL) {
+        return Vec::new();
+    }
+    TOOL_FAMILIES
+        .iter()
+        .filter(|(listed, _)| !tools.contains(listed))
+        .flat_map(|(_, family)| family.iter().map(|t| format!("--disallowedTools={t}")))
+        .collect()
 }
 
 /// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
@@ -465,15 +491,11 @@ fn parse_claude_json(
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
     // A line with a parent id is a sub-agent's work (`claude_sub_agent_events`): none of its
-    // tool calls, text or tokens is the run's own until the `result` line, whose total holds its
-    // tokens. It only says that the run's conversation goes on, so the stall guard sees output.
+    // tool calls, text or tokens is the run's own, and the `result` line's total holds its tokens.
+    // It gives the run nothing: the stall guard sees every raw chunk before it is parsed, and its
+    // session id must never become the run's.
     if first_non_empty_str(map, &["parent_tool_use_id"]).is_some() {
-        return first_non_empty_str(map, &["session_id"])
-            .map(|id| HarnessStreamEvent::Conversation {
-                conversation_id: id.to_owned(),
-            })
-            .into_iter()
-            .collect();
+        return Vec::new();
     }
     match map.get("type").and_then(Value::as_str) {
         Some("system") => {
@@ -529,9 +551,11 @@ fn parse_claude_json(
 }
 
 /// The run's own usage, its sub-agents' included, from `model_usage_since_last_result` (one
-/// total over its models). `usage` leaves the sub-agents out, and on a resumed run `modelUsage`
-/// and `total_cost_usd` are the whole session's again (2.1.352): they are read only when that
-/// key is missing. One model names the total, so it replaces that model's reports.
+/// total over its models). Only when that key is missing are `usage` (the run's own messages,
+/// its sub-agents left out) and `total_cost_usd` (the whole session's on a resumed run, 2.1.352)
+/// read; `modelUsage` (the whole session's too) never is. One model names the total, so it
+/// replaces that model's reports. `thinkingTokens` are inside `outputTokens` (the recorded cost
+/// proves it), so as reasoning tokens they add nothing.
 fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
     let Some(models) = map
         .get("model_usage_since_last_result")
@@ -563,7 +587,7 @@ fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
         sum("outputTokens"),
         sum("cacheCreationInputTokens"),
         sum("cacheReadInputTokens"),
-        None,
+        sum("thinkingTokens"),
         cost_usd,
         model,
         UsageScope::Total,
@@ -575,9 +599,12 @@ fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
 /// with that id as `parent_tool_use_id` is its own work; `task_notification` ends it. A
 /// background command prints `task_*` lines too (`task_type` `local_bash`, no `usage`) and is
 /// not a sub-agent. `task_progress`, `task_updated` and `background_tasks_changed` repeat those
-/// lines (the last two by task id only) and are not read. Its tokens are its own messages'
-/// usage: a sub-agent it starts prints under its own call id, so no report holds a child's.
-/// The end's `total_tokens` is the size of its last call, not what it spent, and is not read.
+/// lines (the last two by task id only) and are not read. Its activity carries no tokens: a
+/// message's `usage` is repeated on each of its content-block lines, the output count there is
+/// partial and the last message of a foreground sub-agent is never printed, so its true figure
+/// stands only inside the run's `result` total. The end's `total_tokens` is the size of its last
+/// call, not what it spent, and is not read. No recording holds a nested sub-agent
+/// (`max_depth: 1`), so `parent_cli_ref` is never set.
 fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
     if let Some(parent) = first_non_empty_str(map, &["parent_tool_use_id"]) {
         let cli_ref = live_line(parent);
@@ -588,6 +615,7 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
         };
         return events
             .into_iter()
+            .filter(|event| !matches!(event, HarnessStreamEvent::Usage { .. }))
             .map(|event| SubAgentStreamEvent::Activity {
                 cli_ref: cli_ref.clone(),
                 event,
@@ -629,7 +657,7 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
                 .and_then(Value::as_str)
                 .map(|status| status == "completed"),
             result: text("summary")
-                .filter(|_| map.get("summary_is_report").and_then(Value::as_bool) == Some(true)),
+                .filter(|_| map.get("summary_is_report").and_then(Value::as_bool) != Some(false)),
             ..SubAgentEnd::default()
         })],
         Some(_) | None => Vec::new(),

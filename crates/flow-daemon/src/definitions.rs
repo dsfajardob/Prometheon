@@ -1129,7 +1129,7 @@ mod tests {
                 "{id} unexpected install_hint"
             );
             let expected_version = match id {
-                "ClaudeCode" => Some("2.1.345"),
+                "ClaudeCode" => Some("2.1.352"),
                 "Codex" => Some("0.177.1"),
                 "Antigravity" => Some("1.6.1"),
                 "Pi" => Some("1.8.0"),

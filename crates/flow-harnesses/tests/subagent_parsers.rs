@@ -106,8 +106,6 @@ mod claude {
         }
     }
 
-    const SONNET: &str = "Some(\"claude-sonnet-5-5\")";
-
     #[test]
     fn the_first_run_gives_two_background_sub_agents_and_the_command_is_none() {
         let got: Vec<String> = FIRST
@@ -124,18 +122,14 @@ mod claude {
             format!("4 notes started {general} Some(\"Read first line of notes\")"),
             format!("8 count started {general} Some(\"Count files in folder\")"),
             "12 notes call Read Some(\"toolu_01N4F9inJGbD3FniMvhEKJPE\")".to_owned(),
-            format!("12 notes usage Delta [7421, 16, 7419, 0] {SONNET}"),
             "14 notes result true Some(\"toolu_01N4F9inJGbD3FniMvhEKJPE\")".to_owned(),
             "15 count call Bash Some(\"toolu_01FzMfK4xt1jtZeJB5LgvuPe\")".to_owned(),
-            format!("15 count usage Delta [996, 16, 994, 6432] {SONNET}"),
             "17 count result true Some(\"toolu_01FzMfK4xt1jtZeJB5LgvuPe\")".to_owned(),
             "18 notes text The first line of notes.txt is: \"first line of the notes\"".to_owned(),
-            format!("18 notes usage Delta [1322, 21, 1320, 7419] {SONNET}"),
             "20 notes ended Some(true) tokens None \
              Some(\"The first line of notes.txt is: \\\"first line of the notes\\\"\")"
                 .to_owned(),
             "22 count text 3".to_owned(),
-            format!("22 count usage Delta [1313, 3, 1311, 7426] {SONNET}"),
             "24 count ended Some(true) tokens None Some(\"3\")".to_owned(),
         ];
         assert_eq!(got, want);
@@ -187,7 +181,7 @@ mod claude {
             })]
         ));
         let stray = sub_events(&line(FIRST, 22).replacen(COUNT, "toolu_never_started", 1));
-        assert_eq!(stray.len(), 2);
+        assert_eq!(stray.len(), 1);
         assert!(stray.iter().all(|ev| matches!(
             ev,
             SubAgentStreamEvent::Activity { cli_ref, .. } if cli_ref == "toolu_never_started"
@@ -200,14 +194,9 @@ mod claude {
         let mut calls = Vec::new();
         for (i, l) in FIRST.lines().enumerate() {
             let events = run_events(l);
+            // A sub-agent's line gives the run nothing, not even its session id.
             if l.contains("\"parent_tool_use_id\":\"toolu_") {
-                assert!(
-                    events
-                        .iter()
-                        .all(|e| matches!(e, HarnessStreamEvent::Conversation { .. })),
-                    "line {}: {events:?}",
-                    i + 1
-                );
+                assert!(events.is_empty(), "line {}: {events:?}", i + 1);
             }
             calls.extend(events.iter().filter_map(|e| match e {
                 HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
@@ -227,18 +216,11 @@ mod claude {
         let own = [n("input_tokens") + write, n("output_tokens"), write, read];
         let msgs = tokens(&[run_events(line(FIRST, 2)), run_events(line(FIRST, 29))].concat());
         assert_eq!([msgs[0], msgs[2], msgs[3]], [own[0], own[2], own[3]]);
-        let subs = tokens(
-            &activity_of(NOTES)
-                .into_iter()
-                .chain(activity_of(COUNT))
-                .collect::<Vec<_>>(),
-        );
-        assert_eq!(subs, [8 + 11044, 56, 11044, 21277]);
+        // The sub-agents' share is the total less the run's own (output: the lines show 56).
         let total = run_events(line(FIRST, 30));
-        assert_eq!(
-            tokens(&total),
-            [own[0] + subs[0], 541, own[2] + subs[2], own[3] + subs[3]]
-        );
+        let all = tokens(&total);
+        let subs: Vec<u64> = all.iter().zip(own).map(|(a, o)| a - o).collect();
+        assert_eq!(subs, [8 + 11044, 237, 11044, 21277]);
         assert!(total.contains(&HarnessStreamEvent::Usage {
             usage: TokenUsage {
                 input_tokens: 17917,
@@ -248,7 +230,7 @@ mod claude {
             model: Some("claude-sonnet-5-5".to_owned()),
             cache_write_tokens: Some(17905),
             cached_input_tokens: Some(61865),
-            reasoning_tokens: None,
+            reasoning_tokens: Some(0),
             cost_usd: Some(0.0666745),
         }));
         assert_eq!(
@@ -258,8 +240,9 @@ mod claude {
                 output_tokens: 541,
             }
         );
-        // Each sub-agent's tokens are its own two messages: none started a sub-agent of its own.
-        assert_eq!(tokens(&activity_of(NOTES)), [7421 + 1322, 37, 8739, 7419]);
+        // A sub-agent's activity carries no tokens: they stand once, inside the total.
+        assert_eq!(tokens(&activity_of(NOTES)), [0; 4]);
+        assert_eq!(tokens(&activity_of(COUNT)), [0; 4]);
         assert!(FIRST.contains("\"max_depth\":1,\"spawned_by_subagents\":0"));
     }
 
@@ -275,16 +258,17 @@ mod claude {
             model: Some("claude-sonnet-5-5".to_owned()),
             cache_write_tokens: Some(24),
             cached_input_tokens: Some(24822),
-            reasoning_tokens: None,
+            reasoning_tokens: Some(0),
             cost_usd: Some(0.0026162000000000004),
         }));
         // `modelUsage` and `total_cost_usd` there are the session's: both runs.
         assert!(line(RESUMED, 4).contains("\"total_cost_usd\":0.0692907"));
     }
 
-    /// LIVE backlog: one message printed once per content block repeats its usage on every
-    /// line (message `…3aNB3X`, lines 2, 6, 10), and a stateless line reader adds it each time.
-    /// Only the live sum is high: the `result` total replaces it.
+    /// LIVE backlog: one message of the run printed once per content block repeats its usage on
+    /// every line (message `…3aNB3X`, lines 2, 6, 10), and a stateless line reader adds it each
+    /// time. Only the run's live sum is high: the `result` total replaces it. A sub-agent's lines
+    /// pass on no usage at all.
     #[test]
     fn a_message_printed_per_content_block_is_counted_once_per_line_until_the_total() {
         let lines: Vec<_> = [2, 6, 10]
@@ -350,6 +334,72 @@ mod claude {
         assert!(ClaudeCodeHarness.harness_capabilities().sub_agents);
     }
 
+    /// The deny rules of a run that are not its read-only folders' rules.
+    fn deny_rules(permissions: ToolPermissions, setting: Option<bool>) -> Vec<String> {
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = permissions;
+        inv.sub_agents = setting;
+        let args = ClaudeCodeHarness.build_invocation(&inv).args;
+        args.into_iter()
+            .filter(|a| a.starts_with("--disallowedTools=") && !a.contains('('))
+            .collect()
+    }
+
+    /// The orchestrator's ruling (D1): a typed sub-agent declares its own tools, so a run that
+    /// can start one denies by name every tool family it does not list.
+    #[test]
+    fn a_run_that_can_start_a_sub_agent_denies_every_tool_family_it_does_not_list() {
+        let deny = |tools: &[&str]| -> Vec<String> {
+            tools
+                .iter()
+                .map(|t| format!("--disallowedTools={t}"))
+                .collect()
+        };
+        let web = ["WebFetch", "WebSearch"];
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = perms(true, false, false, false);
+        let want = [
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--permission-mode",
+            "bypassPermissions",
+            "--tools",
+            "Read,Glob,Grep,Task",
+            "--disallowedTools=Bash",
+            "--disallowedTools=Monitor",
+            "--disallowedTools=Edit",
+            "--disallowedTools=Write",
+            "--disallowedTools=NotebookEdit",
+            "--disallowedTools=WebFetch",
+            "--disallowedTools=WebSearch",
+        ];
+        assert_eq!(ClaudeCodeHarness.build_invocation(&inv).args, want);
+        assert_eq!(
+            deny_rules(perms(false, true, true, false), None),
+            deny(&web)
+        );
+        assert_eq!(deny_rules(perms(true, true, true, false), None), deny(&web));
+        assert!(deny_rules(perms(true, true, true, true), None).is_empty());
+        // Without `Task` nothing can start a sub-agent: no rule is added.
+        assert!(deny_rules(perms(true, false, false, false), Some(false)).is_empty());
+        assert!(deny_rules(perms(false, false, false, false), None).is_empty());
+        // A read-only folder the rules cannot hold takes the edit tools away: they are denied.
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.permissions = perms(true, true, false, false);
+        inv.read_only_dirs = Some(vec![std::path::PathBuf::from("/a*b")]);
+        let args = ClaudeCodeHarness.build_invocation(&inv).args;
+        assert!(
+            args.iter().any(|a| a == "--disallowedTools=Edit"),
+            "{args:?}"
+        );
+    }
+
     const LIMITS: &str =
         include_str!("../../../tests/fixtures/subagents/claude-limits.stdout.jsonl");
 
@@ -401,6 +451,59 @@ mod claude {
             })
             .collect();
         assert_eq!(calls, ["Agent", "Write", "Write"]);
+    }
+
+    /// The sub-agent's lines 7 and 10 print one message twice, each with a partial output
+    /// count: summed they say 13,026 in and 10 out. The truth, 7,575 in and 609 out, is the
+    /// run's total (line 16) less its own `usage`; it is the only place the sub-agent's tokens
+    /// are stored. Its end (line 13, no `summary_is_report` key) keeps its report.
+    #[test]
+    fn a_sub_agents_tokens_are_stored_once_inside_the_runs_total() {
+        let sub: Vec<SubAgentStreamEvent> = LIMITS.lines().flat_map(sub_events).collect();
+        let usage = |ev: &SubAgentStreamEvent| {
+            matches!(ev, SubAgentStreamEvent::Activity { event, .. }
+                if matches!(event, HarnessStreamEvent::Usage { .. }))
+        };
+        assert!(!sub.iter().any(usage), "{sub:?}");
+        let printed = [7, 10].map(|n| {
+            let v: serde_json::Value = serde_json::from_str(line(LIMITS, n)).unwrap_or_default();
+            let u = |key: &str| v["message"]["usage"][key].as_u64().unwrap_or(0);
+            [
+                u("input_tokens") + u("cache_creation_input_tokens"),
+                u("output_tokens"),
+            ]
+        });
+        assert_eq!(
+            [printed[0][0] + printed[1][0], printed[0][1] + printed[1][1]],
+            [13026, 10]
+        );
+        let result: serde_json::Value = serde_json::from_str(line(LIMITS, 16)).unwrap_or_default();
+        let n = |key: &str| result["usage"][key].as_u64().unwrap_or(0);
+        let own = [
+            n("input_tokens") + n("cache_creation_input_tokens"),
+            n("output_tokens"),
+        ];
+        let total = run_events(line(LIMITS, 16));
+        let all = tokens(&total);
+        assert_eq!([all[0] - own[0], all[1] - own[1]], [7575, 609]);
+        // `thinkingTokens` (104) are inside the output count: read, not added.
+        assert!(total.iter().any(|e| matches!(
+            e,
+            HarnessStreamEvent::Usage { usage, reasoning_tokens: Some(104), .. }
+                if usage.output_tokens == 1243
+        )));
+        let ended = sub.iter().find_map(|ev| match ev {
+            SubAgentStreamEvent::Ended(end) => Some(end),
+            SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+        });
+        assert!(
+            ended.is_some_and(|e| e.tokens.is_none()
+                && e.result
+                    .as_deref()
+                    .is_some_and(|r| r.contains("**Tools I have:**"))),
+            "{ended:?}"
+        );
+        assert!(!line(LIMITS, 13).contains("summary_is_report"));
     }
 
     #[test]

@@ -31,6 +31,7 @@ use flow_daemon::{
     WorkspaceStore, WorkspaceStores, agent_executor::PlannedNode, consultations::CANCELLED_MESSAGE,
 };
 use flow_engine::consultations::ResolvedTalkLine;
+use flow_harnesses::ClaudeCodeHarness;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{Barrier, mpsc};
@@ -69,7 +70,8 @@ impl CliHarnessBackend for FakeBackend {
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
         serde_json::from_str(line).map_or_else(|_| Vec::new(), |e| vec![e])
     }
-    /// What a consult's command line was told: its write tools and its read-only folders.
+    /// What a consult's command line was told: its write tools and its read-only folders, then
+    /// the command line a Claude peer would get for the same consult.
     fn build_invocation(&self, inv: &AgentInvocation) -> HarnessCommandLine {
         let p = &inv.permissions;
         let mut args = vec![format!("edit={} shell={}", p.edit, p.shell)];
@@ -79,6 +81,7 @@ impl CliHarnessBackend for FakeBackend {
                 .flatten()
                 .map(|d| d.display().to_string()),
         );
+        args.extend(ClaudeCodeHarness.build_invocation(inv).args);
         HarnessCommandLine {
             program: "fake".into(),
             args,
@@ -378,8 +381,20 @@ async fn a_consult_runs_read_only_in_the_askers_folder() -> TestResult {
         .map(|s| s.clone())
         .unwrap_or_default();
     let ro = fx.ws.join("ro").display().to_string();
-    let want = vec!["edit=false shell=false".to_owned(), ro];
-    assert_eq!(seen, vec![(fx.scratch.clone(), want)]);
+    let want = ["edit=false shell=false".to_owned(), ro];
+    let [(dir, args)] = &seen[..] else {
+        return Err(format!("one consult expected: {seen:?}").into());
+    };
+    assert_eq!((dir, args.get(..2)), (&fx.scratch, Some(&want[..])));
+    // A Claude peer that may read starts no sub-agent from a consult: `Task` is not listed.
+    let claude = args.get(2..).unwrap_or_default();
+    assert!(
+        claude
+            .windows(2)
+            .any(|w| w == ["--tools", "Read,Glob,Grep"]),
+        "{claude:?}"
+    );
+    assert!(!claude.iter().any(|a| a.contains("Task")), "{claude:?}");
     Ok(())
 }
 
