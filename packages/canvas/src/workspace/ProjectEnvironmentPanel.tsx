@@ -205,6 +205,8 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
   }).map((d) => d.display_name);
   const one = noList.length === 1;
   const ticked = policy.billing_opt_in ?? [];
+  // A tick for a name no CLI declares any more: shown, so it can be unticked (the daemon refuses it).
+  const stale = ticked.filter((n) => !billingRows(env).some((b) => b.name.toUpperCase() === n.toUpperCase()));
   const agentIds = [...new Set([...Object.keys(policy.agents ?? {}), ...opened])];
   const addable: readonly AgentProfile[] = roster.filter((a) => !agentIds.includes(a.id));
   const innerCount = [policy.check, policy.preview, ...Object.values(policy.agents ?? {})]
@@ -238,13 +240,13 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
           </span>
         </label>
         <div>{lists({ kind: 'project' }, '')}</div>
-        {billing.length > 0 ? (
+        {billing.length + stale.length > 0 ? (
           <fieldset data-testid="env-billing" className="space-y-1.5">
             <legend className="text-xs font-medium text-foreground">Changes who pays</legend>
             <p data-testid="env-billing-rule" className="text-xs text-muted-foreground">
               {`Held back from ${onlyCli ?? 'the CLI named beside it'} unless you tick it here; agents on another CLI, code steps and checks get it only if their own settings or a tool server name it, or you pass it on above.`}
               {noList.length > 0 ? ` With no list of ${one ? 'its' : 'their'} own, ${andList(noList)} ${one ? 'is' : 'are'} held to every key here unless ticked.` : null}
-              {' A CLI that an agent starts by itself gets whatever that agent was given.'}
+              {' One tick gives the key to every CLI that is held to it, named here or not. A CLI that an agent starts by itself gets whatever that agent was given.'}
             </p>
             {billing.map((b) => {
               const on = isTicked(policy, b.name);
@@ -264,6 +266,18 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
                 </label>
               );
             })}
+            {stale.map((name) => (
+              <label key={`stale:${name}`} className="flex cursor-pointer items-start gap-2 text-xs">
+                <input
+                  type="checkbox" checked disabled={saving} data-testid={`env-billing-stale-${name}`} className="mt-0.5 size-3.5 accent-primary"
+                  onChange={(): void => { edit({ ...policy, billing_opt_in: ticked.filter((n) => n !== name) }); }}
+                />
+                <span>
+                  <span className="font-mono text-foreground">{name}</span>
+                  <span className="block text-status-warning">No CLI declares this name any more: untick it to save.</span>
+                </span>
+              </label>
+            ))}
             <FieldErrorText testId="env-billing-error" message={fields['billing_opt_in']} />
           </fieldset>
         ) : null}
@@ -306,7 +320,7 @@ export function sessionHarnessIds(agents: readonly AgentProfile[], nodes: readon
 
 /**
  * One quiet line of the start dialog: how many of the user's variables a session of these CLIs
- * would not be given, and which of them a CLI is known to read. Read without holding the dialog;
+ * would not be given, and which of them are a sign-in or billing name of one of those CLIs. Read without holding the dialog;
  * nothing while it is out, when it fails, or when there is nothing to say.
  */
 export function EnvironmentStartLine(props: {
@@ -335,7 +349,7 @@ export function EnvironmentStartLine(props: {
       <span className="tabular-nums">{preview.held_back_count}</span>
       {' of your variables held back'}
       {byCli.map(({ id, names }) => (
-        <span key={id}>{', including '}<span className="font-mono">{names.join(', ')}</span>{` that ${cliName(harnesses, id)} reads`}</span>
+        <span key={id}>{', including '}<span className="font-mono">{names.join(', ')}</span>{` held back from ${cliName(harnesses, id)}`}</span>
       ))}
     </p>
   );
