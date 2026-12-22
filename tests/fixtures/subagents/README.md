@@ -1,0 +1,51 @@
+# Recorded output of real CLIs (sub-agents, tokens)
+
+Real output, recorded once by hand on 2026-12-21 with the user's permission. Tests read these files;
+no test ever starts a real CLI. One run per CLI, in an empty scratch folder that held `notes.txt`,
+`a.txt` and `b.txt`, with the prompt in `prompt.txt` (start two sub-agents, one in the background;
+run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were also resumed once with
+"Reply with the single word: again".
+
+| File | CLI and version | Command |
+|---|---|---|
+| `claude-first.stdout.jsonl` | claude 2.1.352 | `claude --print --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode bypassPermissions --model sonnet --tools default -- <prompt>` |
+| `claude-resumed.stdout.jsonl` | claude 2.1.352 | the same with `--resume <session id>` |
+| `codex-first.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec --json --sandbox workspace-write -- <prompt>` |
+| `codex-resumed.stdout.jsonl`, `.stderr.txt` | codex-cli 0.179.0 | `codex exec resume --json <thread id> -c 'sandbox_mode="workspace-write"' -- <prompt>` |
+| `codex-session-record-*.jsonl` | codex-cli 0.179.0 | the session records Codex wrote under its own sessions folder: the run's and one per sub-agent |
+| `opencode-first.stdout.jsonl` | opencode 2.6.5 | `opencode run --format json --auto -- <prompt>` |
+| `opencode-session-export-*.json` | opencode 2.6.5 | `opencode session export <id>` of the run's session and of its two child sessions |
+| `agy-first.stdout.jsonl` | agy 1.6.1 | `agy --output-format stream-json --dangerously-skip-permissions --prompt=<prompt>` |
+| `pi-first.stdout.jsonl` | pi 1.8.0 | `pi --print --mode json --no-session --no-skills --no-prompt-templates --no-context-files` with the prompt on stdin |
+
+## What was changed after recording
+- The user's account name is replaced by `user` wherever it stood (home paths).
+- Claude: in `rate_limit_event.rate_limit_info` every number except the status fields is 0.
+- Codex session records: only the lines a reader of sub-agents and tokens needs are kept (session
+  meta, token counts, task and item events, tool calls, the messages between agents). Model
+  messages, tool definitions and world state are left out; the keys `base_instructions`,
+  `instructions`, `git`, the account ids and the workspace roots are removed; a text over 600
+  characters reads `[removed: N characters]`.
+- Nothing else: line order, keys and values are as printed. Stderr was empty where no file is here.
+
+## What the recordings show (2026-12-21)
+- **Claude.** The sub-agent tool is `Task`; the harness class lists its tools by name and does not
+  list `Task`, so a run under Prometheon starts no sub-agent today. A sub-agent's lines carry
+  `parent_tool_use_id` and their own `usage`. `system` lines `task_started`, `task_progress`,
+  `task_updated`, `task_notification` and `background_tasks_changed` follow sub-agents and
+  background commands. One assistant message is printed once per content block and every one of
+  those lines repeats the message's `usage` (message `…3aNB3X`: three lines, the same counts). A
+  healthy run prints `rate_limit_event` with `status: allowed`. A resumed run's `result.usage` is
+  that run's alone.
+- **Codex.** `item.started` / `item.completed` with `collab_tool_call` (`receiver_thread_ids`,
+  `agents_states`) and `sub_agent_activity`. Each sub-agent is a thread with its own session record
+  (`source.subagent.thread_spawn.parent_thread_id`, `agent_nickname`, `agent_path`) and its own
+  token counts; the run's own counts do not hold them. A resumed run's `turn.completed.usage` is
+  the whole session's total again (63,466 input tokens after the first run, 80,193 after the
+  resumed one, which used 16,727): `last_token_usage` in the session record is the run's own.
+- **OpenCode.** The tool is `subagent`; the stream shows the run's session only. Each sub-agent is a
+  child session (`info.parentID`) with its own `tokens`, read with `opencode session export`.
+  `opencode run` 2.6.5 lists no `--tools` flag in its help.
+- **Antigravity.** `--output-format stream-json` prints `step_update` lines; a sub-agent is a step of
+  type `subagent`. `result.usage` is one total. The class asks for `json` today, which was not recorded.
+- **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
