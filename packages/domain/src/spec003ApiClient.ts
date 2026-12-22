@@ -490,11 +490,13 @@ function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningI
   const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
   const turnId = expectNullableString(rec['turn_id'], `${field}.turn_id`);
   const cardId = expectNullableString(rec['card_id'], `${field}.card_id`);
+  const kind = rec['kind'];
   return {
     invocation_id: str('invocation_id'), node_id: str('node_id'), agent_id: str('agent_id'),
     started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
     ...(turnId !== null ? { turn_id: turnId } : {}),
     ...(cardId !== null ? { card_id: cardId } : {}),
+    ...(kind === 'work' || kind === 'consult' ? { kind } : {}),
   };
 }
 

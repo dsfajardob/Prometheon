@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
-import { parseSession } from './spec003ApiClient';
+import { createSpec003ApiClient, parseSession } from './spec003ApiClient';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -46,5 +46,17 @@ describe('spec003ApiClient round team', () => {
     for (const role of ['checker', 'Owner', null, undefined]) {
       expect(() => parseSession(withRole(role))).toThrow('Invalid RoundTeamRole for Session.round_team.members[0].role');
     }
+  });
+});
+
+describe('spec003ApiClient running invocations', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('reads the kind of each running invocation and leaves it out when absent or unknown', async () => {
+    const entry = (id: string, kind?: unknown): unknown => ({ invocation_id: id, node_id: 'n1', agent_id: 'agt_1', turn_id: 'trn_1', card_id: null, started_at_utc_ms: 1, ...(kind === undefined ? {} : { kind }) });
+    const answer = [entry('inv_w', 'work'), entry('inv_c', 'consult'), entry('inv_old'), entry('inv_x', 'other')];
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify(answer)))));
+    const read = await createSpec003ApiClient('http://127.0.0.1:4321').listRunningInvocations?.('ses_run');
+    expect(read?.map((r) => [r.invocation_id, r.kind])).toEqual([['inv_w', 'work'], ['inv_c', 'consult'], ['inv_old', undefined], ['inv_x', undefined]]);
   });
 });

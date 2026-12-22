@@ -142,14 +142,22 @@ describe('useRunTelemetryStore live activity', () => {
     expect(merged).toMatchObject({ state: { kind: 'thinking' }, telemetry: null, tokens: null, lastAction: null, toolCallsTotal: 40 });
     expect(merged === undefined ? null : liveElapsedMs(merged, 11_600)).toBe(3_700);
 
-    // The same picture a minute later (a late follow's catch-up, a reconnect) keeps the time it
-    // counts on from; a frame ahead of the time shown moves it on.
+    // A minute later a late follow's catch-up comes a little behind the time shown: the time
+    // keeps counting on from its pair; a frame ahead of the time shown moves it on.
     vi.setSystemTime(70_600);
-    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 2_700, last_action: 'again' }));
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 62_300, last_action: 'again' }));
     const again = view('inv_a');
     expect([again?.lastAction, again === undefined ? null : liveElapsedMs(again, 70_600)]).toEqual(['again', 62_700]);
     socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 63_000 }));
     expect(view('inv_a')).toMatchObject({ elapsedMs: 63_000, receivedAtMs: 70_600 });
+    // The machine slept two minutes (the daemon's clock stood still): the frame's time is taken.
+    vi.setSystemTime(190_600);
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 63_500 }));
+    expect(view('inv_a')).toMatchObject({ elapsedMs: 63_500, receivedAtMs: 190_600 });
+    // A lead of one second keeps counting smoothly.
+    vi.setSystemTime(192_600);
+    socket().emit(progress('inv_a', { state: { kind: 'thinking' }, elapsed_ms: 64_500 }));
+    expect(view('inv_a')).toMatchObject({ elapsedMs: 63_500, receivedAtMs: 190_600 });
 
     socket().emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_a', payload: { type: 'progress', elapsed_ms: 64_000, state: { kind: 'compacting' } } });
     expect(view('inv_a')?.state).toBeNull();
@@ -285,13 +293,14 @@ describe('useRunTelemetryStore live sources (LIVE-06)', () => {
     sockets[1]?.emit(started(4, 'inv_c', { turn_id: 'trn_1' }));
     expect(running()).toEqual(['inv_c']);
 
-    // After a lag the list is read again; without the read the events go on.
-    listRunningInvocations.mockRejectedValueOnce(new Error('404'));
+    // After a lag the list is read again; a failed read is asked once more, and without either
+    // the events go on.
+    listRunningInvocations.mockRejectedValueOnce(new Error('503')).mockRejectedValueOnce(new Error('503'));
     sockets[1]?.drop(1013);
     await vi.waitFor(() => { expect(sockets).toHaveLength(3); });
     sockets[2]?.open();
     sockets[2]?.emit(REPLAY_DONE);
-    await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(3); });
+    await vi.waitFor(() => { expect(listRunningInvocations).toHaveBeenCalledTimes(4); });
     sockets[2]?.emit(started(5, 'inv_d', { turn_id: 'trn_1' }));
     sockets[2]?.emit(finished(6, 'inv_c', { succeeded: true }));
     expect(running()).toEqual(['inv_d']);

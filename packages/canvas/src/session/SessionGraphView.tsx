@@ -1482,8 +1482,9 @@ export function buildSessionGraphTopology(params: {
   for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
     let invId: string | undefined;
     for (const m of sortedMessages) if (m.invocation_id != null && aliases.has(m.sender)) invId = m.invocation_id;
-    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const alias of aliases) if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
+    // A stored record wins over the run a consult event named: it may be newer.
+    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
     if (invId !== undefined) ensureInfo(turn.id, agentKey).invocationId = invId;
   }

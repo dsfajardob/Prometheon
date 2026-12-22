@@ -266,15 +266,16 @@ impl Record {
 /// The newest file whose name ends with `suffix` below `dir`: `None` while there is none,
 /// `Some(None)` when it was made before the run (it is not followed), else the record to read
 /// from its start. On a file system that keeps whole seconds a new record can look older than
-/// the run: then it is not followed either, and the run's count waits for its end.
+/// the run, and one that keeps no creation time cannot tell: neither is followed, and the run's
+/// count waits for its end.
 fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Option<Record>> {
     let (mut budget, mut newest) = (MAX_ENTRIES_PER_LOOK, None);
     walk(dir, suffix, MAX_SEARCH_DEPTH, &mut budget, &mut newest);
     let (_, path) = newest?;
     let meta = std::fs::metadata(&path).ok()?;
-    let made = meta.created().or_else(|_| meta.modified()).ok();
+    let made = meta.created().ok();
     Some(
-        (!made.is_some_and(|made| made < run_started)).then(|| Record {
+        (!made.is_none_or(|made| made < run_started)).then(|| Record {
             path,
             offset: 0,
             pending: Vec::new(),

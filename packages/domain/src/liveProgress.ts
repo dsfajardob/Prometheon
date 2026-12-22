@@ -177,7 +177,9 @@ export function mergeLiveToolCalls(
  * Folds one progress frame into the picture. Each frame is the whole picture except the tool
  * calls, whose window is merged. A frame older than the picture (lower `elapsed_ms`, as a late
  * catch-up can be) changes nothing and returns `prev` itself. A frame whose time is not ahead of
- * the time shown now (the same frame sent again to a late follow, say) keeps the time it counts on from.
+ * the time shown now (the same frame sent again to a late follow, say) keeps the time it counts on from,
+ * while that time leads the frame by less than 5 s: a larger lead (the machine slept, its clock
+ * stepped forward) is wrong, and the frame's time is taken.
  */
 export function applyProgressFrame(
   prev: LiveInvocationView | undefined,
@@ -186,7 +188,8 @@ export function applyProgressFrame(
   receivedAtMs: number,
 ): LiveInvocationView {
   if (prev !== undefined && frame.elapsed_ms < prev.elapsedMs) return prev;
-  const behind = prev !== undefined && frame.elapsed_ms <= prev.elapsedMs + receivedAtMs - prev.receivedAtMs;
+  const lead = prev === undefined ? -1 : prev.elapsedMs + receivedAtMs - prev.receivedAtMs - frame.elapsed_ms;
+  const behind = prev !== undefined && lead >= 0 && lead < 5_000;
   const telemetry = frame.telemetry ?? null;
   return {
     invocationId,

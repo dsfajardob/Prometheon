@@ -19,7 +19,7 @@ use flow_contracts::{
     LiveToolCall, LiveWorkerState,
     LiveWorkerState::{CheckingOutput, Starting, Stuck},
     LogStream, RawLogChunk, TaskProgressToolArgs, TelemetryReportingState, TokenUsage, UsageScope,
-    live_last_action, live_line,
+    live_line,
     projects_agents::InvocationBudgets,
     session_runtime::InvocationModelUsage,
 };
@@ -145,8 +145,10 @@ impl LiveProgress {
         if let Some(state) = LiveWorkerState::after(event) {
             self.set_state(state);
         }
-        if let Some(action) = live_last_action(event) {
-            (self.last_action, self.dirty) = (Some(clean_line(&action)), true);
+        if let E::ToolCall { name, summary, .. } = event {
+            // Checked whole for a key, then cut (`live_last_action` cuts first).
+            let action = clean_line(&format!("{name} {summary}"));
+            (self.last_action, self.dirty) = (Some(action), true);
         }
         if let E::ToolCall {
             name,
@@ -527,6 +529,13 @@ mod tests {
             .map(|c| c.summary.as_deref())
             .collect();
         assert_eq!(summaries, [Some(withheld)]);
+        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        // A key of a tool call that crosses the cut to one line, at character 160.
+        let summary = format!("curl {} -H 'Authorization: Bearer {key}'", "x".repeat(110));
+        let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": summary});
+        live.observe(&serde_json::from_value(call)?);
+        let frame = live.frame(700, 700, None, 0, &budgets(None, None));
+        assert_eq!(frame.last_action.as_deref(), Some(withheld));
         assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
 
         // A key that the cut to one line would halve is still found: the check comes first.

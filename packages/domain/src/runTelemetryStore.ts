@@ -631,7 +631,7 @@ const runningFromRead = (r: LiveRunningInvocation): RunningInvocation =>
 // The daemon's answer becomes the running list, then the starts and ends that came while it was
 // asked go over it in order, so the answer neither loses nor undoes them; only the newest ask
 // counts. Without the route the events alone keep the list.
-function seedLiveRunning(sessionId: SessionId, entry: LiveSession): void {
+function seedLiveRunning(sessionId: SessionId, entry: LiveSession, retry: boolean = true): void {
   const client = useSessionStore.getState().client;
   if (client?.listRunningInvocations === undefined) return;
   const pending: DurableEventFrame[] = [];
@@ -644,7 +644,12 @@ function seedLiveRunning(sessionId: SessionId, entry: LiveSession): void {
       for (const frame of pending) running = applyRunningInvocationEvent(running, frame);
       setRunning(sessionId, () => running);
     },
-    (): void => { if (entry.pending === pending) entry.pending = null; },
+    // A failed read is asked once more: it is the one source of the runs older than the socket.
+    (): void => {
+      if (entry.pending !== pending) return;
+      entry.pending = null;
+      if (retry && liveSessions.get(sessionId) === entry) seedLiveRunning(sessionId, entry, false);
+    },
   );
 }
 

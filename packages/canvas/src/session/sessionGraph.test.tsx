@@ -1239,14 +1239,15 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       })),
     };
     const onInspectInvocation = vi.fn<(id: string) => void>();
-    const { container } = render(
+    const graph = (invocations: readonly InvocationRecord[]): ReactElement => (
       <ConversationsClientContext value={convClient}>
         <SessionGraphView
-          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client}
+          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client} invocations={invocations}
           onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
         />
-      </ConversationsClientContext>,
+      </ConversationsClientContext>
     );
+    const { container, rerender } = render(graph([]));
     await waitFor(() => { expect(screen.getByTestId('graph-agent-asked-count-trn_calc_2-agt_starter_architect').textContent).toBe('Asked 2'); });
     expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
 
@@ -1275,6 +1276,10 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
 
     fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect'));
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_arch_1');
+    // Backend Dev later ran on its own and ended: its stored record is newer than the consult the events named.
+    rerender(graph([makeInvocation('inv_be_own', 'agt_starter_backend', 'agt_starter_backend', 2)]));
+    fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend'));
+    expect(onInspectInvocation).toHaveBeenLastCalledWith('inv_be_own');
     expect(TOKEN_VIOLATION.test(container.innerHTML)).toBe(false);
   });
 

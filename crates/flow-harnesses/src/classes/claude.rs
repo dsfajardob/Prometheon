@@ -453,9 +453,11 @@ fn parse_claude_json(
                 .map(|secs| secs.saturating_mul(1000))
                 .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
             // Sent whenever the plan's limit information changes: only a refusal is a hit, and a
-            // status word this class does not know is none.
+            // status word this class does not know is none. A refusal while the run goes on with
+            // extra usage is a warning.
+            let overage = info.get("isUsingOverage").and_then(Value::as_bool) == Some(true);
             match info.get("status").and_then(Value::as_str) {
-                Some("rejected") => vec![
+                Some("rejected") if !overage => vec![
                     HarnessStreamEvent::LimitHit {
                         kind,
                         message,
@@ -468,7 +470,7 @@ fn parse_claude_json(
                         },
                     },
                 ],
-                Some("allowed_warning") => vec![HarnessStreamEvent::Quota {
+                Some("rejected" | "allowed_warning") => vec![HarnessStreamEvent::Quota {
                     status: QuotaStatus::Warning {
                         message: message.unwrap_or(kind),
                     },
@@ -780,6 +782,16 @@ mod tests {
         for quiet in ["allowed", "a_word_from_a_later_version"] {
             assert_eq!(limit(quiet), Vec::new(), "{quiet}");
         }
+        // Refused, but the run goes on with extra usage: a warning.
+        let on_extra = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","isUsingOverage":true}}"#;
+        assert_eq!(
+            ClaudeCodeHarness.parse_stream_line(on_extra, StreamSource::Stdout),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "rejected".to_owned(),
+                },
+            }]
+        );
 
         let unknown_evs = ClaudeCodeHarness
             .parse_stream_line(r#"{"type":"future_claude_ev","x":1}"#, StreamSource::Stdout);
