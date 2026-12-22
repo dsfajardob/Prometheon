@@ -313,13 +313,14 @@ async fn tickets_are_refused_on_each_others_endpoint_and_only_declared_commands_
             "{path}"
         );
     }
-    // `resume_session` and `request_cards_step` are not served, even when declared.
+    // `resume_session` is not served, even when declared.
     let every = [
         "session_state",
         "read_artifact",
         "pause_session",
         "create_card",
         "return_card_to_backlog",
+        "request_cards_step",
     ];
     for (declared, offered) in [
         (&Kind::ALL[..], &every[..]),
@@ -503,10 +504,16 @@ async fn forbidden_and_undeclared_commands_are_refused_with_where_the_user_does_
             "Resume, in the session's controls",
         ),
         (
+            &t,
+            "request_cards_step",
+            json!({ "request": "more" }),
+            "the session's Board",
+        ),
+        (
             &cards,
             "request_cards_step",
             json!({ "request": "more" }),
-            "is not available yet",
+            "no enabled cards-producing step",
         ),
     ] {
         let (answer, error) = tool(&f, ticket, name, args).await?;
@@ -797,4 +804,705 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
         );
     }
     Ok(())
+}
+
+#[cfg(unix)]
+mod cards_step {
+    use std::{
+        num::NonZeroU32,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use axum::http::StatusCode;
+    use flow_contracts::{
+        AgentId, AgentProfile, AgentRuntimeConfig, ChatMessageId, CoordinatorCommandKind as Kind,
+        CreateAgentProfileRequest, HarnessId, InvocationBudgets, InvocationRecord, OutputContract,
+        RunTicket, SessionId, ToolPermissions, harness::AdapterErrorClass,
+        session_runtime::InvocationKind,
+    };
+    use flow_daemon::{
+        DaemonConfig,
+        coordinator_tools::{CHANGES_MAX, CoordinatorScope},
+        start_daemon_with_detector,
+    };
+    use flow_engine::default_chat_id;
+    use flow_harnesses::HostCliProviderDetector;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::{
+        Fixture, TestResult, api, coordinator, issue, notes, reason, send, session, support, tool,
+    };
+
+    fn install_claude_shim(bin: &Path, ctl: &Path, rec: &Path) -> TestResult {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let fixture =
+            std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
+        let (fixture, ctl, rec) = (fixture.display(), ctl.display(), rec.display());
+        let script = format!(
+            r#"#!/usr/bin/env sh
+if [ -z "$FLOW_NODE_ID" ]; then exec node '{fixture}' --provider 'claude' "$@"; fi
+export FAKE_CLI_NO_DELIVERABLE=1
+[ -f '{ctl}/claude.env' ] && . '{ctl}/claude.env'
+r='{rec}/claude.rec'
+cat > "$r.stdin"
+{{
+  echo "PID $$"
+  echo "PWD $(pwd)"
+  echo "NODE $FLOW_NODE_ID"
+  for a in "$@"; do echo "ARG $a"; done
+}} > "$r.tmp"
+mv "$r.tmp" "$r"
+exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
+"#
+        );
+        let shim = bin.join("claude");
+        std::fs::write(&shim, script)?;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    struct CliFixture {
+        _bin_root: TempDir,
+        ctl: PathBuf,
+        rec: PathBuf,
+        f: Fixture,
+    }
+
+    impl CliFixture {
+        fn script(&self, env: &[(&str, String)]) -> TestResult {
+            let lines: Vec<String> = env
+                .iter()
+                .map(|(k, v)| format!("export {k}='{}'", v.replace('\'', "'\\''")))
+                .collect();
+            std::fs::write(self.ctl.join("claude.env"), lines.join("\n"))?;
+            Ok(())
+        }
+    }
+
+    async fn cli_fixture() -> TestResult<CliFixture> {
+        let (data, ws, bin_root) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+        let (bin, ctl, rec) = (
+            bin_root.path().join("bin"),
+            bin_root.path().join("ctl"),
+            bin_root.path().join("rec"),
+        );
+        for dir in [&bin, &ctl, &rec] {
+            std::fs::create_dir_all(dir)?;
+        }
+        install_claude_shim(&bin, &ctl, &rec)?;
+        std::fs::write(
+            data.path().join("settings.json"),
+            r#"{"profile":{"display_name":"Ada"}}"#,
+        )?;
+        let detector =
+            HostCliProviderDetector::with_options(Some(vec![bin]), Duration::from_millis(1_500));
+        let config = DaemonConfig {
+            data_dir: data.path().to_path_buf(),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        let d = start_daemon_with_detector(support::accepted(config), Arc::new(detector)).await?;
+        d.state().set_chat_dispatch(None);
+        let mut f = Fixture {
+            _data: data,
+            ws,
+            d,
+            sid: SessionId::new(""),
+            asked: ChatMessageId::from(""),
+        };
+        let project = api(
+            &f,
+            "/api/projects",
+            json!({ "name": "P", "description": "", "root_path": f.ws.path() }),
+        )
+        .await?;
+        let body = json!({
+            "project_id": project["id"],
+            "title": "S",
+            "brief": "Build an observability service",
+            "yolo_enabled": false,
+            "turns": []
+        });
+        f.sid = SessionId::new(
+            api(&f, "/api/sessions", body).await?["id"]
+                .as_str()
+                .ok_or("no session id")?,
+        );
+        let posted = api(
+            &f,
+            &format!("/api/chats/{}/messages", default_chat_id(&f.sid)),
+            json!({ "content": "Give us more cards" }),
+        )
+        .await?;
+        f.asked = ChatMessageId::from(posted["message"]["id"].as_str().ok_or("no message id")?);
+        Ok(CliFixture {
+            _bin_root: bin_root,
+            ctl,
+            rec,
+            f,
+        })
+    }
+
+    async fn create_agent(
+        f: &Fixture,
+        name: &str,
+        contract: OutputContract,
+    ) -> TestResult<AgentId> {
+        let req = CreateAgentProfileRequest {
+            project_id: None,
+            name: name.to_owned(),
+            role: "Worker".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::new("ClaudeCode"),
+                model: "claude-sonnet-4-6".to_owned(),
+                effort: None,
+                system_prompt: "Follow your output contract.".to_owned(),
+                main_prompt: String::new(),
+                tools: ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: true,
+                    web: true,
+                    library_item_ids: Vec::new(),
+                },
+            },
+            output_contract: contract,
+            budgets: InvocationBudgets {
+                timeout_secs: NonZeroU32::MIN.saturating_add(59),
+                max_turns: None,
+                max_consults: None,
+            },
+            ui_meta: None,
+            loop_guard: None,
+        };
+        let created = api(f, "/api/agents", serde_json::to_value(req)?).await?;
+        Ok(serde_json::from_value::<AgentProfile>(created)?.id)
+    }
+
+    async fn attach_session_flow_id(f: &Fixture, mut flow: Value) -> TestResult {
+        flow["is_template"] = json!(true);
+        let flow_id = flow["flow_id"].as_str().ok_or("no flow_id")?.to_owned();
+        let dir = f.d.state().data_dir.join("flow-templates");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join(format!("{flow_id}.json")),
+            serde_json::to_string_pretty(&flow)?,
+        )?;
+        let store = f.d.state().workspaces.open(f.ws.path()).await?;
+        sqlx::query(
+            "UPDATE sessions SET flow_id = ?1, session_json = json_set(session_json, '$.flow_id', ?1) WHERE id = ?2",
+        )
+            .bind(&flow_id)
+            .bind(f.sid.as_str())
+            .execute(store.db().pool())
+            .await?;
+        Ok(())
+    }
+
+    async fn attach_launch_flow(f: &Fixture, flow: Value) -> TestResult {
+        let launch = json!({
+            "flow": flow,
+            "skipped_step_ids": [],
+            "launched_at_utc_ms": 1
+        });
+        let store = f.d.state().workspaces.open(f.ws.path()).await?;
+        sqlx::query("UPDATE sessions SET launch_snapshot_json = ?1 WHERE id = ?2")
+            .bind(launch.to_string())
+            .bind(f.sid.as_str())
+            .execute(store.db().pool())
+            .await?;
+        Ok(())
+    }
+
+    fn flow_json(turns: Value, agents: Value) -> Value {
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let anchor = |id: &str| json!({ "node_id": id, "label": id, "position": at });
+        json!({
+            "schema_version": 1,
+            "flow_id": "flw_custom",
+            "name": "Custom",
+            "description": "",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": anchor("start"),
+            "end_node": anchor("end"),
+            "turns": turns,
+            "agents": agents,
+            "inputs": [],
+            "loops": [],
+            "connections": []
+        })
+    }
+
+    async fn wait_for_notes(f: &Fixture, count: usize) -> TestResult<Vec<String>> {
+        let started = Instant::now();
+        loop {
+            let current = notes(f).await?;
+            if current.len() >= count {
+                return Ok(current);
+            }
+            if started.elapsed() > Duration::from_secs(20) {
+                return Err(format!("expected {count} notes, got {current:?}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn session_invocations(f: &Fixture) -> TestResult<Vec<InvocationRecord>> {
+        let raw = api(
+            f,
+            &format!("/api/sessions/{}/invocations", f.sid),
+            Value::Null,
+        )
+        .await?;
+        Ok(serde_json::from_value(raw)?)
+    }
+
+    fn process_alive(pid: &str) -> TestResult<bool> {
+        Ok(flow_harnesses::is_process_alive(pid.parse()?))
+    }
+
+    /// Acceptance 1, 2, 3: `request_cards_step` discovers the cards-producing step by output
+    /// contract (never by agent or step name, skipping disabled nodes), answers immediately, runs
+    /// that step's agent as a read-only work invocation in the session's base workspace, drops
+    /// secret-bearing drafts, deduplicates by title and code so no card is created twice, puts
+    /// the new cards in Backlog, and posts a `System` chat message when they arrive.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn request_cards_step_discovers_by_contract_runs_in_base_workspace_and_deduplicates_into_backlog()
+    -> TestResult {
+        let cf = cli_fixture().await?;
+        let f = &cf.f;
+        let text_agent = create_agent(
+            f,
+            "Orbital",
+            OutputContract::Text {
+                expected_files: Vec::new(),
+            },
+        )
+        .await?;
+        let cards_agent = create_agent(
+            f,
+            "Zebra",
+            OutputContract::Cards {
+                placeholder_note: None,
+            },
+        )
+        .await?;
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let flow = flow_json(
+            json!([
+                { "id": "s_alpha", "order_index": 1, "title": "Alpha", "description": "" },
+                { "id": "s_beta", "order_index": 2, "title": "Beta", "description": "" }
+            ]),
+            json!([
+                { "node_id": "n_alpha", "label": "Alpha", "agent_id": text_agent, "turn_id": "s_alpha", "position": at, "enabled": true },
+                { "node_id": "n_alpha_off", "label": "Off", "agent_id": cards_agent, "turn_id": "s_alpha", "position": at, "enabled": false },
+                { "node_id": "n_beta", "label": "Beta", "agent_id": cards_agent, "turn_id": "s_beta", "position": at, "enabled": true }
+            ]),
+        );
+        attach_session_flow_id(f, flow).await?;
+
+        let t: RunTicket = coordinator(f, &[Kind::CreateCard, Kind::RequestCardsStep])?;
+        assert!(
+            !tool(f, &t, "create_card", json!({ "title": "Initial setup" }))
+                .await?
+                .1
+        );
+        let initial_code = session(f).await?["cards"][0]["code"]
+            .as_str()
+            .ok_or("no initial code")?
+            .to_owned();
+
+        let secret = format!("{}-test-12345-{}", "sk", "a".repeat(24));
+        let payload = json!([
+            { "title": "Add health check", "brief": "Expose /healthz" },
+            { "title": "  add   HEALTH check ", "brief": "Duplicate title in same batch" },
+            { "title": "Initial setup", "brief": "Already on the board by title" },
+            { "code": initial_code, "title": "Attempted overwrite", "brief": "Reused code" },
+            { "title": "Leaked card", "brief": format!("Uses {secret}") },
+            { "title": "Add metrics", "brief": "Expose counters", "acceptance_criteria": ["Counter exists"] }
+        ]);
+        cf.script(&[
+            ("FAKE_CLI_SLEEP_MS", "350".to_owned()),
+            ("FAKE_CLI_RESULT_TEXT", payload.to_string()),
+        ])?;
+
+        // Answers at once while the background work run is still sleeping.
+        let (immediate, is_err) = tool(
+            f,
+            &t,
+            "request_cards_step",
+            json!({ "request": "health and metrics" }),
+        )
+        .await?;
+        assert!(
+            !is_err
+                && immediate["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Zebra"),
+            "{immediate}"
+        );
+        assert_eq!(
+            session(f).await?["cards"].as_array().map(Vec::len),
+            Some(1),
+            "tool must answer before the background run finishes"
+        );
+
+        // 1 note from create_card, 1 start note, 1 arrival note.
+        let chat_notes = wait_for_notes(f, 3).await?;
+        let arrived = chat_notes.last().cloned().unwrap_or_default();
+        assert!(
+            arrived.contains("Added 2 cards from Zebra to the Backlog:"),
+            "{chat_notes:?}"
+        );
+
+        let board = session(f).await?;
+        let cards = board["cards"].as_array().ok_or("no cards array")?;
+        assert_eq!(cards.len(), 3, "{cards:?}");
+        assert_eq!(cards[0]["title"], json!("Initial setup"));
+        assert_eq!(
+            (
+                &cards[1]["title"],
+                &cards[1]["column"],
+                &cards[1]["author_name"]
+            ),
+            (
+                &json!("Add health check"),
+                &json!("Backlog"),
+                &json!("Zebra")
+            )
+        );
+        assert_eq!(
+            (
+                &cards[2]["title"],
+                &cards[2]["column"],
+                &cards[2]["acceptance_criteria"]
+            ),
+            (
+                &json!("Add metrics"),
+                &json!("Backlog"),
+                &json!("Counter exists")
+            )
+        );
+
+        // Ran in the base workspace under the discovered cards node (`n_beta`) as a Work run.
+        let rec = std::fs::read_to_string(cf.rec.join("claude.rec"))?;
+        let stdin = std::fs::read_to_string(cf.rec.join("claude.rec.stdin"))?;
+        assert!(rec.contains("NODE n_beta"), "{rec}");
+        let pwd = rec
+            .lines()
+            .find_map(|l| l.strip_prefix("PWD "))
+            .ok_or("no PWD")?;
+        assert_eq!(
+            std::fs::canonicalize(pwd)?,
+            std::fs::canonicalize(f.ws.path())?
+        );
+        for forbidden_tool in ["Bash", "Edit", "WebFetch"] {
+            assert!(
+                !rec.lines()
+                    .any(|l| l.starts_with("ARG") && l.contains(forbidden_tool)),
+                "{forbidden_tool} allowed in {rec}"
+            );
+        }
+        assert!(
+            stdin.contains("health and metrics") && stdin.contains("Initial setup"),
+            "{stdin}"
+        );
+
+        let invocations = session_invocations(f).await?;
+        let work = invocations
+            .iter()
+            .find(|inv| inv.node_id.as_str() == "n_beta")
+            .ok_or("no work invocation recorded")?;
+        assert_eq!(
+            (work.kind, work.succeeded, work.agent_id.as_str()),
+            (Some(InvocationKind::Work), true, cards_agent.as_str())
+        );
+
+        // Secret-bearing draft was dropped and leaked nowhere.
+        let chats = api(
+            f,
+            &format!("/api/chats/{}/messages", default_chat_id(&f.sid)),
+            Value::Null,
+        )
+        .await?;
+        assert!(!board.to_string().contains(&secret));
+        assert!(!chats.to_string().contains(&secret));
+
+        // Asking again when the CLI returns the same titles adds zero duplicates; a scope with
+        // `chat: None` posts no note either.
+        cf.script(&[("FAKE_CLI_RESULT_TEXT", payload.to_string())])?;
+        let quiet = issue(
+            f,
+            CoordinatorScope::new(f.sid.clone(), None, vec![Kind::RequestCardsStep], 0),
+        )?;
+        assert!(!tool(f, &quiet, "request_cards_step", json!({})).await?.1);
+        let started = Instant::now();
+        while session_invocations(f).await?.len() < 2 {
+            assert!(started.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(3));
+        assert_eq!(notes(f).await?.len(), 3);
+        Ok(())
+    }
+
+    /// Acceptance 1 & 3: a concurrent `request_cards_step` on the same session is refused so
+    /// parallel calls cannot double-create cards, and stopping the session cuts the live CLI
+    /// process group immediately, adds no cards, and posts one plain `System` note.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_the_session_cuts_an_in_flight_cards_step_and_concurrent_duplicates_are_refused()
+    -> TestResult {
+        let cf = cli_fixture().await?;
+        let f = &cf.f;
+        // Step-level `output_kind: "Cards"` on an agent whose own contract is `Any`.
+        let any_agent = create_agent(f, "Atlas", OutputContract::Any).await?;
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let flow = flow_json(
+            json!([
+                { "id": "s_cards", "order_index": 1, "title": "Decompose", "description": "", "output_kind": "Cards" }
+            ]),
+            json!([
+                { "node_id": "n_cards", "label": "Decompose", "agent_id": any_agent, "turn_id": "s_cards", "position": at, "enabled": true }
+            ]),
+        );
+        attach_launch_flow(f, flow).await?;
+
+        let started_file = cf.ctl.join("started.pid");
+        let late_cards = json!([{ "title": "Late card", "brief": "Should never land" }]);
+        cf.script(&[
+            (
+                "FAKE_CLI_STARTED_FILE",
+                started_file.to_string_lossy().into_owned(),
+            ),
+            ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+            ("FAKE_CLI_RESULT_TEXT", late_cards.to_string()),
+        ])?;
+
+        let scope = super::scope_in(
+            f,
+            default_chat_id(&f.sid),
+            &[Kind::RequestCardsStep],
+            CHANGES_MAX - 1,
+        );
+        let t = issue(f, scope)?;
+        let (_, is_err) = tool(f, &t, "request_cards_step", json!({ "request": "slow" })).await?;
+        assert!(!is_err);
+
+        let wait_start = Instant::now();
+        while !started_file.exists() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(15),
+                "fake CLI did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let pid = std::fs::read_to_string(&started_file)?.trim().to_owned();
+        assert!(process_alive(&pid)?, "fake CLI pid {pid} should be running");
+
+        // While the first run is in flight, a duplicate call on a fresh ticket is refused.
+        let t2 = coordinator(f, &[Kind::RequestCardsStep])?;
+        let (dup, dup_err) = tool(
+            f,
+            &t2,
+            "request_cards_step",
+            json!({ "request": "duplicate" }),
+        )
+        .await?;
+        assert!(dup_err && reason(&dup).contains("already running"), "{dup}");
+
+        // Stop now cuts the CLI process group and prevents any card from landing.
+        let (stop_status, _) = send(
+            f,
+            &format!("/api/sessions/{}/stop-now", f.sid),
+            None,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(stop_status, StatusCode::ACCEPTED);
+
+        let stop_wait = Instant::now();
+        while process_alive(&pid)? {
+            assert!(
+                stop_wait.elapsed() < Duration::from_secs(15),
+                "process {pid} still alive after stop-now"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let chat_notes = wait_for_notes(f, 2).await?;
+        let stopped_note = chat_notes.last().cloned().unwrap_or_default();
+        assert_eq!(
+            stopped_note,
+            "The cards run was stopped before it finished, so no cards were added."
+        );
+        assert!(!stopped_note.contains('/'));
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(0));
+
+        let invocations = session_invocations(f).await?;
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(
+            (invocations[0].succeeded, invocations[0].error_class),
+            (false, Some(AdapterErrorClass::Cancelled))
+        );
+
+        // While paused for a reason (`StopNow`), starting another cards run is refused plainly.
+        let (paused_ans, paused_err) = tool(
+            f,
+            &t2,
+            "request_cards_step",
+            json!({ "request": "while paused" }),
+        )
+        .await?;
+        assert!(
+            paused_err
+                && reason(&paused_ans).contains("paused")
+                && !reason(&paused_ans).contains('/'),
+            "{paused_ans}"
+        );
+
+        // Switch to `flow_id` (no auto-driver snapshot), resume, and verify cancelling the
+        // session also cuts an in-flight cards run.
+        let store = f.d.state().workspaces.open(f.ws.path()).await?;
+        sqlx::query(
+            "UPDATE sessions SET launch_snapshot_json = NULL, session_json = json_remove(session_json, '$.launch_snapshot') WHERE id = ?1",
+        )
+            .bind(f.sid.as_str())
+            .execute(store.db().pool())
+            .await?;
+        attach_session_flow_id(
+            f,
+            flow_json(
+                json!([{ "id": "s_cards", "order_index": 1, "title": "Decompose", "description": "", "output_kind": "Cards" }]),
+                json!([{ "node_id": "n_cards", "label": "Decompose", "agent_id": any_agent, "turn_id": "s_cards", "position": at, "enabled": true }]),
+            ),
+        )
+        .await?;
+        std::fs::remove_file(&started_file)?;
+        let (resume_status, _) = send(
+            f,
+            &format!("/api/sessions/{}/resume", f.sid),
+            None,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(resume_status, StatusCode::ACCEPTED);
+        assert!(
+            !tool(
+                f,
+                &t2,
+                "request_cards_step",
+                json!({ "request": "cancel me" })
+            )
+            .await?
+            .1
+        );
+        let cancel_start = Instant::now();
+        while !started_file.exists() {
+            assert!(cancel_start.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let pid2 = std::fs::read_to_string(&started_file)?.trim().to_owned();
+        assert!(process_alive(&pid2)?);
+        let (cancel_status, _) = send(
+            f,
+            &format!("/api/sessions/{}/cancel", f.sid),
+            None,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(cancel_status, StatusCode::ACCEPTED);
+        let cancel_wait = Instant::now();
+        while process_alive(&pid2)? {
+            assert!(cancel_wait.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let chat_notes = wait_for_notes(f, 4).await?;
+        assert_eq!(
+            chat_notes.last().map(String::as_str),
+            Some("The cards run was stopped before it finished, so no cards were added.")
+        );
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(0));
+        Ok(())
+    }
+
+    /// Acceptance 2: a flow without an enabled cards-producing step is refused with one plain
+    /// sentence (no raw paths or internal errors), and a failed cards run posts one plain
+    /// `System` chat message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_flow_without_a_cards_step_is_refused_and_a_failed_cards_run_posts_one_plain_note()
+    -> TestResult {
+        let cf = cli_fixture().await?;
+        let f = &cf.f;
+        let writer = create_agent(
+            f,
+            "Quill",
+            OutputContract::Text {
+                expected_files: Vec::new(),
+            },
+        )
+        .await?;
+        let planner = create_agent(
+            f,
+            "Deckwright",
+            OutputContract::Cards {
+                placeholder_note: None,
+            },
+        )
+        .await?;
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let no_cards_flow = flow_json(
+            json!([{ "id": "s_spec", "order_index": 1, "title": "Spec", "description": "" }]),
+            json!([
+                { "node_id": "n_spec", "label": "Spec", "agent_id": writer, "turn_id": "s_spec", "position": at, "enabled": true },
+                { "node_id": "n_off", "label": "Disabled", "agent_id": planner, "turn_id": "s_spec", "position": at, "enabled": false }
+            ]),
+        );
+        attach_launch_flow(f, no_cards_flow).await?;
+
+        let t = coordinator(f, &[Kind::RequestCardsStep])?;
+        let (refusal, is_err) =
+            tool(f, &t, "request_cards_step", json!({ "request": "more" })).await?;
+        let msg = reason(&refusal);
+        assert!(
+            is_err
+                && msg.contains("no enabled cards-producing step")
+                && !msg.contains('/')
+                && !msg.contains("Err("),
+            "{refusal}"
+        );
+        assert!(!cf.rec.join("claude.rec").exists());
+        assert!(notes(f).await?.is_empty());
+
+        // Enable the cards node and simulate a failing CLI exit code.
+        let with_cards = flow_json(
+            json!([{ "id": "s_plan", "order_index": 1, "title": "Plan", "description": "" }]),
+            json!([
+                { "node_id": "n_plan", "label": "Plan", "agent_id": planner, "turn_id": "s_plan", "position": at, "enabled": true }
+            ]),
+        );
+        attach_launch_flow(f, with_cards).await?;
+        cf.script(&[("FAKE_CLI_EXIT_CODE", "1".to_owned())])?;
+
+        let (_, started_err) =
+            tool(f, &t, "request_cards_step", json!({ "request": "retry" })).await?;
+        assert!(!started_err);
+        let chat_notes = wait_for_notes(f, 2).await?;
+        let failure = chat_notes.last().cloned().unwrap_or_default();
+        assert_eq!(
+            failure,
+            "Deckwright could not make more cards: its run failed."
+        );
+        assert!(!failure.contains('/'));
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(0));
+        Ok(())
+    }
 }
