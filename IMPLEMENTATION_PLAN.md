@@ -3259,7 +3259,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **EPC-006**
 - KEYS: [x]KEYS-01 [ ]KEYS-02 [ ]KEYS-02B [ ]KEYS-03 [ ]KEYS-03B [ ]KEYS-03C
-- CUSTOM: [x]CUSTOM-01 [ ]CUSTOM-02 [ ]CUSTOM-02B [x]CUSTOM-03 [ ]CUSTOM-03B [ ]CUSTOM-03C
+- CUSTOM: [x]CUSTOM-01 [ ]CUSTOM-02 [ ]CUSTOM-02B [x]CUSTOM-03 [x]CUSTOM-03B [ ]CUSTOM-03C
 - CONTEXT: [ ]CONTEXT-01 [ ]CONTEXT-02 [ ]CONTEXT-03
 - ROUND: [ ]ROUND-01 [ ]ROUND-02 [ ]ROUND-03 [ ]ROUND-04
 - CHANGES: [ ]CHANGES-01 [ ]CHANGES-02 [ ]CHANGES-03 [ ]CHANGES-04 [ ]CHANGES-05
@@ -3314,7 +3314,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - LAB: [x]LAB-01 [x]LAB-02 [x]LAB-03 [x]LAB-04 [x]LAB-05 [x]LAB-06
 - PROMPTVER: [x]PVER-01 [x]PVER-02
 - LABSCORE: [x]RUBRIC-01 [x]RUBRIC-02
-- COACH: [x]COACH-01 [x]COACH-02 [x]COACH-02B [x]COACH-03 [ ]COACH-03B [ ]COACH-04 [x]COACH-05
+- COACH: [x]COACH-01 [x]COACH-02 [x]COACH-02B [x]COACH-03 [x]COACH-03B [ ]COACH-04 [x]COACH-05
 
 **EPC-019**
 - INSTALL: [ ]INSTALL-01 [ ]INSTALL-02 [ ]INSTALL-03 [ ]INSTALL-04 [ ]INSTALL-05
