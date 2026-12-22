@@ -569,6 +569,8 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
+    /// The one watch over "Needs you" that keeps every open tab current, in memory only.
+    pub attention: Arc<crate::attention_watch::AttentionWatch>,
 }
 
 #[derive(Serialize)]
@@ -646,6 +648,11 @@ pub fn build_router(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,
+        ))
+        // Every API route, the plugins' module routes too, by what it answered.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::attention_watch::poke_after_write,
         ))
         .fallback(api_not_found)
         .with_state(state.clone());

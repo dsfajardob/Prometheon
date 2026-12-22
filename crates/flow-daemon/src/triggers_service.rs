@@ -483,8 +483,10 @@ fn run(c: &TriggerConfig, key: String, outcome: TriggerRunOutcome, at: i64) -> T
 }
 
 /// Records a firing with the launch it waits to start, `false` when this trigger and key
-/// already fired; `update` instead replaces what became of a recorded one.
+/// already fired; `update` instead replaces what became of a recorded one. A recorded firing
+/// pokes the "Needs you" watch: the scheduler is no request.
 async fn write_run(
+    state: &AppState,
     db: &WorkspaceDb,
     r: &TriggerRunRecord,
     launch: Option<&CreateSessionRequest>,
@@ -509,7 +511,11 @@ async fn write_run(
         .bind(launch.map(serde_json::to_string).transpose()?)
         .execute(db.pool())
         .await?;
-    Ok(done.rows_affected() == 1)
+    let written = done.rows_affected() == 1;
+    if written {
+        state.attention.poke();
+    }
+    Ok(written)
 }
 
 /// The local time's offset from UTC at `at`, as the triggers' clock has it.
@@ -613,7 +619,7 @@ async fn start(
             (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(detail));
         }
     }
-    write_run(store.db(), &record, None, true).await?;
+    write_run(state, store.db(), &record, None, true).await?;
     if let Some(sid) = record.session_id.clone()
         && state.emergency_stop.triggers_suspended()
     {
@@ -685,7 +691,7 @@ async fn fire_as(
         ..run(config, key, outcome, now)
     };
     let queued = outcome == TriggerRunOutcome::Queued;
-    if !write_run(store.db(), &record, queued.then_some(&launch), false).await? {
+    if !write_run(state, store.db(), &record, queued.then_some(&launch), false).await? {
         return Ok(None);
     }
     if queued {
@@ -723,7 +729,9 @@ async fn drain_queue(
     let mut record = run(config, key.clone(), TriggerRunOutcome::Failed, fired_at);
     let Some(launch) = launch else {
         record.detail = Some("The waiting start was lost at a restart.".to_owned());
-        return write_run(store.db(), &record, None, true).await.map(|_| ());
+        return write_run(state, store.db(), &record, None, true)
+            .await
+            .map(|_| ());
     };
     let launch: CreateSessionRequest = serde_json::from_str(&launch)?;
     match decide(state, store, config, (&key, true), &launch, (now, offset)).await? {
@@ -735,7 +743,9 @@ async fn drain_queue(
             .map(|_| ()),
         TriggerFireDecision::Record { outcome, detail } => {
             (record.outcome, record.detail) = (outcome, detail);
-            write_run(store.db(), &record, None, true).await.map(|_| ())
+            write_run(state, store.db(), &record, None, true)
+                .await
+                .map(|_| ())
         }
         TriggerFireDecision::Disabled | TriggerFireDecision::AlreadyFired => Ok(()),
     }
@@ -833,7 +843,7 @@ async fn tick_schedule(
             missed.len(),
             at.join(" to ")
         ));
-        if write_run(store.db(), &record, None, false).await? {
+        if write_run(state, store.db(), &record, None, false).await? {
             tracing::info!(trigger = %config.id, count = missed.len(), "missed trigger starts logged");
         }
     }
