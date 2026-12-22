@@ -18,7 +18,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use flow_contracts::{AgentToolName, TASK_PROGRESS_TOOL_NAME, ToolCallRecord};
+use flow_contracts::{
+    AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_TEXT_MAX_CHARS,
+    QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME, ToolCallRecord,
+};
+use flow_engine::NO_PROSE_QUESTIONS_RULE;
 use serde_json::{Value, json};
 
 use crate::{
@@ -74,9 +78,11 @@ pub(crate) fn tool_result(reply: ToolReply) -> Value {
 /// The `tools/list` entry of a tool: its name, one sentence and the JSON schema of its arguments.
 fn tool_def(tool: AgentToolName) -> Value {
     let string = json!({ "type": "string" });
-    let (description, properties, required) = match tool {
+    let (description, properties, required): (String, Value, Value) = match tool {
         AgentToolName::SubmitOutput => (
-            "Hand in this step's output once, in the shape its kind calls for.",
+            format!(
+                "Hand in this step's output once, in the shape its kind calls for. {NO_PROSE_QUESTIONS_RULE}"
+            ),
             json!({
                 "output": {
                     "type": "object",
@@ -102,8 +108,50 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["output"]),
         ),
+        AgentToolName::AskUser => (
+            "Ask the person every open question of this run in one call, then stop at once without output; you will run again once answered.".to_owned(),
+            json!({
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": QUESTIONS_PER_ASKING_MAX,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "The question for the person."
+                            },
+                            "why": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "Why you need to know."
+                            },
+                            "choices": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "maxLength": QUESTION_CHOICE_MAX_CHARS
+                                },
+                                "maxItems": QUESTION_CHOICES_MAX,
+                                "description": "Leave out or empty for a free answer, or give 2 to 4 distinct choices."
+                            },
+                            "default_answer": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "The answer you would take if nobody answered (must be one of choices when choices are given)."
+                            }
+                        },
+                        "required": ["question", "why", "default_answer"]
+                    }
+                }
+            }),
+            json!(["questions"]),
+        ),
         AgentToolName::SaveArtifact => (
-            "Write a text file at a path relative to the workspace and record it as an artifact.",
+            "Write a text file at a path relative to the workspace and record it as an artifact."
+                .to_owned(),
             json!({
                 "path": string,
                 "text": string,
@@ -112,17 +160,19 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!(["path", "text"]),
         ),
         AgentToolName::GetArtifact => (
-            "Read a text file (up to 1 MiB) at a path relative to the workspace.",
+            "Read a text file (up to 1 MiB) at a path relative to the workspace.".to_owned(),
             json!({ "path": string }),
             json!(["path"]),
         ),
         AgentToolName::AskAgent => (
-            "Consult a peer agent of this step and wait for its answer; pass conversation_id from an earlier answer to follow up.",
+            "Consult a peer agent of this step and wait for its answer; pass conversation_id from an earlier answer to follow up."
+                .to_owned(),
             json!({ "agent_id": string, "question": string, "conversation_id": string }),
             json!(["agent_id", "question"]),
         ),
         AgentToolName::ReportKpi => (
-            "Report a named KPI value for the current session round; may be called any number of times.",
+            "Report a named KPI value for the current session round; may be called any number of times."
+                .to_owned(),
             json!({
                 "name": string,
                 "value": {},
@@ -130,15 +180,16 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["name", "value"]),
         ),
-        AgentToolName::AskUser
-        | AgentToolName::StateGet
+        AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
         | AgentToolName::PluginTool
-        | AgentToolName::CoordinatorCommand => {
-            ("Not served by this daemon yet.", json!({}), json!([]))
-        }
+        | AgentToolName::CoordinatorCommand => (
+            "Not served by this daemon yet.".to_owned(),
+            json!({}),
+            json!([]),
+        ),
     };
     json!({
         "name": tool_to_str(tool),

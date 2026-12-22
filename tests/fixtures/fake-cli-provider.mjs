@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +114,14 @@ function parseArgs(argv) {
     // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
     // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
     toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
+    // Optional `ask_user` asking payload (`{"questions": [...]}` or `[...]`), sent either via
+    // HTTP (`FAKE_CLI_ASK_USER_TRANSPORT=http`, default) or via `prometheon-tool ask-user` on
+    // `PATH` (`FAKE_CLI_ASK_USER_TRANSPORT=helper`), repeated `FAKE_CLI_ASK_USER_REPEAT` times,
+    // and exiting cleanly without a deliverable by default.
+    askUserJson: process.env.FAKE_CLI_ASK_USER_JSON ?? null,
+    askUserTransport: process.env.FAKE_CLI_ASK_USER_TRANSPORT || 'http',
+    askUserRepeat: Math.max(1, parseNonNegativeInt(process.env.FAKE_CLI_ASK_USER_REPEAT, 1)),
+    askUserResultFile: process.env.FAKE_CLI_ASK_USER_RESULT_FILE ?? null,
   };
 
   let i = 0;
@@ -298,6 +307,18 @@ function parseArgs(argv) {
         opts.resultText = takeValue();
         break;
       }
+      case '--ask-user-json': {
+        opts.askUserJson = takeValue();
+        break;
+      }
+      case '--ask-user-helper': {
+        opts.askUserTransport = 'helper';
+        break;
+      }
+      case '--ask-user-result-file': {
+        opts.askUserResultFile = takeValue();
+        break;
+      }
       case '--stream-fixture': {
         opts.streamFixture = takeValue();
         break;
@@ -470,6 +491,64 @@ async function main() {
       body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }),
     });
     process.stderr.write(`tool ${params.name}: HTTP ${res.status}\n`);
+  }
+
+  if (opts.askUserJson !== null) {
+    const parsedAsk = JSON.parse(opts.askUserJson);
+    const askArgs = Array.isArray(parsedAsk) ? { questions: parsedAsk } : parsedAsk;
+    const askReplies = [];
+    for (let callIdx = 0; callIdx < opts.askUserRepeat; callIdx += 1) {
+      if (opts.askUserTransport === 'helper') {
+        const helperRun = spawnSync('prometheon-tool', ['ask-user', JSON.stringify(askArgs)], {
+          encoding: 'utf8',
+          env: process.env,
+        });
+        const stdout = (helperRun.stdout ?? '').trim();
+        const stderr = (helperRun.stderr ?? '').trim();
+        let body = null;
+        try {
+          body = JSON.parse(stdout || stderr);
+        } catch {
+          body = stdout || stderr;
+        }
+        askReplies.push({
+          transport: 'helper',
+          exitCode: helperRun.status ?? -1,
+          stdout,
+          stderr,
+          body,
+        });
+        process.stderr.write(`ask-user helper[${callIdx}]: exit ${helperRun.status ?? -1}\n`);
+      } else {
+        const res = await fetch(process.env.PROMETHEON_TOOL_URL ?? '', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET ?? ''}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 100 + callIdx,
+            method: 'tools/call',
+            params: { name: 'ask_user', arguments: askArgs },
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        askReplies.push({
+          transport: 'http',
+          status: res.status,
+          body,
+        });
+        process.stderr.write(`tool ask_user[${callIdx}]: HTTP ${res.status}\n`);
+      }
+    }
+    if (opts.askUserResultFile) {
+      fs.mkdirSync(path.dirname(opts.askUserResultFile), { recursive: true });
+      fs.writeFileSync(opts.askUserResultFile, JSON.stringify(askReplies, null, 2), 'utf8');
+    }
+    if (opts.deliverableContent === null) {
+      opts.noDeliverable = true;
+    }
   }
 
   if (opts.quotaExhausted) {
