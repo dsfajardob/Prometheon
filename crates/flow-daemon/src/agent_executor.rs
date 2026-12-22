@@ -40,7 +40,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
+    inside_fold::inside_note,
     live_progress::telemetry_note,
+    overrides_db::merge_agent_override,
     plugin_context::{PinnedContext, plugin_still_allowed},
 };
 
@@ -116,7 +118,7 @@ pub struct PlannedNode {
     pub consult_system_parts: Option<Vec<ComposedPromptPart>>,
     /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
     pub grants: ToolGrantSet,
-    /// The agent's switch for its CLI's own sub-agents (`AgentInvocation::sub_agents`).
+    /// What the merged override layers explicitly set for `sub_agents` (`None`: unset).
     pub sub_agents: Option<bool>,
 }
 
@@ -150,10 +152,7 @@ fn plan_one_node(
     if let Some(backend) = &backend {
         snapshot.harness_class = backend.class_name().to_owned();
     }
-    let sub_agents = flow_engine::invocation_sub_agents(
-        node_override.and_then(|ov| ov.sub_agents),
-        backend.is_some_and(|b| b.harness_capabilities().sub_agents),
-    );
+    let sub_agents = node_override.and_then(|ov| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -195,10 +194,20 @@ pub fn plan_nodes(
         else {
             continue;
         };
+        let merged_ov = match (
+            overrides.get(&node.id),
+            node.ui_meta
+                .as_ref()
+                .and_then(|m| m.override_patch.as_ref()),
+        ) {
+            (Some(base), Some(patch)) => Some(merge_agent_override(base, patch)),
+            (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
+            (None, None) => None,
+        };
         if let Some(plan) = plan_one_node(
             agent_id,
             prompt_template,
-            overrides.get(&node.id),
+            merged_ov.as_ref(),
             agents,
             registry,
         ) {
@@ -518,6 +527,13 @@ pub fn apply_session_context_with_peers(
         else {
             continue;
         };
+        if let Some(sub) = ctx
+            .node_overrides
+            .get(&node.id)
+            .and_then(|ov| ov.sub_agents)
+        {
+            plan.sub_agents = Some(sub);
+        }
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if !ctx.brief.trim().is_empty() {
             vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
@@ -952,8 +968,8 @@ impl HarnessAdapter for PreparedRun {
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
             while let Some(chunk) = rx.recv().await {
-                // A telemetry note is for the live picture, never for the node's stored log.
-                if telemetry_note(&chunk).is_none() {
+                // Telemetry and inside notes are for the runner, never for the node's stored log.
+                if telemetry_note(&chunk).is_none() && inside_note(&chunk).is_none() {
                     let _ = live.send(chunk.clone()).await;
                 }
                 let _ = log_tx.send(chunk).await;
