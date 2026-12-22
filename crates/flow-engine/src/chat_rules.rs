@@ -159,7 +159,11 @@ const CHAT_WITHHELD_TEXT: &str = "The answer was withheld: it looked like it hel
 /// lines match no shape) or the shapes cannot be read.
 #[must_use]
 pub fn scrub_agent_chat_text(text: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let hidden = |c: char| {
+        matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+            || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
+    };
     let kept =
         (text.chars()).filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !hidden(*c));
     let kept: String = kept.collect();
@@ -400,8 +404,12 @@ mod tests {
         let pem = "Here:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n\
                    QyNTUxOQAAACD\n-----END OPENSSH PRIVATE KEY-----\n";
         assert_eq!(scrub_agent_chat_text(pem), CHAT_WITHHELD_TEXT);
+        for invisible in ['\u{feff}', '\u{2060}'] {
+            let split = pem.replacen("BEGIN", &format!("BEGIN{invisible}"), 1);
+            assert_eq!(scrub_agent_chat_text(&split), CHAT_WITHHELD_TEXT);
+        }
         // Bidi and zero-width characters go, so none can hide a key or reorder the text.
-        let hidden = format!("a\u{202e}b\u{200b}c ghp_\u{200b}{}", &key[4..]);
+        let hidden = format!("a\u{202e}b\u{200b}c ghp_\u{feff}{}", &key[4..]);
         assert_eq!(
             scrub_agent_chat_text(&hidden),
             format!("abc {CHAT_SECRET_MARK}")

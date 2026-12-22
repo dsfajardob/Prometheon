@@ -106,7 +106,9 @@ pub struct HarnessCapabilities {
     /// stretch outside any call means the CLI is idle. Without it, silence only warns.
     pub live_tool_events: bool,
     /// Holds a run to the tool limits it is given (no edit, no shell, no web when they are
-    /// off), confirmed for a checked version. Only then may a chat reply run on it.
+    /// off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+    /// read-only run can still read every file the person can (it runs as the person):
+    /// read-only means it changes nothing.
     pub holds_tool_limits: bool,
 }
 
