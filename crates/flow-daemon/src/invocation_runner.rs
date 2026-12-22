@@ -12,6 +12,7 @@
 //! moved to a fallback (never for a judge) or ended as stuck.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -37,7 +38,9 @@ use flow_engine::{
         effective_tool_permissions, may_consult, remaining_timeout,
     },
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
+    mask_secrets,
     output_checks::{RepairDecision, decide_repair},
+    secret_mask::MaskedStream,
 };
 use flow_git_cas::GitWorktreeDriver;
 use flow_harnesses::{runner::StreamSummary, tool_transport::plan_tool_run};
@@ -474,6 +477,33 @@ fn output_contract(plan: &InvocationPlan) -> Option<OutputContract> {
     serde_json::from_value(plain).ok()
 }
 
+fn mask_serde<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(val: &T) -> T {
+    let Ok(raw) = serde_json::to_string(val) else {
+        return val.clone();
+    };
+    match mask_secrets(&raw) {
+        Cow::Borrowed(_) => val.clone(),
+        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or_else(|_| val.clone()),
+    }
+}
+
+fn mask_raw_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return match mask_secrets(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(bytes),
+            Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+        };
+    }
+    let mut stream = MaskedStream::default();
+    let mut out = stream.push(bytes);
+    out.extend(stream.finish());
+    if stream.take_removed() {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(bytes)
+    }
+}
+
 fn classify_error(err: &ContractError) -> Class {
     let msg = err.to_string();
     if matches!(err, ContractError::Cancelled) {
@@ -688,21 +718,37 @@ impl InvocationRunner {
                 patch_artifact_id: moves.patch.clone(),
                 previous_patch_artifact_ids: moves.previous_patches.clone(),
                 ..details
-            });
+            })
+            .map(|s| mask_serde(&s));
         let mut result = InvocationResult {
             invocation_id: plan.invocation_id.clone(),
             error_class: outcome.error_class(),
-            error_message,
+            error_message: error_message.map(|m| mask_secrets(&m).into_owned()),
             started_at_utc_ms: started_at,
             first_output_at_utc_ms: trace.first_output_at,
             duration_ms: u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX),
-            cli_session_id: trace.session_id.clone(),
-            final_text: Some(trace.summary.text.clone()).filter(|t| !t.is_empty()),
-            reasoning_text: Some(trace.reasoning.clone()).filter(|t| !t.is_empty()),
-            output_validation: trace.records.clone(),
-            usage: usage.into_iter().map(|(_, u)| u).collect(),
+            cli_session_id: trace
+                .session_id
+                .as_deref()
+                .map(|s| mask_secrets(s).into_owned()),
+            final_text: Some(trace.summary.text.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            reasoning_text: Some(trace.reasoning.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            output_validation: mask_serde(&trace.records),
+            usage: usage
+                .into_iter()
+                .map(|(_, mut u)| {
+                    u.model = mask_secrets(&u.model).into_owned();
+                    u
+                })
+                .collect(),
             meant_harness_id: moves.reason.map(|_| moves.meant.harness_id.clone()),
-            meant_model: moves.reason.map(|_| moves.meant.model.clone()),
+            meant_model: moves
+                .reason
+                .map(|_| mask_secrets(&moves.meant.model).into_owned()),
             moved_reason: moves.reason,
             attempt: None,
             usage_incomplete: incomplete.then_some(true),
@@ -730,7 +776,7 @@ impl InvocationRunner {
         if let Err(message) = stored {
             // A lost event fails the invocation, as a lost event fails a flow run.
             result.error_class = Some(Class::InternalError);
-            result.error_message = Some(message);
+            result.error_message = Some(mask_secrets(&message).into_owned());
         }
         result
     }
@@ -1410,7 +1456,8 @@ async fn persist(
     if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
-        let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
+        let masked_log = mask_raw_bytes(raw_log);
+        let put = assets.put_bytes(&masked_log, &name, AssetKind::Log, "text/plain", node_id);
         match put.await {
             Ok(log_asset) => {
                 sealed_log = Some(log_asset.clone());
