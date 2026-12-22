@@ -7,8 +7,12 @@
 //! end or `BLOCK_LIMIT`. It is [`MaskedStream`] over the whole text, so any cutting gives the same
 //! bytes. A byte leaves once no tracker can still remove it; a value undecided for `HOLD_LIMIT`
 //! bytes counts as a key. Patterns that do not load turn a text into the mark. Stricter than the
-//! scan: a `-` that does not stand inside a word does not join the word after it (a removed line
-//! of a diff, `--NAME=`). Not caught: a name and its value on two lines of a diff.
+//! scan: a `-` outside a word or after a digit does not join the word after it (a removed line of
+//! a diff, `--NAME=`, a context line of a search). The promise is that the scan finds nothing in
+//! the output; a second pass may still change it once (a mark is longer than a short token, so a
+//! mention of the marker near its 256-byte wait can go then). Not caught: a name and its value on
+//! two lines of a diff; a `-` right after a colour code; a line break escaped twice; in a block,
+//! a tab written as a code point escape or slashes escaped by a JSON writer.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -81,10 +85,11 @@ pub struct MaskedStream {
     pats: Pats,
     pos: usize,
     /// The scan's view of the next byte: not at a word start, after odd backslashes, the quote
-    /// before it (escaped or not).
+    /// before it (escaped or not); and whether the byte before it is a digit.
     in_word: bool,
     odd: bool,
     quote: (Option<u8>, bool),
+    digit: bool,
     cands: Vec<Cand>,
     pems: Vec<Pem>,
     /// Bytes a tracker may still remove, each with whether one did.
@@ -163,9 +168,10 @@ impl MaskedStream {
             }
         }
         let (odd, quote) = (self.odd, matches!(byte, b'"' | b'\''));
-        let joins = is_key_byte(byte) && (byte != b'-' || self.in_word);
+        let joins = is_key_byte(byte) && (byte != b'-' || (self.in_word && !self.digit));
         self.in_word = joins && !(matches!(byte, b'n' | b'r' | b't') && odd);
         self.quote = (quote.then_some(byte), byte == b'"' && odd);
+        self.digit = byte.is_ascii_digit();
         (self.odd, self.pos) = (byte == b'\\' && !odd, pos + 1);
     }
 
@@ -596,20 +602,31 @@ mod tests {
         masked
     }
 
-    /// Whether the scan reports a hit, also once each `-` that begins a word is a `+` (a value
-    /// byte that is no word byte): the one rule in which the mask is stricter than the scan.
-    fn hit(text: &str) -> bool {
-        let mut apart = text.as_bytes().to_vec();
-        let (mut in_word, mut odd) = (false, false);
-        for byte in &mut apart {
-            if *byte == b'-' && !in_word {
-                *byte = b'+';
-            }
-            in_word = is_key_byte(*byte) && !(matches!(*byte, b'n' | b'r' | b't') && odd);
-            odd = *byte == b'\\' && !odd;
+    /// What makes the scan report a hit: 0 nothing, 1 the text, else the rule of the first `-`
+    /// after which the mask starts a word that the scan does not (2 a `-` outside a word, 3 a `-`
+    /// after a digit) and the scan hits the rest read as a text of its own. Never asks the mask.
+    fn hit(text: &str) -> u8 {
+        let bytes = text.as_bytes();
+        let hits = |t: &[u8]| !collect_secret_pattern_hits(&String::from_utf8_lossy(t)).is_empty();
+        if hits(bytes) {
+            return 1;
         }
-        let hits = |t: &str| !collect_secret_pattern_hits(t).is_empty();
-        hits(text) || hits(&String::from_utf8_lossy(&apart))
+        let (mut in_word, mut odd) = (false, false);
+        for (i, &byte) in bytes.iter().enumerate() {
+            let after_digit = i > 0 && bytes[i - 1].is_ascii_digit();
+            let rule = match byte {
+                b'-' if !in_word => 2,
+                b'-' if after_digit => 3,
+                _ => 0,
+            };
+            if rule > 0 && hits(&bytes[i + 1..]) {
+                return rule;
+            }
+            in_word =
+                rule == 0 && is_key_byte(byte) && !(matches!(byte, b'n' | b'r' | b't') && odd);
+            odd = byte == b'\\' && !odd;
+        }
+        0
     }
 
     fn stream(pieces: &[&[u8]]) -> (Vec<u8>, Vec<Vec<u8>>) {
@@ -724,7 +741,7 @@ mod tests {
         texts.push("Bearer authentication is used here".to_owned());
         for text in &texts {
             let masked = checked(text);
-            assert_eq!(masked != *text, hit(text), "{text:?} -> {masked:?}");
+            assert_eq!(masked != *text, hit(text) > 0, "{text:?} -> {masked:?}");
             if text.starts_with('{') {
                 assert!(serde_json::from_str::<serde_json::Value>(&masked).is_ok());
             }
@@ -777,6 +794,9 @@ mod tests {
             "\n-",
             " --",
             "\"-",
+            // A hyphen after a digit: the context lines of a search.
+            "\n12-",
+            "a/.env-3-",
             MARK,
         ]
         .into_iter()
@@ -796,7 +816,7 @@ mod tests {
             format!("DEPLOY_TOKEN=\n  \"{two}\""),
             g.text(BASE64, 20),
         ]);
-        let mut by_rule = 0;
+        let mut by_rule = [0; 4];
         for round in 0..4000 {
             let count = 1 + g.below(24);
             let mut parts: Vec<String> = (0..count)
@@ -812,8 +832,9 @@ mod tests {
             }
             let text = parts.concat();
             let masked = checked(&text);
-            assert_eq!(masked != text, hit(&text), "{text:?} -> {masked:?}");
-            by_rule += usize::from(masked != text && collect_secret_pattern_hits(&text).is_empty());
+            let kind = hit(&text);
+            assert_eq!(masked != text, kind > 0, "{text:?} -> {masked:?}");
+            by_rule[usize::from(kind)] += 1;
             assert!(
                 !rows.iter().any(|row| leaks(masked.as_bytes(), row)),
                 "{masked:?}"
@@ -824,7 +845,10 @@ mod tests {
             let (all, _) = stream(&[&bytes[..i], &bytes[i..j], &bytes[j..]]);
             assert_eq!(all, masked.as_bytes(), "{text:?} cut at {i}, {j}");
         }
-        assert!(by_rule >= 100, "{by_rule} texts reach the hyphen rule");
+        assert!(
+            by_rule[2] >= 100 && by_rule[3] >= 50,
+            "{by_rule:?} texts by the hyphen rules"
+        );
     }
 
     #[test]
@@ -1010,6 +1034,48 @@ mod tests {
         let joined = format!("my-DEPLOY_TOKEN={value} x-{key} run --model=x --effort=high -v");
         assert!(collect_secret_pattern_hits(&joined).is_empty());
         assert_eq!(mask_secrets(&joined), joined.as_str());
+    }
+
+    #[test]
+    fn a_hyphen_after_a_digit_does_not_hide_the_word_after_it() {
+        let mut g = Gen(16);
+        let (key, value) = (shape_key(&mut g, first_shape()), g.value(LOWER, 20));
+        // The context lines of a search: number, hyphen, line; or file, hyphen, number, hyphen.
+        for (text, want) in [
+            (
+                format!("12-DEPLOY_TOKEN={value}\n"),
+                format!("12-DEPLOY_TOKEN={MARK}\n"),
+            ),
+            (
+                format!("path/to/.env-12-DEPLOY_TOKEN={value}"),
+                format!("path/to/.env-12-DEPLOY_TOKEN={MARK}"),
+            ),
+            (format!("file-12-{key} x"), format!("file-12-{MARK} x")),
+        ] {
+            assert_eq!(checked(&text), want);
+            // One byte per push and every cut in two give the same bytes.
+            let bytes = text.as_bytes();
+            assert_eq!(
+                stream(&bytes.chunks(1).collect::<Vec<_>>()).0,
+                want.as_bytes()
+            );
+            for cut in 0..=bytes.len() {
+                assert_eq!(
+                    stream(&[&bytes[..cut], &bytes[cut..]]).0,
+                    want.as_bytes(),
+                    "{cut}"
+                );
+            }
+        }
+        // Dates, versions, ranges, names, a UUID, negative numbers and options stay as they are,
+        // and a hyphen after a letter still joins the word after it.
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        let plain = format!(
+            "2026-12-21 v1.2-beta 10-20 sha-256 utf-8 {uuid} -5 x=-12 \
+            run --model=x --effort=high -v my-DEPLOY_TOKEN={value}"
+        );
+        assert_eq!(hit(&plain), 0);
+        assert_eq!(mask_secrets(&plain), plain.as_str());
     }
 
     #[test]
