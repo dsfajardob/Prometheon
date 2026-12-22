@@ -251,6 +251,7 @@ async fn test_run_code_node(
                 timeout_secs,
                 env_names,
                 reviewed: _,
+                data_fields: _,
             } => Some(StoredCodeDefaults {
                 language: *language,
                 script: script.clone(),
@@ -557,4 +558,69 @@ async fn review_code_node(
     let graph = authored_graph(flow);
     let rev = persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
     Ok((etag_header(rev), Json(graph)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use flow_contracts::{
+        FlowGraph, FlowNode, NodePosition,
+        projects_agents::{DataFieldDef, DataFieldType},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_key_in_a_code_node_field_description_is_refused_where_the_flow_is_written() {
+        let graph = FlowGraph {
+            id: FlowId::from("flw_fields"),
+            name: "Fields".to_owned(),
+            description: String::new(),
+            nodes: vec![FlowNode {
+                id: NodeId::from("code-1"),
+                label: "Price".to_owned(),
+                position: NodePosition { x: 0.0, y: 0.0 },
+                kind: NodeKind::Code {
+                    language: CodeLanguage::Python,
+                    script: "print('{}')".to_owned(),
+                    output_kind: OutputKind::Data,
+                    writes_code: false,
+                    timeout_secs: 300,
+                    env_names: Vec::new(),
+                    reviewed: true,
+                    data_fields: Some(vec![DataFieldDef {
+                        name: "total_eur".to_owned(),
+                        field_type: DataFieldType::Number,
+                        required: true,
+                        description: Some(format!("sk-{}", "a1".repeat(12))),
+                    }]),
+                },
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                ui_meta: None,
+            }],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let Err(DaemonError::FieldValidation(refused)) = validate_flow_for_write(&graph) else {
+            panic!("a key in a field description must be refused");
+        };
+        let named: Vec<(&str, &str)> = refused
+            .iter()
+            .map(|e| (e.code.as_str(), e.field.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                "forbidden_secret",
+                "nodes[0].kind.Code.data_fields[0].description"
+            )]
+        );
+        assert_eq!(
+            DaemonError::FieldValidation(refused)
+                .into_response()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
 }

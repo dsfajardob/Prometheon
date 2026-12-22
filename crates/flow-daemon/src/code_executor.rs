@@ -207,6 +207,7 @@ impl NodeExecutor for CodeExecutor {
             timeout_secs,
             ref env_names,
             reviewed,
+            data_fields: _,
         } = req.node.kind
         else {
             return Err(ContractError::InvalidInput(format!(

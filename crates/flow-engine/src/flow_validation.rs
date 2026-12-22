@@ -1697,6 +1697,7 @@ mod tests {
                     timeout_secs,
                     env_names: env_names.into_iter().map(str::to_owned).collect(),
                     reviewed: true,
+                    data_fields: None,
                 },
                 turn,
             )

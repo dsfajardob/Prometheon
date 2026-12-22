@@ -201,6 +201,7 @@ fn make_code_node(
         timeout_secs,
         env_names: env_names.into_iter().map(str::to_owned).collect(),
         reviewed,
+        data_fields: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
@@ -1380,6 +1381,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             timeout_secs: 10,
             env_names: Vec::new(),
             reviewed: true,
+            data_fields: None,
             turn_id: Some(step_id),
             round_id: Some("round_1".to_owned()),
             parent_loop_id: None,

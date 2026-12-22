@@ -10,7 +10,10 @@
 //! Every path built from an id goes through one check, so an id can never point outside the
 //! workspace's own folder.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    num::NonZeroU32,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::Serialize;
 use specta::Type;
@@ -237,6 +240,28 @@ impl WorkspacePaths {
         Some(self.session_docs_dir(session_id)?.with_file_name("staging"))
     }
 
+    /// `sessions/<session_id>/rounds/<round>`: what a session's nodes returned in one round.
+    #[must_use]
+    pub fn session_round_dir(&self, session_id: &SessionId, round: NonZeroU32) -> Option<PathBuf> {
+        let rounds = self.session_docs_dir(session_id)?.with_file_name("rounds");
+        Some(rounds.join(round.to_string()))
+    }
+
+    /// One node's file in that folder: `<node_id>.json` for data, a verdict or cards,
+    /// `<node_id>.md` for text.
+    #[must_use]
+    pub fn session_round_output_file(
+        &self,
+        session_id: &SessionId,
+        round: NonZeroU32,
+        node_id: &NodeId,
+        structured: bool,
+    ) -> Option<PathBuf> {
+        let extension = if structured { "json" } else { "md" };
+        let file_name = format!("{}.{extension}", segment(node_id.as_str())?);
+        Some(self.session_round_dir(session_id, round)?.join(file_name))
+    }
+
     #[must_use]
     pub fn library_source_dir(&self, source_id: &LibrarySourceId) -> Option<PathBuf> {
         Some(self.root.join("library").join(segment(source_id.as_str())?))
@@ -312,6 +337,43 @@ mod tests {
                 None,
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn round_files_stay_inside_the_session_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        let (session, node) = (SessionId::new("ses_1"), NodeId::new("agent-qa"));
+        let round = NonZeroU32::MIN.saturating_add(2);
+        let dir = "/work/shop/.prometheon/sessions/ses_1/rounds/3";
+        assert_eq!(
+            paths.session_round_dir(&session, round),
+            Some(PathBuf::from(dir))
+        );
+        for (structured, name) in [(true, "agent-qa.json"), (false, "agent-qa.md")] {
+            assert_eq!(
+                paths.session_round_output_file(&session, round, &node, structured),
+                Some(Path::new(dir).join(name))
+            );
+        }
+        for bad in ["", "..", "../x", "a/b", "/abs", "."] {
+            assert_eq!(
+                paths.session_round_dir(&SessionId::new(bad), round),
+                None,
+                "{bad:?}"
+            );
+            for (session_id, node_id) in [(bad, "agent-qa"), ("ses_1", bad)] {
+                assert_eq!(
+                    paths.session_round_output_file(
+                        &SessionId::new(session_id),
+                        round,
+                        &NodeId::new(node_id),
+                        true
+                    ),
+                    None,
+                    "{session_id:?} {node_id:?}"
+                );
+            }
         }
     }
 

@@ -766,6 +766,10 @@ pub fn collect_types() -> Types {
         .register::<LabAdoptResponse>()
         // KEYS-01: the key of a piece of work in a session run.
         .register::<crate::RunKey>()
+        // CONTEXT-01: the names of a flow's values and what one round holds under them.
+        .register::<crate::ContextRef>()
+        .register::<crate::ContextNodeValue>()
+        .register::<crate::FlowContextSnapshot>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

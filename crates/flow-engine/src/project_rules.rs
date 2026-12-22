@@ -3176,6 +3176,7 @@ mod tests {
                     timeout_secs: 30,
                     env_names: Vec::new(),
                     reviewed: true,
+                    data_fields: None,
                 },
                 None,
             )],
