@@ -3,6 +3,7 @@ import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   BreakReason,
   EphemeralEvent,
+  InsideChangedEvent,
   LimitHoldSummary,
   LogLineEntry,
   NodeId,
@@ -15,12 +16,15 @@ import type {
   TokenUsage,
 } from '@prometheon/contracts';
 import type { DurableEventFrame } from './eventStreamClient';
+import { applyInsideChange } from './insideRun';
+import type { InsideChange, InsideReadState } from './insideRun';
 import {
   appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, dropEndedInvocations, endLiveInvocation,
   readLiveInvocationEnd,
 } from './liveProgress';
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
+import { parseRunProcessRecord, parseSubRunRecord } from './spec003ApiClient';
 
 export type WebSocketConnectionState =
   | 'disconnected'
@@ -93,6 +97,22 @@ export interface RunTelemetryStoreState {
    * text, which goes when its last pinned watch ends.
    */
   readonly watchLiveInvocation: (sessionId: SessionId, invocationId: string, pinned?: boolean) => () => void;
+  /**
+   * The inside of each followed invocation, from its `inside_changed` frames: the count of
+   * sub-agents at work and the working ones. Goes on `invocation_finished` and with its last watch.
+   */
+  readonly liveInsideByInvocationId: Readonly<Record<string, InsideChangedEvent>>;
+  /** The inside read of each invocation a view watches with `watchInvocationInside`. Goes with its last watch. */
+  readonly insideByInvocationId: Readonly<Record<string, InsideReadState>>;
+  /**
+   * A view shows the sub-agents and processes of an invocation. Watches are counted per invocation:
+   * the first reads `GET /api/invocations/{id}/inside` and the session's events (`subagent_started`,
+   * `subagent_ended`, `process_left_running`) keep the answer current; those that come while a read
+   * is out are laid over its answer in order. A lag, an event this client cannot read and the end of
+   * the invocation read it again. The result ends this watch (a second call does nothing); an answer
+   * that comes after the last watch ended is dropped. Without the route nothing is watched.
+   */
+  readonly watchInvocationInside: (sessionId: SessionId, invocationId: string) => () => void;
 }
 
 const ZERO_TOKENS: TokenUsage = {
@@ -423,8 +443,11 @@ export const useRunTelemetryStore: UseBoundStore<
   liveOverflow: 0,
   liveRunningBySession: {},
   liveTextByInvocationId: {},
+  liveInsideByInvocationId: {},
+  insideByInvocationId: {},
   watchLiveSession,
   watchLiveInvocation: watchLive,
+  watchInvocationInside: watchInside,
 
   setLimitHolds(holds: readonly LimitHoldSummary[]): void {
     set({ limitHolds: holds });
@@ -529,8 +552,23 @@ interface LiveSession {
   close: () => void;
 }
 
+/** A view's watch of the inside of one invocation. */
+interface InsideWatch {
+  readonly sessionId: SessionId;
+  /** It holds a place on the session's listener; `false`: no stream client, the read alone. */
+  readonly live: boolean;
+  count: number;
+  /** Reads sent so far: only the newest one's answer is taken. */
+  reads: number;
+  /** Changes that came while a read is out, in order; `null`: none is out. */
+  pending: InsideChange[] | null;
+}
+
+// Each map loses its entry with the last watch of its key: nothing here grows for the life of the app.
 const liveWatches = new Map<string, LiveWatch>();
 const liveSessions = new Map<SessionId, LiveSession>();
+const insideWatches = new Map<string, InsideWatch>();
+const INSIDE_EVENT_TYPES: ReadonlySet<string> = new Set(['subagent_started', 'subagent_ended', 'process_left_running']);
 let liveWatchOrder = 0;
 const noRelease = (): void => {};
 const NO_RUNNING: readonly RunningInvocation[] = Object.freeze([]);
@@ -563,6 +601,20 @@ function setRunning(
   });
 }
 
+function setLiveInside(invocationId: string, value: InsideChangedEvent | undefined): void {
+  useRunTelemetryStore.setState((state) => {
+    const liveInsideByInvocationId = putEntry(state.liveInsideByInvocationId, invocationId, value);
+    return liveInsideByInvocationId === state.liveInsideByInvocationId ? state : { liveInsideByInvocationId };
+  });
+}
+
+function setInsideRead(invocationId: string, next: (prev: InsideReadState | undefined) => InsideReadState | undefined): void {
+  useRunTelemetryStore.setState((state) => {
+    const insideByInvocationId = putEntry(state.insideByInvocationId, invocationId, next(state.insideByInvocationId[invocationId]));
+    return insideByInvocationId === state.insideByInvocationId ? state : { insideByInvocationId };
+  });
+}
+
 function dropLiveText(invocationId: string): void {
   useRunTelemetryStore.setState((state) => {
     const liveTextByInvocationId = putEntry(state.liveTextByInvocationId, invocationId, undefined);
@@ -587,14 +639,18 @@ function rebalanceLiveFollows(): void {
   if (useRunTelemetryStore.getState().liveOverflow !== choice.overflow) useRunTelemetryStore.setState({ liveOverflow: choice.overflow });
 }
 
-// Only a followed invocation takes frames: an overflow or finished one holds no running picture.
-function receiveLiveEphemeral(event: EphemeralEvent): void {
+// Only a followed invocation takes frames, on its own session's socket: an overflow or finished one holds no running picture.
+function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void {
   const invocationId = event.invocation_id, payload = event.payload;
   const watch = liveWatches.get(invocationId);
-  if (watch === undefined || watch.unfollow === null) return;
+  if (watch === undefined || watch.unfollow === null || watch.sessionId !== sessionId) return;
   if (payload.type === 'progress') {
     const receivedAtMs = Date.now();
     setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, payload, receivedAtMs));
+    return;
+  }
+  if (payload.type === 'inside_changed') {
+    setLiveInside(invocationId, { active_subagents: payload.active_subagents, working: payload.working ?? [] });
     return;
   }
   if ((payload.type !== 'text_delta' && payload.type !== 'reasoning_delta') || watch.pinned === 0) return;
@@ -607,13 +663,19 @@ function receiveLiveEphemeral(event: EphemeralEvent): void {
 }
 
 function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void {
+  if (frame.stream === 'session' && INSIDE_EVENT_TYPES.has(frame.eventType)) { receiveInsideEvent(sessionId, frame); return; }
   if (frame.stream !== 'session' || (frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished')) return;
   setRunning(sessionId, (prev) => applyRunningInvocationEvent(prev, frame));
   if (frame.eventType !== 'invocation_finished') return;
   const named = frame.event['invocation_id'];
   const invocationId = typeof named === 'string' ? named : frame.invocation_id;
-  const watch = invocationId === null ? undefined : liveWatches.get(invocationId);
-  if (invocationId === null || watch === undefined || watch.ended) return;
+  if (invocationId === null) return;
+  setLiveInside(invocationId, undefined);
+  // Its end writes the run's sub-agent figures: a watched inside is read again.
+  const inside = insideWatches.get(invocationId);
+  if (inside?.sessionId === sessionId) readInside(invocationId, inside);
+  const watch = liveWatches.get(invocationId);
+  if (watch === undefined || watch.ended) return;
   watch.ended = true;
   const end = readLiveInvocationEnd(frame.event);
   setLiveView(invocationId, (prev) => (prev === undefined ? undefined : endLiveInvocation(prev, end)));
@@ -638,11 +700,16 @@ function openLiveSession(sessionId: SessionId): boolean {
   const entry: LiveSession = { refs: 1, lagged: false, close: noRelease };
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
-    onEphemeral: receiveLiveEphemeral,
+    onEphemeral: (event): void => { receiveLiveEphemeral(sessionId, event); },
     onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
     // Events were lost: once the socket is back, the list says which runs ended in the gap; the others stay.
     onLagged: (): void => { entry.lagged = true; },
-    onStateChange: (state): void => { if (state === 'connected' && entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); } },
+    onStateChange: (state): void => {
+      if (state !== 'connected' || !entry.lagged) return;
+      entry.lagged = false;
+      seedLiveRunning(sessionId, entry);
+      for (const [invocationId, watch] of insideWatches) if (watch.sessionId === sessionId) readInside(invocationId, watch);
+    },
   });
   entry.close = (): void => { handle.close(); };
   seedLiveRunning(sessionId, entry);
@@ -692,9 +759,87 @@ function watchLive(sessionId: SessionId, invocationId: string, pinned: boolean =
     liveWatches.delete(invocationId);
     watch.unfollow?.();
     setLiveView(invocationId, () => undefined);
+    setLiveInside(invocationId, undefined);
     rebalanceLiveFollows();
     closeLiveSession(watch.sessionId);
   };
+}
+
+// `null`: the event holds no record this client can read; the inside is then read again.
+function readInsideChange(frame: DurableEventFrame): InsideChange | null {
+  try {
+    if (frame.eventType === 'process_left_running') return { process: parseRunProcessRecord(frame.event['process'], 'process_left_running.process') };
+    const subRun = frame.event['sub_run'];
+    return subRun === undefined || subRun === null ? null : { subRun: parseSubRunRecord(subRun, `${frame.eventType}.sub_run`) };
+  } catch {
+    return null;
+  }
+}
+
+// A sub-agent's events name the invocation it ran inside; a process's names its own.
+function receiveInsideEvent(sessionId: SessionId, frame: DurableEventFrame): void {
+  const named = frame.event['parent_invocation_id'] ?? frame.event['invocation_id'];
+  const watch = typeof named === 'string' ? insideWatches.get(named) : undefined;
+  if (typeof named !== 'string' || watch === undefined || watch.sessionId !== sessionId) return;
+  const change = readInsideChange(frame);
+  if (change === null) { readInside(named, watch); return; }
+  if (watch.pending !== null) { watch.pending.push(change); return; }
+  setInsideRead(named, (prev) => (prev?.status === 'ready' ? { status: 'ready', inside: applyInsideChange(prev.inside, change) } : prev));
+}
+
+function readInside(invocationId: string, watch: InsideWatch): void {
+  const client = useSessionStore.getState().client;
+  if (client?.getInvocationInside === undefined) return;
+  watch.reads += 1;
+  watch.pending = [];
+  const ticket = watch.reads;
+  const current = (): boolean => insideWatches.get(invocationId) === watch && watch.reads === ticket;
+  client.getInvocationInside(invocationId).then(
+    (answer): void => {
+      if (!current()) return;
+      const changes = watch.pending ?? [];
+      watch.pending = null;
+      setInsideRead(invocationId, () => ({ status: 'ready', inside: changes.reduce(applyInsideChange, answer) }));
+    },
+    (err: unknown): void => {
+      if (!current()) return;
+      watch.pending = null;
+      const message = err instanceof Error ? err.message : String(err);
+      setInsideRead(invocationId, (prev) => (prev?.status === 'ready' ? prev : { status: 'failed', message }));
+    },
+  );
+}
+
+function watchInside(sessionId: SessionId, invocationId: string): () => void {
+  const existing = insideWatches.get(invocationId);
+  if (existing !== undefined) existing.count += 1;
+  else {
+    if (useSessionStore.getState().client?.getInvocationInside === undefined) return noRelease;
+    const watch: InsideWatch = { sessionId, live: openLiveSession(sessionId), count: 1, reads: 0, pending: null };
+    insideWatches.set(invocationId, watch);
+    setInsideRead(invocationId, () => ({ status: 'loading' }));
+    readInside(invocationId, watch);
+  }
+  let released = false;
+  return (): void => {
+    if (released) return;
+    released = true;
+    const watch = insideWatches.get(invocationId);
+    if (watch === undefined) return;
+    watch.count -= 1;
+    if (watch.count > 0) return;
+    insideWatches.delete(invocationId);
+    setInsideRead(invocationId, () => undefined);
+    if (watch.live) closeLiveSession(watch.sessionId);
+  };
+}
+
+export function selectLiveInside(invocationId: string): (state: RunTelemetryStoreState) => InsideChangedEvent | undefined {
+  return (state: RunTelemetryStoreState): InsideChangedEvent | undefined => state.liveInsideByInvocationId[invocationId];
+}
+
+export function selectInvocationInside(invocationId: string): (state: RunTelemetryStoreState) => InsideReadState | undefined {
+  return (state: RunTelemetryStoreState): InsideReadState | undefined => state.insideByInvocationId[invocationId];
 }
 
 export function selectRunningInvocations(
