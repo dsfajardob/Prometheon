@@ -18,42 +18,46 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 ## Line A now
 - **On `dev`:** EPC-007, EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3;
   **workspace schema 37**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
-- **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; all tasks merged, feature
-  reviews running), `CHAT` (reviewed twice, third full gate), `ORCHESTRATOR`, `QUESTIONS` (011), `COACH` (014),
-  `ENVIRONMENT` (018), `INSIDE` (012; contract merged, split into 22 rows, cut from LIVE); contracts and
-  pre-flight notes for `ATTENTION` (011), `KEYS`, `CUSTOM` (006).
+- **In flight since 2026-12-21**, each cut from `dev` (`d05b00bb`): `LIVE` (012; reviewed FIX twice, one fix
+  round running on `gate/EPC-012-LIVE`), `CHAT` (full gate PASS; browser check found 3 fixes, round running on
+  `gate/EPC-011-CHAT`), `ORCHESTRATOR` (03 and 06 merged; 04 building), `QUESTIONS` (03 reviewed and fixed),
+  `ATTENTION` (011; contract merged, 7 rows; 01B and 03 building), `COACH` (014; 03 and 05 merged, 03B next),
+  `ENVIRONMENT` (018; 04B in its last gate), `INSIDE` (012; 25 rows; 02B and 07 merged, 02 and 06 in review, 03
+  building on the recordings), `KEYS` (006; contract merged), `CUSTOM` (006; contract in its gate).
   The 011 features are stacked: ORCHESTRATOR and QUESTIONS hold CHAT-05 (merged in by the orchestrator).
+- **Recordings (2026-12-21):** real output of `claude`, `codex`, `opencode`, `agy` and `pi`, made once by the
+  orchestrator with the user's permission, is in `tests/fixtures/subagents/` on the INSIDE branch (README inside).
 - Per feature: rulings in `.worktrees/_orchestration/recheck/<FEATURE>.md`, reviews in `reviews/`, the agents'
   rulebooks `briefs/_line-a-implementer.md` and `_line-a-contract-agent.md` (none tracked by Git).
 - Implementers do not run the fast gate (two slots, long queue): narrow checks, commit, stop; the orchestrator
-  gates. A task branch that holds a feature merge is gated with `--base <that merge commit>`.
+  gates, with `GATE_NO_LOCK=1` for one extra gate of its own while the 5-minute load is under 12. A task branch that holds a feature merge is gated with `--base <that merge commit>`.
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
 - Handoffs: H1, H2, H3 delivered. Next: H4 (011 ORCHESTRATOR, ATTENTION), H6 (012 INSIDE).
 
 ## Waiting on the user
 1. Merge `dev` into `main` (nothing is pushed).
-2. The commit identity fallback when no Git identity is set (IDENTITY-FALLBACK).
-3. Whether to close the Emergency Stop window gap (runs started in the 5 s before a stop escape it).
-4. The word for a session's size: "Appetite" (kept) or "Size".
-5. Estimates from history: cards "on the same model" as a preference (kept) or as a rule.
-6. One short real run of `claude` and of `codex` (first and resumed) to record each CLI's stream: the
-   LIVE-02 review believes two token counts are too high (Claude repeats a message's usage per content
-   block; a resumed Codex session states the whole total again). Tests never call a real CLI.
-7. `resume_session` by chat: not served, because a reply in flight could lift a quota, limit or user pause.
-   Keep it so (recommended), let Resume cancel a pending pause, or let the coordinator answer when paused.
-8. A project settings file that cannot be read refuses the run (ruled); or run under the strictest defaults.
-9. Builder and API keys (ENVIRONMENT-06): an app-level tick storing the variable's NAME (planned), or a documented limit.
-10. INSIDE: recorded sub-agent runs of each CLI (extends 6; blocks INSIDE-03, 03B, 03C, 04), and whether the
-   process watch keeps command lines (the spec) or the program name only (ruled, hard constraint 2).
+
+## Decided by the user on 2026-12-21 (each is recorded in its feature note)
+- Only the person resumes a session; the chat's `resume_session` stays unserved.
+- A project settings file that cannot be read refuses the run.
+- Builder and API keys: an app-level tick in Settings that stores the variable's NAME (ENVIRONMENT-06).
+- Process watch: the program name only; a hover or a click shows the full command, read from the system at
+  that moment, only while the process runs, and nothing of it is kept (INSIDE-05C, 06G, 07D).
+- Recordings of the five CLIs and one resumed run of `claude` and `codex`: allowed and made.
+- A Claude agent may start sub-agents unless its switch turns them off (INSIDE-03).
+- Close the Emergency Stop window (a small daemon task, to schedule). "Appetite" becomes "Size" on screen (a UI
+  rename after LIVE and ATTENTION merge; new text already says "size").
+- Keep the commit identity fallback ("Prometheon <prometheon@local>") and the estimates' same-model preference.
 
 ## Line A backlog (small, not in the plan rows)
 - `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
 - Resolve a conflict fix card's owner before `bring_target_in`; a routing test through `compile_turn_slice`;
   PlanView `ownerLabel` step titles in `describe_routes`.
 - A route listing a workspace's past invocations (lab recorded-run picker).
-- Token counts, after the recordings of item 6: a per-message key on `CliHarnessBackend` (Claude) and a
-  baseline for a resumed Codex session. About 40 lines each.
+- Token counts, both proven by the recordings: Claude repeats a message's usage on every content block (a
+  per-message key; INSIDE-03 fixes it if small) and a resumed Codex session states the whole total again (a
+  baseline from `last_token_usage`; about 30 lines). Also: `opencode run` 2.6.5 lists no `--tools` flag.
 - Each open session holds two sockets since LIVE-06 (the shared stream and `watchSession`'s). Join them.
 - A run started from the flow workbench names no session, so its nodes cannot show live activity.
 - ENVIRONMENT: the check-command filter is reached only from tests (no caller sets `check_command`).
@@ -67,7 +71,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 `steps_progress_in_order_and_prerequisites_hold` (a race in the session's finish; LIVE's review rules on it),
 `turn_transitions_integration::a_stopped_daemons…`, `provider_detect::timeout_guard_aborts_hanging_probe…`,
 `cards_board_integration::card_text_routes_refuse_secrets_control_chars_and_oversize_values`,
-`card_review_integration::a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_build` (under load).
+`card_review_integration::a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_build` (under load),
+`card_progress_integration::the_read_shows_the_cards_at_work…` (under load; 3 of 3 on rerun).
 
 ## Process lessons
 - Never `git stash`; never `while pgrep -f` loops; in zsh quote `"${B}:path"` and split pid lists with `${=pids}`.
@@ -77,5 +82,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-497 of 708 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+505 of 716 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
