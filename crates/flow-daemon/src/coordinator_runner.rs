@@ -55,14 +55,21 @@ use crate::{
     conversations_db::{UserConversationPair, user_conversation_id},
     coordinator_tools::{CoordinatorChatRef, served, session_state_json},
     emergency_stop::LooseCli,
-    error::Spec002ApiError,
+    error::{DaemonError, Spec002ApiError},
     invocation_runner::{CoordinatorReply, InvocationRequest},
     preferences_routes::effective_preferences,
+    questions_db as qdb,
     routes::AppState,
+    run_manager::RunManager,
+    secret_scan::detect_secret_pattern,
     sessions_routes::{find_session_store_for_write, load_agents_vec_for_scope},
     settings::read_coordinator_settings,
     workspace_stores::WorkspaceStore,
 };
+use flow_contracts::{
+    AgentConfigFile, FallbackList, QuestionAnsweredBy, QuestionTarget, UserQuestion,
+};
+use flow_engine::question_rules as qr;
 
 const EMERGENCY_STOP: &str = "An emergency stop is under way, so nobody answers in this chat now.";
 const CUT: &str = "The reply was stopped before it was finished.";
@@ -115,12 +122,29 @@ pub struct CoordinatorRuns(Arc<Mutex<Replies>>);
 #[derive(Debug, Default)]
 struct Replies {
     threads: Vec<Thread>,
+    auto_answers: Vec<(SessionId, String, CancellationToken)>,
     next_id: u64,
-    /// Every reply task, so a stopping daemon can wait for it.
+    /// Every reply or auto-answer task, so a stopping daemon can wait for it.
     tasks: Vec<tokio::task::JoinHandle<()>>,
     closed: bool,
     /// A reply's longest time; `None`: [`CONSULT_TIMEOUT_SECS`].
     time_cap: Option<NonZeroU32>,
+}
+
+struct AutoAnswerGuard(
+    Arc<Mutex<Replies>>,
+    SessionId,
+    String,
+    Arc<dyn Fn() + Send + Sync>,
+);
+
+impl Drop for AutoAnswerGuard {
+    fn drop(&mut self) {
+        lock(&self.0)
+            .auto_answers
+            .retain(|a| !(a.0 == self.1 && a.1 == self.2));
+        (self.3)();
+    }
 }
 
 /// A chat thread with a reply in flight; `id` tells this claim from a later one.
@@ -254,11 +278,24 @@ impl CoordinatorRuns {
 
     /// Cuts every reply in flight in session `session_id`; what waits gets one note.
     pub fn cut(&self, session_id: &SessionId) {
-        let mut replies = lock(&self.0);
-        for thread in (replies.threads.iter_mut()).filter(|t| &t.session_id == session_id) {
+        for thread in (lock(&self.0).threads.iter_mut()).filter(|t| &t.session_id == session_id) {
             thread.stopped = true;
             thread.token.cancel();
         }
+        self.cut_auto_answers(session_id);
+    }
+
+    pub fn cut_auto_answers(&self, sid: &SessionId) {
+        for a in lock(&self.0).auto_answers.iter().filter(|a| &a.0 == sid) {
+            a.2.cancel();
+        }
+    }
+
+    pub fn auto_busy(&self, sid: &SessionId, inv: Option<&str>) -> bool {
+        lock(&self.0)
+            .auto_answers
+            .iter()
+            .any(|a| &a.0 == sid && inv.is_none_or(|i| a.1 == i))
     }
 
     /// For tests: a reply's longest time, [`CONSULT_TIMEOUT_SECS`] until set and never above it.
@@ -284,6 +321,9 @@ impl CoordinatorRuns {
             for thread in &mut replies.threads {
                 thread.stopped = true;
                 thread.token.cancel();
+            }
+            for auto in &replies.auto_answers {
+                auto.2.cancel();
             }
             std::mem::take(&mut replies.tasks)
         };
@@ -818,7 +858,7 @@ async fn answer_thread(
         }
         let run_id = RunId::new(generate_prefixed_ulid("chat"));
         let answer = Box::pin(run_reply(
-            &state,
+            &state.run_manager,
             &store,
             &now.resolved,
             now.prompt,
@@ -1015,7 +1055,7 @@ pub(crate) type Answered = (String, AgentAttribution, String);
     reason = "internal helper taking pre-resolved reply parameters"
 )]
 async fn run_reply(
-    state: &AppState,
+    runs: &RunManager,
     store: &WorkspaceStore,
     resolved: &ResolvedCoordinator,
     mut prompt: ComposedPromptBundle,
@@ -1024,7 +1064,7 @@ async fn run_reply(
     run_id: &RunId,
     cancel: CancellationToken,
 ) -> Result<Answered, (String, Option<String>)> {
-    let registry = state.harness_registry.as_ref();
+    let registry = runs.harnesses();
     let (s, profile) = (&resolved.settings, &resolved.profile);
     let name = &profile.name;
     let not_runnable = || (format!("{name} cannot run on a CLI."), None);
@@ -1033,7 +1073,7 @@ async fn run_reply(
         snapshot.harness_class = backend.class_name().to_owned();
     }
     (snapshot.provider, snapshot.model) = (s.provider.clone(), s.model.clone().unwrap_or_default());
-    let cap = state.run_manager.coordinator_runs().time_cap();
+    let cap = runs.coordinator_runs().time_cap();
     let budgets = reply_budgets(&s.budgets, cap);
     (snapshot.effort, snapshot.budgets) = (s.effort.clone(), budgets.clone());
     snapshot.system_prompt.clone_from(&s.system_prompt);
@@ -1131,7 +1171,7 @@ async fn run_reply(
         cancel,
         coordinator: Some(reply),
     };
-    let runner = state.run_manager.invocation_runner();
+    let runner = runs.invocation_runner();
     let result = runner.run(store, request).await;
     if let Some(class) = result.error_class {
         return Err((failed_words(class, name), Some(invocation_id)));
@@ -1142,10 +1182,237 @@ async fn run_reply(
     {
         ran = moved;
     }
+    let descriptors: BTreeMap<HarnessId, HarnessDescriptor> = (runs.harnesses().descriptors())
+        .into_iter()
+        .map(|d| (d.harness_id.clone(), d))
+        .collect();
     let model = Some(ran.1.as_str()).filter(|m| !m.is_empty());
-    let attribution = coordinator_attribution(profile, &ran.0, model, &harnesses(state));
+    let attribution = coordinator_attribution(profile, &ran.0, model, &descriptors);
     let text = result.final_text.unwrap_or_default();
     Ok((text, attribution, invocation_id))
+}
+
+async fn resolve_auto_responder(
+    runs: &RunManager,
+    store: &WorkspaceStore,
+    s: &Session,
+    resp: Option<&AgentId>,
+) -> Result<ResolvedCoordinator, (Option<AgentId>, String)> {
+    use crate::agent_configs as ac;
+    use DefaultCliStatus::{ModelUnavailable, Ready};
+    let no_cfg = || (resp.cloned(), NO_SETTINGS.to_owned());
+    let dir = runs.data_dir().ok_or_else(no_cfg)?;
+    let cfg = read_coordinator_settings(dir).await.map_err(|_| no_cfg())?;
+    let who = resp.cloned().or_else(|| cfg.agent_id.clone());
+    let user = (crate::settings::read_user_settings(dir).await)
+        .map_err(|_| (who.clone(), NO_SETTINGS.into()))?;
+    let mut inst = Vec::new();
+    if let Some(c) = &runs.invocation_runner().detection {
+        for d in c.get().await {
+            if d.installed {
+                inst.push(d.harness_id);
+            }
+        }
+    }
+    let descs = runs.harnesses().descriptors();
+    let cli = flow_engine::resolve_preferences(&user, None, &descs, &inst).default_cli;
+    let chosen = matches!(cli.status, Ready | ModelUnavailable);
+    let mut agents = ac::preconfigured_agent_profiles();
+    for id in [resp, cfg.agent_id.as_ref()].into_iter().flatten() {
+        if let Ok(raw) = tokio::fs::read_to_string(ac::agent_config_path(dir, id)).await
+            && detect_secret_pattern(&raw).is_none()
+            && let Ok(c) = serde_json::from_str::<AgentConfigFile>(&raw)
+            && c.agent_id == *id
+            && let Ok(p) = ac::agent_profile_from_config_file(&c, runs.harnesses(), now_utc_ms())
+        {
+            agents.retain(|a| a.id != p.id);
+            agents.push(p);
+        }
+    }
+    if let Some(pid) = &s.project_id {
+        let proj = (store.db().list_project_agents(pid).await)
+            .map_err(|_| (who.clone(), NO_AGENTS.into()))?;
+        agents.retain(|a| !proj.iter().any(|p| p.id == a.id));
+        agents.extend(proj);
+    }
+    crate::plugin_definitions::hide_inactive_agents(dir, &mut agents).await;
+    let map_d = |d: HarnessDescriptor| (d.harness_id.clone(), d);
+    let facts = Facts {
+        agents,
+        harnesses: descs.into_iter().map(map_d).collect(),
+        installed: inst.into_iter().collect(),
+        default_cli: cli.effective.filter(|_| chosen),
+    };
+    let mut res = facts.reply(resp, &cfg).map_err(|w| (who, w))?;
+    res.commands.clear();
+    let holds = crate::limit_holds::active_holds(store.db().pool()).await;
+    let held = |h: &HarnessId| holds.iter().any(|x| &x.harness_id == h);
+    let mut open = res.fallbacks.entries().to_vec();
+    open.retain(|e| !held(&e.harness_id));
+    if held(&res.settings.provider) && !open.iter().any(|e| facts.installed.contains(&e.harness_id))
+    {
+        let msg = "A plan limit hold is active on the answering agent's CLI.".into();
+        return Err((Some(res.profile.id), msg));
+    }
+    res.fallbacks = FallbackList::new(open).unwrap_or_default();
+    Ok(res)
+}
+
+pub(crate) async fn dispatch_auto_answer(
+    runs: &Arc<RunManager>,
+    store: &Arc<WorkspaceStore>,
+    s: &Session,
+    inv: String,
+    limit_held: bool,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<bool, DaemonError> {
+    let db = store.db();
+    let mut qs = db.list_pending_questions(Some(&s.id)).await?;
+    qs.retain(|q| q.invocation_id == inv);
+    let rmap = qdb::session_routed_questions(db, &s.id).await?;
+    if qs.is_empty() || qs.iter().any(|q| rmap.contains_key(&q.id)) {
+        return Ok(false);
+    }
+    let snap = s.launch_snapshot.as_ref();
+    let resp = snap.and_then(|l| l.flow.default_responder_agent_id.as_ref());
+    let res = if limit_held {
+        Err((None, "A plan limit hold is active.".into()))
+    } else {
+        resolve_auto_responder(runs, store, s, resp).await
+    };
+    let res = match res {
+        Ok(r) => r,
+        Err((who, why)) => {
+            let aid = who.or_else(|| resp.cloned());
+            let agent_id = aid.unwrap_or_else(|| AgentId::new(COORDINATOR_NODE_ID));
+            qdb::record_question_routed(store, s, &qs, QuestionTarget::Agent { agent_id }).await?;
+            qdb::record_default_fallback(store, s, &qs, &scrub_agent_chat_text(&why)).await?;
+            return Ok(true);
+        }
+    };
+    let to = QuestionTarget::Agent {
+        agent_id: res.profile.id.clone(),
+    };
+    let routed_qs = qdb::record_question_routed(store, s, &qs, to).await?;
+    if routed_qs.is_empty() {
+        return Ok(true);
+    }
+    let cid = qs.first().and_then(|q| q.card_id.as_ref());
+    let card = s.cards.iter().find(|c| Some(&c.id) == cid);
+    let all_q = db.list_session_questions(&s.id).await?;
+    let decs = db.session_decisions(&s.id).await?;
+    let prm = qr::build_auto_answer_prompt(&s.brief, card, &all_q, &decs, &routed_qs);
+    let cr = &runs.coordinator_runs().0;
+    let mut r = lock(cr);
+    if r.closed || r.auto_answers.iter().any(|a| a.0 == s.id && a.1 == inv) {
+        return Ok(false);
+    }
+    let (tok, sid) = (CancellationToken::new(), s.id.clone());
+    r.auto_answers.push((sid.clone(), inv.clone(), tok.clone()));
+    r.tasks.retain(|t| !t.is_finished());
+    let g = AutoAnswerGuard(Arc::clone(cr), sid.clone(), inv.clone(), wake);
+    let (r2, st) = (Arc::clone(runs), Arc::clone(store));
+    r.tasks.push(tokio::spawn(async move {
+        use check_coordinator_session_eligibility as elig;
+        let _g = g;
+        let get = || async {
+            let s = st.db().get_session(&sid, None).await.ok()??;
+            (s.yolo_enabled && elig(s.status, s.pause_reason.as_ref()).is_ok()).then_some(s)
+        };
+        if get().await.is_none() || tok.is_cancelled() || r2.stopping() {
+            return;
+        }
+        let rep = CoordinatorReply {
+            session_id: sid.clone(),
+            commands: Vec::new(),
+            chat: None,
+        };
+        let rid = RunId::new(generate_prefixed_ulid("ans"));
+        let ans = run_reply(&r2, &st, &res, prm, rep, None, &rid, tok.clone()).await;
+        if tok.is_cancelled() || r2.stopping() {
+            return;
+        }
+        let Some(fresh) = get().await else { return };
+        let q_res = st.db().list_pending_questions(Some(&sid)).await;
+        let mut pend = q_res.unwrap_or_default();
+        pend.retain(|q| q.invocation_id == inv);
+        if !pend.is_empty()
+            && let Err(why) = apply_auto_answer(&st, &fresh, &pend, ans).await
+        {
+            let _ = qdb::record_default_fallback(&st, &fresh, &pend, &why).await;
+        }
+    }));
+    Ok(true)
+}
+
+async fn apply_auto_answer(
+    store: &WorkspaceStore,
+    fresh: &Session,
+    pending: &[UserQuestion],
+    answer: Result<Answered, (String, Option<String>)>,
+) -> Result<(), String> {
+    use QuestionAnsweredBy::Orchestrator;
+    use flow_contracts::QuestionAnswerMode as M;
+    let (raw, attribution, inv_id) = answer.map_err(|(w, _)| scrub_agent_chat_text(&w))?;
+    let has_sec = |s: &str| detect_secret_pattern(s).is_some();
+    if has_sec(&raw) {
+        return Err("The answering agent's reply held a secret pattern.".into());
+    }
+    let items = qr::parse_auto_answers(&raw, pending).map_err(|e| format!("Invalid reply: {e}"))?;
+    let clean = |s: &str| scrub_agent_chat_text(s).trim().to_owned();
+    let (mut rows, mut to_user, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+    for (q, (_, dec)) in pending.iter().zip(&items) {
+        let p = q.prompt_text.trim();
+        match dec {
+            qr::AutoAnswerDecision::Answered(mode, ans, reason) => {
+                let r = clean(reason);
+                let a = match mode {
+                    M::FreeText => ans.as_deref().map(clean),
+                    M::Choice | M::Default | M::YouDecide => ans.clone(),
+                };
+                let bad_ft = *mode == M::FreeText && a.as_deref().is_none_or(str::is_empty);
+                if r.is_empty() || has_sec(&r) || a.as_deref().is_some_and(has_sec) || bad_ft {
+                    return Err("The answering agent's reply failed safety validation.".into());
+                }
+                let s = a.as_deref().unwrap_or("left to the worker agent");
+                lines.push(format!("\n- {p} — {s} ({r})"));
+                let mut row = q.clone();
+                (row.answer, row.answer_mode) = (a, Some(*mode));
+                (row.answered_by, row.answer_reason) = (Some(Orchestrator), Some(r));
+                (row.attribution, row.answered_at_utc_ms) =
+                    (Some(attribution.clone()), Some(now_utc_ms()));
+                rows.push(row);
+            }
+            qr::AutoAnswerDecision::NeedsHuman(reason) => {
+                let r = reason.as_deref().map(clean).filter(|s| !s.is_empty());
+                if r.as_deref().is_some_and(has_sec) {
+                    return Err("The answering agent's reply held a secret pattern.".into());
+                }
+                let t = r.map_or_else(|| "left for you".into(), |r| format!("left for you ({r})"));
+                lines.push(format!("\n- {p} — {t}"));
+                to_user.push(q.clone());
+            }
+        }
+    }
+    let (a, h, tot) = (rows.len(), to_user.len(), rows.len() + to_user.len());
+    if !rows.is_empty() && qdb::record_answers(store, fresh, rows).await.is_err() {
+        return Err("Store failed.".into());
+    }
+    let _ = qdb::record_question_routed(store, fresh, &to_user, QuestionTarget::User).await;
+    let cid = pending.first().and_then(|q| q.card_id.as_ref());
+    let card = fresh.cards.iter().find(|c| Some(&c.id) == cid);
+    let code = card.map_or_else(String::new, |c| format!(" on {}", c.code.trim()));
+    let pl = |n| if n == 1 { "" } else { "s" };
+    let head = match (a, h) {
+        (a, 0) => format!("Auto-answered {a} question{}{code}:", pl(a)),
+        (0, h) => format!("Left {h} question{}{code} for you:", pl(h)),
+        (a, h) => format!("Auto-answered {a} of {tot} questions{code} ({h} left for you):"),
+    };
+    let body = scrub_agent_chat_text(&format!("{head}{}", lines.join("")));
+    let mut msg = NewChatMessage::new(ChatRole::Orchestrator, body.chars().take(20_000).collect());
+    (msg.invocation_id, msg.attribution) = (Some(inv_id), Some(attribution));
+    let _ = post_chat_message(store, fresh, &flow_engine::default_chat_id(&fresh.id), msg).await;
+    Ok(())
 }
 
 /// A reply's budgets: the agent's, with its time at most `cap` (a consult's, unless a test set it).
