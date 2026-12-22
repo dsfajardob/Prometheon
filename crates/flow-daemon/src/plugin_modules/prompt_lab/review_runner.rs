@@ -61,13 +61,15 @@ const TICK: Duration = Duration::from_millis(200);
 const MAX_EVENTS: u32 = 100_000;
 const LIMIT: &str = "The agent's CLI reached its limit, so the review did not finish: ask for it again once the limit clears.";
 const CHANGED: &str = "The project or a definition it reviews changed while the review ran (another session working in this project counts too), so its reply was thrown away.";
+const UNREAD: &str = "This project's files could not be read, so a review could not be checked for changes: nothing was started.";
+const UNREAD_AFTER: &str = "The project or a definition it reviews could not be read after the review, so its reply could not be checked and was thrown away.";
 
 /// The reviews this daemon runs (workspace, id, source). A review write copies the ids under
 /// `writes`, and a start checks, launches and keeps its review under it: two clicks, one run.
 #[derive(Default)]
 pub struct Reviews {
     live: Mutex<Live>,
-    writes: tokio::sync::Mutex<()>,
+    writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Reviews {
@@ -235,33 +237,32 @@ async fn review_agent(
         (true, None) => {
             let msg = "Choose the coach agent in the Prompt Lab's settings for this project first";
             let unset = || field_err("coach_agent_id", "coach_not_set", msg);
-            return coach(st, root, scope)
-                .await
-                .coach_agent_id
-                .ok_or_else(unset);
+            let settings = coach(st, root, scope).await;
+            return settings.coach_agent_id.ok_or_else(unset);
         }
-        (true, Some(_)) => (
-            "not_allowed",
-            "A session is reviewed by the project's coach",
-        ),
+        (true, Some(_)) => ("not_allowed", "A session's reviewer is the project's coach"),
         (false, None) => ("required", "Name the agent that reviews this experiment"),
     };
     Err(field_err("agent_id", code, msg))
 }
 
 /// What a run could change: the definitions the review read and the project's files
-/// (`.prometheon/` left out). `None` when the project cannot be read, which counts as a change.
+/// (`.prometheon/` left out); `None` when they cannot be read (no commit yet: an empty head).
 async fn fingerprint(root: &Path, defs: &(Vec<AgentProfile>, Vec<FlowGraph>)) -> Option<String> {
     let mut out = serde_json::to_string(defs).ok()?;
     if tokio::fs::try_exists(root.join(".git")).await.ok()? {
         // The commit checked out and every changed or new file with its size and time, so a
         // second write to a file already changed counts too.
-        let head = run_git(root, &["rev-parse", "HEAD"]).await.ok()?;
+        let head = run_git(root, &["rev-parse", "HEAD"]).await;
         let args: Vec<&str> = "status --porcelain=v1 -z -uall -- . :(exclude).prometheon"
             .split(' ')
             .collect();
         let status = String::from_utf8_lossy(&run_git(root, &args).await.ok()?).into_owned();
-        let _ = write!(out, "\0{}\0{status}", String::from_utf8_lossy(&head));
+        let _ = write!(
+            out,
+            "\0{}\0{status}",
+            String::from_utf8_lossy(&head.unwrap_or_default())
+        );
         for path in status.split('\0').filter_map(|e| e.get(3..)) {
             let meta = tokio::fs::symlink_metadata(root.join(path)).await.ok();
             let _ = write!(out, "\0{:?}", meta.map(|m| (m.len(), m.modified().ok())));
@@ -293,10 +294,17 @@ async fn fingerprint(root: &Path, defs: &(Vec<AgentProfile>, Vec<FlowGraph>)) ->
     tokio::task::spawn_blocking(walk).await.ok()
 }
 
+/// Whether a run on this CLI can be held to reading. A stand-in: it moves to EPC-011's capability
+/// "the class holds a run to its tool limits" once that reaches `dev`.
+fn held_to_reading(d: &flow_contracts::HarnessDescriptor) -> bool {
+    d.capabilities.permission_rules
+        && matches!(&d.checked_versions, Some(v) if !v.trim().is_empty())
+}
+
 /// `POST /reviews`: without `confirmed_preflight_hash`, 200 with the preflight (nothing starts);
 /// with the current hash, 202 with the review it started. 409 `preflight_changed`,
-/// `review_running`, `cli_held`, `session_not_ended`, `experiment_running`; 422 `coach_not_set`,
-/// `agent_id`, `forbidden_secret`.
+/// `review_running`, `cli_held`, `project_unreadable`, `session_not_ended`, `experiment_running`;
+/// 422 `coach_not_set`, `agent_id`, `cli_not_read_only`, `forbidden_secret`.
 async fn request(
     State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
@@ -319,7 +327,19 @@ async fn request(
     let preflight =
         compute_review_preflight(&req.source, &agent, &prompt, &catalogs, &BTreeMap::new())
             .map_err(routes::refusal)?;
-    let writes = reviews.writes.lock().await;
+    let all = st.harness_registry.descriptors();
+    let cli = all.iter().find(|d| d.harness_id == preflight.harness_id);
+    if !cli.is_some_and(held_to_reading) {
+        let name = cli.map_or(preflight.harness_id.as_str(), |d| d.display_name.as_str());
+        let can = all.iter().filter(|d| held_to_reading(d));
+        let can: Vec<_> = can.map(|d| d.display_name.as_str()).collect();
+        let can = can.join(", ");
+        let msg = format!(
+            "{name} cannot be held to reading only; the Coach needs a CLI that can: {can}."
+        );
+        return Err(field_err("agent_id", "cli_not_read_only", msg));
+    }
+    let writes = Arc::clone(&reviews.writes).lock_owned().await;
     if (reviews.live().iter()).any(|l| l.0 == root && l.2 == req.source) {
         let msg = "A review of this is running: wait for it, or stop its run";
         return Err(conflict("source", "review_running", msg));
@@ -337,9 +357,11 @@ async fn request(
         return Err(conflict("agent_id", "cli_held", msg));
     }
     let hold = routes::hold(&st, &scope).await?;
-    let before = fingerprint(&root, &found.defs).await;
+    let Some(before) = fingerprint(&root, &found.defs).await else {
+        return Err(conflict("source", "project_unreadable", UNREAD));
+    };
     let id = LabReviewId::new(generate_prefixed_ulid("rev"));
-    let mut review = LabReview {
+    let review = LabReview {
         review_id: id.clone(),
         source: req.source,
         agent_id: agent.id.clone(),
@@ -361,37 +383,19 @@ async fn request(
         lab: None,
         review: Some(id),
     };
-    let ids = reviews.ids(&root);
-    let run = match st.run_manager.start_run(launch).await {
-        Ok(started) => started.run_id,
-        Err(err) => {
-            review.status = LabReviewStatus::Failed;
-            review.detail = Some("The review's run could not start.".to_owned());
-            review.finished_at_utc_ms = Some(now_utc_ms());
-            if let Err(e) = proposals::save_review(&store, &review, &ids).await {
-                tracing::warn!(error = %e.0.detail, "a review that did not start was not kept");
-            }
-            return Err(err.into());
-        }
-    };
-    review.run_id = Some(run.clone());
-    if let Err(err) = proposals::save_review(&store, &review, &ids).await {
-        drop(st.run_manager.cancel_run(&run).await);
-        return Err(err);
-    }
-    drop(writes);
-    let (harness, review_now) = (preflight.harness_id, review.clone());
     let job = Job {
         st,
         reviews,
         store,
         root,
-        harness,
-        review: review_now,
+        harness: preflight.harness_id,
+        review,
         found,
         before,
     };
-    tokio::spawn(job.follow(run, (hold, live)));
+    // Its own task (as a consult's): a request dropped meanwhile still leaves its run followed.
+    let started = tokio::spawn(job.launch(launch, writes, (hold, live))).await;
+    let review = started.map_err(|_| Spec002ApiError::internal("The review did not start"))??;
     Ok((StatusCode::ACCEPTED, Json(review)).into_response())
 }
 
@@ -404,7 +408,7 @@ struct Job {
     harness: HarnessId,
     review: LabReview,
     found: Found,
-    before: Option<String>,
+    before: String,
 }
 
 /// How a review ended: its status, the sentence it shows and the proposals it keeps.
@@ -415,6 +419,37 @@ fn said(status: LabReviewStatus, sentence: &str) -> Outcome {
 }
 
 impl Job {
+    /// Starts the one run and keeps the review's row, both under `writes`, then follows it.
+    async fn launch(
+        mut self,
+        launch: RunLaunch,
+        writes: tokio::sync::OwnedMutexGuard<()>,
+        kept: (PluginHold, Registered),
+    ) -> ApiResult<LabReview> {
+        let (ids, manager) = (self.reviews.ids(&self.root), &self.st.run_manager);
+        let run = match manager.start_run(launch).await {
+            Ok(started) => started.run_id,
+            Err(err) => {
+                self.review.status = LabReviewStatus::Failed;
+                self.review.detail = Some("The review's run could not start.".to_owned());
+                self.review.finished_at_utc_ms = Some(now_utc_ms());
+                if let Err(e) = proposals::save_review(&self.store, &self.review, &ids).await {
+                    tracing::warn!(error = %e.0.detail, "a review that did not start was not kept");
+                }
+                return Err(err.into());
+            }
+        };
+        self.review.run_id = Some(run.clone());
+        if let Err(err) = proposals::save_review(&self.store, &self.review, &ids).await {
+            drop(manager.cancel_run(&run).await);
+            return Err(err);
+        }
+        drop(writes);
+        let review = self.review.clone();
+        tokio::spawn(self.follow(run, kept));
+        Ok(review)
+    }
+
     /// Waits for the run (the plugin held, the review live), removes its scratch folder.
     async fn follow(self, run: RunId, _kept: (PluginHold, Registered)) {
         let manager = &self.st.run_manager;
@@ -444,11 +479,13 @@ impl Job {
             }
             return said(S::Failed, "The review's run did not succeed.");
         };
-        let after = match definitions(&self.st, &self.found.ids).await {
-            Ok(defs) => fingerprint(&self.root, &defs).await,
-            Err(_) => None,
+        let Ok(defs) = definitions(&self.st, &self.found.ids).await else {
+            return said(S::Discarded, UNREAD_AFTER);
         };
-        if self.before.is_none() || after != self.before {
+        let Some(after) = fingerprint(&self.root, &defs).await else {
+            return said(S::Discarded, UNREAD_AFTER);
+        };
+        if after != self.before {
             return said(S::Discarded, CHANGED);
         }
         let reply = runner::text_of(view);

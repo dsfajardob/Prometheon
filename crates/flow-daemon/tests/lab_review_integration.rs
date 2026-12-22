@@ -9,7 +9,8 @@
 //! only by the request that confirms the current preflight hash; it runs read-only on the digest
 //! of the reviewed workspace's own records, its proposals are kept as pending and no definition
 //! changes; a write in the project during the run, a reply that does not parse and a run cancel
-//! keep nothing; the GET the panel polls starts nothing.
+//! keep nothing; the GET the panel polls starts nothing. A Coach on a CLI that cannot be held to
+//! reading, a project whose state cannot be read and a held CLI start nothing.
 
 mod support;
 
@@ -26,11 +27,12 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    CliProviderDetector, HarnessDetection, HarnessId, LoginState, Session,
+    AgentId, CliProviderDetector, HarnessDetection, HarnessId, LoginState, Session, now_utc_ms,
     session_runtime::{EventFilter, EventPayload, SessionEvent},
     traits::EventStore,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_engine::fallback::LimitWhy;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -41,16 +43,18 @@ struct Fake(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for Fake {
+    /// `claude`, and `agy` on the same script, so a start of either is logged.
     async fn detect(&self) -> Vec<HarnessDetection> {
-        vec![HarnessDetection {
-            harness_id: HarnessId::new("ClaudeCode"),
+        let found = |id: &str| HarnessDetection {
+            harness_id: HarnessId::new(id),
             installed: true,
-            version: Some("2.1.0-fake".to_owned()),
+            version: Some("1.0.0-fake".to_owned()),
             resolved_path: Some(self.0.clone()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
-        }]
+        };
+        vec![found("ClaudeCode"), found("Antigravity")]
     }
 }
 
@@ -290,8 +294,8 @@ async fn boot(tmp: &Path) -> TestResult<Booted> {
     })
 }
 
-async fn set_coach(b: &Booted) -> TestResult {
-    let body = json!({"scope": {"kind": "project", "workspace": b.ws}, "settings": {"coach_agent_id": b.coach}});
+async fn set_coach(b: &Booted, coach: &str) -> TestResult {
+    let body = json!({"scope": {"kind": "project", "workspace": b.ws}, "settings": {"coach_agent_id": coach}});
     let (s, r) = call(&b.d, Method::PUT, "/api/plugins/prompt-lab/settings", body).await?;
     assert_eq!(s, 204, "{r}");
     Ok(())
@@ -299,6 +303,19 @@ async fn set_coach(b: &Booted) -> TestResult {
 
 fn code(b: &Value) -> &str {
     b["fields"][0]["code"].as_str().unwrap_or_default()
+}
+
+/// Ready for the next run: no `go` file, no prompt read.
+fn next(tmp: &Path) {
+    for f in ["go", "prompt.txt"] {
+        drop(std::fs::remove_file(tmp.join(f)));
+    }
+}
+
+/// How many times the fake CLI started.
+fn starts(tmp: &Path) -> usize {
+    let log = std::fs::read_to_string(tmp.join("cli.log")).unwrap_or_default();
+    log.lines().count()
 }
 
 #[tokio::test]
@@ -331,7 +348,7 @@ async fn a_confirmed_review_runs_once_read_only_and_keeps_pending_proposals() ->
         code(&b.review(json!({"source": ses})).await?.1),
         "coach_not_set"
     );
-    set_coach(&b).await?;
+    set_coach(&b, &b.coach).await?;
     let named = b
         .review(json!({"source": ses, "agent_id": b.coach}))
         .await?;
@@ -379,12 +396,19 @@ async fn a_confirmed_review_runs_once_read_only_and_keeps_pending_proposals() ->
     let reply = json!({"proposals": [{"target": {"kind": "agent_main_prompt", "agent_id": b.fixer},
         "proposed": "Fix it, then run the tests.", "reason": "The run failed.", "run_ids": ["run_1", "run_x"]}]});
     answer(tmp.path(), &reply.to_string())?;
+    // Two clicks at once start one run; the other answers 409.
     let confirm = json!({"source": ses, "confirmed_preflight_hash": pre["preflight_hash"]});
-    let (s, started) = b.review(confirm.clone()).await?;
-    assert_eq!(s, 202, "{started}");
+    let (one, two) = tokio::join!(b.review(confirm.clone()), b.review(confirm));
+    let (one, two) = (one?, two?);
+    let (started, again) = if one.0 == 202 { (one, two) } else { (two, one) };
+    assert_eq!(
+        (started.0, again.0, code(&again.1)),
+        (202, 409, "review_running"),
+        "{}",
+        again.1
+    );
+    let started = started.1;
     let prompt = prompt_read(tmp.path()).await?;
-    let (s, again) = b.review(confirm).await?;
-    assert_eq!((s, code(&again)), (409, "review_running"));
     assert_eq!(
         b.reviews_of("ses_done").await?["reviews"][0]["status"],
         "running"
@@ -459,15 +483,10 @@ async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_no
 {
     let tmp = TempDir::new()?;
     let b = boot(tmp.path()).await?;
-    set_coach(&b).await?;
+    set_coach(&b, &b.coach).await?;
     let reply = json!({"proposals": [{"target": {"kind": "agent_main_prompt", "agent_id": b.fixer},
         "proposed": "Fix it, then run the tests.", "reason": "The run failed.", "run_ids": []}]});
     answer(tmp.path(), &reply.to_string())?;
-    let next = |tmp: &Path| {
-        for f in ["go", "prompt.txt"] {
-            drop(std::fs::remove_file(tmp.join(f)));
-        }
-    };
 
     // A file written in the project while the review runs throws its reply away.
     b.start("ses_done").await?;
@@ -507,5 +526,115 @@ async fn a_write_during_the_run_a_reply_that_does_not_parse_and_a_cancel_keep_no
     let done = b.settled("ses_done").await?;
     assert_eq!(done["reviews"][0]["status"], "cancelled", "{done}");
     assert!(done["proposals"].as_array().is_some_and(Vec::is_empty));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_run_that_is_held_to_reading_and_can_be_checked_starts() -> TestResult {
+    let tmp = TempDir::new()?;
+    let b = boot(tmp.path()).await?;
+    let ses = json!({"kind": "session", "session_id": "ses_done"});
+    answer(tmp.path(), r#"{"proposals": []}"#)?;
+
+    // A Coach on a CLI that cannot be held to reading is refused at the preflight and at the
+    // confirm, and nothing starts.
+    let all =
+        json!({"read": true, "edit": true, "shell": true, "web": true, "library_item_ids": []});
+    let wide = json!({"name": "Wide", "role": "Engineer", "output_contract": {"kind": "any"},
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Antigravity", "model": "gemini-4-carbon",
+            "system_prompt": "s", "main_prompt": "m", "tools": all}, "budgets": {"timeout_secs": 60}});
+    let (s, wide) = call(&b.d, Method::POST, "/api/agents", wide).await?;
+    assert_eq!(s, 201, "{wide}");
+    set_coach(&b, wide["id"].as_str().ok_or("agent id")?).await?;
+    let pre = b.review(json!({"source": ses})).await?;
+    let hash = json!({"source": ses, "confirmed_preflight_hash": "0".repeat(64)});
+    for (s, r) in [&pre, &b.review(hash).await?] {
+        assert_eq!((*s, code(r)), (422, "cli_not_read_only"), "{r}");
+    }
+    let said = pre.1["fields"][0]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("Antigravity") && said.contains("Claude Code"),
+        "{said}"
+    );
+    assert_eq!(starts(tmp.path()), 0);
+    set_coach(&b, &b.coach).await?;
+
+    // A definition the review read, changed while it runs, throws its reply away.
+    b.start("ses_done").await?;
+    prompt_read(tmp.path()).await?;
+    let uri = format!("/api/agents/{}", b.fixer);
+    let (_, mut fixer) = call(&b.d, Method::GET, &uri, Value::Null).await?;
+    fixer["runtime"]["main_prompt"] = json!("Fix it now.");
+    let (s, r) = call(&b.d, Method::PUT, &uri, fixer).await?;
+    assert_eq!(s, 200, "{r}");
+    std::fs::write(tmp.path().join("go"), "")?;
+    assert_eq!(
+        b.settled("ses_done").await?["reviews"][0]["status"],
+        "discarded"
+    );
+
+    // A repository with no commit yet reviews normally; so does a folder without Git, where the
+    // walk sees a write during the run.
+    std::fs::remove_dir_all(b.ws.join(".git"))?;
+    git(&b.ws, &["init", "-q"])?;
+    let cases = [
+        (true, false, "succeeded"),
+        (false, false, "succeeded"),
+        (false, true, "discarded"),
+    ];
+    for (with_git, change, status) in cases {
+        if !with_git {
+            drop(std::fs::remove_dir_all(b.ws.join(".git")));
+        }
+        next(tmp.path());
+        b.start("ses_done").await?;
+        prompt_read(tmp.path()).await?;
+        if change {
+            std::fs::write(b.ws.join("new.txt"), "changed meanwhile")?;
+        }
+        std::fs::write(tmp.path().join("go"), "")?;
+        let done = b.settled("ses_done").await?;
+        assert_eq!(done["reviews"][0]["status"], status, "{done}");
+    }
+
+    // A project whose state cannot be read starts nothing.
+    let before = starts(tmp.path());
+    std::fs::write(b.ws.join(".git"), "not a repository")?;
+    let (s, pre) = b.review(json!({"source": ses})).await?;
+    assert_eq!(s, 200, "{pre}");
+    let confirm = json!({"source": ses, "confirmed_preflight_hash": pre["preflight_hash"]});
+    let refused = b.review(confirm).await?;
+    assert_eq!(
+        (refused.0, code(&refused.1)),
+        (409, "project_unreadable"),
+        "{}",
+        refused.1
+    );
+    assert_eq!(starts(tmp.path()), before);
+    std::fs::remove_file(b.ws.join(".git"))?;
+
+    // Emergency Stop ends the run as cancelled.
+    next(tmp.path());
+    b.start("ses_done").await?;
+    prompt_read(tmp.path()).await?;
+    call(&b.d, Method::POST, "/api/emergency-stop", Value::Null).await?;
+    assert_eq!(
+        b.settled("ses_done").await?["reviews"][0]["status"],
+        "cancelled"
+    );
+
+    // A CLI held at its limit is refused at the confirm, and nothing starts.
+    let before = starts(tmp.path());
+    let store = b.d.state().workspaces.open(&b.ws).await?;
+    let (coach, claude) = (AgentId::new(b.coach.as_str()), HarnessId::new("ClaudeCode"));
+    (b.d.state().limit_holds)
+        .record_hit(&store, &coach, &claude, LimitWhy::Quota, now_utc_ms(), None)
+        .await;
+    let (s, pre) = b.review(json!({"source": ses})).await?;
+    assert_eq!(s, 200, "{pre}");
+    let confirm = json!({"source": ses, "confirmed_preflight_hash": pre["preflight_hash"]});
+    let held = b.review(confirm).await?;
+    assert_eq!((held.0, code(&held.1)), (409, "cli_held"), "{}", held.1);
+    assert_eq!(starts(tmp.path()), before);
     Ok(())
 }
