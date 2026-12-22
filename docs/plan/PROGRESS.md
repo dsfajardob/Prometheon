@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 716 | 505 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 266 | 154 | 58% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 722 | 507 | 70% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 272 | 156 | 57% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -46,11 +46,11 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 17 | 15 | 88% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
 | 018 Local trust | 31 | 21 | 68% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 72 | 25 | 35% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
+| 012 Run visibility | 72 | 27 | 38% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 43 | 17 | 40% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 40 | 1 | 2% | KEYS: contract merged (`44bce14d`), rows for the splits being written; CUSTOM: contract built, four rulings to make
+| 006 Custom and composite | 46 | 1 | 2% | KEYS: contract merged (`44bce14d`), split into 6 rows; CUSTOM: contract built (`80bd1d05`), rulings made, split into 6 rows, at its fast gate
 | 016 Workspace navigation | 22 | 0 | 0% | — |
 | 015 Asset production | 25 | 0 | 0% | — |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
@@ -77,10 +77,10 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 05B) | 11 | 6 | 55% | 01, 02, 03, 05, 05B, 06 merged (03 after a fix-only review; `7399e478`); 04 implementing; then 03C (after a contract change), 04B, 03B, 07 | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 5 | 38% | 01, 02, 06, 07B, 08 merged; 03 reviewed (FIX, 2 required), fixed (`41f8b775`), at its fast gate; 02B at its fast gate; 04 needs ORCHESTRATOR-03 and LIVE in the branch | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | A4 | 011 | ATTENTION (H4; 01-03 split into 8 rows) | 8 | 1 | 13% | contract merged (`de77eda0`), D1 to D10 accepted; 01B (engine) and 03 (domain) implementing; then the daemon chain 02, 02B, 02C and the screens 03B, 03C | `feature/EPC-011-ATTENTION` | 2026-12-21 |
-| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 3 | 12% | 01, 02B, 07 merged; recordings of the five CLIs in the branch (`cc5bcded`); 02 and 06 gated and in one Fable review; 03 (Claude) implementing; 05, 05C, 06B next; 06C, 06D, 04B wait for LIVE in the branch | `feature/EPC-012-INSIDE` | 2026-12-21 |
+| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 5 | 20% | 01, 02, 02B, 06, 07 merged (02 and 06 after one Fable review: FIX and SHIP, fixes applied; `def28178`); recordings of the five CLIs in the branch; 03 (Claude), 05 (process list) and 06B (read routes) implementing; 06C, 06D, 04B wait for LIVE in the branch | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B) | 9 | 6 | 67% | 04B: fix round, fix-only review (1 required, 1 ruling), second fix (`f3d32853`), at its fast gate; then 06 (the Builder tick, decided) and 07 | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 5 | 71% | 01, 02, 02B, 03, 05 merged (`c9dcd95a`); 03B next (worktree open), then 04 | `feature/EPC-014-COACH` | 2026-12-21 |
-| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | started 2026-12-21: epic branch cut from `dev`; KEYS-01 and CUSTOM-01 contract and pre-flight (Fable) running | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
+| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 46 | 1 | 2% | started 2026-12-21: epic branch cut from `dev`; KEYS-01 and CUSTOM-01 contract and pre-flight (Fable) running | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
 
 When a feature starts, A8 and A9 get split into one line per feature.
@@ -149,7 +149,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | QUESTIONS-06 | A | merged (`779177e0`) | PASS (fast) | SHIP (orchestrator read the client and the store); feature review pending | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | QUESTIONS-07B | A | merged (`44f070bd`) | PASS (fast) | SHIP (orchestrator read the diff); feature review and visual check pending | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | KEYS-01 | A | merged (`44bce14d`) | PASS (fast, +201 non-test) | SHIP (orchestrator; 8 rulings accepted) | `feature/EPC-006-KEYS` | 2026-12-21 |
-| CUSTOM-01 | A | contract built (`222b1a26`) | PASS (fast, +325 non-test) | four rulings to make | `task/CUSTOM-01` | 2026-12-21 |
+| CUSTOM-01 | A | contract built (`80bd1d05`): a step name that breaks the rule warns | first commit PASS (fast, +325 non-test); last commit at its fast gate | rulings made (the name rule changed) | `task/CUSTOM-01` | 2026-12-21 |
 | COACH-01 | A | merged (`4953ba4f`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-014-COACH` | 2026-12-21 |
 | ENVIRONMENT-01 | A | merged (`89c342aa`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-02 | A | merged (`9802612e`) | PASS (fast) | SHIP (orchestrator read the filter) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
@@ -161,20 +161,22 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ENVIRONMENT-04 | A | merged (`a32defdc`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-04B | A | built; two fix rounds (`f3d32853`) | fast gate running | FIX twice (Fable); last fix: basics never kept by a plugin, overrides replace | `task/ENVIRONMENT-04B` | 2026-12-21 |
 | ENVIRONMENT-03B | A | merged (`259f2763`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
-| QUESTIONS-02B | A | implementing (Opus xhigh) | — | — | `task/QUESTIONS-02B` | 2026-12-21 |
+| QUESTIONS-02B | A | built (`d41e1293`, +121 non-test) | fast: every step ok but one test under load (`lab_routes_integration::plugin_off_during_limit_hold…`, passed alone) | Fable review running (session engine) | `task/QUESTIONS-02B` | 2026-12-21 |
 | QUESTIONS-03 | A | built and fixed (`41f8b775`) | fast gate queued | FIX (Fable; 2 required), both applied | `task/QUESTIONS-03` | 2026-12-21 |
 | QUESTIONS-08 | A | merged (`528a46d6`) | PASS (fast, +25 non-test) | SHIP (orchestrator read the diff and raised the templates' versions) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | COACH-05 | A | merged (`c9dcd95a`) | PASS (fast, +434 non-test) | SHIP (orchestrator) | `feature/EPC-014-COACH` | 2026-12-21 |
 | ATTENTION-01 | A | merged (`de77eda0`) | PASS (fast, first commit; second checked directly) | SHIP (orchestrator; D1 to D10 accepted) | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | INSIDE-01 | A | merged (`05f8497c`) | PASS (fast, +636 non-test) | SHIP (orchestrator; six rulings in the feature note) | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| INSIDE-02 | A | built (`25447cbf`) | PASS (fast, +539 non-test) | Fable review running (with 06) | `task/INSIDE-02` | 2026-12-21 |
-| INSIDE-06 | A | built (`c4364581`; schema 38 on its branch) | fast: every step ok but one flaky test (3 of 3 on rerun) | Fable review running (with 02) | `task/INSIDE-06` | 2026-12-21 |
+| INSIDE-02 | A | merged (`def28178`) | PASS (fast, +539 non-test); the fix checked by clippy and 13 unit tests | FIX (Fable; 5 required), all applied (+70), the fix read by the orchestrator | `feature/EPC-012-INSIDE` | 2026-12-21 |
+| INSIDE-06 | A | merged (`b57e05e3`; schema 38 on its branch) | fast: every step ok but one flaky test (3 of 3 on rerun) | SHIP (Fable); three polish changes applied | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-07 | A | merged (`39799ba7`) | PASS (fast, +506 non-test) | SHIP (orchestrator) | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | ORCHESTRATOR-04 | A | implementing (Opus xhigh): settings routes and the plain chat reply | — | Fable review before its merge | `task/ORCHESTRATOR-04` | 2026-12-21 |
 | ATTENTION-01B | A | implementing (Opus xhigh): the one derivation | — | — | `task/ATTENTION-01B` | 2026-12-21 |
 | ATTENTION-03 | A | implementing (Opus xhigh): the domain store | — | — | `task/ATTENTION-03` | 2026-12-21 |
 | INSIDE-02B | A | merged (`3735a15f`) | PASS (fast, +155 non-test) | SHIP (orchestrator) | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-03 | A | implementing (Opus xhigh): Claude's sub-agents from the recording | — | — | `task/INSIDE-03` | 2026-12-21 |
+| INSIDE-05 | A | implementing (Opus xhigh): a run's processes without their arguments | — | — | `task/INSIDE-05` | 2026-12-21 |
+| INSIDE-06B | A | implementing (Opus xhigh): the two read routes | — | — | `task/INSIDE-06B` | 2026-12-21 |
 
 ## 7. Waiting on the user
 

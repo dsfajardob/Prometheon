@@ -48,6 +48,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - A Claude agent may start sub-agents unless its switch turns them off (INSIDE-03).
 - Close the Emergency Stop window (a small daemon task, to schedule). "Appetite" becomes "Size" on screen (a UI
   rename after LIVE and ATTENTION merge; new text already says "size").
+- Run texts are masked before they are stored: key-shaped values become `[secret removed]` (feature MASKING of
+  EPC-018; pre-flight in `recheck/MASKING.md`).
 - Keep the commit identity fallback ("Prometheon <prometheon@local>") and the estimates' same-model preference.
 
 ## Line A backlog (small, not in the plan rows)
@@ -72,7 +74,8 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 `turn_transitions_integration::a_stopped_daemons…`, `provider_detect::timeout_guard_aborts_hanging_probe…`,
 `cards_board_integration::card_text_routes_refuse_secrets_control_chars_and_oversize_values`,
 `card_review_integration::a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_build` (under load),
-`card_progress_integration::the_read_shows_the_cards_at_work…` (under load; 3 of 3 on rerun).
+`card_progress_integration::the_read_shows_the_cards_at_work…` (under load; 3 of 3 on rerun),
+`lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly` (under load; passed alone).
 
 ## Process lessons
 - Never `git stash`; never `while pgrep -f` loops; in zsh quote `"${B}:path"` and split pid lists with `${=pids}`.
@@ -82,5 +85,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   the gate measures a task against its feature.
 
 ## Tracker
-505 of 716 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+507 of 722 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 008, 010, 011, 012, 014, 018. Split: `docs/plan/PARALLEL-PLAN.md` §3.
