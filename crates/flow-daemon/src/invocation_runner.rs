@@ -356,6 +356,14 @@ impl Watch {
         self.inside_progress(trace);
     }
 
+    async fn observe_inside_note(&mut self, trace: &mut Trace, note: HarnessInsideNote) {
+        self.observe_sub_events(trace, note.sub_agents).await;
+        trace
+            .inside
+            .observe_processes(&self.db, &self.plan.2, note.processes, note.processes_more)
+            .await;
+    }
+
     fn publish_stream(&self, event: &HarnessStreamEvent) {
         use HarnessStreamEvent as E;
         if let E::Text { text } | E::TextDelta { text } = event
@@ -502,7 +510,7 @@ async fn consume(
             continue;
         }
         if let Some(note) = inside_note(&chunk) {
-            watch.observe_sub_events(&mut trace, note.sub_agents).await;
+            watch.observe_inside_note(&mut trace, note).await;
             watch.check(&mut trace, &cancel).await;
             watch.progress(&mut trace);
             continue;
@@ -827,6 +835,18 @@ impl InvocationRunner {
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
+        let inside_ctx = InsidePersistContext {
+            run_id: &plan.run_id,
+            node_id: &plan.node_id,
+            invocation_id: &plan.invocation_id,
+            session_id: plan.session_id.as_ref(),
+            turn_id: plan.turn_id.as_ref(),
+            card_id: plan.card_id.as_ref(),
+        };
+        trace
+            .inside
+            .emit_left_running_events(events, &inside_ctx)
+            .await;
         let inside_usage = trace
             .inside
             .usage_or_default(self.harnesses.sub_agent_token_accounting(harness_id));
@@ -834,7 +854,7 @@ impl InvocationRunner {
             sub_agent_count: Some(inside_usage.sub_agents),
             accounting: Some(inside_usage.accounting),
             sub_agents_setting: plan.invocation.sub_agents,
-            processes_more: None,
+            processes_more: trace.inside.processes_more(),
         };
         let mut stored = persist(
             store,
