@@ -54,8 +54,10 @@ struct Live {
     calls: VecDeque<(Option<String>, LiveToolCall)>,
 }
 
-/// The sub-agents of one invocation, folded from its events in the order they arrive. One fold
-/// lives across the invocation's attempts; after [`Self::finish`] it takes nothing more.
+/// The sub-agents of one attempt of an invocation (one CLI process), folded from its events in
+/// the order they arrive. Make one fold for each attempt, [`Self::finish`] it when that attempt
+/// ends (it takes nothing more after), reconcile its records with that attempt's mode and model,
+/// and join the attempts' usage with [`join_sub_agent_usage`].
 #[derive(Debug)]
 pub struct SubRunFold {
     invocation_id: String,
@@ -196,7 +198,7 @@ impl SubRunFold {
         if let Some(at) = self.position(cli_ref) {
             return Some(at);
         }
-        if self.omitted.contains(cli_ref) {
+        if cli_ref.is_empty() || self.omitted.contains(cli_ref) {
             return None;
         }
         let parent = match parent_ref.filter(|p| *p != cli_ref) {
@@ -240,7 +242,7 @@ impl SubRunFold {
         changes: &mut Vec<SubRunChange>,
     ) {
         let cli_ref = one_line(&start.cli_ref);
-        let parent_ref = start.parent_cli_ref.as_deref().map(one_line);
+        let parent_ref = label(start.parent_cli_ref);
         let known = self.position(&cli_ref);
         let at = if let Some(at) = known {
             if let Some(parent_ref) = &parent_ref {
@@ -304,7 +306,8 @@ impl SubRunFold {
     }
 
     /// Something a sub-agent did, read as LIVE reads the run's own stream. An ended sub-agent
-    /// takes nothing more from its activity: its end stated its whole usage. True: it changed.
+    /// takes nothing more from its activity: its end stated its whole usage. True: what is kept
+    /// of it changed (a streamed line that keeps its state changes nothing).
     fn on_activity(&mut self, at: usize, event: &HarnessStreamEvent) -> bool {
         use HarnessStreamEvent as E;
         let (Some(record), Some(live)) = (self.records.get_mut(at), self.live.get_mut(at)) else {
@@ -315,8 +318,12 @@ impl SubRunFold {
         }
         let mut changed = record.state == SubRunState::Starting;
         record.state = SubRunState::Working;
-        if let Some(state) = LiveWorkerState::after(event) {
-            (live.state, changed) = (state, true);
+        if let Some(mut state) = LiveWorkerState::after(event) {
+            if let LiveWorkerState::ToolCall { tool_name } = &mut state {
+                *tool_name = one_line(tool_name);
+            }
+            changed |= state != live.state;
+            live.state = state;
         }
         if let Some(action) = live_last_action(event) {
             live.last_action = Some(one_line(&action));
@@ -339,6 +346,7 @@ impl SubRunFold {
             if live.calls.len() > SUB_RUN_TOOL_CALLS_KEPT {
                 live.calls.pop_front();
             }
+            changed = true;
         } else if let E::ToolResult {
             name, ok, call_id, ..
         } = event
@@ -350,7 +358,7 @@ impl SubRunFold {
                 None => open.find(|(_, c)| c.name == name),
             };
             if let Some((_, call)) = call {
-                call.ok = Some(*ok);
+                (call.ok, changed) = (Some(*ok), true);
             }
         } else if let E::Usage {
             usage,
@@ -372,9 +380,10 @@ impl SubRunFold {
                 cost_usd: *cost_usd,
             };
             let seen = record.tokens.filter(|_| *scope == UsageScope::Delta);
-            record.tokens = Some(seen.map_or(report, |seen| sum(seen, report)));
+            let tokens = Some(seen.map_or(report, |seen| sum(seen, report, true)));
+            changed |= tokens != record.tokens;
+            record.tokens = tokens;
             fill(&mut record.model, label(model.clone()));
-            changed = true;
         }
         changed
     }
@@ -424,11 +433,16 @@ pub struct SubAgentReconciliation {
     pub add: Vec<InvocationModelUsage>,
 }
 
-/// The standing of one invocation's sub-agents under the mode its CLI's definition declares.
+/// The standing of one attempt's sub-agents under the mode its CLI's definition declares.
 /// `omitted`: sub-agents seen and not kept ([`SubRunFold::omitted`]), which reported nothing
-/// here. Under `AddedSeparately` a sub-agent whose report has neither input nor output (none at
-/// all, or a total alone) adds nothing and lowers the standing to `NotReported`: its tokens are
-/// in no figure. Under the two other modes nothing is added. A count nobody gave stays `None`.
+/// here. A sub-agent's report is its own usage without that of the sub-agents it started, so
+/// every depth is added and summed once: a class whose CLI reports a parent with its children
+/// takes theirs out before it emits the end, or gives tokens at depth 1 only.
+/// Under `AddedSeparately` each report with an input or output count is added once; one
+/// without (silent, or a total alone) adds nothing, and it or one whose end was never reported
+/// (it may have used more) lowers the standing to `NotReported`. The two other modes add
+/// nothing. A count nobody gave stays `None`; a breakdown that mixes a report without a split
+/// with split ones is given as a total alone.
 #[must_use]
 pub fn reconcile_sub_agent_usage(
     declared: SubAgentTokenAccounting,
@@ -448,12 +462,16 @@ pub fn reconcile_sub_agent_usage(
         let tokens = record.tokens.filter(|t| *t != SubRunTokens::default());
         if let Some(tokens) = tokens {
             usage.reported = usage.reported.saturating_add(1);
-            usage.tokens = Some(usage.tokens.map_or(tokens, |all| sum(all, tokens)));
+            let all = usage
+                .tokens
+                .map_or(tokens, |all| add_breakdowns(all, tokens, true));
+            usage.tokens = Some(all);
         }
         if !separately {
             continue;
         }
-        match tokens.filter(|t| t.input_tokens.is_some() || t.output_tokens.is_some()) {
+        all_added &= record.state != SubRunState::EndNotReported;
+        match tokens.filter(has_split) {
             Some(t) => add.push(InvocationModelUsage {
                 model: record.model.clone().unwrap_or_else(|| run_model.to_owned()),
                 usage: TokenUsage {
@@ -474,6 +492,39 @@ pub fn reconcile_sub_agent_usage(
     SubAgentReconciliation { usage, add }
 }
 
+/// The usage of two attempts of one invocation together. The counts add; the breakdowns add
+/// where both gave a count, and a count one of them did not give is not given (never 0). The
+/// standing is `NotReported` when either is, else `AddedSeparately` when either is (the stored
+/// total then holds both attempts' sub-agents and something was added), else
+/// `IncludedInParent`. An attempt that saw no sub-agent changes nothing.
+#[must_use]
+pub fn join_sub_agent_usage(
+    a: InvocationSubAgentUsage,
+    b: InvocationSubAgentUsage,
+) -> InvocationSubAgentUsage {
+    use SubAgentTokenAccounting as M;
+    if a.sub_agents == 0 {
+        return b;
+    }
+    if b.sub_agents == 0 {
+        return a;
+    }
+    let accounting = match (a.accounting, b.accounting) {
+        (M::NotReported, _) | (_, M::NotReported) => M::NotReported,
+        (M::AddedSeparately, _) | (_, M::AddedSeparately) => M::AddedSeparately,
+        (M::IncludedInParent, M::IncludedInParent) => M::IncludedInParent,
+    };
+    let tokens = join(a.tokens, b.tokens, false, |x, y| {
+        add_breakdowns(x, y, false)
+    });
+    InvocationSubAgentUsage {
+        sub_agents: a.sub_agents.saturating_add(b.sub_agents),
+        reported: a.reported.saturating_add(b.reported),
+        accounting,
+        tokens: tokens.filter(|t| *t != SubRunTokens::default()),
+    }
+}
+
 /// Whether the agent started sub-agents although a layer of its settings turned them off in so
 /// many words. Nothing set is no warning; it is a fact of the run, never a failure.
 #[must_use]
@@ -481,16 +532,18 @@ pub fn started_while_off(sub_agents_setting: Option<bool>, records: &[SubRunReco
     sub_agents_setting == Some(false) && !records.is_empty()
 }
 
-/// Two reports added field by field; a count only one of them gave is that count.
-fn sum(a: SubRunTokens, b: SubRunTokens) -> SubRunTokens {
-    fn join<T>(x: Option<T>, y: Option<T>, add: impl FnOnce(T, T) -> T) -> Option<T> {
-        match (x, y) {
-            (Some(x), Some(y)) => Some(add(x, y)),
-            (x, None) => x,
-            (None, y) => y,
-        }
+/// `x` and `y` added. `lenient`: a count only one of them gave is that count; otherwise it is
+/// not given. A count nobody gave is never 0.
+fn join<T>(x: Option<T>, y: Option<T>, lenient: bool, add: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (x, y) {
+        (Some(x), Some(y)) => Some(add(x, y)),
+        (x, None) | (None, x) => x.filter(|_| lenient),
     }
-    let count = |x, y| join(x, y, u64::saturating_add);
+}
+
+/// Two reports added field by field (see [`join`]).
+fn sum(a: SubRunTokens, b: SubRunTokens, lenient: bool) -> SubRunTokens {
+    let count = |x, y| join(x, y, lenient, u64::saturating_add);
     SubRunTokens {
         input_tokens: count(a.input_tokens, b.input_tokens),
         output_tokens: count(a.output_tokens, b.output_tokens),
@@ -498,8 +551,25 @@ fn sum(a: SubRunTokens, b: SubRunTokens) -> SubRunTokens {
         cache_write_tokens: count(a.cache_write_tokens, b.cache_write_tokens),
         reasoning_tokens: count(a.reasoning_tokens, b.reasoning_tokens),
         total_tokens: count(a.total_tokens, b.total_tokens),
-        cost_usd: join(a.cost_usd, b.cost_usd, |x, y| x + y),
+        cost_usd: join(a.cost_usd, b.cost_usd, lenient, |x, y| x + y),
     }
+}
+
+/// Two breakdowns added as [`sum`] does, except that one without a split beside one with a
+/// split gives a total alone, so that no total is lost.
+fn add_breakdowns(a: SubRunTokens, b: SubRunTokens, lenient: bool) -> SubRunTokens {
+    if has_split(&a) == has_split(&b) {
+        return sum(a, b, lenient);
+    }
+    SubRunTokens {
+        total_tokens: join(a.total(), b.total(), lenient, u64::saturating_add),
+        cost_usd: join(a.cost_usd, b.cost_usd, lenient, |x, y| x + y),
+        ..SubRunTokens::default()
+    }
+}
+
+fn has_split(t: &SubRunTokens) -> bool {
+    t.input_tokens.is_some() || t.output_tokens.is_some()
 }
 
 fn fill(slot: &mut Option<String>, value: Option<String>) {
@@ -581,12 +651,16 @@ mod tests {
     }
 
     fn usage(input: u64, output: u64) -> HarnessStreamEvent {
+        usage_of(UsageScope::Delta, input, output)
+    }
+
+    fn usage_of(scope: UsageScope, input: u64, output: u64) -> HarnessStreamEvent {
         HarnessStreamEvent::Usage {
             usage: TokenUsage {
                 input_tokens: input,
                 output_tokens: output,
             },
-            scope: UsageScope::Delta,
+            scope,
             model: None,
             cache_write_tokens: None,
             cached_input_tokens: None,
@@ -894,44 +968,196 @@ mod tests {
             total_tokens: Some(900),
             ..SubRunTokens::default()
         };
+        // A sub-agent of a sub-agent reports its own usage: it is added as one more entry.
+        let nested = SubRunTokens {
+            cached_input_tokens: Some(3),
+            cache_write_tokens: Some(4),
+            reasoning_tokens: Some(5),
+            ..tokens(2, 1)
+        };
+        let nested_sum = SubRunTokens {
+            input_tokens: Some(17),
+            output_tokens: Some(4),
+            ..nested
+        };
+        let child = SubRunRecord {
+            parent_sub_run_id: Some(SubRunId::new("a")),
+            depth: 2,
+            ..record("e", Some(nested), None)
+        };
+        let unended = SubRunRecord {
+            state: SubRunState::EndNotReported,
+            tokens_incomplete: true,
+            ..record("f", Some(tokens(1, 1)), None)
+        };
         let reporting = vec![
             record("a", Some(a), Some("small")),
             record("b", Some(tokens(5, 1)), None),
         ];
+        let with = |extra: SubRunRecord| [reporting.clone(), vec![extra]].concat();
         let both = vec![entry("small", a), entry("run-model", tokens(5, 1))];
+        let nested_entry = InvocationModelUsage {
+            cached_input_tokens: 3,
+            cache_write_tokens: 4,
+            reasoning_tokens: 5,
+            ..entry("run-model", tokens(2, 1))
+        };
+        let paid = |t: SubRunTokens| {
+            Some(SubRunTokens {
+                cost_usd: Some(0.5),
+                ..t
+            })
+        };
+        let split = paid(tokens(15, 3));
+        let total = SubRunTokens {
+            total_tokens: Some(918), // 12 + 6 + 900
+            cost_usd: Some(0.5),
+            ..SubRunTokens::default()
+        };
         let cases = [
             (vec![], 0, (0, 0, Mode::AddedSeparately, None), vec![]),
             (
                 reporting.clone(),
                 0,
-                (2, 2, Mode::AddedSeparately, Some(())),
+                (2, 2, Mode::AddedSeparately, split),
                 both.clone(),
             ),
             (
-                [reporting.clone(), vec![record("c", None, None)]].concat(),
+                with(record("c", None, None)),
                 0,
-                (3, 2, Mode::NotReported, Some(())),
+                (3, 2, Mode::NotReported, split),
+                both.clone(),
+            ),
+            // A total alone is added nowhere, and the breakdown keeps it whole.
+            (
+                with(record("d", Some(total_only), None)),
+                0,
+                (3, 3, Mode::NotReported, Some(total)),
                 both.clone(),
             ),
             (
-                [reporting.clone(), vec![record("d", Some(total_only), None)]].concat(),
-                0,
-                (3, 3, Mode::NotReported, Some(())),
+                reporting.clone(),
+                1,
+                (3, 2, Mode::NotReported, split),
                 both.clone(),
             ),
-            (reporting, 1, (3, 2, Mode::NotReported, Some(())), both),
+            (
+                with(child),
+                0,
+                (3, 3, Mode::AddedSeparately, paid(nested_sum)),
+                [both.clone(), vec![nested_entry]].concat(),
+            ),
+            // Its last report is added and shown, but it may have used more.
+            (
+                with(unended),
+                0,
+                (3, 3, Mode::NotReported, paid(tokens(16, 4))),
+                [both, vec![entry("run-model", tokens(1, 1))]].concat(),
+            ),
         ];
-        for (records, omitted, (sub_agents, reported, accounting, any), add) in cases {
+        for (records, omitted, (sub_agents, reported, accounting, tokens), add) in cases {
             let got =
                 reconcile_sub_agent_usage(Mode::AddedSeparately, &records, omitted, "run-model");
             let u = got.usage;
             assert_eq!(
-                (u.sub_agents, u.reported, u.accounting),
-                (sub_agents, reported, accounting),
+                (u.sub_agents, u.reported, u.accounting, u.tokens),
+                (sub_agents, reported, accounting, tokens),
                 "{records:?}"
             );
-            assert_eq!(u.tokens.map(|_| ()), any);
-            assert_eq!(got.add, add);
+            assert_eq!(got.add, add, "{records:?}");
+        }
+    }
+
+    #[test]
+    fn a_total_replaces_an_end_without_counts_keeps_the_sum_and_a_streamed_answer_changes_once() {
+        let deltas = (0..50).map(|_| {
+            let delta = HarnessStreamEvent::TextDelta {
+                text: "x".to_owned(),
+            };
+            act("w", delta)
+        });
+        let (_, changes) = fold_all([start("w", None)].into_iter().chain(deltas));
+        let w = SubRunId::new("sub_1");
+        assert_eq!(
+            changes,
+            vec![SubRunChange::Started(w.clone()), SubRunChange::Changed(w)]
+        );
+
+        let (fold, _) = fold_all([
+            act("t", usage(10, 1)),
+            act("t", usage(5, 1)),
+            act("t", usage_of(UsageScope::Total, 100, 9)),
+            act("t", usage(1, 1)),
+            act("n", usage(4, 1)),
+            end("n", Some(true), None),
+            act("z", usage(4, 1)),
+            end("z", Some(true), Some(SubRunTokens::default())),
+        ]);
+        let got = ["t", "n", "z"].map(|r| by_ref(&fold, r).tokens);
+        assert_eq!(
+            got,
+            [
+                Some(tokens(101, 10)),
+                Some(tokens(4, 1)),
+                Some(tokens(4, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn two_attempts_join_their_counts_breakdowns_and_standing() {
+        let of = |sub_agents, reported, accounting, tokens| InvocationSubAgentUsage {
+            sub_agents,
+            reported,
+            accounting,
+            tokens,
+        };
+        let rich = SubRunTokens {
+            reasoning_tokens: Some(1),
+            ..tokens(10, 2)
+        };
+        let total = |n| SubRunTokens {
+            total_tokens: Some(n),
+            ..SubRunTokens::default()
+        };
+        let (inc, sep, not) = (
+            Mode::IncludedInParent,
+            Mode::AddedSeparately,
+            Mode::NotReported,
+        );
+        let (one, two, three) = (Some(tokens(1, 1)), Some(tokens(2, 2)), Some(tokens(3, 3)));
+        let cases = [
+            // The same mode: the counts add, and a count one side did not give is not given.
+            (
+                of(2, 2, inc, Some(rich)),
+                of(1, 1, inc, Some(tokens(5, 1))),
+                of(3, 3, inc, Some(tokens(15, 3))),
+            ),
+            (of(1, 1, sep, one), of(1, 1, sep, two), of(2, 2, sep, three)),
+            // A fallback onto a CLI of the other mode: something was added.
+            (of(1, 1, inc, one), of(1, 1, sep, two), of(2, 2, sep, three)),
+            // Either side not reported: the whole is not; a side without a breakdown leaves none.
+            (of(1, 1, not, one), of(1, 1, sep, two), of(2, 2, not, three)),
+            (of(1, 0, inc, None), of(1, 1, not, two), of(2, 1, not, None)),
+            // A total alone beside a split: the totals add.
+            (
+                of(1, 1, inc, Some(total(900))),
+                of(1, 1, inc, Some(tokens(5, 1))),
+                of(2, 2, inc, Some(total(906))),
+            ),
+        ];
+        for (a, b, want) in cases {
+            assert_eq!(join_sub_agent_usage(a, b), want, "{a:?} + {b:?}");
+            assert_eq!(join_sub_agent_usage(b, a), want, "{b:?} + {a:?}");
+        }
+        // An attempt that saw no sub-agent changes nothing, whatever its mode.
+        let seen = of(2, 1, sep, Some(rich));
+        for empty in [InvocationSubAgentUsage::default(), of(0, 0, inc, None)] {
+            let both_ways = (
+                join_sub_agent_usage(seen, empty),
+                join_sub_agent_usage(empty, seen),
+            );
+            assert_eq!(both_ways, (seen, seen));
         }
     }
 
@@ -1036,6 +1262,23 @@ mod tests {
             (SUB_RUN_TOOL_CALLS_KEPT, Some(300))
         );
         assert_eq!(kept.first().map(|c| c.seq), Some(300 - 255));
+
+        let long = format!("Re\u{1b}ad {}", "x".repeat(300));
+        let (fold, _) = fold_all([
+            act("q", tool(&long, "c1")),
+            act("", text()),
+            start("", Some("q")),
+            start("p", Some("")),
+        ]);
+        let live = fold.live();
+        let state = live.working.first().map(|w| &w.state);
+        let Some(LiveWorkerState::ToolCall { tool_name }) = state else {
+            panic!("{live:?}");
+        };
+        assert!(tool_name.starts_with("Read x"), "{tool_name}");
+        assert_eq!(tool_name.chars().count(), LIVE_LINE_MAX_CHARS);
+        // An empty reference names no sub-agent, and an empty parent is no parent.
+        assert_eq!((fold.records().len(), by_ref(&fold, "p").depth), (2, 1));
     }
 
     fn permutations(n: usize) -> Vec<Vec<usize>> {
@@ -1091,11 +1334,8 @@ mod tests {
                 ),
                 "{order:?}"
             );
-            assert_eq!(
-                separately.usage.accounting,
-                Mode::AddedSeparately,
-                "{order:?}"
-            );
+            // `c` never said its end: it is added, and the run may have used more.
+            assert_eq!(separately.usage.accounting, Mode::NotReported, "{order:?}");
             let included =
                 reconcile_sub_agent_usage(Mode::IncludedInParent, fold.records(), 0, "m");
             assert_eq!(

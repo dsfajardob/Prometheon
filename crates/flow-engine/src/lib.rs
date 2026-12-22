@@ -230,7 +230,7 @@ pub use storage_compat::{
 pub use sub_runs::{
     SUB_RUN_MAX_DEPTH, SUB_RUN_TEXT_MAX_BYTES, SUB_RUN_TOOL_CALLS_KEPT,
     SUB_RUNS_MAX_PER_INVOCATION, SubAgentReconciliation, SubRunChange, SubRunFold,
-    reconcile_sub_agent_usage, started_while_off,
+    join_sub_agent_usage, reconcile_sub_agent_usage, started_while_off,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
