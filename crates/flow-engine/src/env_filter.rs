@@ -5,7 +5,8 @@
 //! a file or a clock. A value is looked at in memory for one test only (an address with a
 //! password in it) and never leaves this module: the answer and the errors hold names alone.
 //!
-//! The levels, first match wins, are the doc comment of `ProjectEnvPolicy`: billing, the
+//! The levels, first match wins, are the doc comment of `ProjectEnvPolicy`: billing (for the
+//! harness about to run only: a key changes who pays only for the CLI that reads it), the
 //! agent's rules, the rules of the process kind, the harness's login names, strict mode, the
 //! catalog. Inside one level `hold_back` beats `pass`. In the catalog level `not_secret_names`
 //! overrides the two secret name lists (`EnvCatalogFile::not_secret_names`), not the address
@@ -68,11 +69,10 @@ fn decide(
     policy: &ProjectEnvPolicy,
     request: &EnvFilterRequest,
 ) -> Verdict {
-    // 1. Billing: only a tick for the harness about to run passes it; no `pass` rule does.
-    if has_name(&request.all_billing_names, name) || has_name(&request.harness_billing_names, name)
-    {
-        let ticked = has_name(&policy.billing_opt_in, name);
-        return if ticked && has_name(&request.harness_billing_names, name) {
+    // 1. A billing variable of the harness about to run: only a tick passes it, strict or not;
+    // no rule and no kept name does. To any other process it is an ordinary name.
+    if has_name(&request.harness_billing_names, name) {
+        return if has_name(&policy.billing_opt_in, name) {
             Verdict::PassBilling
         } else {
             Verdict::Hold(EnvHeldBackReason::Billing)
@@ -261,7 +261,6 @@ mod tests {
             agent_id: Some(AgentId::from(agent)),
             login_env_names: names(&[LOGIN]),
             harness_billing_names: names(&[BILLING]),
-            all_billing_names: names(&[BILLING, "OPENAI_BASE_URL"]),
             ..EnvFilterRequest::default()
         }
     }
@@ -374,47 +373,90 @@ mod tests {
         assert_eq!(got, Err(PasswordUrl));
     }
 
+    /// One name that harness A declares as changing who pays: held from A's runs unless ticked,
+    /// whatever else names it; to B's runs and a check an ordinary name the later levels decide,
+    /// unless B declares it too.
     #[test]
-    fn a_billing_variable_passes_only_when_ticked_and_only_to_its_own_harness() {
-        let ticked = ProjectEnvPolicy {
-            billing_opt_in: names(&["anthropic_api_key"]),
-            ..ProjectEnvPolicy::default()
-        };
-        let strict_ticked = ProjectEnvPolicy {
-            strict_mode: true,
-            ..ticked.clone()
+    fn a_billing_variable_is_held_from_its_own_harness_unless_ticked_and_ordinary_elsewhere() {
+        let policy = |strict: bool, ticked: bool, pass: &[&str], hold_back: &[&str]| {
+            let ticks: &[&str] = if ticked { &["anthropic_api_key"] } else { &[] };
+            ProjectEnvPolicy {
+                strict_mode: strict,
+                pass: names(pass),
+                hold_back: names(hold_back),
+                billing_opt_in: names(ticks),
+                ..ProjectEnvPolicy::default()
+            }
         };
         let passed_everywhere = ProjectEnvPolicy {
-            pass: names(&["*"]),
             agents: BTreeMap::from([(AgentId::from("agt_a"), rules(&[BILLING], &[]))]),
-            ..ProjectEnvPolicy::default()
+            ..policy(true, false, &["ANTHROPIC_*"], &[])
         };
-        let own = agent_request("agt_a");
-        let kept = EnvFilterRequest {
+        let run_of_a = agent_request("agt_a");
+        let a_named = EnvFilterRequest {
             keep_names: names(&[BILLING]),
-            ..own.clone()
+            ..run_of_a.clone()
         };
-        let other_harness = EnvFilterRequest {
-            harness_billing_names: Vec::new(),
-            ..own.clone()
+        let run_of_b = EnvFilterRequest {
+            login_env_names: Vec::new(),
+            harness_billing_names: names(&["OTHER_VENDOR_KEY"]),
+            ..run_of_a.clone()
+        };
+        let b_named = EnvFilterRequest {
+            keep_names: names(&[BILLING]),
+            ..run_of_b.clone()
+        };
+        let b_declares_too = EnvFilterRequest {
+            harness_billing_names: names(&["OTHER_VENDOR_KEY", BILLING]),
+            ..b_named.clone()
         };
         let check = EnvFilterRequest {
             scope: EnvScope::Check,
-            all_billing_names: names(&[BILLING]),
             ..EnvFilterRequest::default()
         };
-        let untouched = ProjectEnvPolicy::default();
-        let cases: [(&ProjectEnvPolicy, &EnvFilterRequest, Outcome); 6] = [
-            (&untouched, &own, Err(Billing)),
-            (&ticked, &own, Ok(true)),
-            (&strict_ticked, &own, Ok(true)),
-            (&ticked, &other_harness, Err(Billing)),
-            (&ticked, &check, Err(Billing)),
-            (&passed_everywhere, &kept, Err(Billing)),
+        let none = |strict| policy(strict, false, &[], &[]);
+        let ticked = |strict| policy(strict, true, &[], &[]);
+        let cases: [(&str, ProjectEnvPolicy, &EnvFilterRequest, Outcome); 16] = [
+            ("A, not ticked", none(false), &run_of_a, Err(Billing)),
+            ("A, ticked", ticked(false), &run_of_a, Ok(true)),
+            ("A, strict, not ticked", none(true), &run_of_a, Err(Billing)),
+            ("A, strict, ticked", ticked(true), &run_of_a, Ok(true)),
+            ("A, its agent names it", none(false), &a_named, Err(Billing)),
+            ("A, every pass", passed_everywhere, &a_named, Err(Billing)),
+            ("B, default", none(false), &run_of_b, Err(SecretName)),
+            ("B, ticked for A", ticked(false), &run_of_b, Err(SecretName)),
+            ("B, its agent names it", none(false), &b_named, Ok(false)),
+            ("B, strict, named", none(true), &b_named, Ok(false)),
+            ("B, strict", ticked(true), &run_of_b, Err(Strict)),
+            (
+                "B, passed",
+                policy(false, false, &[BILLING], &[]),
+                &run_of_b,
+                Ok(false),
+            ),
+            (
+                "B, held",
+                policy(false, false, &[], &["ANTHROPIC_*"]),
+                &run_of_b,
+                Err(ProjectRule),
+            ),
+            ("a check, ticked", ticked(false), &check, Err(SecretName)),
+            (
+                "B declares it too",
+                none(false),
+                &b_declares_too,
+                Err(Billing),
+            ),
+            (
+                "B declares it too, ticked",
+                ticked(false),
+                &b_declares_too,
+                Ok(true),
+            ),
         ];
-        for (row, (policy, request, expected)) in cases.into_iter().enumerate() {
-            let got = verdict((BILLING, "x"), &catalog(), policy, request);
-            assert_eq!(got, expected, "row {row}");
+        for (row, policy, request, expected) in cases {
+            let got = verdict((BILLING, "x"), &catalog(), &policy, request);
+            assert_eq!(got, expected, "{row}");
         }
     }
 

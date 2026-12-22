@@ -38,7 +38,8 @@ pub struct EnvCatalogFile {
     #[serde(default)]
     pub secret_names: Vec<String>,
     /// Names (or patterns) the two lists above would hold back but that are no secrets. Wins
-    /// over both, never over a billing variable or a project's `hold_back`.
+    /// over both, never over a billing variable of the CLI about to run or a project's
+    /// `hold_back`.
     #[serde(default)]
     pub not_secret_names: Vec<String>,
     /// What a strict project still passes on: the paths a process needs to start, the shell,
@@ -51,7 +52,7 @@ pub struct EnvCatalogFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct EnvNameRules {
     /// Passed on even where the filter or strict mode would hold it back. Never passes a
-    /// billing variable: only `ProjectEnvPolicy::billing_opt_in` does.
+    /// billing variable to a CLI that declares it: only `ProjectEnvPolicy::billing_opt_in` does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pass: Vec<String>,
     /// Held back even where the filter would pass it on.
@@ -64,9 +65,10 @@ pub struct EnvNameRules {
 /// default: not strict, no rules, nothing ticked.
 ///
 /// How one variable is decided, first match wins:
-/// 1. A billing variable (`HarnessEnvFacts::billing_env_vars` of any harness) is held back
-///    unless its name is in `billing_opt_in` and the process is a run of a harness that lists
-///    it. No `pass` rule passes it.
+/// 1. A billing variable of the harness about to run (its `HarnessEnvFacts::billing_env_vars`)
+///    is held back unless its name is in `billing_opt_in`, strict or not. No `pass` rule and no
+///    kept name passes it. For every other process (another harness, a code node, a check) the
+///    name is an ordinary one and the levels below decide.
 /// 2. The agent's own rules (`agents[<id>]`, then the agent definition's `env_names` as `pass`).
 /// 3. The rules of the process kind: `check` or `preview` when set, else `pass`/`hold_back`.
 /// 4. A login name of the harness about to run (`HarnessEnvFacts::login_env_names`) is passed.
@@ -95,7 +97,8 @@ pub struct ProjectEnvPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<EnvNameRules>,
     /// Exact names of the billing variables the user ticked: each makes its CLI bill another
-    /// account than the user's plan, and is passed on only to runs of that CLI.
+    /// account than the user's plan, and without a tick is held back from the runs of a CLI
+    /// that declares it. A tick changes nothing for any other process.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub billing_opt_in: Vec<String>,
 }
@@ -165,10 +168,10 @@ pub struct EnvFilterRequest {
     pub keep_names: Vec<String>,
     /// `login_env_names` of the harness about to run. Empty when the process is no CLI harness.
     pub login_env_names: Vec<String>,
-    /// Billing variable names of the harness about to run: a ticked one of these is passed.
+    /// Billing variable names the harness about to run is held to: its own, or every declared
+    /// one when its file has no list. Held back unless ticked. Empty when the process is no CLI
+    /// harness.
     pub harness_billing_names: Vec<String>,
-    /// Billing variable names of every registered harness: held back from every other process.
-    pub all_billing_names: Vec<String>,
 }
 
 /// One environment variable that changes who pays for a CLI's work, as its harness definition
@@ -190,6 +193,10 @@ pub struct HarnessEnvFacts {
     pub login_env_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub billing_env_vars: Vec<BillingEnvVar>,
+    /// The file has no `billing_env_vars` at all (an empty list is a list): nobody said which
+    /// keys change who pays for this CLI, so its runs hold back every name any CLI declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billing_undeclared: bool,
     /// What this CLI cannot be told to leave out of a run, one plain sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub isolation_limits: Vec<String>,

@@ -715,6 +715,24 @@ impl HarnessAdapter for InvocationBridge {
             let msg = format!("node '{}' has no agent to invoke", req.node_id);
             return Err(ContractError::InvalidInput(msg));
         };
+        // The environment is chosen for the agent's CLI: a step set to start another CLI fails.
+        if req.harness_id.as_ref() != Some(&node.snapshot.provider) {
+            let name = |id: &HarnessId| {
+                self.runner
+                    .harnesses
+                    .get(id)
+                    .map_or_else(|| id.to_string(), |b| b.display_name().to_owned())
+            };
+            let step = req
+                .harness_id
+                .as_ref()
+                .map_or_else(|| "no CLI".to_owned(), name);
+            let msg = format!(
+                "This step would start {step}, but its agent runs {}; it was not started.",
+                name(&node.snapshot.provider)
+            );
+            return Err(ContractError::Harness(msg));
+        }
         // A plugin server starts only while the plugin is still allowed here: otherwise this
         // launch goes without it (its config written again without it) and the run says why.
         let mut req = req;

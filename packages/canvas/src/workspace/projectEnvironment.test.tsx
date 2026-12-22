@@ -112,16 +112,39 @@ describe('Project run environment (1440x900)', () => {
     expect(putEnvironment.mock.calls[0]?.[1].pass).toEqual(['GOPATH']);
   });
 
-  it('offers a tick box for a variable that changes who pays only when a CLI declares one', async () => {
-    const { client, putEnvironment } = fakeClient(respond({ hold_back: ['ANTHROPIC_*'] }, BILLING));
+  it('offers a tick only for a key that bills which is set on this machine or already ticked, naming its CLI and the rule', async () => {
+    const clis = [['ClaudeCode', 'Claude Code'], ['Pi', 'Pi'], ['Codex', 'Codex'], ['OpenCode', 'OpenCode'], ['Hermes', 'Hermes']] as const;
+    useAgentRosterStore.setState({ harnesses: clis.map(([id, name]) => overview(id, name)) });
+    // Codex has no list, OpenCode an empty one, Hermes no facts at all.
+    const harnesses = {
+      ...BILLING,
+      Pi: { billing_env_vars: [{ name: 'OPENAI_API_KEY', effect: 'Bills that OpenAI account.' }, { name: 'GEMINI_API_KEY', effect: 'Bills that Gemini account.' }] },
+      Codex: { billing_undeclared: true }, OpenCode: {},
+    };
+    const preview: EnvStartPreview = {
+      strict_mode: false, held_back_count: 2,
+      cli_read: [{ harness_id: 'Pi', name: 'OPENAI_API_KEY', reason: 'billing' }, { harness_id: 'ClaudeCode', name: 'CLAUDE_CODE_OAUTH_TOKEN', reason: 'project_rule' }],
+    };
+    const getStartPreview = vi.fn(() => Promise.resolve(preview));
+    const { client, putEnvironment } = fakeClient(respond({ hold_back: ['OPENAI_*'], billing_opt_in: ['GEMINI_API_KEY'] }, harnesses), { getStartPreview });
     render(<ProjectEnvironmentPanel projectId="p1" client={client} />);
-    const box = within(await screen.findByTestId('env-billing'));
-    expect(box.getByText('Bills your API account instead of your plan.')).toBeTruthy();
-    expect(box.getByText(/Claude Code/)).toBeTruthy();
-    fireEvent.click(screen.getByTestId('env-billing-ANTHROPIC_API_KEY'));
+    await screen.findByTestId('env-billing-OPENAI_API_KEY');
+    expect(getStartPreview).toHaveBeenCalledWith('p1', ['ClaudeCode', 'Pi']);
+    const box = within(screen.getByTestId('env-billing'));
+    // Set on this machine, and already ticked; the Claude Code key is neither, so no box.
+    expect(screen.getByTestId('env-billing-GEMINI_API_KEY')).toHaveProperty('checked', true);
+    expect(screen.queryByTestId('env-billing-ANTHROPIC_API_KEY')).toBeNull();
+    expect(box.getByText('Bills that OpenAI account.')).toBeTruthy();
+    expect(box.getAllByText(/· Pi/)).toHaveLength(2);
+    expect(screen.getByTestId('env-billing-rule').textContent).toBe('Held back from Pi unless you tick it here; agents on another CLI, code steps and checks get it only if their own settings or a tool server name it, or you pass it on above.'
+      + ' With no list of their own, Codex and Hermes are held to every key here unless ticked. A CLI that an agent starts by itself gets whatever that agent was given.');
+    fireEvent.click(screen.getByTestId('env-billing-OPENAI_API_KEY'));
     expect(box.getByText(/although a held-back name matches it/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('env-billing-GEMINI_API_KEY'));
+    expect(screen.getByTestId('env-billing-GEMINI_API_KEY')).toHaveProperty('checked', false);
     fireEvent.click(screen.getByTestId('env-save'));
-    await waitFor(() => { expect(putEnvironment.mock.calls[0]?.[1].billing_opt_in).toEqual(['ANTHROPIC_API_KEY']); });
+    await waitFor(() => { expect(putEnvironment.mock.calls[0]?.[1].billing_opt_in).toEqual(['OPENAI_API_KEY']); });
+    expect(document.body.innerHTML).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
   });
 
   it('says in one start line how many variables are held back and which a CLI reads, and nothing when the read fails', async () => {
@@ -167,7 +190,7 @@ describe('Project run environment (1440x900)', () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => Promise.resolve(init?.method === 'PUT'
       ? new Response(JSON.stringify({ status: 422, detail: 'Refused', fields: [{ field: 'check.pass[0]', code: 'invalid_env_pattern', message: 'Refused' }] }), { status: 422 })
       : new Response(JSON.stringify(url.includes('/preview') ? { strict_mode: true, held_back_count: 2 }
-        : url.endsWith('/environment') ? { policy: { pass: ['A'], later_key: 1 }, catalog: { schema_version: 1, secret_name_patterns: [], strict_names: [] } } : { status: 'ok' }))));
+        : url.endsWith('/environment') ? { policy: { pass: ['A'], later_key: 1 }, catalog: { schema_version: 1, secret_name_patterns: [], strict_names: [] }, harnesses: { Codex: { billing_undeclared: true }, Pi: {} } } : { status: 'ok' }))));
     vi.stubGlobal('fetch', fetchMock);
     const api = createEnvironmentApiClient('http://daemon.test/');
     expect(await api.getStartPreview('p 1', ['ClaudeCode', 'Codex'])).toEqual({ strict_mode: true, held_back_count: 2, cli_read: [] });
@@ -177,6 +200,8 @@ describe('Project run environment (1440x900)', () => {
     expect(refused).toBeInstanceOf(Spec002ApiError);
     expect(refused instanceof Spec002ApiError ? refused.fields.map((f) => f.field) : []).toEqual(['check.pass[0]']);
     expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ method: 'PUT', body: '{"strict_mode":true}' });
-    expect((await api.getEnvironment('p1')).policy).toMatchObject({ later_key: 1, pass: ['A'], hold_back: [], check: null, strict_mode: false });
+    const read = await api.getEnvironment('p1');
+    expect(read.policy).toMatchObject({ later_key: 1, pass: ['A'], hold_back: [], check: null, strict_mode: false });
+    expect([read.harnesses?.['Codex']?.billing_undeclared, read.harnesses?.['Pi']?.billing_undeclared]).toEqual([true, undefined]);
   });
 });

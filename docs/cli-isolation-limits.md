@@ -25,10 +25,24 @@ a CLI that cannot be found at all fails with a message that says the run has no 
 
 A CLI's definition file can name the variables it reads to find your sign-in (passed on to that
 CLI's runs, in a strict project too) and the variables that make it bill another account than
-your plan (held back from every run unless the project ticks them, and then passed on only to
-the runs of a CLI that declares them). The billing variables are exactly the API key and account
-token variables that the CLI's own `--help` names, read on 2026-12-21. A variable the help shows
-only as an example piped into a command is not one of them.
+your plan. The billing variables are exactly the API key and account token variables that the
+CLI's own `--help` names, read on 2026-12-21. A variable the help shows only as an example piped
+into a command is not one of them.
+
+A key changes who pays only for the CLI that reads it. So a billing variable is held back from
+the runs of a CLI that declares it unless the project ticks it, strict or not: no name an agent
+or the project passes on lets it through there. A CLI whose file has no list at all is held to
+every billing variable any CLI declares. To every other process (an agent on a CLI with a list of
+its own, a code node, a check command) it is an ordinary name: its name looks like a secret, so
+the default rules hold it back, and an agent's own names or a name the project passes on let it
+through. For example, Pi declares `OPENAI_API_KEY`: a Pi agent gets it only once the project
+ticks it, even if the agent's own definition names it; a Claude Code agent whose own definition
+names `OPENAI_API_KEY` gets it with no tick, and one that does not name it does not get it. A
+tick is per name: it passes that key to every CLI held to it.
+
+Today a Builder turn and the short run that checks whether a CLI's usage limit is over follow no
+project's rules, only the defaults: a key that bills for their CLI cannot be ticked for them yet,
+so it is held back from them.
 
 - Claude Code (`claude --help`, 2.1.352): `ANTHROPIC_API_KEY` changes who pays.
   `CLAUDE_CODE_OAUTH_TOKEN` is its sign-in variable; the help does not name it.
@@ -44,12 +58,30 @@ only as an example piped into a command is not one of them.
   `--remote-auth-token-env` takes a name you choose, which a run does not pass.
 - OpenCode (`opencode --help`, 2.6.5): its help names no such variable.
 - Antigravity (`agy --help`, 1.6.1): its help names no such variable.
-- Hermes: not installed, so its help was not read; it declares none.
+- Hermes: not installed, so its help was not read.
+
+The files of Codex, OpenCode, Antigravity and Hermes have no list, so their runs are held to
+every name above unless it is ticked.
 
 In a strict project a CLI with no sign-in variable gets none, so a CLI that signs in only through
 a variable it does not declare will not find its sign-in there. A variable no CLI declares is not
-treated as one that changes who pays; one whose name looks like a secret is still held back by
-the default rules.
+treated as one that changes who pays anywhere; one whose name looks like a secret is still held
+back by the default rules.
+
+What this rule cannot do:
+- A program a CLI starts inherits that CLI's environment: another CLI an agent runs in its
+  shell, a code node or a program that starts one, an MCP server the CLI starts. That CLI can
+  read and bill a key the agent was given, with no tick. Give an agent a key only if every CLI
+  it may start may use it.
+- To give a CLI a list of its own, put a file named after its id in the `harnesses` folder of
+  the app's data folder, read when the app starts: for example `harnesses/Codex.json` holding
+  `{"harness_id": "Codex", "billing_env_vars": [{"name": "OPENAI_API_KEY", "effect": "Bills
+  that OpenAI account."}]}`. The list replaces the shipped one. An empty list
+  (`"billing_env_vars": []`) says the CLI reads none and switches the rule off for it.
+- A project rule with `*` (for example `AWS_*`) passes every name it matches, a key that bills
+  for another CLI included; only a CLI held to that key still needs the tick.
+- A key that a CLI reads although its help does not name it is not known to the app: it is
+  treated as an ordinary name.
 
 ## Claude Code (`claude`, read at 2.1.352)
 

@@ -81,6 +81,7 @@ function parseFacts(value: unknown, field: string): HarnessEnvFacts {
       return { name: expectString(b['name'], `${at}.name`), effect: expectString(b['effect'], `${at}.effect`) };
     }),
     isolation_limits: names(rec['isolation_limits'], `${field}.isolation_limits`),
+    ...(rec['billing_undeclared'] === true ? { billing_undeclared: true } : {}),
   };
 }
 
