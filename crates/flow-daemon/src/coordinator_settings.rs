@@ -10,10 +10,11 @@
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{CoordinatorSettings, CoordinatorSettingsResponse};
-use flow_engine::validate_coordinator_settings;
+use flow_engine::{ToolServerRule, validate_coordinator_settings};
 
 use crate::{
     coordinator_runner::{Facts, read_facts, served_commands},
+    definitions::ensure_no_secret,
     error::Spec002ApiError,
     routes::AppState,
     settings::{read_coordinator_settings, update_coordinator_settings},
@@ -41,6 +42,8 @@ async fn patch_coordinator_settings(
     State(state): State<AppState>,
     Json(settings): Json<CoordinatorSettings>,
 ) -> Result<Json<CoordinatorSettingsResponse>, Spec002ApiError> {
+    // A key-shaped value is refused by its own key, before anything is read or written.
+    ensure_no_secret(&settings)?;
     let facts = read_facts(&state, None).await?;
     let refused = validate_coordinator_settings(&settings, &facts.agents, &facts.harnesses);
     if !refused.is_empty() {
@@ -51,9 +54,10 @@ async fn patch_coordinator_settings(
     Ok(Json(answer(&facts, stored)))
 }
 
-/// Exactly one of `resolved` and `unavailable` is set.
+/// Exactly one of `resolved` and `unavailable` is set. A CLI that cannot be given the
+/// commands shows as `no_tool_server` here, though a chat reply still answers on it.
 fn answer(facts: &Facts, settings: CoordinatorSettings) -> CoordinatorSettingsResponse {
-    let resolved = facts.resolve(None, &settings);
+    let resolved = facts.resolve(None, &settings, ToolServerRule::Required);
     let found = resolved.as_ref().ok();
     let effort = found.and_then(|r| r.settings.effort.clone());
     CoordinatorSettingsResponse {

@@ -220,6 +220,7 @@ function parseArgs(argv) {
       case '--exclude-tools':
       case '--session':
       case '--fork':
+      case '--sandbox':
       case '--mcp-config': {
         takeValue();
         break;

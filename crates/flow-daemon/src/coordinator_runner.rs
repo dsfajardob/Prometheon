@@ -7,31 +7,33 @@
 
 //! Who answers a plain session chat message (ORCHESTRATOR-04): one CLI run of the flow's
 //! default responder or the app's coordinator, through the invocation runner, in the session's
-//! own folder, with the served commands it declares. A session paused for a reason, an ended
-//! one and an emergency stop under way start no CLI: one `System` note says why. Stop now and
-//! Cancel of the session, and an emergency stop, cut a reply in flight.
+//! own folder, only on a CLI whose class holds it to its tool limits, with the served commands
+//! it declares. A session paused for a reason, an ended one and an emergency stop under way
+//! start no CLI: one `System` note says why, in the agent's name and never with the run's raw
+//! error. Stop now and Cancel of the session, and an emergency stop, cut a reply in flight.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
     AgentAttribution, AgentId, AgentInvocation, AgentNotRunnableReason as NotRunnable,
-    AgentProfile, ArtifactFilter, COORDINATOR_NODE_ID, ChatDispatchHook, ChatDispatchRequest,
-    ChatMessage, ChatRole, ChatRoute, ComposedPromptBundle, ComposedPromptPart, ContractError,
-    ContractResult, ConversationMode, CoordinatorCommandKind as Kind, CoordinatorSettings,
-    CoordinatorUnavailable as Unavailable, DefaultCli, DefaultCliStatus, HarnessDescriptor,
-    HarnessId, NodeId, ProjectId, PromptPartOrigin, RunId, Session, SessionId, ToolGrantSet,
-    ToolPermissions, generate_prefixed_ulid,
-    harness::AdapterErrorClass,
+    AgentProfile, ArtifactFilter, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID,
+    ChatDispatchHook, ChatDispatchRequest, ChatMessage, ChatRole, ChatRoute, ComposedPromptBundle,
+    ComposedPromptPart, ContractError, ContractResult, ConversationMode,
+    CoordinatorCommandKind as Kind, CoordinatorSettings, CoordinatorUnavailable as Unavailable,
+    DefaultCli, DefaultCliStatus, HarnessDescriptor, HarnessId, NodeId, ProjectId,
+    PromptPartOrigin, RunId, Session, SessionId, ToolGrantSet, ToolPermissions,
+    generate_prefixed_ulid,
+    harness::AdapterErrorClass as Class,
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
-    ResolvedCoordinator, build_coordinator_prompt, check_coordinator_session_eligibility,
-    coordinator_attribution, coordinator_commands_in_order, resolve_responder_profile,
-    scrub_agent_chat_text,
+    ResolvedCoordinator, ToolServerRule, build_coordinator_prompt,
+    check_coordinator_session_eligibility, coordinator_attribution, coordinator_commands_in_order,
+    read_only_reply, resolve_responder_profile, scrub_agent_chat_text,
 };
 use sqlx::Row;
 use tokio_util::sync::CancellationToken;
@@ -56,6 +58,9 @@ pub(crate) const NO_COMMANDS_THIS_REPLY: &str = "Your commands cannot be reached
      answer in words only, and if you were asked to change something, say it was not done.";
 const NO_COMMANDS_NOTE: &str =
     "This reply cannot use its commands, so it answers in words only and changes nothing.";
+const NO_SETTINGS: &str = "Nobody answers in this chat: the app's settings could not be read.";
+const NO_AGENTS: &str = "Nobody answers in this chat: the agents could not be read.";
+const NO_THREAD: &str = "Nobody answers in this chat: the chat could not be read.";
 
 /// The session chat replies in flight, by session: Stop now and Cancel cut them.
 #[derive(Debug, Default)]
@@ -119,10 +124,39 @@ impl Facts {
         &self,
         responder: Option<&AgentId>,
         settings: &CoordinatorSettings,
+        rule: ToolServerRule,
     ) -> Result<ResolvedCoordinator, Unavailable> {
         let (agents, harnesses, installed) = (&self.agents, &self.harnesses, &self.installed);
         let cli = self.default_cli.as_ref();
-        resolve_responder_profile(responder, settings, agents, cli, harnesses, installed)
+        resolve_responder_profile(responder, settings, agents, cli, harnesses, installed, rule)
+    }
+
+    /// Who answers a chat reply: a CLI without a tool server answers with no commands, and
+    /// only a CLI whose class holds the reply to its tool limits answers at all. `Err`: the one
+    /// sentence saying why nobody answers and where to choose who does.
+    pub(crate) fn reply(
+        &self,
+        responder: Option<&AgentId>,
+        settings: &CoordinatorSettings,
+    ) -> Result<ResolvedCoordinator, String> {
+        let find = |id: Option<&AgentId>| (self.agents.iter()).find(|a| Some(&a.id) == id);
+        // A flow's own responder is chosen in the flow; anyone else in Settings.
+        let choose = if find(responder).is_some() {
+            "Choose who answers in the flow's Session defaults."
+        } else {
+            "Choose who answers in Settings > Orchestrator."
+        };
+        let who = find(responder).or_else(|| find(settings.agent_id.as_ref()));
+        let name = who.map_or("the agent chosen to answer", |a| a.name.as_str());
+        let resolved = self.resolve(responder, settings, ToolServerRule::Optional);
+        let resolved = resolved.map_err(|why| unavailable_words(&why, name, choose))?;
+        let (name, provider) = (resolved.profile.name.clone(), &resolved.settings.provider);
+        let cli = (self.harnesses.get(provider)).map_or(provider.as_str(), |d| &d.display_name);
+        let why = format!(
+            "Nobody answers in this chat: {name} runs on {cli}, which cannot hold a reply to \
+             reading only. {choose}"
+        );
+        read_only_reply(resolved, &self.harnesses).ok_or(why)
     }
 
     /// Who would answer before any run: the resolved CLI and model.
@@ -146,32 +180,53 @@ pub(crate) async fn responder_of(
     session: &Session,
     responder: Option<&AgentId>,
 ) -> Option<AgentAttribution> {
-    state.chat_dispatch_hook()?;
+    if !state.has_chat_dispatch() {
+        return None;
+    }
     let settings = read_coordinator_settings(&state.data_dir).await.ok()?;
     let facts = read_facts(state, session.project_id.as_ref()).await.ok()?;
-    let resolved = facts.resolve(responder, &settings).ok()?;
+    let resolved = facts.reply(responder, &settings).ok()?;
     Some(facts.attribution(&resolved))
 }
 
-/// Why nobody answers, in words.
-fn unavailable_words(why: &Unavailable) -> String {
+/// Why nobody answers, in words: `name` is the agent meant to answer, `choose` where to choose.
+fn unavailable_words(why: &Unavailable, name: &str, choose: &str) -> String {
     let why = match why {
-        Unavailable::NoAgent => "no agent declares coordinator commands".to_owned(),
+        Unavailable::NoAgent => "no agent is set up to answer it".to_owned(),
         Unavailable::UnknownAgent { agent_id } => {
-            format!("the coordinator '{agent_id}' is gone or declares no command")
+            format!("the agent '{agent_id}' chosen to answer is gone or has no chat commands")
         }
         Unavailable::NotRunnable { reason } => match reason {
             NotRunnable::HarnessNotInstalled { harness_id } => {
-                format!("its CLI '{harness_id}' is not installed")
+                format!("{name} needs the CLI '{harness_id}', which is not installed")
             }
-            NotRunnable::UnknownHarness { harness_id } => format!("no CLI '{harness_id}' is known"),
-            NotRunnable::CustomProgram => "a custom program runs no CLI".to_owned(),
+            NotRunnable::UnknownHarness { harness_id } => {
+                format!("{name} names a CLI '{harness_id}' this app does not know")
+            }
+            NotRunnable::CustomProgram => format!("{name} is a program of its own, not a CLI"),
         },
         Unavailable::NoToolServer { harness_id } => {
-            format!("the CLI '{harness_id}' cannot be given the coordinator's commands")
+            format!("{name}'s CLI '{harness_id}' cannot be given its commands")
         }
     };
-    format!("Nobody answers in this chat: {why}. The coordinator is chosen in Settings.")
+    format!("Nobody answers in this chat: {why}. {choose}")
+}
+
+/// Why a reply's run gave no answer, in one sentence: the details stay in the run.
+fn failed_words(class: Class, name: &str) -> String {
+    let why = match class {
+        Class::Cancelled => return CUT.to_owned(),
+        Class::Timeout => "it took longer than a reply may take",
+        Class::RateLimit => "its CLI is out of quota or rate-limited for now",
+        Class::ModelNotFound => "its CLI does not know the model it was given",
+        Class::LocalServerUnreachable => "its local model server did not answer",
+        Class::ToolServerUnreachable => "its commands could not be reached",
+        Class::InvalidOutput => "its answer could not be read",
+        Class::ProviderNotSupported => "its CLI cannot run a reply as it is set up",
+        Class::Stuck => "it stopped making progress",
+        Class::InternalError => "its run failed",
+    };
+    format!("{name} could not answer: {why}. Its run holds the details.")
 }
 
 /// Answers plain session chat messages; a mention (`DirectConsult`) is not its to answer.
@@ -194,51 +249,59 @@ impl ChatDispatchHook for CoordinatorResponder {
         let found = find_session_store_for_write(state, &request.session_id).await;
         let (store, session) = found.map_err(|err| contract(err.0.detail))?;
         let message = &request.message;
-        let mut reply = CoordinatorReply {
+        let reply = CoordinatorReply {
             session_id: session.id.clone(),
             chat_id: message.chat_id.clone(),
             in_reply_to: message.id.clone(),
             commands: Vec::new(),
         };
-        let reason = session.pause_reason.as_ref();
-        let why = match check_coordinator_session_eligibility(session.status, reason) {
-            Err(why) => why.to_owned(),
-            Ok(()) => match state.emergency_stop.loose_clis().start() {
-                None => EMERGENCY_STOP.to_owned(),
-                Some(loose) => {
-                    let settings = read_coordinator_settings(&state.data_dir).await;
-                    let settings = settings.map_err(|err| contract(err.0.detail))?;
-                    let facts = read_facts(state, session.project_id.as_ref()).await;
-                    let facts = facts.map_err(|err| contract(err.0.detail))?;
-                    match facts.resolve(responder.as_ref(), &settings) {
-                        Err(why) => unavailable_words(&why),
-                        Ok(resolved) => {
-                            let thread = store.db().list_chat_messages(&message.chat_id).await;
-                            let thread = thread.map_err(contract)?;
-                            reply.commands = served_commands(&resolved);
-                            let prompt = reply_prompt(&store, &session, &thread, &reply).await;
-                            let cancel = loose.token().child_token();
-                            let runs = state.run_manager.coordinator_runs();
-                            runs.add(session.id.clone(), cancel.clone());
-                            let state = state.clone();
-                            tokio::spawn(async move {
-                                let (to, cut) = (reply.clone(), cancel.clone());
-                                let ran =
-                                    run_coordinator(&state, &store, &resolved, prompt, to, cut);
-                                let answer = ran.await;
-                                cancel.cancel();
-                                drop(loose);
-                                post_reply(&store, &session, &reply, answer).await;
-                            });
-                            return Ok(true);
-                        }
-                    }
-                }
-            },
+        let started = start_reply(state, &store, &session, &reply, responder).await;
+        let Err(why) = started else {
+            return Ok(true);
         };
         post_reply(&store, &session, &reply, Err((why, None))).await;
         Ok(false)
     }
+}
+
+/// Starts the reply to `to` and returns at once. `Err`: why nobody answers, in words.
+async fn start_reply(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+    to: &CoordinatorReply,
+    responder: Option<AgentId>,
+) -> Result<(), String> {
+    let reason = session.pause_reason.as_ref();
+    check_coordinator_session_eligibility(session.status, reason).map_err(str::to_owned)?;
+    let loose = state.emergency_stop.loose_clis().start();
+    let loose = loose.ok_or_else(|| EMERGENCY_STOP.to_owned())?;
+    let settings = read_coordinator_settings(&state.data_dir).await;
+    let settings = settings.map_err(|_| NO_SETTINGS.to_owned())?;
+    let facts = read_facts(state, session.project_id.as_ref()).await;
+    let resolved = facts
+        .map_err(|_| NO_AGENTS.to_owned())?
+        .reply(responder.as_ref(), &settings)?;
+    // The newest messages up to the one answered, one more than a prompt shows.
+    let limit = u32::try_from(COORDINATOR_CHAT_HISTORY_MAX + 1).unwrap_or(u32::MAX);
+    let thread = (store.db()).list_chat_messages_up_to(&to.chat_id, &to.in_reply_to, limit);
+    let thread = thread.await.map_err(|_| NO_THREAD.to_owned())?;
+    let reply = CoordinatorReply {
+        commands: served_commands(&resolved),
+        ..to.clone()
+    };
+    let prompt = reply_prompt(store, session, &thread, &reply.commands).await;
+    let cancel = loose.token().child_token();
+    (state.run_manager.coordinator_runs()).add(session.id.clone(), cancel.clone());
+    let (state, store, session) = (state.clone(), Arc::clone(store), session.clone());
+    tokio::spawn(async move {
+        let (to, cut) = (reply.clone(), cancel.clone());
+        let answer = run_coordinator(&state, &store, &resolved, prompt, to, cut).await;
+        cancel.cancel();
+        drop(loose);
+        post_reply(&store, &session, &reply, answer).await;
+    });
+    Ok(())
 }
 
 /// The reply's prompt: the thread up to the message answered (the newest of it), the session
@@ -246,18 +309,16 @@ impl ChatDispatchHook for CoordinatorResponder {
 async fn reply_prompt(
     store: &WorkspaceStore,
     session: &Session,
-    thread: &[ChatMessage],
-    reply: &CoordinatorReply,
+    history: &[ChatMessage],
+    commands: &[Kind],
 ) -> ComposedPromptBundle {
-    let answered = thread.iter().position(|m| m.id == reply.in_reply_to);
-    let history = &thread[..answered.map_or(thread.len(), |at| at + 1)];
     let filter = ArtifactFilter {
         session_id: Some(session.id.clone()),
         ..ArtifactFilter::default()
     };
     let artifacts = store.db().list_artifacts(&filter).await.unwrap_or_default();
     let summary = session_state_json(session, &artifacts).to_string();
-    build_coordinator_prompt(history, &summary, &reply.commands)
+    build_coordinator_prompt(history, &summary, commands)
 }
 
 /// The `System` note of a reply whose attempt `invocation_id` runs without its commands.
@@ -284,12 +345,17 @@ async fn post_reply(
         Ok((text, attribution, invocation_id)) => NewChatMessage {
             invocation_id: Some(invocation_id),
             attribution: Some(attribution),
-            ..NewChatMessage::new(ChatRole::Orchestrator, scrub_agent_chat_text(&text))
+            ..NewChatMessage::new(ChatRole::Orchestrator, text)
         },
         Err((why, invocation_id)) => NewChatMessage {
             invocation_id,
             ..NewChatMessage::new(ChatRole::System, why)
         },
+    };
+    // A note can name an id from a hand-edited settings file: both are scrubbed.
+    let new = NewChatMessage {
+        content: scrub_agent_chat_text(&new.content),
+        ..new
     };
     let new = NewChatMessage {
         in_reply_to: Some(reply.in_reply_to.clone()),
@@ -317,7 +383,8 @@ pub(crate) async fn run_coordinator(
 ) -> Result<Answered, (String, Option<String>)> {
     let registry = state.harness_registry.as_ref();
     let (s, profile) = (&resolved.settings, &resolved.profile);
-    let not_runnable = || ("The coordinator cannot run on a CLI.".to_owned(), None);
+    let name = &profile.name;
+    let not_runnable = || (format!("{name} cannot run on a CLI."), None);
     let mut snapshot = export_agent_config_file(profile, registry).ok_or_else(not_runnable)?;
     if let Some(backend) = registry.get(&s.provider) {
         snapshot.harness_class = backend.class_name().to_owned();
@@ -347,7 +414,12 @@ pub(crate) async fn run_coordinator(
         .unwrap_or_else(|| paths.runs.clone())
         .join(&invocation_id);
     let made = tokio::fs::create_dir_all(&scratch_dir).await;
-    made.map_err(|err| (format!("The coordinator could not start: {err}"), None))?;
+    made.map_err(|_| {
+        (
+            format!("{name} could not start: its run folder was not made."),
+            None,
+        )
+    })?;
     let invocation = AgentInvocation {
         model: s.model.clone().filter(|m| !m.is_empty()),
         effort: s.effort.clone().filter(|e| !e.as_str().is_empty()),
@@ -400,15 +472,8 @@ pub(crate) async fn run_coordinator(
     };
     let runner = state.run_manager.invocation_runner();
     let result = runner.run(store, request).await;
-    let inv = Some(invocation_id.clone());
-    match result.error_class {
-        None => {}
-        Some(AdapterErrorClass::Cancelled) => return Err((CUT.to_owned(), inv)),
-        Some(_) => {
-            let detail = result.error_message.unwrap_or_default();
-            let why = format!("The coordinator could not answer. {detail}");
-            return Err((scrub_agent_chat_text(&why), inv));
-        }
+    if let Some(class) = result.error_class {
+        return Err((failed_words(class, name), Some(invocation_id)));
     }
     let mut ran = (s.provider.clone(), s.model.clone().unwrap_or_default());
     if result.meant_harness_id.is_some()

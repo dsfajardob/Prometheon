@@ -8,10 +8,12 @@
 
 //! A plain session chat message is answered by one run of the coordinator agent, fake CLIs
 //! only: the reply is stored scrubbed with who answered (a fallback's CLI when the run moved)
-//! and its usage; its commands reach the CLI with a ticket in the environment only, at most 20
-//! changes a reply, and a CLI that cannot take them is told so; a session paused for a reason
-//! or ended starts no CLI and says why; Stop now, Cancel and an emergency stop cut a reply to
-//! one note; the settings are checked, stored whole and read fresh on every request.
+//! and its usage, read-only in the workspace root, on a CLI that holds a reply to its tool
+//! limits only; its commands reach the CLI with a ticket in the environment only, at most 20
+//! changes a reply, a CLI without a tool server answers with none, and a fallback that cannot
+//! take them is told so; a session paused for a reason or ended starts no CLI and says why; a
+//! failed run, Stop now, Cancel and an emergency stop leave one plain note;
+//! the settings are checked, stored whole and read fresh on every request.
 
 mod support;
 
@@ -78,9 +80,9 @@ impl Fixture {
     }
 }
 
-/// A CLI shim recording what its process got (its pid, arguments, stdin, whether a ticket is
-/// set, and the ticket apart) in `<rec>/<binary>.rec*`, then running the fake CLI with
-/// `<ctl>/<binary>.env` exported.
+/// A CLI shim recording what its process got (its pid, folder, arguments, stdin, whether a
+/// ticket is set, and the ticket apart) in `<rec>/<binary>.rec*`, then running the fake CLI
+/// with `<ctl>/<binary>.env` exported.
 fn install_shim(bin: &Path, ctl: &Path, rec: &Path, binary: &str) -> TestResult {
     use std::os::unix::fs::PermissionsExt;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -97,6 +99,7 @@ printf '%s' "$PROMETHEON_RUN_TICKET" > "$r.ticket"
 cat > "$r.stdin"
 {{
   echo "PID $$"
+  echo "PWD $(pwd)"
   for a in "$@"; do echo "ARG $a"; done
   if [ -n "$PROMETHEON_RUN_TICKET" ]; then echo "TICKET set"; else echo "TICKET unset"; fi
 }} > "$r.tmp"
@@ -144,7 +147,22 @@ async fn api(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestR
     Ok(value)
 }
 
-/// A daemon with fake `claude`, `codex` and `pi`, a coordinator agent on Claude Code (two
+/// A daemon on `<tmp>/data` finding its CLIs in `<tmp>/bin`.
+async fn daemon(tmp: &Path) -> TestResult<RunningDaemon> {
+    let detector = HostCliProviderDetector::with_options(
+        Some(vec![tmp.join("bin")]),
+        Duration::from_millis(1_500),
+    );
+    let config = DaemonConfig {
+        data_dir: tmp.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(detector)).await?)
+}
+
+/// A daemon with fake `claude`, `codex`, `pi` and `agy`, a coordinator agent on Claude Code (two
 /// commands declared, Codex as its fallback) and a session between turns.
 async fn fixture() -> TestResult<Fixture> {
     let tmp = TempDir::new()?;
@@ -157,20 +175,10 @@ async fn fixture() -> TestResult<Fixture> {
         data.join("settings.json"),
         r#"{"profile":{"display_name":"Ada"}}"#,
     )?;
-    for binary in ["claude", "codex", "pi"] {
+    for binary in ["claude", "codex", "pi", "agy"] {
         install_shim(bin, ctl, rec, binary)?;
     }
-    let detector = HostCliProviderDetector::with_options(
-        Some(vec![bin.clone()]),
-        Duration::from_millis(1_500),
-    );
-    let config = DaemonConfig {
-        data_dir: data.clone(),
-        port: 0,
-        git_config_global: support::test_git_config(),
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(detector)).await?;
+    let d = daemon(tmp.path()).await?;
     let project = json!({ "name": "P", "description": "", "root_path": ws });
     let project = api(&d, Method::POST, "/api/projects", project).await?;
     let fallback = FallbackEntry {
@@ -289,6 +297,77 @@ async fn runs(f: &Fixture) -> TestResult<Vec<InvocationRecord>> {
     )?)
 }
 
+/// A global agent `name` on `provider` and `model` that may read only, declaring `commands`.
+async fn agent(
+    f: &Fixture,
+    name: &str,
+    provider: &str,
+    model: &str,
+    commands: &[Kind],
+) -> TestResult<AgentId> {
+    let request = CreateAgentProfileRequest {
+        project_id: None,
+        name: name.to_owned(),
+        role: "Helper".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new(provider),
+            model: model.to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: String::new(),
+            tools: ToolPermissions {
+                read: true,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: OutputContract::Any,
+        budgets: InvocationBudgets {
+            timeout_secs: NonZeroU32::MIN.saturating_add(59),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: Some(AgentUiMetadata {
+            coordinator_commands: Some(commands.to_vec()),
+            ..AgentUiMetadata::default()
+        }),
+        loop_guard: None,
+    };
+    let made = api(
+        &f.d,
+        Method::POST,
+        "/api/agents",
+        serde_json::to_value(request)?,
+    )
+    .await?;
+    Ok(serde_json::from_value::<AgentProfile>(made)?.id)
+}
+
+/// Gives the session a launched flow whose default responder is `agent`.
+async fn launched_with_responder(f: &Fixture, agent: &AgentId) -> TestResult {
+    let at = json!({ "x": 0.0, "y": 0.0 });
+    let anchor = |id: &str| json!({ "node_id": id, "label": id, "position": at });
+    let flow = json!({ "schema_version": 1, "flow_id": "flw_chat", "name": "Chat",
+        "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": anchor("start"), "end_node": anchor("end"), "turns": [], "inputs": [],
+        "loops": [], "connections": [], "agents": [], "default_responder_agent_id": agent });
+    let launch = json!({ "flow": flow, "skipped_step_ids": [], "launched_at_utc_ms": 1 });
+    let store =
+        f.d.state()
+            .workspaces
+            .open(&f.tmp.path().join("ws"))
+            .await?;
+    sqlx::query("UPDATE sessions SET launch_snapshot_json = ?1 WHERE id = ?2")
+        .bind(launch.to_string())
+        .bind(f.sid.as_str())
+        .execute(store.db().pool())
+        .await?;
+    Ok(())
+}
+
 /// What a fake CLI's process got: its record, then its stdin.
 fn received(f: &Fixture, binary: &str) -> TestResult<String> {
     let rec = std::fs::read_to_string(f.rec().join(format!("{binary}.rec")))?;
@@ -367,7 +446,23 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
         (run.node_id.as_str(), run.input_tokens, run.succeeded),
         ("_coordinator", 150, true)
     );
-    assert!(received(&f, "claude")?.contains("What is going on?"));
+    let got = received(&f, "claude")?;
+    assert!(got.contains("What is going on?"), "{got}");
+    // Read-only whatever the agent allows, fresh, in the workspace root.
+    assert!(got.contains("ARG Read,Glob,Grep"), "{got}");
+    for refused in ["Bash", "Edit", "WebFetch", "--resume"] {
+        assert!(
+            !got.lines()
+                .any(|l| l.starts_with("ARG") && l.contains(refused)),
+            "{refused}"
+        );
+    }
+    let pwd = got
+        .lines()
+        .find_map(|l| l.strip_prefix("PWD "))
+        .ok_or("no folder")?;
+    let ws = std::fs::canonicalize(f.tmp.path().join("ws"))?;
+    assert_eq!(std::fs::canonicalize(pwd)?, ws);
     let chats = api(
         &f.d,
         Method::GET,
@@ -486,6 +581,104 @@ async fn a_reply_without_a_ticket_says_it_has_no_commands() -> TestResult {
         got.contains("TICKET unset") && got.contains("cannot be reached"),
         "{got}"
     );
+    Ok(())
+}
+
+/// Acceptance: a flow's default responder answers its session's chat, with no commands needed,
+/// and one on a CLI that cannot hold a reply to reading only starts nothing and says where to
+/// choose another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flows_default_responder_answers_only_on_a_cli_that_holds_its_limits() -> TestResult {
+    let f = fixture().await?;
+    let scout = agent(&f, "Scout", "ClaudeCode", "claude-sonnet-4-6", &[]).await?;
+    launched_with_responder(&f, &scout).await?;
+    f.script(
+        "claude",
+        &[("FAKE_CLI_STREAM_FIXTURE", claude_result(&f, "Scout here.")?)],
+    )?;
+    let (asked, _) = post(&f, "Who is there?").await?;
+    let reply = reply_to(&f, &asked).await?;
+    let who = reply.attribution.ok_or("no attribution")?;
+    assert_eq!(
+        (reply.content.as_str(), &who.agent_id),
+        ("Scout here.", &scout)
+    );
+    let gem = agent(&f, "Gem", "Antigravity", "gemini-4-carbon", &[]).await?;
+    launched_with_responder(&f, &gem).await?;
+    let (asked, dispatched) = post(&f, "And now?").await?;
+    let note = reply_to(&f, &asked).await?;
+    assert!(!dispatched && note.role == ChatRole::System, "{note:?}");
+    assert!(
+        note.content.contains("Gem runs on")
+            && note.content.ends_with("the flow's Session defaults."),
+        "{note:?}"
+    );
+    assert!(!f.rec().join("agy.rec").exists(), "a CLI started");
+    Ok(())
+}
+
+/// Acceptance: a quota cut never moves a reply onto a CLI that cannot hold it to reading only:
+/// no process starts there and one plain note says the reply failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_never_moves_onto_a_cli_that_cannot_hold_its_limits() -> TestResult {
+    let f = fixture().await?;
+    let gem = json!({ "harness_id": "Antigravity", "model": "gemini-4-carbon" });
+    let settings = json!({ "agent_id": f.agent, "fallback_models": [gem] });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", settings).await?;
+    f.script("claude", &[("FAKE_CLI_QUOTA_EXHAUSTED", "1".to_owned())])?;
+    let (asked, _) = post(&f, "Status?").await?;
+    let note = reply_to(&f, &asked).await?;
+    assert_eq!(note.role, ChatRole::System);
+    assert!(
+        note.content.starts_with("Lead could not answer:"),
+        "{note:?}"
+    );
+    assert!(
+        !f.rec().join("agy.rec").exists(),
+        "a CLI started on the fallback"
+    );
+    Ok(())
+}
+
+/// Acceptance: a CLI that cannot be given the commands still answers, with none and no note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_on_a_cli_without_a_tool_server_answers_with_no_commands() -> TestResult {
+    let f = fixture().await?;
+    let body = json!({ "agent_id": f.agent, "default_harness_id": "Codex" });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
+    let message = json!({ "type": "item.completed", "item": { "id": "m1", "type": "agent_message", "text": "On Codex." } });
+    let stream = f.stream("codex.jsonl", &[message])?;
+    f.script("codex", &[("FAKE_CLI_STREAM_FIXTURE", stream)])?;
+    let (asked, dispatched) = post(&f, "Status?").await?;
+    let reply = reply_to(&f, &asked).await?;
+    assert!(
+        dispatched && reply.role == ChatRole::Orchestrator,
+        "{reply:?}"
+    );
+    assert_eq!(
+        reply.attribution.map(|w| w.harness_id),
+        Some(HarnessId::new("Codex"))
+    );
+    assert!(received(&f, "codex")?.contains("ARG read-only"));
+    Ok(())
+}
+
+/// Acceptance: a CLI that fails leaves one plain note with its run's id: no path, no raw
+/// error, no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_leaves_one_plain_note_with_its_run() -> TestResult {
+    let f = fixture().await?;
+    let body = json!({ "agent_id": f.agent, "fallback_models": [] });
+    api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
+    f.script("claude", &[("FAKE_CLI_EXIT_CODE", "1".to_owned())])?;
+    let (asked, _) = post(&f, "Status?").await?;
+    let note = reply_to(&f, &asked).await?;
+    assert_eq!(note.role, ChatRole::System);
+    assert!(
+        note.content.starts_with("Lead could not answer:") && !note.content.contains('/'),
+        "{note:?}"
+    );
+    assert!(note.invocation_id.is_some());
     Ok(())
 }
 
@@ -618,13 +811,23 @@ async fn coordinator_settings_are_checked_stored_whole_and_read_fresh() -> TestR
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
         assert!(answer.to_string().contains(field), "{answer}");
     }
+    // A key-shaped value is refused by its own key and the file is left as it was.
+    let path = f.tmp.path().join("data/settings.json");
+    let before = std::fs::read(&path)?;
+    let (status, answer) = send(&f.d, Method::PATCH, uri, json!({ "model_override": KEY })).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(
+        answer.to_string().contains("\"model_override\""),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains(KEY));
+    assert_eq!(std::fs::read(&path)?, before);
     // Codex takes no MCP server, so the agent's commands cannot reach it: nobody answers.
     let body = json!({ "agent_id": f.agent, "default_harness_id": "Codex" });
     let saved = api(&f.d, Method::PATCH, uri, body).await?;
     assert_eq!(saved["resolved"], Value::Null);
     let no_server = json!({ "kind": "no_tool_server", "harness_id": "Codex" });
     assert_eq!(saved["unavailable"], no_server);
-    let path = f.tmp.path().join("data/settings.json");
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
     assert_eq!(file["profile"]["display_name"], json!("Ada"));
     assert_eq!(

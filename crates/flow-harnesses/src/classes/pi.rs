@@ -100,6 +100,8 @@ impl_cli_harness_backend! {
                 session_fork: true,
                 cost_reporting: true,
                 mcp: true,
+                // `--tools`, `--exclude-tools` and `--no-mcp` hold the limits (confirmed for 1.8.0).
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }

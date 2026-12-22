@@ -176,6 +176,27 @@ impl WorkspaceDb {
         .await?;
         rows.iter().map(row_to_message).collect()
     }
+
+    /// The newest `limit` messages of thread `chat_id` up to message `up_to` (included), in
+    /// the order they were stored.
+    pub async fn list_chat_messages_up_to(
+        &self,
+        chat_id: &ChatId,
+        up_to: &ChatMessageId,
+        limit: u32,
+    ) -> Result<Vec<ChatMessage>, DaemonError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM ({MESSAGE_COLUMNS} WHERE chat_id = ?1
+               AND seq <= (SELECT seq FROM chat_messages WHERE id = ?2)
+             ORDER BY seq DESC LIMIT ?3) ORDER BY seq ASC"
+        )))
+        .bind(chat_id.as_str())
+        .bind(up_to.as_str())
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(row_to_message).collect()
+    }
 }
 
 /// A message for [`post_chat_message`] to store: who wrote it and what it says.

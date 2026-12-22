@@ -3175,6 +3175,11 @@ export type HarnessCapabilities = {
 	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
 	 */
 	live_tool_events?: boolean,
+	/**
+	 *  Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+	 *  off), confirmed for a checked version. Only then may a chat reply run on it.
+	 */
+	holds_tool_limits?: boolean,
 };
 
 /**

@@ -153,15 +153,19 @@ const CHAT_EMPTY_TEXT: &str = "The agent answered with nothing.";
 const CHAT_WITHHELD_TEXT: &str = "The answer was withheld: it looked like it held a secret.";
 
 /// An agent's text made fit for the chat: each word in a key's shape (the shapes the event log
-/// reads, `definitions/secret-patterns.json`) masked, control characters but line breaks and
-/// tabs dropped, cut to [`CHAT_MESSAGE_MAX_CHARS`] with a visible mark, never empty. When the
-/// shapes cannot be read, the whole text is withheld.
+/// reads, `definitions/secret-patterns.json`) masked, control, bidi and zero-width characters
+/// but line breaks and tabs dropped, cut to [`CHAT_MESSAGE_MAX_CHARS`] with a visible mark,
+/// never empty. The whole text is withheld when a line opens a secret block (a private key's
+/// lines match no shape) or the shapes cannot be read.
 #[must_use]
 pub fn scrub_agent_chat_text(text: &str) -> String {
-    let kept = text
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let kept =
+        (text.chars()).filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !hidden(*c));
     let kept: String = kept.collect();
+    if crate::has_secret_line_marker(&kept) {
+        return CHAT_WITHHELD_TEXT.to_owned();
+    }
     let masked = kept.lines().map(mask_line).collect::<Vec<_>>().join("\n");
     if !crate::collect_secret_pattern_hits(&masked).is_empty() {
         return CHAT_WITHHELD_TEXT.to_owned();
@@ -392,6 +396,16 @@ mod tests {
         assert!(long.ends_with(CHAT_CUT_MARK));
         let exact = "b".repeat(max);
         assert_eq!(scrub_agent_chat_text(&exact), exact);
+        // A private key's lines match no shape: none of the block is kept, nor the text around.
+        let pem = "Here:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n\
+                   QyNTUxOQAAACD\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert_eq!(scrub_agent_chat_text(pem), CHAT_WITHHELD_TEXT);
+        // Bidi and zero-width characters go, so none can hide a key or reorder the text.
+        let hidden = format!("a\u{202e}b\u{200b}c ghp_\u{200b}{}", &key[4..]);
+        assert_eq!(
+            scrub_agent_chat_text(&hidden),
+            format!("abc {CHAT_SECRET_MARK}")
+        );
     }
 
     /// Acceptance 1 and 4: text or a file, at most 20,000 characters, at most 10 files.

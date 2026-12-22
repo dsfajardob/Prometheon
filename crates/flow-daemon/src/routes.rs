@@ -572,26 +572,51 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
-    /// Whoever answers session chat messages: the coordinator's responder. Production sets it
-    /// once, at start; only tests clear or replace it. With none, a message is stored and nobody
-    /// is asked (`dispatched: false`).
-    pub chat_dispatch: Arc<std::sync::RwLock<Option<Arc<dyn flow_contracts::ChatDispatchHook>>>>,
+    /// Whoever answers session chat messages: the coordinator's responder. Production sets its
+    /// maker once, at start; only tests clear or replace it. With none, a message is stored and
+    /// nobody is asked (`dispatched: false`). The slot holds a maker and never a responder: a
+    /// responder holds this state, and a state that held its own responder would never be
+    /// dropped (its data folder would stay locked after a stop).
+    pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
 }
+
+/// Builds the chat responder from the state it works on, at each use.
+pub type ChatDispatchMaker =
+    Arc<dyn Fn(&AppState) -> Arc<dyn flow_contracts::ChatDispatchHook> + Send + Sync>;
 
 impl AppState {
     /// The registered chat responder, if any.
     #[must_use]
     pub fn chat_dispatch_hook(&self) -> Option<Arc<dyn flow_contracts::ChatDispatchHook>> {
-        let hook = self.chat_dispatch.read();
-        hook.unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        let slot = self.chat_dispatch.read();
+        let make = slot
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        make.map(|make| make(self))
     }
 
-    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody): once
-    /// at start in production, again only in tests.
+    /// Whether a chat responder is registered: reads the slot, builds nothing.
+    #[must_use]
+    pub fn has_chat_dispatch(&self) -> bool {
+        let slot = self.chat_dispatch.read();
+        slot.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody); for
+    /// tests only. The hook must not hold this state: the maker built here keeps it, which
+    /// would bring back a state that holds itself. A hook that needs the state goes through
+    /// [`Self::set_chat_dispatch_maker`].
     pub fn set_chat_dispatch(&self, hook: Option<Arc<dyn flow_contracts::ChatDispatchHook>>) {
+        self.set_chat_dispatch_maker(
+            hook.map(|hook| -> ChatDispatchMaker { Arc::new(move |_| Arc::clone(&hook)) }),
+        );
+    }
+
+    /// Registers what builds the chat responder from this state (`None`: nobody).
+    pub fn set_chat_dispatch_maker(&self, make: Option<ChatDispatchMaker>) {
         let slot = self.chat_dispatch.write();
-        *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+        *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = make;
     }
 }
 
