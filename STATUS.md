@@ -11,9 +11,9 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
   - **`FTR-COACH` (`01..05` + `06`):** `01..05` on `epic/EPC-014-prompt-lab-plugin` (`97e9bc67`, 10-shot browser check + full gate PASS); `COACH-06` merged (`6fb03a2b`). Only `COACH-07` remains (awaits H4 `holds_tool_limits`).
   - **`FTR-ATTENTION` (`8/8`):** Whole-feature reviews `SHIP`, 6-shot browser check (0 console errors), and full `--rust` gate PASSED; merged into `epic/EPC-011-human-coordination`.
   - **`FTR-KEYS` (`6/6`), `FTR-CUSTOM` (`7/7`) & `FTR-CONTEXT` (`8/8`):** All 21 rows across the first 3 `EPC-006` features passed whole-feature reviews `SHIP`, 4-PNG browser checks (0 console errors), and full workspace `--rust` gates, and are merged into `epic/EPC-006-custom-and-composite-work` (`9a4b943b`).
-  - **`FTR-ORCHESTRATOR` (`12/12` + User Decisions 1 & 2):** Merged on `feature/EPC-011-ORCHESTRATOR` (`c44d3caa`); passed both whole-feature reviews `SHIP` and 4-PNG isolated browser check (0 console errors); full `--rust` gate running before merging into `epic/EPC-011-human-coordination`.
-  - **Other merged tasks:** `MASKING-01..06` (`37b5ec08`), `QUESTIONS-01..03B, 06, 06B, 07, 07B, 08` (`10/13` merged at `fe25ca13`), `INSIDE` (`15/25` merged at `b79104f9`, all 4 CLI parsers in!; `INSIDE-06C` `SHIP` + fast gate running), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
-- **Gating now:** `ORCHESTRATOR-GATE` (full `--rust` gate -> `epic/EPC-011`, then `QUESTIONS-04, 04B, 05` -> H4) and `INSIDE-06C` (fast gate, review `SHIP` -> H6).
+  - **`FTR-ORCHESTRATOR` (`12/12` + User Decisions 1 & 2):** Passed both whole-feature reviews `SHIP`, 4-PNG isolated browser check (0 console errors), and full workspace `--rust` gate (`1316/1316` Vitest + all workspace Rust tests), and is merged into `epic/EPC-011-human-coordination` (`5d63050f`, joining `CHAT` `6/6` + `ATTENTION` `8/8`).
+  - **Other merged tasks:** `MASKING-01..06` (`37b5ec08`), `QUESTIONS-01..03B, 06, 06B, 07, 07B, 08` (`10/13` merged at `fe25ca13`), `INSIDE-06C` (`b1f14448`, `16/25` `INSIDE` merged — all CLI parsers + live sub-agent fold & token reconciler done!), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
+- **Building now:** `INSIDE-06D` (watched processes -> H6) and `QUESTIONS-04` (merging `LIVE` + `epic/EPC-011` into `feature/EPC-011-QUESTIONS`, then `04 -> 04B -> 05` -> H4 + `COACH-07`).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -46,5 +46,5 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-571 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+572 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
