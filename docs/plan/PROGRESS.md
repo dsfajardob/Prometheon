@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 755 | 537 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 305 | 186 | 61% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 777 | 537 | 69% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 327 | 186 | 57% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -50,7 +50,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 011 Human coordination | 44 | 28 | 64% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 52 | 8 | 15% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
+| 006 Custom and composite | 74 | 8 | 11% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
 | 016 Workspace navigation | 22 | 0 | 0% | — |
 | 015 Asset production | 41 | 0 | 0% | — |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
@@ -81,7 +81,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 8 | 80% | 06 built, gate PASS, security review FIX (small): fix round running (the filter is told the CLI that really runs; a CLI with no list is held to every declared key); then the new 06B (the Builder's app-level tick, the limit check gets the ticked key), 07 and the feature gate | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 0 | 0% | 01 (the mask function) built, gate PASS, security review running; 02 to 06 need LIVE in the branch; 07 last | `feature/EPC-018-MASKING` | 2026-12-21 |
 | A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 7 | 78% | seven tasks merged (`7bdfb534`); feature review FIX (1 required in the panel, plus rulings): fix round in work; two rows added by the review (06 a review of an experiment from the lab page, 07 a review with no file tools); the full gate and the browser check follow | `feature/EPC-014-COACH` | 2026-12-21 |
-| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 52 | 8 | 15% | KEYS-02, 02B, 03 and CUSTOM-02 merged; CUSTOM-02B in work; KEYS-03B and 03C next; CONTEXT: eight rows, the contract task in work; pre-build checks of ROUND and CHANGES reading | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
+| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 74 | 8 | 11% | KEYS-02, 02B, 03 and CUSTOM-02 merged; CUSTOM-02B and KEYS-03B in work; CONTEXT-01 built, in gate; pre-build checks done for ROUND (14 rows) and CHANGES (17 rows, three of them repairs of what it stands on) | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 41 | 0 | 0% | ASSET: pre-build check done, 23 rows in the plan, the contract task starting; the others queued | — | |
 
 When a feature starts, A8 and A9 get split into one line per feature.
