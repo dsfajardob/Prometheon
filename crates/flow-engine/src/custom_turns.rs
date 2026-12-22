@@ -1,7 +1,8 @@
 //! The rules every step of a flow keeps: its name, its id, what it narrows of the values in its
 //! reach, and that it ends in a node that returns something. Pure functions over the flow. The
 //! flow validator reports what [`step_problems`] finds, so a draft that breaks a rule still
-//! saves and a session on it does not start (D-019).
+//! saves and a session on it does not start (D-019). The name rule alone never stops a flow: see
+//! [`step_name_error`].
 
 use std::collections::BTreeSet;
 
@@ -34,6 +35,27 @@ pub fn step_name_problem(name: &str) -> Option<StepNameProblem> {
     name.chars()
         .find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '_' | '-')))
         .map(StepNameProblem::Character)
+}
+
+/// What a person is told when they give a step a name that breaks the rule of
+/// [`step_name_problem`]; `None` when the name keeps it.
+///
+/// The name rule is an error only where a person writes a step's name: adding a step and
+/// renaming one refuse the name with this sentence. For a flow as a whole (validation, start,
+/// save, import, file load) the same name is a warning, `step_name_invalid`, so a flow that ran
+/// before the rule existed still runs. Two steps of one flow with one name are an error
+/// everywhere (`step_name_taken`): they cannot be told apart.
+#[must_use]
+pub fn step_name_error(name: &str) -> Option<String> {
+    Some(match step_name_problem(name)? {
+        StepNameProblem::Empty => "A step needs a name".to_owned(),
+        StepNameProblem::TooLong => {
+            format!("A step name has at most {STEP_NAME_MAX_CHARS} characters")
+        }
+        StepNameProblem::Character(c) => {
+            format!("A step name uses letters, digits, spaces, _ and - only, not '{c}'")
+        }
+    })
 }
 
 /// Why a step id is refused.
@@ -133,19 +155,14 @@ pub fn step_problems(
             });
         };
         let (name, id) = (step.title.trim(), step.id.as_str());
-        let name_problem = match step_name_problem(name) {
-            Some(StepNameProblem::Empty) => Some(format!("Step '{id}' needs a name")),
-            Some(StepNameProblem::TooLong) => Some(format!(
-                "Step '{name}': a name has at most {STEP_NAME_MAX_CHARS} characters"
-            )),
-            Some(StepNameProblem::Character(c)) => Some(format!(
-                "Step '{name}': a name uses letters, digits, spaces, _ and - only, not '{c}'"
-            )),
-            None => None,
-        };
-        if let Some(message) = name_problem {
-            report(ValidationSeverity::Error, "step_name_invalid", message);
-        } else if !names.insert(name.to_lowercase()) {
+        // A name that breaks the rule only warns here (`step_name_error`); one name twice is
+        // an error whatever the name is.
+        if let Some(why) = step_name_error(name) {
+            let shown = if name.is_empty() { id } else { name };
+            let message = format!("{why} (step '{shown}')");
+            report(ValidationSeverity::Warning, "step_name_invalid", message);
+        }
+        if !name.is_empty() && !names.insert(name.to_lowercase()) {
             let message = format!("Two steps are named '{name}'");
             report(ValidationSeverity::Error, "step_name_taken", message);
         }
@@ -329,6 +346,30 @@ mod tests {
         let bad = flow(&[("end", "A & B")], vec![agent("a", "end")], vec![])?;
         let found: Vec<String> = codes(&bad, &[]).into_iter().map(|(code, _)| code).collect();
         assert_eq!(found, ["step_name_invalid", "step_id_invalid"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_breaks_the_rule_warns_in_a_flow_and_one_name_twice_is_an_error() -> TestResult {
+        // Where a person writes the name, it is refused with a sentence.
+        assert_eq!(step_name_error(" 2 Plan "), None);
+        for bad in ["", "Implement & Verify", "x".repeat(41).as_str()] {
+            assert!(step_name_error(bad).is_some(), "{bad}");
+        }
+        // In a flow the same names only warn; the second step repeats the first one's name.
+        let nodes = vec![agent("a", "turn_1"), agent("b", "turn_2")];
+        let graph = flow(&[("turn_1", "A & B"), ("turn_2", "a & b")], nodes, vec![])?;
+        let found: Vec<(String, ValidationSeverity)> = step_problems(&graph, &|_| false)
+            .into_iter()
+            .map(|d| (d.code, d.severity))
+            .collect();
+        let expected = [
+            ("step_name_invalid", ValidationSeverity::Warning),
+            ("step_name_invalid", ValidationSeverity::Warning),
+            ("step_name_taken", ValidationSeverity::Error),
+        ]
+        .map(|(code, severity)| (code.to_owned(), severity));
+        assert_eq!(found, expected);
         Ok(())
     }
 

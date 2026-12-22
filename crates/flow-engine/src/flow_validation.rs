@@ -1219,6 +1219,18 @@ mod tests {
     }
 
     #[test]
+    fn a_step_name_that_breaks_the_rule_warns_and_the_flow_stays_valid() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(step) = g.ui_meta.as_mut().and_then(|m| m.turns.first_mut()) {
+            step.title = "Implement & Verify".to_owned();
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.valid, "errors: {:?}", res.errors);
+        assert!(res.warnings.iter().any(|w| w.code == "step_name_invalid"));
+    }
+
+    #[test]
     fn loop_max_iterations_above_10_emits_warning_only() {
         let env = TestEnv::new();
         let mut g = base_valid_graph();
