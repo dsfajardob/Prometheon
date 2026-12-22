@@ -826,7 +826,7 @@ async fn decisions_are_read_from_the_stored_outputs_oldest_first_and_bounded() -
     .await?;
     assert_eq!(missing.0, StatusCode::NOT_FOUND);
 
-    // The bounds: at most DECISIONS_LIST_MAX records, from the oldest outputs read.
+    // The bounds: the newest DECISIONS_LIST_MAX records of the newest outputs, oldest first.
     let names: Vec<String> = (0..=DECISIONS_LIST_MAX).map(|i| format!("d{i}")).collect();
     let many: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
     ran(
@@ -839,7 +839,16 @@ async fn decisions_are_read_from_the_stored_outputs_oldest_first_and_bounded() -
     .await?;
     let listed = decisions_of(&d, &long).await?;
     let summaries: Vec<_> = listed.iter().map(|r| r.summary.clone()).collect();
-    assert_eq!(summaries, names[..DECISIONS_LIST_MAX]);
+    assert_eq!(summaries, names[1..]);
+    let old = decided(&[("Too old", None)]);
+    ran(
+        &store,
+        (&quiet, None),
+        ("inv_old", "n_dev"),
+        (0, 1),
+        Some(&old),
+    )
+    .await?;
     sqlx::query(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
          INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, session_id,
@@ -851,7 +860,7 @@ async fn decisions_are_read_from_the_stored_outputs_oldest_first_and_bounded() -
     .bind(serde_json::to_string(&decided(&[]))?)
     .execute(store.db().pool())
     .await?;
-    let late = decided(&[("Too late", None)]);
+    let late = decided(&[("Newest", None)]);
     ran(
         &store,
         (&quiet, None),
@@ -860,7 +869,9 @@ async fn decisions_are_read_from_the_stored_outputs_oldest_first_and_bounded() -
         Some(&late),
     )
     .await?;
-    assert_eq!(decisions_of(&d, &quiet).await?, []);
+    let listed = decisions_of(&d, &quiet).await?;
+    let summaries: Vec<_> = listed.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(summaries, ["Newest"]);
     d.shutdown().await;
     Ok(())
 }

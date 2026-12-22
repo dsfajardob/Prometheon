@@ -13,7 +13,8 @@
 //! an answer that breaks its mode, 422 naming the field for a secret (checked first). A paused
 //! session takes answers and starts nothing. `GET /api/sessions/{id}/decisions` lists what the
 //! session's agents decided themselves, read from their stored outputs (no table of its own),
-//! oldest first, read-only and bounded (`conversations_db::session_decisions`).
+//! oldest first, read-only and bounded to the newest (`conversations_db::session_decisions`:
+//! a very long session's oldest decisions are left out).
 
 use axum::{
     Json, Router,
