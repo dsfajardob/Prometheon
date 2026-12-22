@@ -984,6 +984,631 @@ mod pi {
     }
 }
 
+/// INSIDE-03C: Codex (codex-cli 0.179.0) reads collaboration tool calls and agent states from
+/// the stream, and each sub-agent's activity, answer and separate token counts from its child
+/// session record.
+mod codex {
+    use flow_contracts::{
+        CliHarnessBackend, HarnessDefinitionFile, HarnessId, HarnessRegistry, HarnessStreamEvent,
+        StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubAgentTokenAccounting,
+        SubRunId, SubRunState, SubRunTokens, TokenUsage, UsageScope,
+    };
+    use flow_engine::{SubRunChange, SubRunFold, invocation_sub_agents, reconcile_sub_agent_usage};
+    use flow_harnesses::{
+        CodexHarness, DefaultHarnessRegistry,
+        classes::codex::{
+            codex_sub_run_tokens, parse_codex_child_session_events,
+            parse_codex_child_session_tokens, parse_codex_parent_session_sub_agent_line,
+            parse_codex_session_turn_usages,
+        },
+        preview_invocation,
+        runner::StreamSummary,
+    };
+    use serde_json::Value;
+
+    const FIRST: &str = include_str!("../../../tests/fixtures/subagents/codex-first.stdout.jsonl");
+    const RESUMED: &str =
+        include_str!("../../../tests/fixtures/subagents/codex-resumed.stdout.jsonl");
+    const PARENT_RECORD: &str =
+        include_str!("../../../tests/fixtures/subagents/codex-session-record-parent.jsonl");
+    const CHILD_BC26: &str =
+        include_str!("../../../tests/fixtures/subagents/codex-session-record-child-bc26.jsonl");
+    const CHILD_E2D5: &str =
+        include_str!("../../../tests/fixtures/subagents/codex-session-record-child-e2d5.jsonl");
+
+    const RUN_THREAD: &str = "01a29b17-ff99-7eb3-a542-5ee6631e16b2";
+    const FIRST_LINE_THREAD: &str = "01a29b18-1909-76e2-a539-ffc0b9b9bc26";
+    const FILE_COUNT_THREAD: &str = "01a29b18-22ab-7a40-8e0b-93be586ee2d5";
+
+    fn line(stream: &str, n: usize) -> &str {
+        stream.lines().nth(n - 1).unwrap_or_default()
+    }
+
+    fn sub_events(line: &str) -> Vec<SubAgentStreamEvent> {
+        CodexHarness.parse_sub_agent_line(line, StreamSource::Stdout)
+    }
+
+    fn run_events(line: &str) -> Vec<HarnessStreamEvent> {
+        CodexHarness.parse_stream_line(line, StreamSource::Stdout)
+    }
+
+    fn fold_events(
+        events: impl IntoIterator<Item = SubAgentStreamEvent>,
+        run_was_cut: bool,
+    ) -> (SubRunFold, usize) {
+        let mut fold = SubRunFold::new("inv_codex");
+        let mut n = 0;
+        let mut new_id = || {
+            n += 1;
+            SubRunId::new(format!("sub_{n}"))
+        };
+        let mut starts = 0;
+        for event in events {
+            let changes = fold.observe(event, 0, &mut new_id);
+            starts += (changes.iter())
+                .filter(|c| matches!(c, SubRunChange::Started(_)))
+                .count();
+        }
+        fold.finish(run_was_cut, 1);
+        (fold, starts)
+    }
+
+    fn registry() -> DefaultHarnessRegistry {
+        let file: HarnessDefinitionFile =
+            serde_json::from_str(include_str!("../../../definitions/harnesses/Codex.json"))
+                .unwrap_or_else(|e| panic!("Codex.json: {e}"));
+        DefaultHarnessRegistry::new(vec![file])
+    }
+
+    #[test]
+    fn the_recorded_stream_starts_both_sub_agents_once_and_without_session_records_ends_neither() {
+        let got: Vec<(usize, SubAgentStreamEvent)> = (FIRST.lines().enumerate())
+            .flat_map(|(i, l)| sub_events(l).into_iter().map(move |ev| (i + 1, ev)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    4,
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: FIRST_LINE_THREAD.to_owned(),
+                        ..SubAgentStart::default()
+                    })
+                ),
+                (
+                    6,
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref: FILE_COUNT_THREAD.to_owned(),
+                        ..SubAgentStart::default()
+                    })
+                ),
+            ]
+        );
+        // Lines 5 and 7 are the immediate returns of `spawn_agent` (`agents_states: {}`);
+        // lines 10-13 are `sub_agent_activity` without a thread id; lines 8, 9, 14, 15 are
+        // the run's own `sleep 10 && echo slept` command; the resumed run starts none.
+        for n in [5, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+            assert!(sub_events(line(FIRST, n)).is_empty(), "line {n}");
+        }
+        assert!(RESUMED.lines().flat_map(sub_events).next().is_none());
+
+        // The run's own stream folds with zero unknown events and its three tool calls.
+        let mut summary = StreamSummary::default();
+        let mut calls = Vec::new();
+        for l in FIRST.lines() {
+            let events = run_events(l);
+            calls.extend(events.iter().filter_map(|e| match e {
+                HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
+                _ => None,
+            }));
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        assert_eq!(summary.unknown_event_count, 0);
+        assert_eq!(calls, ["spawn_agent", "spawn_agent", "command_execution"]);
+        assert_eq!(
+            summary.token_usage,
+            TokenUsage {
+                input_tokens: 10222,
+                output_tokens: 148,
+            }
+        );
+
+        // Without child session records or a `wait` on the stream, both sub-agents close as
+        // `EndNotReported` with `tokens: None` (never 0), lowering `AddedSeparately` to
+        // `NotReported`.
+        let (fold, starts) = fold_events(got.into_iter().map(|(_, ev)| ev), false);
+        assert_eq!(starts, 2);
+        let states: Vec<_> = (fold.records().iter())
+            .map(|r| (r.cli_ref.as_deref(), r.state, r.tokens, r.tool_calls))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (
+                    Some(FIRST_LINE_THREAD),
+                    SubRunState::EndNotReported,
+                    None,
+                    None
+                ),
+                (
+                    Some(FILE_COUNT_THREAD),
+                    SubRunState::EndNotReported,
+                    None,
+                    None
+                ),
+            ]
+        );
+        let declared = registry().sub_agent_token_accounting(&HarnessId::new("Codex"));
+        assert_eq!(declared, SubAgentTokenAccounting::AddedSeparately);
+        let reconciled = reconcile_sub_agent_usage(declared, fold.records(), fold.omitted(), "");
+        assert!(reconciled.add.is_empty());
+        assert_eq!(
+            (
+                reconciled.usage.accounting,
+                reconciled.usage.sub_agents,
+                reconciled.usage.reported,
+                reconciled.usage.tokens,
+            ),
+            (SubAgentTokenAccounting::NotReported, 2, 0, None)
+        );
+    }
+
+    #[test]
+    fn the_recorded_child_session_records_fill_names_activity_answers_and_tokens_and_count_every_token_once()
+     {
+        let bc26_events = parse_codex_child_session_events(CHILD_BC26);
+        let e2d5_events = parse_codex_child_session_events(CHILD_E2D5);
+        // `Activity` carries no partial `Usage`: `Ended.tokens` is the single truth.
+        for events in [&bc26_events, &e2d5_events] {
+            assert!(!events.iter().any(|ev| matches!(
+                ev,
+                SubAgentStreamEvent::Activity {
+                    event: HarnessStreamEvent::Usage { .. },
+                    ..
+                }
+            )));
+        }
+        // Passing the parent's own session record as a child record yields nothing.
+        assert!(parse_codex_child_session_events(PARENT_RECORD).is_empty());
+        assert_eq!(parse_codex_child_session_tokens(PARENT_RECORD), None);
+
+        // Parent session record's `SubAgentActivity` lines carry both `agent_thread_id`s,
+        // paths, models and completions, and no child tokens.
+        let parent_sub_events: Vec<SubAgentStreamEvent> = PARENT_RECORD
+            .lines()
+            .flat_map(parse_codex_parent_session_sub_agent_line)
+            .collect();
+        assert_eq!(
+            parent_sub_events,
+            [
+                SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: FIRST_LINE_THREAD.to_owned(),
+                    task: Some("/root/first_line".to_owned()),
+                    model: Some("gpt-6.3-astra".to_owned()),
+                    ..SubAgentStart::default()
+                }),
+                SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: FILE_COUNT_THREAD.to_owned(),
+                    task: Some("/root/file_count".to_owned()),
+                    model: Some("gpt-6.3-astra".to_owned()),
+                    ..SubAgentStart::default()
+                }),
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: FIRST_LINE_THREAD.to_owned(),
+                    ok: Some(true),
+                    ..SubAgentEnd::default()
+                }),
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: FILE_COUNT_THREAD.to_owned(),
+                    ok: Some(true),
+                    ..SubAgentEnd::default()
+                }),
+            ]
+        );
+
+        let all_events = FIRST
+            .lines()
+            .flat_map(sub_events)
+            .chain(bc26_events)
+            .chain(e2d5_events);
+        let (fold, starts) = fold_events(all_events, false);
+        assert_eq!(starts, 2);
+
+        let volta_tokens = SubRunTokens {
+            input_tokens: Some(12634),
+            output_tokens: Some(54),
+            cached_input_tokens: Some(31464),
+            cache_write_tokens: Some(0),
+            reasoning_tokens: Some(0),
+            total_tokens: None,
+            cost_usd: None,
+        };
+        let jason_tokens = SubRunTokens {
+            input_tokens: Some(12558),
+            output_tokens: Some(56),
+            cached_input_tokens: Some(31654),
+            cache_write_tokens: Some(0),
+            reasoning_tokens: Some(0),
+            total_tokens: None,
+            cost_usd: None,
+        };
+        assert_eq!(
+            parse_codex_child_session_tokens(CHILD_BC26),
+            Some(volta_tokens)
+        );
+        assert_eq!(
+            parse_codex_child_session_tokens(CHILD_E2D5),
+            Some(jason_tokens)
+        );
+
+        let [volta, jason] = fold.records() else {
+            panic!("expected 2 records, got {:?}", fold.records());
+        };
+        assert_eq!(
+            (
+                volta.cli_ref.as_deref(),
+                volta.depth,
+                &volta.parent_sub_run_id,
+                volta.name.as_deref(),
+                volta.task.as_deref(),
+                volta.model.as_deref(),
+                volta.state,
+                volta.tool_calls,
+                volta.result.as_deref(),
+                volta.tokens,
+            ),
+            (
+                Some(FIRST_LINE_THREAD),
+                1,
+                &None,
+                Some("Volta"),
+                Some("/root/first_line"),
+                Some("gpt-6.3-astra"),
+                SubRunState::Done,
+                Some(1),
+                Some("first line of the notes"),
+                Some(volta_tokens),
+            )
+        );
+        assert_eq!(
+            (
+                jason.cli_ref.as_deref(),
+                jason.depth,
+                &jason.parent_sub_run_id,
+                jason.name.as_deref(),
+                jason.task.as_deref(),
+                jason.model.as_deref(),
+                jason.state,
+                jason.tool_calls,
+                jason.result.as_deref(),
+                jason.tokens,
+            ),
+            (
+                Some(FILE_COUNT_THREAD),
+                1,
+                &None,
+                Some("Jason"),
+                Some("/root/file_count"),
+                Some("gpt-6.3-astra"),
+                SubRunState::Done,
+                Some(1),
+                Some("3"),
+                Some(jason_tokens),
+            )
+        );
+
+        // Parent's `turn.completed.usage` (63,466 raw in = 10,222 uncached + 53,244 cached;
+        // 148 out) equals the sum of the parent thread's own 4 model calls in Turn 1 and
+        // excludes both child threads (44,098 + 44,212 = 88,310 raw in; 54 + 56 = 110 out).
+        let turn1_calls: Vec<Value> = PARENT_RECORD
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| {
+                v["type"] == "token_usage_record"
+                    && v["payload"]["turn_id"] == "01a29b18-080c-78e1-989e-886c0bb2d781"
+            })
+            .collect();
+        assert_eq!(turn1_calls.len(), 4);
+        let sum_turn1 = |key: &str| -> u64 {
+            turn1_calls
+                .iter()
+                .filter_map(|v| v["payload"]["usage"][key].as_u64())
+                .sum()
+        };
+        let end_line: Value = serde_json::from_str(line(FIRST, 17)).unwrap_or_default();
+        assert_eq!(
+            (
+                sum_turn1("input_tokens"),
+                sum_turn1("cached_input_tokens"),
+                sum_turn1("output_tokens"),
+            ),
+            (63466, 53244, 148)
+        );
+        assert_eq!(
+            (
+                end_line["usage"]["input_tokens"].as_u64(),
+                end_line["usage"]["cached_input_tokens"].as_u64(),
+                end_line["usage"]["output_tokens"].as_u64(),
+            ),
+            (Some(63466), Some(53244), Some(148))
+        );
+
+        // Under `AddedSeparately`, reconciling adds each sub-agent once so parent + add
+        // counts every token across all three threads exactly once.
+        let declared = registry().sub_agent_token_accounting(&HarnessId::new("Codex"));
+        assert_eq!(declared, SubAgentTokenAccounting::AddedSeparately);
+        let reconciled = reconcile_sub_agent_usage(declared, fold.records(), fold.omitted(), "");
+        assert_eq!(
+            reconciled.usage.accounting,
+            SubAgentTokenAccounting::AddedSeparately
+        );
+        assert_eq!(
+            (reconciled.usage.sub_agents, reconciled.usage.reported),
+            (2, 2)
+        );
+        assert_eq!(
+            reconciled.usage.tokens,
+            Some(SubRunTokens {
+                input_tokens: Some(25192),
+                output_tokens: Some(110),
+                cached_input_tokens: Some(63118),
+                cache_write_tokens: Some(0),
+                reasoning_tokens: Some(0),
+                total_tokens: None,
+                cost_usd: None,
+            })
+        );
+        assert_eq!(reconciled.add.len(), 2);
+        assert!(reconciled.add.iter().all(|m| m.model == "gpt-6.3-astra"));
+        let added_in: u64 = reconciled.add.iter().map(|m| m.usage.input_tokens).sum();
+        let added_cached: u64 = reconciled.add.iter().map(|m| m.cached_input_tokens).sum();
+        let added_out: u64 = reconciled.add.iter().map(|m| m.usage.output_tokens).sum();
+        assert_eq!(
+            (10222 + added_in + 53244 + added_cached, 148 + added_out),
+            (63466 + 44098 + 44212, 148 + 54 + 56)
+        );
+    }
+
+    #[test]
+    fn sub_agent_tokens_are_read_when_present_and_stay_none_never_zero_when_absent() {
+        // Strip token lines from a recorded child session record: it still starts, records
+        // activity and completes with its answer, while its tokens stay `None` (never `0`).
+        let without_tokens: String = CHILD_BC26
+            .lines()
+            .filter(|l| !l.contains("\"token_count\"") && !l.contains("\"token_usage_record\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(parse_codex_child_session_tokens(&without_tokens), None);
+        assert_eq!(parse_codex_child_session_tokens(""), None);
+        let events = parse_codex_child_session_events(&without_tokens);
+        let ended = events.iter().find_map(|ev| match ev {
+            SubAgentStreamEvent::Ended(end) => Some(end),
+            SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+        });
+        assert_eq!(
+            ended.map(|e| (e.ok, e.result.as_deref(), e.tokens)),
+            Some((Some(true), Some("first line of the notes"), None))
+        );
+        let (fold, _) = fold_events(events, false);
+        assert_eq!(
+            fold.records().first().map(|r| (r.state, r.tokens)),
+            Some((SubRunState::Done, None))
+        );
+
+        // Partial usage objects keep missing counts as `None` (never `0`), and empty objects
+        // give `None`.
+        let empty = serde_json::Map::new();
+        assert_eq!(codex_sub_run_tokens(&empty), None);
+        let output_only: serde_json::Map<String, Value> =
+            serde_json::from_str(r#"{"output_tokens":30}"#).unwrap_or_default();
+        assert_eq!(
+            codex_sub_run_tokens(&output_only),
+            Some(SubRunTokens {
+                output_tokens: Some(30),
+                ..SubRunTokens::default()
+            })
+        );
+    }
+
+    #[test]
+    fn collab_tool_calls_agents_states_and_nested_records_emit_started_activity_and_ended() {
+        // Build `send_input`, `wait` (with `agents_states`), `close_agent` and a failed
+        // `spawn_agent` directly from the recorded `collab_tool_call` shape of lines 4-5.
+        let send_input = r#"{"type":"item.started","item":{"id":"item_s","type":"collab_tool_call","tool":"send_input","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-1909-76e2-a539-ffc0b9b9bc26"],"prompt":"Also check line 2.","agents_states":{},"status":"in_progress"}}"#;
+        assert_eq!(
+            sub_events(send_input),
+            [SubAgentStreamEvent::Activity {
+                cli_ref: FIRST_LINE_THREAD.to_owned(),
+                event: HarnessStreamEvent::Reasoning {
+                    text: "Also check line 2.".to_owned(),
+                },
+            }]
+        );
+
+        let wait_running = r#"{"type":"item.completed","item":{"id":"item_w1","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-1909-76e2-a539-ffc0b9b9bc26","01a29b18-22ab-7a40-8e0b-93be586ee2d5"],"prompt":null,"agents_states":{"01a29b18-1909-76e2-a539-ffc0b9b9bc26":{"status":"completed","message":"first line of the notes","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":30}},"01a29b18-22ab-7a40-8e0b-93be586ee2d5":{"status":"running","message":"counting files"}},"status":"completed"}}"#;
+        assert_eq!(
+            sub_events(wait_running),
+            [
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref: FIRST_LINE_THREAD.to_owned(),
+                    ok: Some(true),
+                    result: Some("first line of the notes".to_owned()),
+                    tokens: Some(SubRunTokens {
+                        input_tokens: Some(300),
+                        output_tokens: Some(30),
+                        cached_input_tokens: Some(200),
+                        ..SubRunTokens::default()
+                    }),
+                    ..SubAgentEnd::default()
+                }),
+                SubAgentStreamEvent::Activity {
+                    cli_ref: FILE_COUNT_THREAD.to_owned(),
+                    event: HarnessStreamEvent::Text {
+                        text: "counting files".to_owned(),
+                    },
+                },
+            ]
+        );
+
+        let wait_errored = r#"{"type":"item.completed","item":{"id":"item_w2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-22ab-7a40-8e0b-93be586ee2d5"],"prompt":null,"agents_states":{"01a29b18-22ab-7a40-8e0b-93be586ee2d5":{"status":"errored","message":"permission denied"}},"status":"completed"}}"#;
+        assert_eq!(
+            sub_events(wait_errored),
+            [SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref: FILE_COUNT_THREAD.to_owned(),
+                ok: Some(false),
+                result: Some("permission denied".to_owned()),
+                ..SubAgentEnd::default()
+            })]
+        );
+
+        let close_agent = r#"{"type":"item.completed","item":{"id":"item_c","type":"collab_tool_call","tool":"close_agent","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-22ab-7a40-8e0b-93be586ee2d5"],"prompt":null,"agents_states":{},"status":"completed"}}"#;
+        assert_eq!(
+            sub_events(close_agent),
+            [SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref: FILE_COUNT_THREAD.to_owned(),
+                ok: None,
+                ..SubAgentEnd::default()
+            })]
+        );
+
+        let failed_spawn =
+            line(FIRST, 5).replacen("\"status\":\"completed\"", "\"status\":\"failed\"", 1);
+        assert_eq!(
+            sub_events(&failed_spawn),
+            [SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref: FIRST_LINE_THREAD.to_owned(),
+                ok: Some(false),
+                ..SubAgentEnd::default()
+            })]
+        );
+
+        for odd in [
+            "not json",
+            "",
+            line(FIRST, 4).get(..40).unwrap_or_default(),
+            r#"{"type":"item.completed","item":{"id":"x","type":"collab_tool_call","tool":"wait","agents_states":{"t1":{"status":"mystery"}}}}"#,
+        ] {
+            assert!(sub_events(odd).is_empty(), "{odd}");
+        }
+
+        // A depth-2 child session record names its depth-1 parent sub-agent (`parent_cli_ref`),
+        // and each thread's session record holds only its own tokens, so reconciling under
+        // `AddedSeparately` adds both depths once without double counting.
+        let nested_child = CHILD_E2D5
+            .replace(
+                &format!("\"parent_thread_id\":\"{RUN_THREAD}\""),
+                &format!("\"parent_thread_id\":\"{FIRST_LINE_THREAD}\""),
+            )
+            .replacen("\"depth\":1", "\"depth\":2", 1)
+            .replace("\"/root/file_count\"", "\"/root/first_line/file_count\"");
+        let (nested_fold, _) = fold_events(
+            parse_codex_child_session_events(CHILD_BC26)
+                .into_iter()
+                .chain(parse_codex_child_session_events(&nested_child)),
+            false,
+        );
+        let [parent_sub, child_sub] = nested_fold.records() else {
+            panic!("expected 2 records");
+        };
+        assert_eq!(
+            (parent_sub.depth, &parent_sub.parent_sub_run_id),
+            (1, &None)
+        );
+        assert_eq!(
+            (child_sub.depth, child_sub.parent_sub_run_id.as_ref()),
+            (2, Some(&parent_sub.id))
+        );
+        let reconciled = reconcile_sub_agent_usage(
+            SubAgentTokenAccounting::AddedSeparately,
+            nested_fold.records(),
+            nested_fold.omitted(),
+            "",
+        );
+        assert_eq!(
+            reconciled.usage.tokens.and_then(|t| t.input_tokens),
+            Some(12634 + 12558)
+        );
+        assert_eq!(
+            reconciled.usage.tokens.and_then(|t| t.output_tokens),
+            Some(54 + 56)
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_prints_the_sessions_parent_total_while_the_session_record_splits_turns() {
+        // `codex-resumed.stdout.jsonl` prints `turn.completed.usage` with the parent thread's
+        // cumulative total across both turns (63,466 + 16,727 = 80,193 raw input; 53,244 +
+        // 15,974 = 69,218 cached -> 10,975 uncached; 148 + 5 = 153 output), still excluding the
+        // first run's sub-agents.
+        let mut summary = StreamSummary::default();
+        for l in RESUMED.lines() {
+            summary.fold_events(StreamSource::Stdout, run_events(l));
+        }
+        assert_eq!(summary.text, "again");
+        assert_eq!(
+            summary.token_usage,
+            TokenUsage {
+                input_tokens: 10975,
+                output_tokens: 153,
+            }
+        );
+
+        // In `codex-session-record-parent.jsonl`, `turn_token_usage` holds each turn alone:
+        // Turn 1 used 10,222 uncached (63,466 raw, 53,244 cached) + 148 out, and Turn 2 (the
+        // resumed run) used 753 uncached (16,727 raw, 15,974 cached) + 5 out.
+        let turns = parse_codex_session_turn_usages(PARENT_RECORD);
+        assert_eq!(
+            turns,
+            [
+                (
+                    "01a29b18-080c-78e1-989e-886c0bb2d781".to_owned(),
+                    HarnessStreamEvent::Usage {
+                        usage: TokenUsage {
+                            input_tokens: 10222,
+                            output_tokens: 148,
+                        },
+                        scope: UsageScope::Total,
+                        model: Some("gpt-6.3-astra".to_owned()),
+                        cache_write_tokens: Some(0),
+                        cached_input_tokens: Some(53244),
+                        reasoning_tokens: Some(0),
+                        cost_usd: None,
+                    }
+                ),
+                (
+                    "01a29b18-90a5-7f71-b092-86126f1eb48b".to_owned(),
+                    HarnessStreamEvent::Usage {
+                        usage: TokenUsage {
+                            input_tokens: 753,
+                            output_tokens: 5,
+                        },
+                        scope: UsageScope::Total,
+                        model: Some("gpt-6.3-astra".to_owned()),
+                        cache_write_tokens: Some(0),
+                        cached_input_tokens: Some(15974),
+                        reasoning_tokens: Some(0),
+                        cost_usd: None,
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_class_reports_sub_agents_and_offers_no_sub_agent_switch() {
+        assert!(CodexHarness.reports_sub_agents());
+        let offers = CodexHarness.harness_capabilities().sub_agents;
+        assert!(!offers);
+        for setting in [Some(false), Some(true), None] {
+            assert_eq!(invocation_sub_agents(setting, offers), None, "{setting:?}");
+        }
+        let mut off = preview_invocation(None, None, String::new(), "Go".to_owned());
+        let unset = CodexHarness.build_invocation(&off).args;
+        off.sub_agents = Some(false);
+        assert_eq!(CodexHarness.build_invocation(&off).args, unset);
+    }
+}
+
 /// INSIDE-04: a class reads sub-agents only from a recording of its CLI that a test here reads,
 /// and every class without a reader says its CLI reports none.
 mod every_class {

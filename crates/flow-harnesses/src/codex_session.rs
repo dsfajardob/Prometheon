@@ -16,8 +16,10 @@ use std::{
 
 use flow_contracts::{
     CliHarnessBackend, HarnessStreamEvent, HarnessTelemetryNote,
-    INVOCATION_PROGRESS_MIN_INTERVAL_MS, NodeId, RawLogChunk,
+    INVOCATION_PROGRESS_MIN_INTERVAL_MS, NodeId, RawLogChunk, SubAgentEnd, SubAgentStart,
+    SubAgentStreamEvent, SubRunTokens, UsageScope, live_line,
 };
+use serde_json::{Map, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
     sync::{mpsc, oneshot},
@@ -25,7 +27,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::runner::system_chunk;
+use crate::{classes::build_usage_event, parser::first_non_empty_str, runner::system_chunk};
 
 /// The time between two reads of the record, and so the shortest time between two notes.
 const POLL_INTERVAL: Duration = Duration::from_millis(INVOCATION_PROGRESS_MIN_INTERVAL_MS);
@@ -315,6 +317,393 @@ fn walk(
             }
         }
     }
+}
+
+fn codex_cache_write(u: &Map<String, Value>) -> Option<u64> {
+    u.get("cache_write_input_tokens")
+        .or_else(|| u.get("cache_creation_input_tokens"))
+        .or_else(|| u.get("cache_write_tokens"))
+        .and_then(Value::as_u64)
+}
+
+fn codex_reasoning(u: &Map<String, Value>) -> Option<u64> {
+    u.get("reasoning_tokens")
+        .or_else(|| u.get("reasoning_output_tokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            u.get("output_tokens_details")
+                .and_then(Value::as_object)
+                .and_then(|d| d.get("reasoning_tokens"))
+                .and_then(Value::as_u64)
+        })
+}
+
+fn clean_line(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    first_non_empty_str(map, keys)
+        .map(live_line)
+        .filter(|s| !s.is_empty())
+}
+
+fn json_lines(jsonl: &str) -> impl Iterator<Item = Map<String, Value>> + '_ {
+    jsonl
+        .lines()
+        .filter_map(|raw| serde_json::from_str::<Map<String, Value>>(raw.trim()).ok())
+}
+
+pub(crate) fn codex_usage_event_from_obj(
+    u: &Map<String, Value>,
+    model: Option<String>,
+    scope: UsageScope,
+) -> Option<HarnessStreamEvent> {
+    let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
+    let fresh_input = u
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
+    build_usage_event(
+        fresh_input,
+        u.get("output_tokens").and_then(Value::as_u64),
+        codex_cache_write(u),
+        cached,
+        codex_reasoning(u),
+        u.get("cost_usd").and_then(Value::as_f64),
+        model,
+        scope,
+    )
+}
+
+/// Pure. Reads a Codex usage object into [`SubRunTokens`] using the same uncached-input split
+/// as [`HarnessStreamEvent::Usage`]. Any count the object does not hold stays `None` (never `0`).
+#[must_use]
+pub fn codex_sub_run_tokens(u: &Map<String, Value>) -> Option<SubRunTokens> {
+    let (cached, cache_write) = (
+        u.get("cached_input_tokens").and_then(Value::as_u64),
+        codex_cache_write(u),
+    );
+    let input_tokens = u.get("input_tokens").and_then(Value::as_u64).map(|raw| {
+        raw.saturating_sub(cached.unwrap_or(0))
+            .saturating_add(cache_write.unwrap_or(0))
+    });
+    let output_tokens = u.get("output_tokens").and_then(Value::as_u64);
+    let total_tokens = (input_tokens.is_none() && output_tokens.is_none())
+        .then(|| u.get("total_tokens").and_then(Value::as_u64))
+        .flatten();
+    let tokens = SubRunTokens {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens: cached,
+        cache_write_tokens: cache_write,
+        reasoning_tokens: codex_reasoning(u),
+        total_tokens,
+        cost_usd: u.get("cost_usd").and_then(Value::as_f64),
+    };
+    (tokens != SubRunTokens::default()).then_some(tokens)
+}
+
+pub(crate) fn parse_sub_agent_activity_item(
+    item: &Map<String, Value>,
+    parent_cli_ref: Option<String>,
+) -> Vec<SubAgentStreamEvent> {
+    let Some(cli_ref) = clean_line(item, &["agent_thread_id"]) else {
+        return Vec::new();
+    };
+    if parent_cli_ref.as_deref() == Some(cli_ref.as_str()) {
+        return Vec::new();
+    }
+    let (task, model) = (
+        clean_line(item, &["agent_path"]),
+        clean_line(item, &["model"]),
+    );
+    let tokens = item
+        .get("usage")
+        .or_else(|| item.get("token_usage"))
+        .and_then(Value::as_object)
+        .and_then(codex_sub_run_tokens);
+    match item.get("kind").and_then(Value::as_str) {
+        Some("started") => vec![SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref,
+            parent_cli_ref,
+            task,
+            model,
+            ..SubAgentStart::default()
+        })],
+        Some(kind @ ("completed" | "failed" | "errored")) => {
+            vec![SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref,
+                ok: Some(kind == "completed"),
+                tokens,
+                model,
+                ..SubAgentEnd::default()
+            })]
+        }
+        Some(_) | None => Vec::new(),
+    }
+}
+
+struct ScannedChild {
+    cli_ref: String,
+    start: SubAgentStart,
+    model: Option<String>,
+    tokens: Option<SubRunTokens>,
+    activities: Vec<SubAgentStreamEvent>,
+    ended: Option<(Option<bool>, Option<String>)>,
+}
+
+fn parse_child_meta(record_jsonl: &str) -> Option<(String, u64, SubAgentStart)> {
+    for map in json_lines(record_jsonl) {
+        if map.get("type").and_then(Value::as_str) != Some("session_meta") {
+            continue;
+        }
+        let Some(p) = map.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        let sub = p
+            .get("source")
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("subagent"));
+        if p.get("thread_source").and_then(Value::as_str) != Some("subagent") && sub.is_none() {
+            continue;
+        }
+        let cli_ref = clean_line(p, &["id"])?;
+        let start_ord = p
+            .get("subagent_history_start_ordinal")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sp = sub
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("thread_spawn"))
+            .and_then(Value::as_object);
+        let field = |k: &[&str]| clean_line(p, k).or_else(|| sp.and_then(|s| clean_line(s, k)));
+        let parent_id = sp
+            .and_then(|s| clean_line(s, &["parent_thread_id"]))
+            .or_else(|| clean_line(p, &["parent_thread_id"]));
+        let nested = match sp.and_then(|s| s.get("depth")).and_then(Value::as_u64) {
+            Some(d) => d > 1,
+            None => {
+                clean_line(p, &["session_id"]).is_some_and(|sid| parent_id.as_ref() != Some(&sid))
+            }
+        };
+        let start = SubAgentStart {
+            cli_ref: cli_ref.clone(),
+            parent_cli_ref: parent_id.filter(|_| nested),
+            kind: sp
+                .and_then(|s| clean_line(s, &["agent_role"]))
+                .or_else(|| clean_line(p, &["agent_role"])),
+            name: field(&["agent_nickname"]),
+            task: field(&["agent_path"]),
+            ..SubAgentStart::default()
+        };
+        return Some((cli_ref, start_ord, start));
+    }
+    None
+}
+
+fn parse_child_item(cli_ref: &str, item: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
+    let act = |event| SubAgentStreamEvent::Activity {
+        cli_ref: cli_ref.to_owned(),
+        event,
+    };
+    match item.get("type").and_then(Value::as_str) {
+        Some("AgentMessage") => item
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter(|p| matches!(p.get("type").and_then(Value::as_str), Some("Text" | "text")))
+            .filter_map(|p| first_non_empty_str(p, &["text"]))
+            .map(|t| act(HarnessStreamEvent::Text { text: t.to_owned() }))
+            .collect(),
+        Some("Reasoning") => first_non_empty_str(item, &["text"])
+            .map(|t| act(HarnessStreamEvent::Reasoning { text: t.to_owned() }))
+            .into_iter()
+            .collect(),
+        Some("CommandExecution") => {
+            let call_id = first_non_empty_str(item, &["id"]).map(str::to_owned);
+            let cmd = first_non_empty_str(item, &["command"]).map_or_else(
+                || {
+                    item.get("command")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default()
+                },
+                str::to_owned,
+            );
+            let ok = item.get("exit_code").and_then(Value::as_i64) == Some(0);
+            let out = item
+                .get("aggregated_output")
+                .and_then(Value::as_str)
+                .map_or_else(|| cmd.clone(), str::to_owned);
+            let name = "command_execution".to_owned();
+            vec![
+                act(HarnessStreamEvent::ToolCall {
+                    name: name.clone(),
+                    summary: cmd,
+                    call_id: call_id.clone(),
+                }),
+                act(HarnessStreamEvent::ToolResult {
+                    name,
+                    ok,
+                    summary: out,
+                    call_id,
+                }),
+            ]
+        }
+        Some("SubAgentActivity") => parse_sub_agent_activity_item(item, Some(cli_ref.to_owned())),
+        Some(_) | None => Vec::new(),
+    }
+}
+
+fn scan_child_record(record_jsonl: &str) -> Option<ScannedChild> {
+    let (cli_ref, start_ord, start) = parse_child_meta(record_jsonl)?;
+    let (mut model, mut tokens, mut activities, mut ended) = (None, None, Vec::new(), None);
+    for map in json_lines(record_jsonl) {
+        let after_fork = match map.get("ordinal").and_then(Value::as_u64) {
+            Some(ord) => ord >= start_ord,
+            None => start_ord == 0,
+        };
+        if !after_fork {
+            continue;
+        }
+        let Some(p) = map.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        let own_thread = first_non_empty_str(p, &["thread_id"]).is_none_or(|tid| tid == cli_ref);
+        match map.get("type").and_then(Value::as_str) {
+            Some("turn_context") if model.is_none() => model = clean_line(p, &["model"]),
+            Some("token_usage_record") if own_thread => {
+                if model.is_none() {
+                    model = clean_line(p, &["model"]);
+                }
+                tokens = p
+                    .get("thread_token_usage")
+                    .or_else(|| p.get("turn_token_usage"))
+                    .and_then(Value::as_object)
+                    .and_then(codex_sub_run_tokens)
+                    .or(tokens);
+            }
+            Some("event_msg") => match p.get("type").and_then(Value::as_str) {
+                Some("token_count") => {
+                    tokens = p
+                        .get("info")
+                        .and_then(|i| i.get("total_token_usage"))
+                        .and_then(Value::as_object)
+                        .and_then(codex_sub_run_tokens)
+                        .or(tokens);
+                }
+                Some("item_completed") if own_thread => {
+                    if let Some(item) = p.get("item").and_then(Value::as_object) {
+                        activities.extend(parse_child_item(&cli_ref, item));
+                    }
+                }
+                Some("task_complete") => {
+                    ended = Some((
+                        Some(true),
+                        first_non_empty_str(p, &["last_agent_message"]).map(str::to_owned),
+                    ));
+                }
+                Some("turn_aborted") => {
+                    ended = Some((
+                        Some(false),
+                        first_non_empty_str(p, &["reason"]).map(str::to_owned),
+                    ));
+                }
+                Some(_) | None => {}
+            },
+            Some(_) | None => {}
+        }
+    }
+    Some(ScannedChild {
+        cli_ref,
+        start,
+        model,
+        tokens,
+        activities,
+        ended,
+    })
+}
+
+/// Pure. Reads a Codex sub-agent's own token usage from its child session record JSONL.
+/// Returns `None` (never `0`) when the record is not a sub-agent record or holds no counts.
+#[must_use]
+pub fn parse_codex_child_session_tokens(record_jsonl: &str) -> Option<SubRunTokens> {
+    scan_child_record(record_jsonl).and_then(|s| s.tokens)
+}
+
+/// Pure. Reads a Codex child session record JSONL into [`SubAgentStreamEvent`]s (`Started`,
+/// `Activity` without partial `Usage`, and `Ended` carrying the child's final `tokens` when
+/// `task_complete` or `turn_aborted` occurred after `subagent_history_start_ordinal`).
+#[must_use]
+pub fn parse_codex_child_session_events(record_jsonl: &str) -> Vec<SubAgentStreamEvent> {
+    let Some(mut s) = scan_child_record(record_jsonl) else {
+        return Vec::new();
+    };
+    s.start.model.clone_from(&s.model);
+    let mut events = Vec::with_capacity(s.activities.len() + 2);
+    events.push(SubAgentStreamEvent::Started(s.start));
+    events.extend(s.activities);
+    if let Some((ok, result)) = s.ended {
+        events.push(SubAgentStreamEvent::Ended(SubAgentEnd {
+            cli_ref: s.cli_ref,
+            ok,
+            result,
+            tokens: s.tokens,
+            model: s.model,
+        }));
+    }
+    events
+}
+
+/// Pure. Reads `SubAgentActivity` items (`started` and `completed` with `agent_thread_id`)
+/// from one line of a parent Codex session record (`codex-session-record-parent.jsonl`).
+#[must_use]
+pub fn parse_codex_parent_session_sub_agent_line(line: &str) -> Vec<SubAgentStreamEvent> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+        return Vec::new();
+    };
+    let item = (map.get("type").and_then(Value::as_str) == Some("event_msg"))
+        .then(|| map.get("payload").and_then(Value::as_object))
+        .flatten()
+        .filter(|p| p.get("type").and_then(Value::as_str) == Some("item_completed"))
+        .and_then(|p| p.get("item").and_then(Value::as_object))
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("SubAgentActivity"));
+    item.map_or_else(Vec::new, |i| parse_sub_agent_activity_item(i, None))
+}
+
+/// Pure. Reads each turn's own usage (`(turn_id, HarnessStreamEvent::Usage)`) from a Codex
+/// session record's `token_usage_record` lines (`turn_token_usage`).
+#[must_use]
+pub fn parse_codex_session_turn_usages(record_jsonl: &str) -> Vec<(String, HarnessStreamEvent)> {
+    let mut turns: Vec<(String, HarnessStreamEvent)> = Vec::new();
+    for map in json_lines(record_jsonl) {
+        if map.get("type").and_then(Value::as_str) != Some("token_usage_record") {
+            continue;
+        }
+        let Some(p) = map.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(turn_id) = first_non_empty_str(p, &["turn_id"]).map(str::to_owned) else {
+            continue;
+        };
+        let model = first_non_empty_str(p, &["model"]).map(str::to_owned);
+        let Some(usage) = p
+            .get("turn_token_usage")
+            .and_then(Value::as_object)
+            .and_then(|u| codex_usage_event_from_obj(u, model, UsageScope::Total))
+        else {
+            continue;
+        };
+        match turns.iter_mut().find(|(id, _)| *id == turn_id) {
+            Some(slot) => slot.1 = usage,
+            None => turns.push((turn_id, usage)),
+        }
+    }
+    turns
 }
 
 #[cfg(test)]
