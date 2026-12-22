@@ -5286,11 +5286,14 @@ export type ProposalEvidence =
  *  workspace's invocations (read-only) and never stored.
  */
 export type ProposalImpact = {
-	/**  Invocations that started before `Proposal::accepted_at_utc_ms`. */
+	/**
+	 *  Invocations that started before `Proposal::accepted_at_utc_ms` and since the previous
+	 *  accepted or undone change of the same target (or the start of the record).
+	 */
 	before: ImpactRecord,
 	/**
-	 *  Invocations that started after it and, once undone, before the undo
-	 *  (`Proposal::settled_at_utc_ms`).
+	 *  Invocations that started after it and before its undo (`Proposal::settled_at_utc_ms`) or
+	 *  the next accepted or undone change of the same target, whichever is first.
 	 */
 	after: ImpactRecord,
 	/**
@@ -5298,6 +5301,11 @@ export type ProposalImpact = {
 	 *  nothing (the same threshold as `AgentPerformanceRecord::min_runs_threshold`).
 	 */
 	min_runs_threshold: number,
+	/**
+	 *  The runs counted are those around the setting, not its own (a round limit: every step of
+	 *  its flow; a talk line: the steps at its two ends), so a screen draws no success rate.
+	 */
+	runs_around?: boolean,
 };
 
 /**  A numeric limit a proposal changes. Its value is a whole number written in decimal. */

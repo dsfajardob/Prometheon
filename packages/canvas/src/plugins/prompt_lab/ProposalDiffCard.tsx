@@ -45,10 +45,11 @@ const COLUMNS: readonly (readonly [string, keyof ImpactRecord])[] = [
   ['Runs', 'runs'], ['Succeeded', 'succeeded'], ['Outputs refused', 'outputs_refused'], ['Stuck', 'stuck'], ['Fallback moves', 'fallback_moves'],
 ];
 
-/** The record before and after the acceptance as separate counts; a rate only with enough runs on both sides. */
+/** The record before and after the acceptance as separate counts; a rate only with enough of the setting's own runs on both sides. */
 function ImpactTable(props: { readonly impact: ProposalImpact }): ReactElement {
-  const { before, after, min_runs_threshold: min } = props.impact;
-  const compared = before.runs >= min && after.runs >= min;
+  const { before, after, min_runs_threshold: min, runs_around: around = false } = props.impact;
+  const compared = !around && before.runs >= min && after.runs >= min;
+  const note = around ? 'These runs are those of the steps around this setting, so no rate is drawn from them.' : `Under ${String(min)} runs on a side the counts are shown and nothing is compared.`;
   const rows: readonly (readonly [string, ImpactRecord])[] = [['Before', before], ['After', after]];
   return (
     <div className="space-y-1">
@@ -70,7 +71,7 @@ function ImpactTable(props: { readonly impact: ProposalImpact }): ReactElement {
           ))}
         </tbody>
       </table>
-      {compared ? null : <p className="text-xs text-muted-foreground">{`Under ${String(min)} runs on a side the counts are shown and nothing is compared.`}</p>}
+      {compared ? null : <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
   );
 }

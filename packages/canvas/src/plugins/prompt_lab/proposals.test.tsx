@@ -162,19 +162,21 @@ describe('Coach proposals (1440x900)', () => {
   });
 
   it.each([
-    [3, false], [6, true],
-  ])('an accepted proposal offers Undo and its record before and after as counts (%i runs a side, rate shown: %s)', async (runs, rated) => {
-    const client = proposalsClient([answer([{ proposal: proposal({ status: 'accepted', applied: 'Be brief.\nCite the run.' }), impact: record(runs, runs - 1) }])]);
+    [3, false, false], [6, true, false], [6, false, true],
+  ])('an accepted proposal offers Undo and its record before and after as counts (%i runs a side, rate shown: %s, runs around it: %s)', async (runs, rated, around) => {
+    const impact = { ...record(runs, runs - 1), ...(around ? { runs_around: true } : {}) };
+    const client = proposalsClient([answer([{ proposal: proposal({ status: 'accepted', applied: 'Be brief.\nCite the run.' }), impact }])]);
     mount(client);
     const table = await screen.findByTestId('proposal-impact');
     expect(text('proposal-status-p1')).toBe('Accepted');
     expect(screen.queryByTestId('proposal-accept-p1')).toBeNull();
     expect(table.className).toContain('tabular-nums');
     const cells = [...table.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
-    expect(cells).toEqual(rated
-      ? [['Before', '6', '5', '1', '0', '1', '83%'], ['After', '6', '6', '0', '0', '0', '100%']]
-      : [['Before', '3', '2', '1', '0', '1'], ['After', '3', '3', '0', '0', '0']]);
-    expect(screen.queryByText(/Under 5 runs on a side/) === null).toBe(rated);
+    const n = String(runs);
+    const rate = (r: string): readonly string[] => (rated ? [r] : []);
+    expect(cells).toEqual([['Before', n, String(runs - 1), '1', '0', '1', ...rate('83%')], ['After', n, n, '0', '0', '0', ...rate('100%')]]);
+    expect(screen.queryByText(/Under 5 runs on a side/) === null).toBe(runs >= 5);
+    expect(screen.queryByText(/no rate is drawn/) === null).toBe(!around);
     fireEvent.click(screen.getByTestId('proposal-undo-p1'));
     await waitFor(() => { expect(client.undoProposal).toHaveBeenCalledWith('p1'); });
   });

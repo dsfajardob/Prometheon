@@ -36,6 +36,7 @@ use flow_engine::{
 use serde::Deserialize;
 
 use super::{
+    proposal_routes,
     proposals::{self, LEFT_RUNNING},
     routes::{self, Labs},
     runner,
@@ -105,7 +106,7 @@ pub(super) fn router(labs: Arc<Labs>, reviews: Arc<Reviews>) -> Router<AppState>
         .layer(Extension(reviews))
 }
 
-fn conflict(field: &str, code: &str, msg: &str) -> Spec002ApiError {
+pub(super) fn conflict(field: &str, code: &str, msg: &str) -> Spec002ApiError {
     Spec002ApiError::conflict(msg, field_err(field, code, msg).0.fields)
 }
 
@@ -583,7 +584,8 @@ struct ProposalsQuery {
     experiment_id: Option<LabExperimentId>,
 }
 
-/// `GET /proposals[?session_id=|?experiment_id=]`: the coach settings, reviews and proposals. A
+/// `GET /proposals[?session_id=|?experiment_id=]`: the coach settings, reviews and proposals (an
+/// accepted or undone one with its impact). A
 /// read (no lock file, no run); a review left running by a stopped daemon reads as failed.
 async fn list(
     State(st): State<AppState>,
@@ -609,10 +611,9 @@ async fn list(
         }
         (all, proposals::proposals(&store, source.as_ref()).await?)
     };
-    let views = kept.into_iter().map(|proposal| ProposalView {
-        proposal,
-        impact: None,
-    });
+    let impacts = proposal_routes::impacts(&st, root, &store, &kept).await;
+    let views =
+        (kept.into_iter().zip(impacts)).map(|(proposal, impact)| ProposalView { proposal, impact });
     let (coach, proposals) = (coach(&st, root, &scope).await, views.collect());
     Ok(Json(LabProposalsResponse {
         coach,

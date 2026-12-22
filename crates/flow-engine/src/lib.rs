@@ -163,7 +163,8 @@ pub use lab_scoring::{
     validate_rubric,
 };
 pub use library_inject::{
-    AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, assemble_library_injection,
+    AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
+    assemble_library_injection,
 };
 pub use library_scan::*;
 pub use local_models::{
