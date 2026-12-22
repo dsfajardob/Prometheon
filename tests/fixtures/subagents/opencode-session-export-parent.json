@@ -21,7 +21,7 @@
   },
   "title": "Sub-agent tool test",
   "location": {
-   "directory": "/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode"
+   "directory": "/scratch/opencode"
   }
  },
  "messages": [
@@ -108,7 +108,7 @@
       "input": {
        "agent": "explore",
        "description": "Count files",
-       "prompt": "Count the files in the current working directory (/private/tmp/claude-501/s/519840208774/scratchpad/cli-rec/opencode), hidden ones left out. Reply with only the number. Nothing else."
+       "prompt": "Count the files in the current working directory (/scratch/opencode), hidden ones left out. Reply with only the number. Nothing else."
       },
       "content": [
        {

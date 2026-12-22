@@ -199,6 +199,11 @@ export type AgentInvocation = {
 	 *  nowhere.
 	 */
 	workspace_root?: string | null,
+	/**
+	 *  The agent's switch for its CLI's own sub-agents as its layers resolve it. `None`: no
+	 *  layer set it, and the CLI class's default applies.
+	 */
+	sub_agents?: boolean | null,
 };
 
 /**  Level progress and full tier scale for an agent's performance card back. */

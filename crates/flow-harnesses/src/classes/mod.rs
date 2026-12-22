@@ -235,6 +235,7 @@ pub fn preview_invocation(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     }
 }
 
@@ -1253,8 +1254,8 @@ mod tests {
                     .scratch_files
                     .iter()
                     .any(|f| f.relative_path == "mcp.json"),
-            // Constant false: no sub-agent stream event exists yet, so this cannot catch drift.
-            sub_agents: false,
+            // A class that reads its CLI's sub-agents says that its CLI starts them.
+            sub_agents: h.reports_sub_agents(),
             plan_windows: has_meters,
             list_models: h.output_parsers().iter().any(|p| p.contains("model")),
             asset_generation: evs

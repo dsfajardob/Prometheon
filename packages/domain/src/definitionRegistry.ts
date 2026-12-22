@@ -21,6 +21,7 @@ import type {
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTemplateTurnDef,
+  SubAgentTokenAccounting,
   TurnOutputRequirement,
   TurnOutputSpec,
   Value,
@@ -1374,6 +1375,18 @@ export function parseHarnessEstimateDefaults(value: unknown): HarnessEstimateDef
   };
 }
 
+/** Reads a harness file's `sub_agent_token_accounting`: one of the three values the daemon reads. */
+export function parseSubAgentTokenAccounting(value: unknown): SubAgentTokenAccounting {
+  switch (value) {
+    case 'included_in_parent':
+    case 'added_separately':
+    case 'not_reported':
+      return value;
+    default:
+      throw new Error('Invalid sub_agent_token_accounting');
+  }
+}
+
 function parseHarnessDefinitionObject(
   rec: Readonly<Record<string, unknown>>,
 ): HarnessDefinitionFile {
@@ -1422,6 +1435,9 @@ function parseHarnessDefinitionObject(
       : {}),
     ...(rec['estimate_defaults'] !== undefined && rec['estimate_defaults'] !== null
       ? { estimate_defaults: parseHarnessEstimateDefaults(rec['estimate_defaults']) }
+      : {}),
+    ...(rec['sub_agent_token_accounting'] !== undefined && rec['sub_agent_token_accounting'] !== null
+      ? { sub_agent_token_accounting: parseSubAgentTokenAccounting(rec['sub_agent_token_accounting']) }
       : {}),
   };
 }

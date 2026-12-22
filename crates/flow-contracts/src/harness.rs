@@ -184,6 +184,10 @@ pub struct AgentInvocation {
     /// nowhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    /// The agent's switch for its CLI's own sub-agents as its layers resolve it. `None`: no
+    /// layer set it, and the CLI class's default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<bool>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts
