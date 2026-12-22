@@ -1246,6 +1246,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
     ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+    ...(rec['chat_draft'] !== undefined ? { chat_draft: parseNullableBoolean(rec['chat_draft'], `${field}.chat_draft`) } : {}),
+    ...(rec['pending_chat_return'] !== undefined ? { pending_chat_return: expectNullableString(rec['pending_chat_return'], `${field}.pending_chat_return`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),

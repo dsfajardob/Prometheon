@@ -3359,12 +3359,14 @@ async fn create_session_card(
 }
 
 /// Adds a card to the Backlog of `session_id` as the user's New card does and wakes the
-/// session's driver; answers the session and the new card's code.
+/// session's driver (unless the card is a chat draft waiting for acceptance); answers the
+/// session and the new card's code.
 pub(crate) async fn add_session_card(
     state: &AppState,
     session_id: &SessionId,
     req: CreateSessionCardRequest,
 ) -> Result<(Session, String), Spec002ApiError> {
+    let is_chat_draft = req.chat_draft == Some(true);
     let (store, session) = find_session_store_for_write(state, session_id).await?;
     let mut tries = SessionTries::new(&store, session);
     let (saved, code) = loop {
@@ -3374,7 +3376,9 @@ pub(crate) async fn add_session_card(
         }
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    wake_driver(state, &store, session_id).await;
+    if !is_chat_draft {
+        wake_driver(state, &store, session_id).await;
+    }
     let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
     Ok((saved, code))
 }
@@ -3489,6 +3493,8 @@ async fn create_session_card_once(
         kind: None,
         related_card_ids: None,
         chosen_for_round: None,
+        chat_draft: req.chat_draft.filter(|&b| b),
+        pending_chat_return: None,
     };
 
     let code = card.code.clone();
@@ -3543,6 +3549,7 @@ async fn change_card(
     dependency: Option<CardDependencyEdit>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = session.id.clone();
+    let accepted_draft = req.chat_draft == Some(false);
     if session.launch_snapshot.is_some() {
         let command = SessionCommand::EditCard {
             card_id: card_id.clone(),
@@ -3560,6 +3567,9 @@ async fn change_card(
                 break;
             }
         }
+    }
+    if accepted_draft {
+        wake_driver(state, store, &session_id).await;
     }
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
@@ -3742,13 +3752,22 @@ pub(crate) async fn update_session_card_once(
         if let Some(preselected) = req.preselected {
             card.preselected = Some(preselected);
         }
+        if let Some(chat_draft) = req.chat_draft {
+            card.chat_draft = chat_draft.then_some(true);
+        }
+        if req.dismiss_chat_return == Some(true) {
+            card.pending_chat_return = None;
+        }
         card.updated_at_utc_ms = now;
     }
-    // A write that changes nothing on the card is no edit: the run may hold the card.
+    // A write that changes nothing on the card (or only clears a pending chat return request)
+    // is no edit: the run may hold the card.
     let edited = session.cards.get(card_idx).is_some_and(|c| {
         let updated_at_utc_ms = card_snapshot.updated_at_utc_ms;
+        let pending_chat_return = card_snapshot.pending_chat_return.clone();
         SessionCard {
             updated_at_utc_ms,
+            pending_chat_return,
             ..c.clone()
         } != card_snapshot
     });
@@ -4098,6 +4117,8 @@ async fn edit_card_dependencies(
         keep_unfinished_branch: None,
         later: None,
         preselected: None,
+        chat_draft: None,
+        dismiss_chat_return: None,
     };
     Box::pin(change_card(
         state,
@@ -4290,6 +4311,7 @@ pub(crate) async fn return_card_to_backlog(
                 card.column_entered_at_utc_ms,
                 card.updated_at_utc_ms,
             ) = (to, Some(now), now);
+            card.pending_chat_return = None;
             recompute_status_preserving_explicit_pause(&mut session, false);
             let event = SessionEvent::CardMoved {
                 card_id: card_id.clone(),
@@ -4318,6 +4340,90 @@ pub(crate) async fn return_card_to_backlog(
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     Ok(with_stopped_by(&store, &state.session_drivers, saved).await?)
+}
+
+/// When `card_id` currently has running work (`InProgress`, an active flow node working on it,
+/// or a live run in `run_manager` for its current checkpoint), stages `pending_chat_return` on
+/// the card instead of cutting its work and answers `Ok(true)`. Answers `Ok(false)` when the
+/// card is not running so [`return_card_to_backlog`] can handle it immediately.
+pub(crate) async fn stage_chat_return_if_running(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: &CardId,
+    raw_comment: Option<&str>,
+) -> Result<bool, Spec002ApiError> {
+    let (store, session) = find_session_store_for_write(state, session_id).await?;
+    let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
+    if !session.cards.iter().any(|card| &card.id == card_id) {
+        return Err(missing());
+    }
+    if let Some(raw) = raw_comment {
+        check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
+    }
+    let staged_comment = raw_comment.map_or_else(String::new, |c| c.trim().to_owned());
+    let checkpoints = store.db().list_checkpoints(session_id).await?;
+    let mut live_work = false;
+    for (cid, run_id) in running_card_runs(&checkpoints) {
+        if &cid == card_id
+            && let Ok(Some(sub)) = state.run_manager.subscribe_run(&run_id).await
+            && sub.done_rx.is_some()
+        {
+            live_work = true;
+            break;
+        }
+    }
+    if !live_work {
+        let refreshed = refreshed_session(&store, &state.run_manager, session.clone()).await;
+        if let Ok(filled) = with_stopped_by(&store, &state.session_drivers, refreshed).await {
+            live_work = filled
+                .active_nodes
+                .as_ref()
+                .is_some_and(|ns| ns.iter().any(|n| n.card_ids.contains(card_id)));
+        }
+    }
+    let mut tries = SessionTries::new(&store, session);
+    let changed = loop {
+        let mut s = tries.next().await?;
+        let read = s.updated_at_utc_ms;
+        let card = s
+            .cards
+            .iter_mut()
+            .find(|c| &c.id == card_id)
+            .ok_or_else(missing)?;
+        if card.kind == Some(flow_contracts::CardKind::Integration)
+            || matches!(card.column, BoardColumn::Backlog | BoardColumn::Done)
+        {
+            return Ok(false);
+        }
+        let is_running = card.column == BoardColumn::InProgress || live_work;
+        if !is_running {
+            return Ok(false);
+        }
+        let prev = card.pending_chat_return.clone();
+        let next = Some(staged_comment.clone());
+        let now = now_utc_ms();
+        card.pending_chat_return.clone_from(&next);
+        card.updated_at_utc_ms = now;
+        s.updated_at_utc_ms = now;
+        if write_session(&store, &s, read).await?.is_some() {
+            break prev != next;
+        }
+    };
+    if changed {
+        let ev = SessionEvent::CardUpdated {
+            card_id: card_id.clone(),
+            changed_fields: vec!["pending_chat_return".to_owned()],
+        };
+        let _ = crate::session_driver::commit_session_event(
+            &store,
+            &state.run_manager,
+            session_id,
+            None,
+            ev,
+        )
+        .await;
+    }
+    Ok(true)
 }
 
 /// Tries the merge of a card that a failed merge left in Blocked again, through the session's
@@ -4640,6 +4746,8 @@ pub(crate) fn apply_card_drafts(
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         });
     }
 
@@ -4795,6 +4903,11 @@ pub(crate) async fn add_requested_card_drafts(
         let tid = tid.or_else(|| ts.first().map(|t| t.id.clone()));
         let (before, emitted) = (s.cards.len(), deduped.clone());
         apply_card_drafts(&mut s, idx, deduped, author, &linked, now, issued, None).map_err(rej)?;
+        if let Some(new_cards) = s.cards.get_mut(before..) {
+            for card in new_cards {
+                card.chat_draft = Some(true);
+            }
+        }
         let added = s.cards.get(before..).unwrap_or_default().to_vec();
         if !(matches!(s.status, SessionStatus::Paused | SessionStatus::Pausing)
             && s.pause_reason.is_some())
@@ -4819,12 +4932,7 @@ pub(crate) async fn add_requested_card_drafts(
             let _ = emit(&store, &state.run_manager, sid, None, ev).await;
         }
     }
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    let paused = matches!(saved.status, SessionStatus::Paused | SessionStatus::Pausing)
-        && saved.pause_reason.is_some();
-    if !paused && (state.session_drivers.driving(sid) || saved.launch_snapshot.is_some()) {
-        wake_driver(state, &store, sid).await;
-    }
+    let _ = refreshed_session(&store, &state.run_manager, saved).await;
     Ok(added.into_iter().map(|c| c.code).collect())
 }
 

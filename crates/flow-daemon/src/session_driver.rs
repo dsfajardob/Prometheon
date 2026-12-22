@@ -1720,7 +1720,12 @@ impl Driver {
                 state.outputs.extend(output);
             }
         }
-        state.cards = session.cards.iter().map(engine_card).collect();
+        state.cards = session
+            .cards
+            .iter()
+            .filter(|c| c.chat_draft != Some(true))
+            .map(engine_card)
+            .collect();
         let mut linked = BTreeMap::new();
         for c in &session.cards {
             if c.kind == Some(CardKind::Integration) && c.round > 0 {
@@ -6237,7 +6242,7 @@ impl Driver {
             if let Some(known) = known {
                 known.depends_on_codes.clone_from(&card.depends_on_codes);
                 self.align_card(&card.id, card.column)?;
-            } else {
+            } else if card.chat_draft != Some(true) {
                 self.apply(EngineEvent::CardAdded {
                     card: engine_card(card),
                 })?;
@@ -6339,6 +6344,9 @@ impl Driver {
                 };
                 let now = now_utc_ms();
                 (card.column, card.column_entered_at_utc_ms) = (to, Some(now));
+                if matches!(to, BoardColumn::Backlog | BoardColumn::Done) {
+                    card.pending_chat_return = None;
+                }
                 card.updated_at_utc_ms = now;
                 also(s);
                 let event = SessionEvent::CardMoved {
@@ -8637,6 +8645,8 @@ async fn add_fix_card(
             kind: Some(CardKind::ConflictFix),
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         });
         Ok(true)
     })

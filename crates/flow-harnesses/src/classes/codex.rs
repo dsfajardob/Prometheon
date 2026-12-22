@@ -58,12 +58,12 @@ impl_cli_harness_backend! {
                 reasoning: true,
                 session_resume: true,
                 permission_rules: true,
-                // No, for now: the sandbox (always passed, read-only unless edit or shell is
-                // on) covers only the shell commands the model writes, while the person's own
-                // `config.toml`, its MCP servers, apps and plugins stay reachable outside it.
-                // It may say yes once flags confirmed in its help switch the user config and
-                // its MCP servers off for the run, and one recording shows it.
-                holds_tool_limits: false,
+                // Decision 2: `build_invocation` always passes `--sandbox read-only` (or
+                // `-c sandbox_mode="read-only"` on resume) when neither `edit` nor `shell` is
+                // granted, holding model shell commands to read-only. Local Codex MCP servers
+                // and plugins configured in the user's `config.toml` remain reachable and are
+                // disclosed in Settings > Orchestrator and the session chat drawer.
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }

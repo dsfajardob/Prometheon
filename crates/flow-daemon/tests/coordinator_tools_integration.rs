@@ -372,7 +372,7 @@ async fn the_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestR
     }
     let t = coordinator(&f, &Kind::ALL)?;
 
-    // The card keeps its title as written; its note holds the title on one line.
+    // The card keeps its title as written and lands as an unaccepted chat draft (`chat_draft: true`).
     let title = "Write\n\nthe docs";
     let args = json!({ "title": title, "acceptance_criteria": ["Has a README", " "] });
     assert!(!tool(&f, &t, "create_card", args).await?.1);
@@ -382,13 +382,15 @@ async fn the_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestR
             &card["author_name"],
             &card["column"],
             &card["acceptance_criteria"],
-            &card["title"]
+            &card["title"],
+            &card["chat_draft"],
         ),
         (
             &json!("Ada"),
             &json!("Backlog"),
             &json!("Has a README"),
-            &json!(title)
+            &json!(title),
+            &json!(true),
         )
     );
     let code = card["code"].as_str().ok_or("no code")?.to_owned();
@@ -396,9 +398,14 @@ async fn the_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestR
     let (state, error) = tool(&f, &t, "session_state", json!({})).await?;
     assert!(!error);
     assert_eq!(
-        (&state["cards"][0]["code"], &state["artifacts"]),
+        (
+            &state["cards"][0]["code"],
+            &state["cards"][0]["chat_draft"],
+            &state["artifacts"],
+        ),
         (
             &json!(code),
+            &json!(true),
             &json!([{ "id": "art_mine", "name": "art_mine.md", "type": "plan" }])
         )
     );
@@ -452,27 +459,63 @@ async fn the_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestR
     assert_eq!(session(&f).await?["status"], json!("Paused"));
 
     let card_id = CardId::new(card["id"].as_str().ok_or("no card id")?);
+    // Decision 1B: returning an `InProgress` running card stages `pending_chat_return` without
+    // cutting or moving the card; returning a non-running `Blocked` card returns it directly.
     support::set_card_column(&store, &f.sid, &card_id, BoardColumn::InProgress).await?;
-    let back = |code: &str| json!({ "card_code": code });
+    let back = |code: &str| json!({ "card_code": code, "comment": "Wait on spec" });
     let lower = code.to_lowercase();
     assert!(
         !tool(&f, &t, "return_card_to_backlog", back(&lower))
             .await?
             .1
     );
-    assert_eq!(session(&f).await?["cards"][0]["column"], json!("Backlog"));
+    assert_eq!(
+        (
+            &session(&f).await?["cards"][0]["column"],
+            &session(&f).await?["cards"][0]["pending_chat_return"],
+        ),
+        (&json!("InProgress"), &json!("Wait on spec"))
+    );
+    support::set_card_column(&store, &f.sid, &card_id, BoardColumn::Blocked).await?;
+    assert!(
+        !tool(
+            &f,
+            &t,
+            "return_card_to_backlog",
+            json!({ "card_code": &lower })
+        )
+        .await?
+        .1
+    );
+    assert_eq!(
+        (
+            &session(&f).await?["cards"][0]["column"],
+            &session(&f).await?["cards"][0]["pending_chat_return"],
+        ),
+        (&json!("Backlog"), &Value::Null)
+    );
     assert!(
         tool(&f, &t, "return_card_to_backlog", back("C-99"))
             .await?
             .1
     );
 
-    let added = format!("Added card {code} to the Backlog from the chat: Write the docs");
+    let added = format!(
+        "Added draft card {code} to the Backlog from the chat (accept it on the Board to run): Write the docs"
+    );
+    let ask_return = format!(
+        "Asked to return running card {code} to the Backlog from the chat — confirm on the Board before stopping its work."
+    );
     let returned = format!("Returned card {code} to the Backlog from the chat.");
     let paused = "Paused the session from the chat. Work already started finishes first.";
     assert_eq!(
         notes(&f).await?,
-        [added.as_str(), paused, returned.as_str()]
+        [
+            added.as_str(),
+            paused,
+            ask_return.as_str(),
+            returned.as_str()
+        ]
     );
     Ok(())
 }
@@ -613,7 +656,7 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
     assert_eq!(created["author_name"], json!("Ada"));
     let card_id = CardId::new(created["id"].as_str().ok_or("no card id")?);
     let card_code = created["code"].as_str().ok_or("no code")?.to_owned();
-    support::set_card_column(&store, &f.sid, &card_id, BoardColumn::InProgress).await?;
+    support::set_card_column(&store, &f.sid, &card_id, BoardColumn::Blocked).await?;
 
     for (name, args, is_err) in [
         (
@@ -665,7 +708,7 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
     let approve_why = forbidden_action_direction(CoordinatorForbiddenAction::Approve);
     let expected = [
         (1_u32, "session_state", false, ""),
-        (2, "create_card", false, "Added card"),
+        (2, "create_card", false, "Added draft card"),
         (3, "return_card_to_backlog", false, "Returned card"),
         (4, "pause_session", false, "Paused the session"),
         (5, "read_artifact", true, "not given the read_artifact"),
@@ -816,7 +859,10 @@ mod cards_step {
         time::{Duration, Instant},
     };
 
-    use axum::http::StatusCode;
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Method, Request, StatusCode, header},
+    };
     use flow_contracts::{
         AgentId, AgentProfile, AgentRuntimeConfig, ChatMessageId, CoordinatorCommandKind as Kind,
         CreateAgentProfileRequest, HarnessId, InvocationBudgets, InvocationRecord, OutputContract,
@@ -832,6 +878,7 @@ mod cards_step {
     use flow_harnesses::HostCliProviderDetector;
     use serde_json::{Value, json};
     use tempfile::TempDir;
+    use tower::ServiceExt;
 
     use super::{
         Fixture, TestResult, api, coordinator, issue, notes, reason, send, session, support, tool,
@@ -1159,36 +1206,45 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         let chat_notes = wait_for_notes(f, 3).await?;
         let arrived = chat_notes.last().cloned().unwrap_or_default();
         assert!(
-            arrived.contains("Added 2 cards from Zebra to the Backlog:"),
+            arrived.contains(
+                "Added 2 draft cards from Zebra to the Backlog (accept them on the Board to run):"
+            ),
             "{chat_notes:?}"
         );
 
         let board = session(f).await?;
         let cards = board["cards"].as_array().ok_or("no cards array")?;
         assert_eq!(cards.len(), 3, "{cards:?}");
-        assert_eq!(cards[0]["title"], json!("Initial setup"));
+        assert_eq!(
+            (&cards[0]["title"], &cards[0]["chat_draft"]),
+            (&json!("Initial setup"), &json!(true))
+        );
         assert_eq!(
             (
                 &cards[1]["title"],
                 &cards[1]["column"],
-                &cards[1]["author_name"]
+                &cards[1]["author_name"],
+                &cards[1]["chat_draft"],
             ),
             (
                 &json!("Add health check"),
                 &json!("Backlog"),
-                &json!("Zebra")
+                &json!("Zebra"),
+                &json!(true),
             )
         );
         assert_eq!(
             (
                 &cards[2]["title"],
                 &cards[2]["column"],
-                &cards[2]["acceptance_criteria"]
+                &cards[2]["acceptance_criteria"],
+                &cards[2]["chat_draft"],
             ),
             (
                 &json!("Add metrics"),
                 &json!("Backlog"),
-                &json!("Counter exists")
+                &json!("Counter exists"),
+                &json!(true),
             )
         );
 
@@ -1503,6 +1559,374 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         );
         assert!(!failure.contains('/'));
         assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(0));
+        Ok(())
+    }
+
+    async fn send_method(
+        f: &Fixture,
+        method: Method,
+        uri: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, f.d.addr().to_string())
+            .header(header::ORIGIN, f.d.origin())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?;
+        let resp = f.d.router().oneshot(req).await?;
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1 << 24).await?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// Decisions 1A & 1B end-to-end on a driven flow session:
+    /// 1A. A chat-created card (`chat_draft: true`) stays out of waves, preselection, selection
+    ///     gates (422 until accepted), and YOLO/driver execution until accepted via PATCH
+    ///     `{ "chat_draft": false }`, after which the driver picks and runs it immediately.
+    /// 1B. `return_card_to_backlog` on a live running per-card run stages `pending_chat_return`
+    ///     without killing the live CLI process or moving the card; `{ "dismiss_chat_return": true }`
+    ///     clears the request while work keeps running; confirming via `/return` cuts the live
+    ///     work, moves the card to `Backlog`, and clears `pending_chat_return`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_draft_waits_for_accept_before_driver_or_yolo_runs_and_running_return_requires_confirmation()
+    -> TestResult {
+        let cf = cli_fixture().await?;
+        let f = &cf.f;
+        let worker = create_agent(f, "Builder", OutputContract::Any).await?;
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let mut flow = flow_json(
+            json!([
+                {
+                    "id": "s_impl",
+                    "order_index": 1,
+                    "title": "Implement",
+                    "description": "",
+                    "step_mode": "per_card_loop",
+                    "gate": { "kind": "select_items", "prompt": "Choose cards" }
+                }
+            ]),
+            json!([
+                {
+                    "node_id": "n_impl",
+                    "label": "Implement",
+                    "agent_id": worker,
+                    "turn_id": "s_impl",
+                    "position": at,
+                    "enabled": true
+                }
+            ]),
+        );
+        flow["flow_id"] = json!("flw_decisions_e2e");
+        flow["is_template"] = json!(true);
+        flow["connections"] = json!([
+            {
+                "id": "e_start",
+                "from_node": "start",
+                "from_port": "out",
+                "to_node": "n_impl",
+                "to_port": "prompt",
+                "kind": "Forward",
+                "interaction": "OutputHandoff"
+            }
+        ]);
+        let flow_id = "flw_decisions_e2e".to_owned();
+        let tpl_dir = f.d.state().data_dir.join("flow-templates");
+        std::fs::create_dir_all(&tpl_dir)?;
+        std::fs::write(
+            tpl_dir.join(format!("{flow_id}.json")),
+            serde_json::to_string_pretty(&flow)?,
+        )?;
+
+        let projects = api(f, "/api/projects", Value::Null).await?;
+        let project_id = projects[0]["id"].clone();
+        // First verify manual SelectItems refuses choosing an unaccepted chat draft with 422.
+        let manual = api(
+            f,
+            "/api/sessions",
+            json!({
+                "project_id": project_id,
+                "flow_id": flow_id,
+                "title": "Manual Gate Check",
+                "brief": "Refuse unaccepted draft on SelectItems",
+                "cards_by": "user",
+                "yolo_enabled": false,
+                "turns": []
+            }),
+        )
+        .await?;
+        let manual_sid = SessionId::new(manual["id"].as_str().ok_or("no manual sid")?);
+        api(
+            f,
+            &format!("/api/sessions/{manual_sid}/cards"),
+            json!({
+                "title": "Ready user card",
+                "brief": "Authored on board",
+                "column": "Backlog",
+                "tags": [],
+                "depends_on_codes": []
+            }),
+        )
+        .await?;
+        let manual_scope =
+            CoordinatorScope::new(manual_sid.clone(), None, vec![Kind::CreateCard], 0);
+        let mut manual_ctx = super::context(f);
+        manual_ctx.session_id = Some(manual_sid.clone());
+        let manual_ticket =
+            f.d.state()
+                .tool_service
+                .issue_coordinator(manual_ctx, manual_scope, Duration::from_secs(60))
+                .ok_or("no manual ticket")?;
+        assert!(
+            !tool(
+                f,
+                &manual_ticket,
+                "create_card",
+                json!({ "title": "Unaccepted draft" }),
+            )
+            .await?
+            .1
+        );
+        let manual_s = api(f, &format!("/api/sessions/{manual_sid}"), Value::Null).await?;
+        let draft_id = manual_s["cards"][1]["id"]
+            .as_str()
+            .ok_or("no draft id")?
+            .to_owned();
+        let draft_code = manual_s["cards"][1]["code"]
+            .as_str()
+            .ok_or("no draft code")?
+            .to_owned();
+        let gate_wait = Instant::now();
+        let (gate_id, gate_ver) = loop {
+            let attn = api(f, "/api/attention", Value::Null).await?;
+            if let Some(g) = attn.as_array().and_then(|items| {
+                items.iter().find_map(|item| {
+                    (item["session_id"] == json!(manual_sid.as_str())
+                        && item["gate"]["kind"] == json!("select_items"))
+                    .then(|| &item["gate"])
+                })
+            }) {
+                let gid = g["gate_id"].as_str().unwrap_or_default().to_owned();
+                let ver = g["version"].as_u64().unwrap_or(1);
+                break (gid, ver);
+            }
+            assert!(
+                gate_wait.elapsed() < Duration::from_secs(10),
+                "timed out waiting for SelectItems gate"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
+        let (sel_st, sel_err) = send_method(
+            f,
+            Method::POST,
+            &format!("/api/sessions/{manual_sid}/gates/{gate_id}/select-cards"),
+            json!({ "expected_version": gate_ver, "card_ids": [draft_id] }),
+        )
+        .await?;
+        assert_eq!(sel_st, StatusCode::UNPROCESSABLE_ENTITY, "{sel_err}");
+        assert!(
+            sel_err.to_string().contains(&format!(
+                "Accept draft card {draft_code} on the Board before choosing it"
+            )),
+            "{sel_err}"
+        );
+
+        let launched = api(
+            f,
+            "/api/sessions",
+            json!({
+                "project_id": project_id,
+                "flow_id": flow_id,
+                "title": "Driven Decisions",
+                "brief": "Test chat draft & running return",
+                "cards_by": "user",
+                "yolo_enabled": true,
+                "yolo": { "auto_resolve_gates": ["select_items"] },
+                "turns": []
+            }),
+        )
+        .await?;
+        let sid = SessionId::new(launched["id"].as_str().ok_or("no launched sid")?);
+        let scope = CoordinatorScope::new(
+            sid.clone(),
+            None,
+            vec![Kind::CreateCard, Kind::ReturnCardToBacklog],
+            0,
+        );
+        let mut ctx = super::context(f);
+        ctx.session_id = Some(sid.clone());
+        let t =
+            f.d.state()
+                .tool_service
+                .issue_coordinator(ctx, scope, Duration::from_secs(60))
+                .ok_or("no ticket")?;
+
+        let started_file = cf.ctl.join("impl_started.pid");
+        cf.script(&[
+            (
+                "FAKE_CLI_STARTED_FILE",
+                started_file.to_string_lossy().into_owned(),
+            ),
+            ("FAKE_CLI_SLEEP_MS", "20000".to_owned()),
+            ("FAKE_CLI_RESULT_TEXT", "Implemented.".to_owned()),
+        ])?;
+
+        // 1A: Create a chat draft card on the YOLO session; it must NOT be in waves/preselection
+        // and must NOT be started by YOLO or the session driver before acceptance.
+        let (_, create_err) =
+            tool(f, &t, "create_card", json!({ "title": "Draft feature" })).await?;
+        assert!(!create_err);
+        let s1 = api(f, &format!("/api/sessions/{sid}"), Value::Null).await?;
+        let card_id = s1["cards"][0]["id"]
+            .as_str()
+            .ok_or("no card id")?
+            .to_owned();
+        let card_code = s1["cards"][0]["code"]
+            .as_str()
+            .ok_or("no card code")?
+            .to_owned();
+        assert_eq!(s1["cards"][0]["chat_draft"], json!(true));
+
+        let plan = api(f, &format!("/api/sessions/{sid}/plan"), Value::Null).await?;
+        assert_eq!(plan["waves"], json!([]));
+        assert_eq!(plan["preselected_codes"], Value::Null);
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(
+            !started_file.exists(),
+            "unaccepted chat draft must never start running"
+        );
+        let s_still_draft = api(f, &format!("/api/sessions/{sid}"), Value::Null).await?;
+        assert_eq!(s_still_draft["cards"][0]["column"], json!("Backlog"));
+
+        // Accepting the draft via PATCH `{ "chat_draft": false }` clears `chat_draft`, puts it in
+        // Wave 1, and wakes the driver so YOLO selects and starts it immediately.
+        let (accept_st, accepted) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{sid}/cards/{card_id}"),
+            json!({ "chat_draft": false }),
+        )
+        .await?;
+        assert_eq!(accept_st, StatusCode::OK, "{accepted}");
+        assert_eq!(accepted["cards"][0]["chat_draft"], Value::Null);
+        let plan_after = api(f, &format!("/api/sessions/{sid}/plan"), Value::Null).await?;
+        assert_eq!(plan_after["waves"][0]["card_codes"], json!([card_code]));
+
+        let wait_start = Instant::now();
+        while !started_file.exists() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(15),
+                "accepted card did not start running"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let pid = std::fs::read_to_string(&started_file)?.trim().to_owned();
+        assert!(process_alive(&pid)?, "card CLI pid {pid} should be running");
+
+        // Wait until the driver records the card in `InProgress`.
+        let wait_in_prog = Instant::now();
+        loop {
+            let cur = api(f, &format!("/api/sessions/{sid}"), Value::Null).await?;
+            if cur["cards"][0]["column"] == json!("InProgress") {
+                break;
+            }
+            assert!(
+                wait_in_prog.elapsed() < Duration::from_secs(10),
+                "card never reached InProgress: {cur}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        // 1B: Chat `return_card_to_backlog` on the running card must NOT kill the live PID or move
+        // the card — it stages `pending_chat_return` and asks for Board confirmation.
+        let (ret_ans, ret_err) = tool(
+            f,
+            &t,
+            "return_card_to_backlog",
+            json!({ "card_code": card_code, "comment": "Rethink design" }),
+        )
+        .await?;
+        assert!(
+            !ret_err
+                && ret_ans["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("confirm on the Board"),
+            "{ret_ans}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            process_alive(&pid)?,
+            "chat return request must NOT cut live running work without confirmation"
+        );
+        let s_staged = api(f, &format!("/api/sessions/{sid}"), Value::Null).await?;
+        assert_eq!(
+            (
+                &s_staged["cards"][0]["column"],
+                &s_staged["cards"][0]["pending_chat_return"],
+            ),
+            (&json!("InProgress"), &json!("Rethink design"))
+        );
+
+        // Clicking "Keep running" (`dismiss_chat_return: true`) clears `pending_chat_return`
+        // without 409 and keeps the process running in `InProgress`.
+        let (dismiss_st, s_dismissed) = send_method(
+            f,
+            Method::PATCH,
+            &format!("/api/sessions/{sid}/cards/{card_id}"),
+            json!({ "dismiss_chat_return": true }),
+        )
+        .await?;
+        assert_eq!(dismiss_st, StatusCode::OK, "{s_dismissed}");
+        assert_eq!(
+            (
+                &s_dismissed["cards"][0]["column"],
+                &s_dismissed["cards"][0]["pending_chat_return"],
+            ),
+            (&json!("InProgress"), &Value::Null)
+        );
+        assert!(process_alive(&pid)?);
+
+        // Stage again, then confirm return via POST `/return`: cuts the live PID, moves card to
+        // `Backlog`, and clears `pending_chat_return`.
+        assert!(
+            !tool(
+                f,
+                &t,
+                "return_card_to_backlog",
+                json!({ "card_code": card_code, "comment": "Confirmed stop" }),
+            )
+            .await?
+            .1
+        );
+        let (confirm_st, s_returned) = send_method(
+            f,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards/{card_id}/return"),
+            json!({ "comment": "Confirmed stop" }),
+        )
+        .await?;
+        assert_eq!(confirm_st, StatusCode::OK, "{s_returned}");
+        assert_eq!(
+            (
+                &s_returned["cards"][0]["column"],
+                &s_returned["cards"][0]["pending_chat_return"],
+            ),
+            (&json!("Backlog"), &Value::Null)
+        );
+        let cut_wait = Instant::now();
+        while process_alive(&pid)? {
+            assert!(
+                cut_wait.elapsed() < Duration::from_secs(15),
+                "confirmed return must cut pid {pid}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         Ok(())
     }
 }

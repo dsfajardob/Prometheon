@@ -343,6 +343,8 @@ fn blank_card(
         kind: Some(kind),
         related_card_ids: None,
         chosen_for_round: None,
+        chat_draft: None,
+        pending_chat_return: None,
     }
 }
 
@@ -389,6 +391,7 @@ pub fn regression_of(card: &SessionCard, finding: Option<&str>) -> SessionCard {
         preselected: Some(true),
         column: BoardColumn::Backlog,
         brief: append_brief(&card.brief, &note),
+        pending_chat_return: None,
         ..card.clone()
     }
 }

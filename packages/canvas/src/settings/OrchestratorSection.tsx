@@ -132,6 +132,9 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
     : agentById(form.agent_id ?? firstById?.id)?.ui_meta?.coordinator_commands ?? [];
 
   const harnessId = form.default_harness_id ?? resolved?.harness_id ?? null;
+  const effectiveHarnessId =
+    harnessId ?? (response?.unavailable?.kind === 'no_tool_server' ? response.unavailable.harness_id : null);
+  const isCodex = effectiveHarnessId === 'Codex';
   const modelForEffort = form.model_override ?? (resolved?.harness_id === harnessId ? resolved?.model_id : null) ?? null;
   const modelLabel = (h: HarnessId, id: string | null | undefined): string =>
     id == null ? 'the CLI’s own default model' : getModelsForProvider(harnesses, h).find((m) => m.id === id)?.label ?? id;
@@ -230,6 +233,11 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
         <p role="status" data-testid="settings-orchestrator-status" className={cn('min-h-4 text-xs', loadFailed ? 'text-status-error' : 'text-status-warning')}>
           {status}
         </p>
+        {isCodex ? (
+          <p data-testid="settings-orchestrator-codex-note" className="mt-1 text-xs text-muted-foreground">
+            Codex runs under its read-only shell sandbox; local Codex MCP servers and plugins in your Codex config remain reachable.
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-col gap-2">
         <SectionHeading title="What it may do" />

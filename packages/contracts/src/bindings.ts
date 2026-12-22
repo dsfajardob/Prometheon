@@ -1751,6 +1751,7 @@ export type CreateSessionCardRequest = {
 	author_name?: string | null,
 	round?: number | null,
 	size?: CardSize | null,
+	chat_draft?: boolean | null,
 };
 
 export type CreateSessionRequest = {
@@ -6196,6 +6197,18 @@ export type SessionCard = {
 	 *  when the session is read.
 	 */
 	chosen_for_round?: boolean | null,
+	/**
+	 *  Created by the chat coordinator and waiting on the Backlog until a person clicks
+	 *  Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+	 *  driver until accepted (`None`). Kept in the workspace store.
+	 */
+	chat_draft?: boolean | null,
+	/**
+	 *  Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+	 *  card, awaiting user confirmation on the Board before cutting running work. Kept in
+	 *  the workspace store.
+	 */
+	pending_chat_return?: string | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
@@ -7691,6 +7704,10 @@ export type UpdateSessionCardRequest = {
 	later?: boolean | null,
 	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
 	preselected?: boolean | null,
+	/**  Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`). */
+	chat_draft?: boolean | null,
+	/**  Clears `card.pending_chat_return` (`true`) without stopping the card's running work. */
+	dismiss_chat_return?: boolean | null,
 };
 
 export type UpdateSessionRequest = {

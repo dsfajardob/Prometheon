@@ -193,8 +193,8 @@ async fn fixture() -> TestResult<Fixture> {
     let project = json!({ "name": "P", "description": "", "root_path": ws });
     let project = api(&d, Method::POST, "/api/projects", project).await?;
     let fallback = FallbackEntry {
-        harness_id: HarnessId::new("Codex"),
-        model: "gpt-5.4".to_owned(),
+        harness_id: HarnessId::new("OpenCode"),
+        model: "opencode-default".to_owned(),
         effort: None,
     };
     let request = CreateAgentProfileRequest {
@@ -527,7 +527,7 @@ async fn a_reply_has_its_commands_and_its_ticket_in_the_environment_only() -> Te
     let [note, answer] = replies.as_slice() else {
         return Err("two replies".into());
     };
-    assert!(note.role == ChatRole::System && note.content.starts_with("Added card"));
+    assert!(note.role == ChatRole::System && note.content.starts_with("Added draft card"));
     assert_eq!(answer.role, ChatRole::Orchestrator);
     assert!(answer.invocation_id.is_some() && note.invocation_id == answer.invocation_id);
     assert_eq!(cards(&f).await?, 1);
@@ -664,12 +664,15 @@ async fn a_reply_never_moves_onto_a_cli_that_cannot_hold_its_limits() -> TestRes
     Ok(())
 }
 
-/// Acceptance: the app's coordinator on a CLI that cannot hold a reply to reading only (Codex,
-/// for now) starts nothing and says in one sentence where to choose another.
+/// Acceptance: the app's coordinator on a CLI that cannot hold a reply to reading only
+/// (`Antigravity`, `holds_tool_limits: false`) starts nothing and says in one sentence where to
+/// choose another; whereas on `Codex` (`holds_tool_limits: true`, `mcp: false`, Decision 2) it
+/// advertises `responder.harness_id == "Codex"` and answers in words only under `--sandbox read-only`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_coordinator_on_codex_is_refused_in_one_sentence() -> TestResult {
+async fn a_coordinator_on_antigravity_is_refused_while_codex_answers_in_words_only_read_only()
+-> TestResult {
     let f = fixture().await?;
-    let body = json!({ "agent_id": f.agent, "default_harness_id": "Codex" });
+    let body = json!({ "agent_id": f.agent, "default_harness_id": "Antigravity" });
     api(&f.d, Method::PATCH, "/api/settings/orchestrator", body).await?;
     let (asked, dispatched) = post(&f, "Status?").await?;
     let note = reply_to(&f, &asked).await?;
@@ -681,7 +684,57 @@ async fn a_coordinator_on_codex_is_refused_in_one_sentence() -> TestResult {
             .content
             .ends_with("Choose who answers in Settings > Orchestrator.");
     assert!(refused, "{note:?}");
-    assert!(!f.rec().join("codex.rec").exists(), "a CLI started");
+    assert!(!f.rec().join("agy.rec").exists(), "a CLI started");
+
+    // Decision 2: Codex holds tool limits (`--sandbox read-only`) and has no MCP flag, so it
+    // answers in words only with the words-only System note and read-only sandbox argument.
+    let codex_body =
+        json!({ "agent_id": f.agent, "default_harness_id": "Codex", "model_override": "gpt-5.4" });
+    api(
+        &f.d,
+        Method::PATCH,
+        "/api/settings/orchestrator",
+        codex_body,
+    )
+    .await?;
+    let chats = api(
+        &f.d,
+        Method::GET,
+        &format!("/api/sessions/{}/chats", f.sid),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(chats["responder"]["harness_id"], json!("Codex"));
+
+    let codex_stream = f.stream(
+        "codex-chat.jsonl",
+        &[
+            json!({ "type": "thread.started", "thread_id": "thr_chat_1", "model": "gpt-5.4" }),
+            json!({ "type": "item.completed", "item": { "id": "m1", "type": "agent_message", "text": "Words-only from Codex." } }),
+            json!({ "type": "turn.completed", "usage": { "input_tokens": 12, "output_tokens": 4 } }),
+        ],
+    )?;
+    f.script("codex", &[("FAKE_CLI_STREAM_FIXTURE", codex_stream)])?;
+    let (asked_codex, dispatched_codex) = post(&f, "Status on Codex?").await?;
+    assert!(dispatched_codex);
+    let codex_reply = reply_to(&f, &asked_codex).await?;
+    assert_eq!(
+        (codex_reply.role, codex_reply.content.as_str()),
+        (ChatRole::Orchestrator, "Words-only from Codex.")
+    );
+    let who = codex_reply.attribution.as_ref().ok_or("no attribution")?;
+    assert_eq!(
+        (who.harness_id.as_str(), who.model_id.as_deref()),
+        ("Codex", Some("gpt-5.4"))
+    );
+    let got = received(&f, "codex")?;
+    assert!(
+        got.contains("ARG --sandbox")
+            && got.contains("ARG read-only")
+            && got.contains("TICKET unset")
+            && got.contains("You have no commands: you can only answer."),
+        "{got}"
+    );
     Ok(())
 }
 
@@ -1676,11 +1729,13 @@ async fn mention_on_a_harness_that_cannot_fork_runs_fresh_and_unbounded_cli_is_r
     let f = fixture().await?;
     let dev = agent(&f, "Code Dev", "ClaudeCode", "claude-sonnet-4-6", &[]).await?;
     let codex_dev = agent(&f, "Codex Dev", "Codex", "gpt-5.4", &[]).await?;
+    let agy_dev = agent(&f, "Agy Dev", "Antigravity", "gemini-4-carbon", &[]).await?;
     launched_with_agents(
         &f,
         &[
             ("n_dev", "Code Dev", &dev),
             ("n_codex", "Codex Dev", &codex_dev),
+            ("n_agy", "Agy Dev", &agy_dev),
         ],
         Some(&f.agent),
     )
@@ -1724,22 +1779,43 @@ async fn mention_on_a_harness_that_cannot_fork_runs_fresh_and_unbounded_cli_is_r
     assert_eq!(listed.conversations.len(), 1);
     assert_eq!(listed.messages.len(), 2);
 
-    // Mentioning an agent on Codex (`holds_tool_limits: false`) posts one plain System note and
-    // spawns no CLI.
+    // Decision 2: mentioning an agent on Codex (`holds_tool_limits: true`) runs as a read-only
+    // consult under `--sandbox read-only`, while mentioning an agent on Antigravity
+    // (`holds_tool_limits: false`) posts one plain System note and spawns no CLI.
+    let codex_stream = f.stream(
+        "codex-mention.jsonl",
+        &[
+            json!({ "type": "thread.started", "thread_id": "thr_m1", "model": "gpt-5.4" }),
+            json!({ "type": "item.completed", "item": { "id": "m1", "type": "agent_message", "text": "Codex read-only answer." } }),
+            json!({ "type": "turn.completed", "usage": { "input_tokens": 9, "output_tokens": 3 } }),
+        ],
+    )?;
+    f.script("codex", &[("FAKE_CLI_STREAM_FIXTURE", codex_stream)])?;
     let (asked_codex, dispatched_codex) = post(&f, "@Codex Dev explain the schema").await?;
-    assert!(!dispatched_codex);
-    let note = reply_to(&f, &asked_codex).await?;
+    assert!(dispatched_codex);
+    let codex_reply = reply_to(&f, &asked_codex).await?;
+    assert_eq!(codex_reply.role, ChatRole::Agent);
+    assert_eq!(codex_reply.content, "Codex read-only answer.");
+    let codex_got = received(&f, "codex")?;
+    assert!(
+        codex_got.contains("ARG --sandbox") && codex_got.contains("ARG read-only"),
+        "{codex_got}"
+    );
+
+    let (asked_agy, dispatched_agy) = post(&f, "@Agy Dev explain the schema").await?;
+    assert!(!dispatched_agy);
+    let note = reply_to(&f, &asked_agy).await?;
     assert_eq!(note.role, ChatRole::System);
     assert!(
-        note.content.contains("Codex Dev could not answer:")
+        note.content.contains("Agy Dev could not answer:")
             && note.content.contains("reading only")
             && !note.content.contains('/'),
         "{note:?}"
     );
-    assert!(!f.rec().join("codex.rec").exists(), "codex must not start");
+    assert!(!f.rec().join("agy.rec").exists(), "agy must not start");
     assert_eq!(
         session_conversations(&f, None).await?.conversations.len(),
-        1
+        2
     );
     Ok(())
 }
@@ -1900,7 +1976,8 @@ async fn shipped_agt_coordinator_works_out_of_the_box_and_data_dir_override_narr
             "read_artifact",
             "pause_session",
             "create_card",
-            "return_card_to_backlog"
+            "return_card_to_backlog",
+            "request_cards_step"
         ])
     );
     assert_eq!(settings["unavailable"], Value::Null);
@@ -1923,7 +2000,7 @@ async fn shipped_agt_coordinator_works_out_of_the_box_and_data_dir_override_narr
     assert!(dispatched);
     let replies = replies_to(&f, &asked, 2).await?;
     assert_eq!(replies[0].role, ChatRole::System);
-    assert!(replies[0].content.starts_with("Added card"));
+    assert!(replies[0].content.starts_with("Added draft card"));
     assert_eq!(replies[1].role, ChatRole::Orchestrator);
     assert_eq!(replies[1].content, "Added from shipped default.");
     let who = replies[1].attribution.as_ref().ok_or("no attribution")?;

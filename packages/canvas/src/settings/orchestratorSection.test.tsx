@@ -181,4 +181,40 @@ describe('Orchestrator section (1440x900)', () => {
       expect(searchSettings([orchestratorSectionPlugin], query).map((h) => h.sectionId)).toContain('orchestrator');
     }
   });
+
+  it('discloses Codex read-only sandbox and reachable local Codex MCP servers/plugins only when Codex is active', async () => {
+    const codex: HarnessOverview = {
+      descriptor: {
+        harness_id: 'Codex',
+        harness_class: 'CodexHarness',
+        display_name: 'Codex',
+        binary_name: 'codex',
+        capabilities: { ...caps(false), holds_tool_limits: true },
+        commands: [],
+        models: [{ id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['low', 'high'] }],
+      },
+      detection: { harness_id: 'Codex', installed: true, login: 'signed_in' },
+    };
+    const harnessesWithCodex = [...HARNESSES, codex];
+    const { client } = fakeDaemon({ default_harness_id: 'Codex' }, { kind: 'no_tool_server', harness_id: 'Codex' });
+    render(
+      <SettingsClientsContext.Provider value={{ harnesses: harnessesWithCodex, settingsApiClient: client }}>
+        <OrchestratorSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+      </SettingsClientsContext.Provider>,
+    );
+    await loaded();
+    expect(screen.getByTestId('settings-orchestrator-status').textContent).toBe(
+      'Codex cannot be given the orchestrator’s commands, so it answers in words only.',
+    );
+    expect(screen.getByTestId('settings-orchestrator-codex-note').textContent).toBe(
+      'Codex runs under its read-only shell sandbox; local Codex MCP servers and plugins in your Codex config remain reachable.',
+    );
+    const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+
+    cleanup();
+    mount(fakeDaemon().client);
+    await loaded();
+    expect(screen.queryByTestId('settings-orchestrator-codex-note')).toBeNull();
+  });
 });
