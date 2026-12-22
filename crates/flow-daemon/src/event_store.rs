@@ -121,6 +121,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::IntegrationResult { .. } => "session.integration_result",
             SessionEvent::ArtifactCreated { .. } => "session.artifact_created",
             SessionEvent::AssetSaved { .. } => "session.asset_saved",
+            SessionEvent::PictureRequested { .. } => "session.picture_requested",
+            SessionEvent::PictureFulfilled { .. } => "session.picture_fulfilled",
             SessionEvent::LimitHit { .. } => "session.limit_hit",
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",

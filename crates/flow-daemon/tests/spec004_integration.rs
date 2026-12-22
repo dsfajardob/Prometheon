@@ -514,6 +514,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Code {
             check_command: Some("cargo test".to_owned()),
@@ -573,6 +574,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: created.output_contract.clone(),
         budgets: created.budgets.clone(),
@@ -957,6 +959,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
                     web: false,
                     library_item_ids: vec![],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {

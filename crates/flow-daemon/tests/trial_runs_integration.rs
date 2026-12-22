@@ -632,6 +632,7 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

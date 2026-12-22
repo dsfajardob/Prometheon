@@ -767,6 +767,7 @@ mod tests {
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: contract,
             budgets: InvocationBudgets {

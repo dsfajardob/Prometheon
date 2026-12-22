@@ -272,6 +272,7 @@ impl AgentDraft<'_> {
                 system_prompt: self.system_prompt.to_owned(),
                 main_prompt: self.main_prompt.to_owned(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             output_contract: self.output_contract,
             budgets: InvocationBudgets {

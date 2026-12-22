@@ -449,7 +449,12 @@ impl AgentToolService {
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
-            | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
+            | AgentToolName::PluginTool
+            | AgentToolName::ListTemplates
+            | AgentToolName::FillTemplate
+            | AgentToolName::MakePicture
+            | AgentToolName::AskForPicture
+            | AgentToolName::SaveAsset => refused("This tool is not served by this daemon yet."),
         };
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")

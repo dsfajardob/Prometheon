@@ -1465,6 +1465,7 @@ mod tests {
                     web: false,
                     library_item_ids: vec!["skill_rust".to_owned()],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Code {
                 check_command: Some("cargo test".to_owned()),

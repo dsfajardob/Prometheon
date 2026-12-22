@@ -811,6 +811,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Text {
             expected_files: vec!["agent-output.md".to_owned()],
@@ -882,6 +883,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: agent.output_contract.clone(),
         budgets: agent.budgets.clone(),

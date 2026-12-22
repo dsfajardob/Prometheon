@@ -125,6 +125,8 @@ export type AgentConfigFile = {
 	declared_outputs?: CustomAgentContractOutput[] | null,
 	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**  Set when the agent is an asset worker. Never with `runtime_kind: "custom_program"`. */
+	asset_worker?: AssetWorkerConfig | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
@@ -333,7 +335,9 @@ export type AgentProfile = {
 	updated_at_utc_ms: number,
 };
 
-export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
+export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions; 
+/**  Set when the agent is an asset worker. Fixed once the agent is saved. */
+asset_worker?: AssetWorkerConfig | null } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
 
@@ -361,7 +365,8 @@ export type AgentToolCall =
 
 /**
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
- *  flow, never decided by an agent's name or role.
+ *  flow or, for the five asset tools, by the agent's own `asset_worker` settings; never decided
+ *  by an agent's name or role.
  */
 export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
 /**  Report a named KPI for the current round's dashboard. */
@@ -375,7 +380,17 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
-"plugin_tool";
+"plugin_tool" | 
+/**  The templates an asset worker may fill. */
+"list_templates" | 
+/**  Make a file from a template and the values given for it. */
+"fill_template" | 
+/**  Open a try at a picture the agent's own CLI makes. Starts no process. */
+"make_picture" | 
+/**  Ask the person to make a picture. The run ends and is run again when the picture is there. */
+"ask_for_picture" | 
+/**  Hand in the files the agent made for one asset. */
+"save_asset";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -392,7 +407,15 @@ conversation_id?: string | null } |
 /**  Set when the acceptance is provisional, saying which check is still to come. */
 note?: string | null } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
-value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
+value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string } | { result: "templates"; templates: AssetTemplateSummary[] } | 
+/**  A try at a picture is open: the agent makes the files and hands them in with `save_asset`. */
+{ result: "picture_try"; name: string; try_number: number; tries_left: number; 
+/**  How many candidates the agent may hand in. */
+candidates: number; 
+/**  Files the app made. Empty: the agent's own CLI makes them. */
+files: string[] } | { result: "asset_saved"; 
+/**  Where the taken file is, relative to the agent's working folder. */
+path: string; asset: AssetHandle; try_number: number; tries_left: number; note?: string | null };
 
 export type AgentUiMetadata = {
 	category: AgentCategory,
@@ -564,6 +587,24 @@ export type AskAgentToolArgs = {
 	conversation_id?: string | null,
 };
 
+/**  Arguments of the `ask_for_picture` tool. */
+export type AskForPictureToolArgs = {
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	/**  Pictures to go by: paths in the agent's working folder. */
+	references?: string[],
+};
+
+/**
+ *  A folder inside the workspace: relative, with `/` between its parts (`assets`, `art/ui`).
+ *  Refused when it is read: nothing or `.`, more than [`ASSET_FOLDER_MAX_CHARS`] characters,
+ *  an absolute path, `..` and whatever else [`is_safe_relative_path`] refuses, a backslash, a
+ *  part that is `.git` or `.prometheon` in any letter case, and a part that ends in a dot or a
+ *  space (Windows drops both, so `.git.` is `.git`).
+ */
+export type AssetFolder = string;
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
@@ -574,6 +615,107 @@ export type AssetHandle = {
 };
 
 export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary";
+
+/**  How a try was asked for. The way is read from it ([`AssetSource::way`]), never stored twice. */
+export type AssetSource = { from: "template"; template_id: AssetTemplateId; values: { [key in string]: string } } | { from: "picture"; prompt: string; size?: PictureSize | null; seed?: string | null; references?: AssetHandle[] } | { from: "by_hand"; request_id: PictureRequestId } | { from: "code" } | { from: "tool" };
+
+/**  What came out of a try. `candidates` holds every file handed in, the taken one included. */
+export type AssetTaken = {
+	/**  Where the taken file is, relative to the agent's working folder. */
+	relative_path: string,
+	candidates: AssetHandle[],
+	/**  Which of `candidates` was taken, from 0. */
+	taken_index: number,
+	notice?: string | null,
+	at_utc_ms: number,
+};
+
+/**
+ *  One template: a definition file (`asset-templates/<id>.json`) that a pure function turns
+ *  into an SVG file.
+ * 
+ *  A template is typed shapes, never SVG text, because SVG is a program: it can carry a script,
+ *  load another file and follow a link. Here the set of shapes is closed and no type has a
+ *  place for a script, a link, a style sheet, a font file or the name of another file, so a
+ *  template cannot say any of them and nothing in the app has to parse SVG to make one safe.
+ */
+export type AssetTemplate = {
+	schema_version: number,
+	id: AssetTemplateId,
+	name: string,
+	description: string,
+	sort_index?: number | null,
+	/**  The drawing's own units: every number of a shape is in them. Each 1 to 4096. */
+	view_width: number,
+	view_height: number,
+	/**  In file order. Colours take a project's palette in this order. */
+	params: TemplateParam[],
+	shapes: TemplateShape[],
+};
+
+export type AssetTemplateId = string;
+
+/**  A template as it is listed, without its shapes. */
+export type AssetTemplateSummary = {
+	id: AssetTemplateId,
+	name: string,
+	description: string,
+	params: TemplateParam[],
+	/**  The size of the made file when every value is its default. */
+	width_px: number,
+	height_px: number,
+};
+
+export type AssetTemplatesResponse = {
+	templates: AssetTemplateSummary[],
+};
+
+/**  One try at one asset. Open while `taken` is none. Kept in the workspace store. */
+export type AssetTry = {
+	id: AssetTryId,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	invocation_id: string,
+	agent_id: AgentId,
+	name: string,
+	/**  From 1, per asset name within one run. */
+	try_number: number,
+	source: AssetSource,
+	taken?: AssetTaken | null,
+	started_at_utc_ms: number,
+};
+
+export type AssetTryId = string;
+
+/**
+ *  How an asset worker may make a file. On screen: Templates, Code, Its CLI's picture maker,
+ *  A tool from the Library, By hand.
+ */
+export type AssetWay = "template" | "code" | "picture" | "tool" | "by_hand";
+
+/**
+ *  The ways of one worker: at least one, each once, in the order of [`AssetWay`]. An empty list
+ *  is refused when it is read; a way given twice is kept once.
+ */
+export type AssetWays = AssetWay[];
+
+/**
+ *  What makes a CLI agent an asset worker. Holds no key, token or address: the CLI is the
+ *  agent's own (`provider`, `model`).
+ */
+export type AssetWorkerConfig = {
+	ways: AssetWays,
+	/**  Where its files go, relative to the agent's working folder. */
+	output_path: AssetFolder,
+	/**  Tries for one asset name within one run. 1 to [`ASSET_TRIES_MAX`]. */
+	max_tries?: number,
+	candidate_count?: CandidateCount,
+	/**  By hand only: a folder of the project where the person's own picture maker writes. */
+	watch_folder?: AssetFolder | null,
+};
 
 /**  How an attempt that did not finish its work ended, when the unit runs again on its own. */
 export type AttemptEnd = 
@@ -856,6 +998,12 @@ export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
 };
+
+/**
+ *  Candidates made for one picture: 1 to [`ASSET_CANDIDATES_MAX`], 1 by default. Any other
+ *  number is refused when it is read.
+ */
+export type CandidateCount = number;
 
 /**  What a card's runs took so far, from this workspace's recorded spans of active work. */
 export type CardActual = {
@@ -2062,6 +2210,14 @@ export type FieldValidationError = {
 	field: string,
 	code: string,
 	message: string,
+};
+
+/**  Arguments of the `fill_template` tool. */
+export type FillTemplateToolArgs = {
+	template_id: AssetTemplateId,
+	/**  The asset's name, without a folder or an ending. */
+	name: string,
+	values?: { [key in string]: string },
 };
 
 export type FindingSeverity = 
@@ -3920,6 +4076,16 @@ export type LoopPolicy = {
 	exit_when?: string | null,
 };
 
+/**  Arguments of the `make_picture` tool. */
+export type MakePictureToolArgs = {
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	seed?: string | null,
+	/**  Pictures to go by: paths in the agent's working folder. */
+	references?: string[],
+};
+
 /**
  *  An MCP server described without any CLI's config format. The server process inherits the
  *  run's environment only for the names listed, which is how it receives the run's ticket.
@@ -4236,6 +4402,12 @@ export type OutputValidationRecord = {
  */
 export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "project" | "session";
 
+/**
+ *  A colour of a shape: `"none"`, `{"hex":"#fff"}` or `{"param":"background"}`. Never a
+ *  reference to something outside the template.
+ */
+export type Paint = "none" | ({ hex: string }) & { param?: never } | ({ param: string }) & { hex?: never };
+
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
@@ -4254,6 +4426,55 @@ export type PermitBypassReason =
 "consultation" | 
 /**  A trial the user started and is watching; it answers now. */
 "trial";
+
+/**  Takes one picture of the watched folder: one plain file name, no folder. */
+export type PickWatchedFileRequest = {
+	name: string,
+};
+
+export type PictureHandedInBy = "upload" | "watched_folder";
+
+/**
+ *  "The person makes this picture." It ends with a file or with its session. Kept in the
+ *  workspace store.
+ */
+export type PictureRequest = {
+	id: PictureRequestId,
+	session_id: SessionId,
+	turn_id: TurnId,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	invocation_id: string,
+	agent_id: AgentId,
+	try_id: AssetTryId,
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	references: AssetHandle[],
+	watch_folder?: AssetFolder | null,
+	/**  Where the file will be put, without its ending: the ending follows the file's real type. */
+	target_stem: string,
+	asked_at_utc_ms: number,
+	state: PictureRequestState,
+};
+
+export type PictureRequestDetail = {
+	request: PictureRequest,
+	watched_files: WatchedFile[],
+};
+
+export type PictureRequestId = string;
+
+export type PictureRequestState = { state: "pending" } | { state: "fulfilled"; file: AssetHandle; by: PictureHandedInBy; 
+/**  The name the file came with. A label only, never a path. */
+original_name: string; at_utc_ms: number };
+
+/**  The size asked for a picture. Each side [`PICTURE_SIDE_MIN_PX`] to [`PICTURE_SIDE_MAX_PX`]. */
+export type PictureSize = {
+	width: number,
+	height: number,
+};
 
 /**  Request body to pin a KPI or metric on a session's Round Dashboard. */
 export type PinDashboardMetricRequest = {
@@ -5546,6 +5767,20 @@ export type SaveArtifactToolArgs = {
 	type?: ArtifactType | null,
 };
 
+/**  Arguments of the `save_asset` tool. */
+export type SaveAssetToolArgs = {
+	name: string,
+	/**
+	 *  The candidates: one path in the agent's working folder each, at most the agent's
+	 *  `candidate_count`.
+	 */
+	files: string[],
+	/**  Which of `files` to take, from 0. Left out: the first. */
+	take?: number | null,
+	/**  `code` or `tool`. Left out after `make_picture`. */
+	way?: AssetWay | null,
+};
+
 /**
  *  A file the adapter writes before it starts the process. It lets a pure command-line
  *  builder ask for a config file without doing I/O itself.
@@ -6147,7 +6382,13 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
+/**  The try that made the file, when an asset worker's tools made it. */
+made?: AssetTry | null } | 
+/**  An agent asked the person to make a picture. */
+{ type: "picture_requested"; request: PictureRequest } | 
+/**  The person handed the picture in. */
+{ type: "picture_fulfilled"; request: PictureRequest } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -6219,6 +6460,10 @@ export type SessionLaunchSnapshot = {
 export type SessionNodeOverride = {
 	node_id: NodeId,
 	changes: AgentOverride,
+};
+
+export type SessionPictureRequestsResponse = {
+	requests: PictureRequest[],
 };
 
 /**
@@ -6470,6 +6715,14 @@ export type SettingsStorageInfo = {
 	settings_file: string,
 	daemon_version: string,
 	known_workspace_count: number,
+};
+
+/**  How a shape is painted: these four values and nothing else. It is not a style sheet. */
+export type ShapeStyle = {
+	fill?: Paint | null,
+	stroke?: Paint | null,
+	stroke_width?: number | null,
+	opacity?: number | null,
 };
 
 /**  What one piece of work of a size takes before the workspace has history of its own. */
@@ -6834,6 +7087,33 @@ export type TalkLineStepOverride = {
 	enabled?: boolean | null,
 	max_messages?: number | null,
 };
+
+/**  One value a template takes. An unknown `kind` is refused when the file is read. */
+export type TemplateParam = 
+/**  `default` is `#RGB`, `#RRGGBB` or `#RRGGBBAA`. A colour always has one. */
+{ kind: "color"; name: string; default: string } | 
+/**  No `default` means the caller must give it. */
+{ kind: "text"; name: string; default?: string | null; max_chars: number } | 
+/**
+ *  The width of the made file in pixels; the height follows the drawing. At most one per
+ *  template.
+ */
+{ kind: "size"; name: string; default: number; min: number; max: number };
+
+/**
+ *  One thing a template draws. The set is closed (see [`AssetTemplate`]): an unknown `shape` is
+ *  refused when the file is read.
+ */
+export type TemplateShape = { shape: "rect"; x: number; y: number; width: number; height: number; radius?: number; style?: ShapeStyle } | { shape: "circle"; cx: number; cy: number; r: number; style?: ShapeStyle } | { shape: "ellipse"; cx: number; cy: number; rx: number; ry: number; style?: ShapeStyle } | { shape: "line"; x1: number; y1: number; x2: number; y2: number; style?: ShapeStyle } | { shape: "polygon"; points: ([number, number])[]; style?: ShapeStyle } | 
+/**  `d` holds path letters, digits, spaces and `. , + - e E` only. */
+{ shape: "path"; d: string; style?: ShapeStyle } | { shape: "text"; x: number; y: number; size: number; text: TemplateText; anchor?: TextAnchor; weight?: TextWeight; style?: ShapeStyle } | { shape: "group"; dx?: number; dy?: number; shapes: TemplateShape[] };
+
+/**  The words of a text shape: `{"literal":"OK"}` or `{"param":"label"}`. */
+export type TemplateText = ({ literal: string }) & { param?: never } | ({ param: string }) & { literal?: never };
+
+export type TextAnchor = "start" | "middle" | "end";
+
+export type TextWeight = "normal" | "bold";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -7452,6 +7732,14 @@ export type ViewedFile = {
 	/**  The patch the user saw, so a mark does not survive a changed patch. */
 	patch_hash: Blake3Hash,
 	viewed: boolean,
+};
+
+/**  One picture in the watched folder. */
+export type WatchedFile = {
+	name: string,
+	mime: string,
+	size_bytes: number,
+	modified_at_utc_ms: number,
 };
 
 /**  A day of the week, for a schedule that runs on some days only. */

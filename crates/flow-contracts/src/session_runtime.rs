@@ -17,13 +17,13 @@ use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
-    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle,
-    CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection, EffortId, FlowId,
-    FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
-    InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
-    OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
-    RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft,
-    TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
+    AssetHandle, AssetTry, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize,
+    ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection,
+    EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId,
+    InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
+    OutputValidationRecord, PictureRequest, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot,
+    QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt,
+    StructuredCardDraft, TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -1606,6 +1606,17 @@ pub enum SessionEvent {
     },
     AssetSaved {
         asset: AssetHandle,
+        /// The try that made the file, when an asset worker's tools made it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made: Option<Box<AssetTry>>,
+    },
+    /// An agent asked the person to make a picture.
+    PictureRequested {
+        request: Box<PictureRequest>,
+    },
+    /// The person handed the picture in.
+    PictureFulfilled {
+        request: Box<PictureRequest>,
     },
     LimitHit {
         harness_id: HarnessId,
@@ -2952,6 +2963,39 @@ mod tests {
         ];
         for raw in cases {
             let parsed: SessionEvent = serde_json::from_str(raw)?;
+            assert_eq!(serde_json::to_string(&parsed)?, raw);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn asset_and_picture_events_round_trip_on_the_wire() -> Result<(), serde_json::Error> {
+        let file = r#"{"hash":"def","kind":"Image","mime":"image/png","size_bytes":512,"filename":"logo.png","producer_node":"art"}"#;
+        let scope = r#""session_id":"ses_1","turn_id":"trn_1","card_id":null,"run_id":"run_1","node_id":"art","invocation_id":"inv_1","agent_id":"agt_1""#;
+        let made = format!(
+            r#"{{"id":"ast_1",{scope},"name":"logo","try_number":1,"source":{{"from":"code"}},"taken":{{"relative_path":"assets/logo.png","candidates":[{file}],"taken_index":0,"at_utc_ms":20}},"started_at_utc_ms":10}}"#
+        );
+        let request = |state: &str| {
+            format!(
+                r#"{{"id":"pic_1",{scope},"try_id":"ast_1","name":"logo","prompt":"a fox","size":{{"width":512,"height":512}},"references":[],"watch_folder":"inbox","target_stem":"assets/logo","asked_at_utc_ms":10,"state":{state}}}"#
+            )
+        };
+        let fulfilled = format!(
+            r#"{{"state":"fulfilled","file":{file},"by":"watched_folder","original_name":"fox.png","at_utc_ms":30}}"#
+        );
+        let cases = [
+            format!(r#"{{"type":"asset_saved","asset":{file},"made":{made}}}"#),
+            format!(
+                r#"{{"type":"picture_requested","request":{}}}"#,
+                request(r#"{"state":"pending"}"#)
+            ),
+            format!(
+                r#"{{"type":"picture_fulfilled","request":{}}}"#,
+                request(&fulfilled)
+            ),
+        ];
+        for raw in cases {
+            let parsed: SessionEvent = serde_json::from_str(&raw)?;
             assert_eq!(serde_json::to_string(&parsed)?, raw);
         }
         Ok(())

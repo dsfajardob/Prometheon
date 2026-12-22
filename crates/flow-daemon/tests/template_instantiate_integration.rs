@@ -172,6 +172,7 @@ async fn instantiate_reuses_case_insensitive_agents_binds_to_installed_harness_a
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Text {
             expected_files: vec!["docs/fix-plan.md".to_owned()],

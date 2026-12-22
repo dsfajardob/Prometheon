@@ -355,6 +355,43 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
     Ok(())
 }
 
+/// Until the asset tools are wired to asset workers, no run is offered one, not even a run that
+/// was granted all five, and a call to one is answered with a refusal.
+#[tokio::test]
+async fn asset_tools_are_offered_to_nobody_and_a_call_is_refused() -> TestResult {
+    let f = fixture().await?;
+    let asset_tools = [
+        (AgentToolName::ListTemplates, "list_templates"),
+        (AgentToolName::FillTemplate, "fill_template"),
+        (AgentToolName::MakePicture, "make_picture"),
+        (AgentToolName::AskForPicture, "ask_for_picture"),
+        (AgentToolName::SaveAsset, "save_asset"),
+    ];
+    let helper = flow_harnesses::tool_transport::HELPER_COMMANDS;
+    let mut granted = vec![AgentToolName::GetArtifact];
+    granted.extend(asset_tools.iter().map(|(tool, _)| *tool));
+    let t = issue(&f, granted, &[], Duration::from_secs(60));
+    let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let (status, body) = send(&f, Method::POST, "/mcp", Some(t.expose()), Some(rpc)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = body["result"]["tools"].as_array().ok_or("tools")?;
+    let listed: Vec<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(listed, ["get_artifact"], "{body}");
+    for (tool, name) in asset_tools {
+        assert!(helper.iter().all(|(_, offered)| *offered != tool), "{name}");
+        let (status, body) = call(&f, Some(&t), name, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert!(is_error(&body), "{name}: {body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["reason"],
+            json!("This tool is not served by this daemon yet."),
+            "{name}"
+        );
+    }
+    f.daemon.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn tool_calls_are_logged_and_large_results_offloaded_to_the_cas() -> TestResult {
     let f = fixture().await?;

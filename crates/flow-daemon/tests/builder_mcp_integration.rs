@@ -178,6 +178,7 @@ fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
         declared_inputs: None,
         declared_outputs: None,
         loop_guard: None,
+        asset_worker: None,
     }
 }
 

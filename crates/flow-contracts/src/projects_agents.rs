@@ -7,9 +7,9 @@ use std::{
 };
 
 use crate::{
-    Blake3Hash, CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
-    DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, OutputFinding,
-    SessionId, SessionStatus, StructuredCardDraft, YoloConfig,
+    AssetWorkerConfig, Blake3Hash, CommitAuthorMode, ContextMode, CustomAgentContractInput,
+    CustomAgentContractOutput, DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId,
+    NodeId, OutputFinding, SessionId, SessionStatus, StructuredCardDraft, YoloConfig,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -576,6 +576,9 @@ pub enum AgentRuntimeConfig {
         system_prompt: String,
         main_prompt: String, // Supports {{brief}}, {{requirement}}, etc.
         tools: ToolPermissions,
+        /// Set when the agent is an asset worker. Fixed once the agent is saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset_worker: Option<AssetWorkerConfig>,
     },
     /// Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form)
     CustomProgram {
@@ -801,6 +804,9 @@ pub struct AgentConfigFile {
     /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
+    /// Set when the agent is an asset worker. Never with `runtime_kind: "custom_program"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_worker: Option<AssetWorkerConfig>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -1325,6 +1331,76 @@ mod tests {
             repeat_threshold: NonZeroU32::new(4).ok_or("zero")?,
         };
         assert_eq!(back.loop_guard, Some(expected));
+        Ok(())
+    }
+
+    /// An agent with no asset settings, its file and the two requests that write it keep the
+    /// JSON they had before those settings existed: no new key appears.
+    #[test]
+    fn agents_without_asset_settings_keep_their_json_byte_for_byte()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = include_str!("../../../definitions/agents/agt_starter_artist.json");
+        let file: AgentConfigFile = serde_json::from_str(shipped)?;
+        assert_eq!(serde_json::to_string_pretty(&file)?, shipped.trim_end());
+
+        let runtime = r#"{"runtime_kind":"cli_harness","provider":"ClaudeCode","model":"m","effort":null,"system_prompt":"s","main_prompt":"{{brief}}","tools":{"read":true,"edit":false,"shell":false,"web":false,"library_item_ids":[]}}"#;
+        let body = format!(
+            r#""name":"A","role":"R","avatar_cas_hash":null,"runtime":{runtime},"output_contract":{{"kind":"any"}},"budgets":{{"timeout_secs":300,"max_turns":null,"max_consults":null}}"#
+        );
+        let profile = format!(
+            r#"{{"id":"agt_1","project_id":null,{body},"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let create = format!(r#"{{"project_id":null,{body}}}"#);
+        let update = format!("{{{body}}}");
+        let again = |raw: &str| -> Result<[String; 4], serde_json::Error> {
+            Ok([
+                serde_json::from_str::<AgentRuntimeConfig>(raw)
+                    .and_then(|v| serde_json::to_string(&v))?,
+                serde_json::from_str::<AgentProfile>(&profile)
+                    .and_then(|v| serde_json::to_string(&v))?,
+                serde_json::from_str::<CreateAgentProfileRequest>(&create)
+                    .and_then(|v| serde_json::to_string(&v))?,
+                serde_json::from_str::<UpdateAgentProfileRequest>(&update)
+                    .and_then(|v| serde_json::to_string(&v))?,
+            ])
+        };
+        assert_eq!(again(runtime)?, [runtime, &profile, &create, &update]);
+        Ok(())
+    }
+
+    /// An asset worker is a CLI agent with one more block: there is no third kind of runtime,
+    /// and a custom program has no place for the block.
+    #[test]
+    fn asset_settings_live_on_a_cli_agent_and_nowhere_else()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let block = r#"{"ways":["template","by_hand"],"output_path":"assets","max_tries":3,"candidate_count":1,"watch_folder":"inbox"}"#;
+        let runtime = format!(
+            r#"{{"runtime_kind":"cli_harness","provider":"ClaudeCode","model":"m","effort":null,"system_prompt":"s","main_prompt":"p","tools":{{"read":true,"edit":true,"shell":false,"web":false,"library_item_ids":[]}},"asset_worker":{block}}}"#
+        );
+        let worker: AgentRuntimeConfig = serde_json::from_str(&runtime)?;
+        assert_eq!(serde_json::to_string(&worker)?, runtime);
+
+        let third_kind = runtime.replace("cli_harness", "asset_worker");
+        let refused = serde_json::from_str::<AgentRuntimeConfig>(&third_kind);
+        let refused = refused.err().map(|err| err.to_string()).unwrap_or_default();
+        assert!(
+            refused.contains("unknown variant `asset_worker`"),
+            "{refused}"
+        );
+
+        let custom = format!(
+            r#"{{"runtime_kind":"custom_program","source_path":"worker.py","approved_hash":null,"recognized_framework":null,"enabled":true,"asset_worker":{block}}}"#
+        );
+        let custom: AgentRuntimeConfig = serde_json::from_str(&custom)?;
+        assert!(!serde_json::to_string(&custom)?.contains("asset_worker"));
+
+        let shipped = include_str!("../../../definitions/agents/agt_starter_artist.json");
+        let mut file = serde_json::from_str::<serde_json::Value>(shipped)?;
+        file["asset_worker"] = serde_json::from_str(block)?;
+        let read: AgentConfigFile = serde_json::from_value(file.clone())?;
+        let folder = read.asset_worker.as_ref().map(|w| w.output_path.as_str());
+        assert_eq!((folder, read.extra.len()), (Some("assets"), 0));
+        assert_eq!(serde_json::to_value(&read)?, file);
         Ok(())
     }
 

@@ -17,6 +17,7 @@ export interface InvocationsApiClient {
 const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   'ask_agent', 'ask_user', 'submit_output', 'save_artifact',
   'get_artifact', 'state_get', 'state_set', 'open_context', 'report_kpi', 'host_module_tool', 'plugin_tool',
+  'list_templates', 'fill_template', 'make_picture', 'ask_for_picture', 'save_asset',
 ];
 
 /** A tool name this client does not know (a newer daemon) reads as no record, so one row never fails the list. */

@@ -44,7 +44,8 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                 .filter(|tool| match tool {
                     AgentToolName::GetArtifact
                     | AgentToolName::StateGet
-                    | AgentToolName::OpenContext => true,
+                    | AgentToolName::OpenContext
+                    | AgentToolName::ListTemplates => true,
                     AgentToolName::AskAgent
                     | AgentToolName::AskUser
                     | AgentToolName::SubmitOutput
@@ -52,7 +53,11 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::StateSet
                     | AgentToolName::ReportKpi
                     | AgentToolName::HostModuleTool
-                    | AgentToolName::PluginTool => false,
+                    | AgentToolName::PluginTool
+                    | AgentToolName::FillTemplate
+                    | AgentToolName::MakePicture
+                    | AgentToolName::AskForPicture
+                    | AgentToolName::SaveAsset => false,
                 })
                 .collect(),
             ask_agents: Vec::new(),
@@ -194,6 +199,11 @@ mod tests {
                 AgentToolName::StateSet,
                 AgentToolName::OpenContext,
                 AgentToolName::PluginTool,
+                AgentToolName::ListTemplates,
+                AgentToolName::FillTemplate,
+                AgentToolName::MakePicture,
+                AgentToolName::AskForPicture,
+                AgentToolName::SaveAsset,
             ],
             ask_agents: vec!["reviewer".into()],
             writable_paths: vec!["docs".into()],
@@ -205,7 +215,8 @@ mod tests {
             vec![
                 AgentToolName::GetArtifact,
                 AgentToolName::StateGet,
-                AgentToolName::OpenContext
+                AgentToolName::OpenContext,
+                AgentToolName::ListTemplates
             ]
         );
         assert!(consult.ask_agents.is_empty() && consult.writable_paths.is_empty());

@@ -6,6 +6,7 @@
 )]
 
 pub mod agent_cards;
+pub mod assets;
 pub mod builder;
 pub mod catalog;
 pub mod delivery;
@@ -37,6 +38,7 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use assets::*;
 pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
@@ -170,9 +172,10 @@ pub use storage::{
     UpdateStorageSettingsRequest,
 };
 pub use tools::{
-    AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
-    ReportKpiToolArgs, RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord,
-    ToolCaller, ToolEndpoint, ToolGrantSet, ToolWiring,
+    AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, AskForPictureToolArgs,
+    FillTemplateToolArgs, GetArtifactToolArgs, MakePictureToolArgs, ReportKpiToolArgs, RunTicket,
+    SaveArtifactToolArgs, SaveAssetToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,
+    ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,

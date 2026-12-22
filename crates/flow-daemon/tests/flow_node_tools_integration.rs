@@ -135,6 +135,7 @@ async fn create_agent(
                 web: false,
                 library_item_ids,
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

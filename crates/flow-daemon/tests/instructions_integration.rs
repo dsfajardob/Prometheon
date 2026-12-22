@@ -364,6 +364,7 @@ async fn live_core_instruction_edit_and_4_layer_composed_prompt_persisted_on_run
                     web: false,
                     library_item_ids: vec![skill_id.clone(), rule_id.clone()],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {

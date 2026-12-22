@@ -253,6 +253,7 @@ pub(crate) fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRunt
             system_prompt,
             main_prompt,
             tools,
+            asset_worker,
         } => AgentRuntimeConfig::CliHarness {
             provider,
             model: model.trim().to_owned(),
@@ -260,6 +261,7 @@ pub(crate) fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRunt
             system_prompt,
             main_prompt,
             tools,
+            asset_worker,
         },
         AgentRuntimeConfig::CustomProgram {
             source_path,
