@@ -52,7 +52,8 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::StateSet
                     | AgentToolName::ReportKpi
                     | AgentToolName::HostModuleTool
-                    | AgentToolName::PluginTool => false,
+                    | AgentToolName::PluginTool
+                    | AgentToolName::CoordinatorCommand => false,
                 })
                 .collect(),
             ask_agents: Vec::new(),
@@ -194,6 +195,7 @@ mod tests {
                 AgentToolName::StateSet,
                 AgentToolName::OpenContext,
                 AgentToolName::PluginTool,
+                AgentToolName::CoordinatorCommand,
             ],
             ask_agents: vec!["reviewer".into()],
             writable_paths: vec!["docs".into()],

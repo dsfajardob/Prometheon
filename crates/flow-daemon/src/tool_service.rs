@@ -151,6 +151,130 @@ const PLUGIN_CALLS_PER_TICKET: usize = 2;
 /// How a plugin tool's calls through the helper are stored in `tool_calls.tool`: the prefix,
 /// then `<plugin>/<tool>`.
 const PLUGIN_TOOL_PREFIX: &str = "plugin_tool:";
+/// How a coordinator command's calls are stored in `tool_calls.tool`: the prefix, then
+/// `<command>`.
+const COORDINATOR_COMMAND_PREFIX: &str = "coordinator_command:";
+
+/// Stored `tool_calls.tool` key for one coordinator `tools/call` command name.
+pub(crate) fn coordinator_tool_name(name: &str) -> String {
+    if is_safe_plugin_tool_id(name) && crate::secret_scan::detect_secret_pattern(name).is_none() {
+        format!("{COORDINATOR_COMMAND_PREFIX}{name}")
+    } else {
+        format!("{COORDINATOR_COMMAND_PREFIX}?")
+    }
+}
+
+const SECRET_MARK: &str = "[withheld: it looked like a secret]";
+
+fn is_hidden_char(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
+}
+
+fn has_hidden_char(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.chars().any(is_hidden_char),
+        Value::Array(items) => items.iter().any(has_hidden_char),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.chars().any(is_hidden_char) || has_hidden_char(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn strip_hidden_chars(value: &mut Value) {
+    match value {
+        Value::String(s) => s.retain(|c| !is_hidden_char(c)),
+        Value::Array(items) => items.iter_mut().for_each(strip_hidden_chars),
+        Value::Object(map) => {
+            for (mut k, mut v) in std::mem::take(map) {
+                k.retain(|c| !is_hidden_char(c));
+                strip_hidden_chars(&mut v);
+                map.insert(k, v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn scrub_secret_text(s: &str) -> String {
+    if crate::secret_scan::detect_secret_pattern(s).is_none() {
+        return s.to_owned();
+    }
+    if flow_engine::has_secret_line_marker(s) {
+        return SECRET_MARK.to_owned();
+    }
+    let joined = s
+        .split('\n')
+        .map(|line| {
+            if crate::secret_scan::detect_secret_pattern(line).is_none() {
+                return line.to_owned();
+            }
+            let masked = line
+                .split(' ')
+                .map(|w| {
+                    if crate::secret_scan::detect_secret_pattern(w).is_some() {
+                        SECRET_MARK
+                    } else {
+                        w
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if crate::secret_scan::detect_secret_pattern(&masked).is_some() {
+                SECRET_MARK.to_owned()
+            } else {
+                masked
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if crate::secret_scan::detect_secret_pattern(&joined).is_some() {
+        SECRET_MARK.to_owned()
+    } else {
+        joined
+    }
+}
+
+fn scrub_value_in_place(value: &mut Value) {
+    match value {
+        Value::String(s) => *s = scrub_secret_text(s),
+        Value::Array(items) => items.iter_mut().for_each(scrub_value_in_place),
+        Value::Object(map) => {
+            for (mut k, mut v) in std::mem::take(map) {
+                scrub_value_in_place(&mut v);
+                if crate::secret_scan::detect_secret_pattern(&k).is_some() {
+                    k = SECRET_MARK.to_owned();
+                }
+                if crate::secret_scan::ensure_no_secret(&serde_json::json!({ &k: &v })).is_err() {
+                    v = Value::String(SECRET_MARK.to_owned());
+                }
+                map.insert(k, v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
+    if !has_hidden_char(value) && crate::secret_scan::ensure_no_secret(value).is_ok() {
+        let raw = serde_json::to_string(value).unwrap_or_default();
+        if crate::secret_scan::detect_secret_pattern(&raw).is_none() {
+            return std::borrow::Cow::Borrowed(value);
+        }
+    }
+    let mut clean = value.clone();
+    strip_hidden_chars(&mut clean);
+    scrub_value_in_place(&mut clean);
+    let raw = serde_json::to_string(&clean).unwrap_or_default();
+    if crate::secret_scan::ensure_no_secret(&clean).is_err()
+        || crate::secret_scan::detect_secret_pattern(&raw).is_some()
+    {
+        clean = serde_json::json!({ "withheld": SECRET_MARK });
+    }
+    std::borrow::Cow::Owned(clean)
+}
 
 /// The arguments of `plugin_tool`, as the helper's plugin form sends them.
 #[derive(Deserialize)]
@@ -264,18 +388,26 @@ pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
 pub const GET_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
 
 /// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
-/// (the file itself is in the workspace), and the whole is cut to [`LOGGED_ARGS_MAX_BYTES`].
-fn log_text(value: &Value, body_key: &str) -> String {
-    let mut logged = value.clone();
-    if let Some(field) = logged.get_mut(body_key)
-        && let Value::String(body) = field
-    {
-        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-        *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+/// (the file itself is in the workspace), secrets are masked, and `preview` is cut to
+/// [`LOGGED_ARGS_MAX_BYTES`] while `full` (when `body_key` is empty) preserves >64 KB payloads.
+fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
+    if !body_key.is_empty() {
+        let mut logged = value.clone();
+        if let Some(field) = logged.get_mut(body_key)
+            && let Value::String(body) = field
+        {
+            let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+            *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+        }
+        let scrubbed = scrub_tool_json(&logged);
+        let mut text = serde_json::to_string(&*scrubbed).unwrap_or_default();
+        text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
+        return (None, text);
     }
-    let mut text = serde_json::to_string(&logged).unwrap_or_default();
-    text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
-    text
+    let scrubbed = scrub_tool_json(value);
+    let full = serde_json::to_string(&*scrubbed).unwrap_or_default();
+    let preview = full[..full.floor_char_boundary(LOGGED_ARGS_MAX_BYTES)].to_owned();
+    (Some(full), preview)
 }
 
 /// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
@@ -453,12 +585,12 @@ impl AgentToolService {
             .open(&ctx.workspace_root)
             .await
             .map_err(ToolCallError::Internal)?;
-        let started_at = now_utc_ms();
-        let clock = Instant::now();
-        let raw_args = (tool != AgentToolName::SaveArtifact)
-            .then(|| serde_json::to_string(&args).unwrap_or_default());
-        let args_json = log_text(&args, "text");
-        let meta = self.before_call(&store, &ctx, tool, &args_json).await;
+        let args_body = if tool == AgentToolName::SaveArtifact {
+            "text"
+        } else {
+            ""
+        };
+        let span = self.begin_call(&store, &ctx, tool, &args, args_body).await;
         let mut consult_invocation_id = None;
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
@@ -495,34 +627,26 @@ impl AgentToolService {
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
-            | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
+            | AgentToolName::PluginTool
+            | AgentToolName::CoordinatorCommand => {
+                refused("This tool is not served by this daemon yet.")
+            }
         };
-        let result_text = if tool == AgentToolName::GetArtifact {
-            log_text(&reply.payload, "text")
+        let res_body = if tool == AgentToolName::GetArtifact {
+            "text"
         } else {
-            serde_json::to_string(&reply.payload).unwrap_or_default()
+            ""
         };
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let tool_name = tool_to_str(tool);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &tool_name,
-            args_json: row_args(raw_args.as_deref().unwrap_or(""), &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: consult_invocation_id.as_deref(),
-        };
-        store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row)
-            .await
-            .map_err(ToolCallError::Internal)?;
-        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-            .await;
-        Ok(reply)
+        span.record(
+            &store,
+            &ctx,
+            &tool_to_str(tool),
+            reply,
+            res_body,
+            consult_invocation_id.as_deref(),
+        )
+        .await
+        .map_err(ToolCallError::Internal)
     }
 
     /// Runs a host module tool offered to the ticket's node for its invocation kind, bounded by
@@ -550,10 +674,8 @@ impl AgentToolService {
             plugin_id,
             workspace_root: Some(ctx.workspace_root.clone()),
         };
-        let raw_args = serde_json::to_string(&args).unwrap_or_default();
-        let (started_at, clock, args_json) = (now_utc_ms(), Instant::now(), log_text(&args, ""));
-        let meta = self
-            .before_call(&store, &ctx, AgentToolName::HostModuleTool, &args_json)
+        let span = self
+            .begin_call(&store, &ctx, AgentToolName::HostModuleTool, &args, "")
             .await;
         let reply = match self
             .still_allowed(app_data_dir, &ctx, &scope.plugin_id)
@@ -576,28 +698,11 @@ impl AgentToolService {
             }
         };
         let logged = format!("{MODULE_TOOL_PREFIX}{}/{name}", module.module_id());
-        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &logged,
-            args_json: row_args(&raw_args, &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: None,
-        };
-        let insert = store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        let res = insert.await.map_err(ToolCallError::Internal);
-        if res.is_ok() {
-            meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-                .await;
-        }
-        Some(res.map(|()| reply))
+        Some(
+            span.record(&store, &ctx, &logged, reply, "", None)
+                .await
+                .map_err(ToolCallError::Internal),
+        )
     }
 
     /// Runs one tool of a plugin effective for the ticket's node and invocation kind (the
@@ -615,11 +720,8 @@ impl AgentToolService {
         let (ctx, cancel, slots) = self.live(raw_ticket).ok_or(ToolCallError::Unauthorized)?;
         let store =
             (workspaces.open(&ctx.workspace_root).await).map_err(ToolCallError::Internal)?;
-        let (started_at, clock) = (now_utc_ms(), Instant::now());
-        let raw_args = serde_json::to_string(&args).unwrap_or_default();
-        let args_json = log_text(&args, "");
-        let meta = self
-            .before_call(&store, &ctx, AgentToolName::PluginTool, &args_json)
+        let span = self
+            .begin_call(&store, &ctx, AgentToolName::PluginTool, &args, "")
             .await;
         let call = parse::<PluginToolArgs>(args);
         let safe = call
@@ -643,35 +745,22 @@ impl AgentToolService {
                 Ok(_) | Err(_) => refused("The run ended before the plugin tool could start."),
             },
         };
-        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &logged,
-            args_json: row_args(&raw_args, &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: None,
-        };
-        let insert = store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        insert.await.map_err(ToolCallError::Internal)?;
-        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-            .await;
-        Ok(reply)
+        span.record(&store, &ctx, &logged, reply, "", None)
+            .await
+            .map_err(ToolCallError::Internal)
     }
 
-    async fn before_call(
+    /// Starts one logged tool call: scrubs `args`, assigns `seq` and emits `ToolCalled`.
+    pub(crate) async fn begin_call(
         &self,
         s: &WorkspaceStore,
         c: &ToolContext,
         tool: AgentToolName,
-        a: &str,
+        args: &Value,
+        args_body_key: &str,
     ) -> CallSpan {
+        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let (raw_args, args_json) = logged_json(args, args_body_key);
         let db_max: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(seq), 0) FROM tool_calls WHERE invocation_id = ?1",
         )
@@ -695,10 +784,18 @@ impl AgentToolService {
             call_id: call_id.clone(),
             seq,
             tool,
-            args_preview: crate::event_store::preview_240(a),
+            args_preview: crate::event_store::preview_240(&args_json),
         };
         let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
-        CallSpan(call_id, seq, tool)
+        CallSpan {
+            call_id,
+            seq,
+            tool,
+            started_at,
+            clock,
+            raw_args,
+            args_json,
+        }
     }
 
     /// The plugin `id` offered to the ticket's node, held and checked again with
@@ -1015,25 +1112,55 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
     reply(&AgentToolResult::ArtifactSaved { hash }, false)
 }
 
-struct CallSpan(String, u32, AgentToolName);
+pub(crate) struct CallSpan {
+    call_id: String,
+    seq: u32,
+    tool: AgentToolName,
+    started_at: i64,
+    clock: Instant,
+    raw_args: Option<String>,
+    args_json: String,
+}
 
 impl CallSpan {
-    async fn finish(
+    /// Writes the scrubbed `tool_calls` row and emits `ToolReturned`.
+    pub(crate) async fn record(
         self,
         s: &WorkspaceStore,
         c: &ToolContext,
-        (res, is_error, duration_ms): (&str, bool, u64),
-    ) {
+        stored_tool: &str,
+        reply: ToolReply,
+        result_body_key: &str,
+        consult_invocation_id: Option<&str>,
+    ) -> Result<ToolReply, DaemonError> {
+        let (raw_res, preview_res) = logged_json(&reply.payload, result_body_key);
+        let result_text = raw_res.as_deref().unwrap_or(&preview_res);
+        let duration_ms = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let row = ToolCallRow {
+            call_id: Some(self.call_id.as_str()),
+            seq: Some(self.seq),
+            tool: stored_tool,
+            args_json: row_args(self.raw_args.as_deref().unwrap_or(""), &self.args_json),
+            result_text,
+            is_error: reply.is_error,
+            started_at_utc_ms: self.started_at,
+            duration_ms,
+            consult_invocation_id,
+        };
+        s.db()
+            .insert_tool_call_row(&s.paths().assets, c, row)
+            .await?;
         let ev = flow_contracts::SessionEvent::ToolReturned {
             invocation_id: c.invocation_id.clone(),
-            call_id: self.0,
-            seq: self.1,
-            tool: self.2,
-            result_preview: crate::event_store::preview_240(res),
-            is_error,
+            call_id: self.call_id,
+            seq: self.seq,
+            tool: self.tool,
+            result_preview: crate::event_store::preview_240(result_text),
+            is_error: reply.is_error,
             duration_ms,
         };
         let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
+        Ok(reply)
     }
 }
 
@@ -1301,16 +1428,26 @@ impl WorkspaceDb {
             .iter()
             .map(|row| {
                 let tool: String = row.try_get("tool")?;
-                let (tool, module_tool, plugin_tool) = match (
-                    tool.strip_prefix(MODULE_TOOL_PREFIX),
-                    tool.strip_prefix(PLUGIN_TOOL_PREFIX),
-                ) {
-                    (Some(named), _) => {
-                        ("host_module_tool".to_owned(), Some(named.to_owned()), None)
-                    }
-                    (None, Some(named)) => ("plugin_tool".to_owned(), None, Some(named.to_owned())),
-                    (None, None) => (tool, None, None),
-                };
+                let (tool, module_tool, plugin_tool, coordinator_command) =
+                    if let Some(named) = tool.strip_prefix(MODULE_TOOL_PREFIX) {
+                        (
+                            "host_module_tool".to_owned(),
+                            Some(named.to_owned()),
+                            None,
+                            None,
+                        )
+                    } else if let Some(named) = tool.strip_prefix(PLUGIN_TOOL_PREFIX) {
+                        ("plugin_tool".to_owned(), None, Some(named.to_owned()), None)
+                    } else if let Some(named) = tool.strip_prefix(COORDINATOR_COMMAND_PREFIX) {
+                        (
+                            "coordinator_command".to_owned(),
+                            None,
+                            None,
+                            Some(named.to_owned()),
+                        )
+                    } else {
+                        (tool, None, None, None)
+                    };
                 let Ok(tool) = serde_json::from_value(Value::String(tool.clone())) else {
                     tracing::warn!(
                         invocation_id,
@@ -1337,6 +1474,7 @@ impl WorkspaceDb {
                     duration_ms: u64::try_from(duration_ms).unwrap_or(0),
                     module_tool,
                     plugin_tool,
+                    coordinator_command,
                 }))
             })
             .collect();

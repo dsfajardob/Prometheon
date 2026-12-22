@@ -29,8 +29,8 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    AgentToolResult, ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn, ChatId,
-    ChatMessageId, ChatRole, CoordinatorCommand, CoordinatorCommandKind as Kind,
+    AgentToolName, AgentToolResult, ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn,
+    ChatId, ChatMessageId, ChatRole, CoordinatorCommand, CoordinatorCommandKind as Kind,
     CoordinatorForbiddenAction, CreateSessionCardRequest, Session, SessionId, TurnStatus,
 };
 use flow_engine::{
@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 
 use crate::{
     chat_db::{NewChatMessage, post_chat_message},
-    error::Spec002ApiError,
+    error::{DaemonError, Spec002ApiError},
     mcp_routes::{bearer, rpc_err, rpc_ok, status_error, tool_result},
     routes::AppState,
     sessions_routes::{
@@ -48,7 +48,10 @@ use crate::{
         return_card_to_backlog,
     },
     settings::read_user_settings,
-    tool_service::{GET_ARTIFACT_MAX_BYTES, ToolContext, ToolReply, is_env_file, refused, reply},
+    tool_service::{
+        GET_ARTIFACT_MAX_BYTES, ToolContext, ToolReply, coordinator_tool_name, is_env_file,
+        refused, reply,
+    },
     workspace_stores::WorkspaceStore,
 };
 
@@ -264,8 +267,9 @@ async fn coordinator_mcp_post(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match call(&state, &ctx, &scope, name, args).await {
-                Some(answer) => rpc_ok(id, tool_result(answer)),
-                None => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
+                Ok(Some(answer)) => rpc_ok(id, tool_result(answer)),
+                Ok(None) => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
+                Err(err) => err.into_response(),
             }
         }
         other => rpc_err(id, -32601, format!("Method '{other}' not found")),
@@ -287,17 +291,45 @@ fn answer(text: String) -> ToolReply {
     reply(&text, false)
 }
 
-/// One `tools/call`. `None` for a name that is neither a command nor a forbidden action.
+/// One `tools/call`, logged under `ctx.invocation_id` through [`crate::tool_service::AgentToolService::begin_call`]
+/// and [`crate::tool_service::CallSpan::record`]. `Ok(None)` for an unknown tool name (still logged as failed).
 async fn call(
     state: &AppState,
     ctx: &ToolContext,
     scope: &CoordinatorScope,
     name: &str,
     args: Value,
-) -> Option<ToolReply> {
+) -> Result<Option<ToolReply>, DaemonError> {
+    let store = state.workspaces.open(&ctx.workspace_root).await?;
+    let span = state
+        .tool_service
+        .begin_call(&store, ctx, AgentToolName::CoordinatorCommand, &args, "")
+        .await;
+    let stored_tool = coordinator_tool_name(name);
+    match run_call(state, ctx, scope, name, args).await {
+        Some((reply, body_key)) => span
+            .record(&store, ctx, &stored_tool, reply, body_key, None)
+            .await
+            .map(Some),
+        None => {
+            let err = refused(format!("Unknown tool '{name}'"));
+            span.record(&store, ctx, &stored_tool, err, "", None)
+                .await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn run_call(
+    state: &AppState,
+    ctx: &ToolContext,
+    scope: &CoordinatorScope,
+    name: &str,
+    args: Value,
+) -> Option<(ToolReply, &'static str)> {
     let mut forbidden = CoordinatorForbiddenAction::ALL.into_iter();
     if let Some(action) = forbidden.find(|action| action.wire_name() == name) {
-        return Some(refused(forbidden_action_direction(action)));
+        return Some((refused(forbidden_action_direction(action)), ""));
     }
     let kind = (Kind::ALL.into_iter()).find(|kind| kind.wire_name() == name)?;
     // A command this server does not run is refused before its arguments are read.
@@ -307,33 +339,41 @@ async fn call(
         } else {
             CARDS_STEP_NOT_YET
         };
-        return Some(refused(why));
+        return Some((refused(why), ""));
     }
     if !scope.commands.contains(&kind) {
-        return Some(refused(not_given(kind)));
+        return Some((refused(not_given(kind)), ""));
     }
     let Value::Object(mut args) = args else {
-        return Some(refused("The arguments must be one JSON object."));
+        return Some((refused("The arguments must be one JSON object."), ""));
     };
     args.insert("command".to_owned(), Value::String(name.to_owned()));
     let command = match serde_json::from_value::<CoordinatorCommand>(Value::Object(args)) {
         Ok(command) => command,
-        Err(err) => return Some(refused(format!("Invalid arguments: {err}"))),
+        Err(err) => return Some((refused(format!("Invalid arguments: {err}")), "")),
     };
     // A command that may change the session takes one change first; it is given back when the
     // command changed nothing.
     let counted = kind.changes_session();
     if counted && !scope.take_change() {
         let max = CHANGES_MAX;
-        return Some(refused(format!(
-            "This reply already made {max} changes, the most one reply makes, so nothing was done."
-        )));
+        return Some((
+            refused(format!(
+                "This reply already made {max} changes, the most one reply makes, so nothing was done."
+            )),
+            "",
+        ));
     }
     let done = run(state, &scope.session_id, command).await;
     if counted && !matches!(done, Ok(Done::Changed(_))) {
         scope.changes_made.fetch_sub(1, Ordering::SeqCst);
     }
-    Some(match done {
+    let body_key = if kind == Kind::ReadArtifact && matches!(done, Ok(Done::Read(_))) {
+        "text"
+    } else {
+        ""
+    };
+    let reply = match done {
         Ok(Done::Read(read)) => read,
         // With no chat the note's text is returned unposted: QUESTIONS-05 records it.
         Ok(Done::Changed(note)) => match post_note(state, ctx, scope, note.clone()).await {
@@ -345,7 +385,8 @@ async fn call(
             }
         },
         Err(why) => refused(why),
-    })
+    };
+    Some((reply, body_key))
 }
 
 /// The one place this module stores a chat message: a `System` note in the scope's thread, in

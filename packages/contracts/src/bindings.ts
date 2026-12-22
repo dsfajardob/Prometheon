@@ -409,7 +409,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
-"plugin_tool";
+"plugin_tool" | 
+/**
+ *  A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
+ *  are logged. Never granted: commands come only from the coordinator ticket's declared set.
+ */
+"coordinator_command";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -3555,6 +3560,7 @@ export type InspectedToolCall = {
 	duration_ms: number,
 	module_tool?: string | null,
 	plugin_tool?: string | null,
+	coordinator_command?: string | null,
 	consult_invocation_id?: string | null,
 	args_blob?: InspectableBlobRef | null,
 	result_blob?: InspectableBlobRef | null,
@@ -7312,6 +7318,8 @@ export type ToolCallRecord = {
 	module_tool?: string | null,
 	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
 	plugin_tool?: string | null,
+	/**  `<command>` when `tool` is `coordinator_command`. */
+	coordinator_command?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */
