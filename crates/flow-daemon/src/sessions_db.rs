@@ -20,6 +20,7 @@ use flow_contracts::{
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
     session_runtime::CutRunRecord,
 };
+use flow_engine::mask_secrets;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -599,7 +600,7 @@ fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     for card in &mut stored.cards {
         card.chosen_for_round = None;
     }
-    serde_json::to_string(&stored)
+    serde_json::to_string(&stored).map(|raw| mask_secrets(&raw).into_owned())
 }
 
 fn row_to_session(
@@ -735,6 +736,7 @@ impl WorkspaceDb {
     /// Keeps a CLI run a stop cut, so the work can resume; keeping it again changes nothing.
     pub async fn save_cut_run(&self, cut: &CutRunRecord) -> Result<(), DaemonError> {
         let reason = serde_json::to_value(cut.cut_reason)?;
+        let cli_session_id = cut.cli_session_id.as_deref().map(mask_secrets);
         sqlx::query(
             "INSERT OR IGNORE INTO cut_runs (session_id, run_id, node_id, attempt,
                 cli_session_id, patch_asset_hash, cut_reason, cut_at_utc_ms)
@@ -744,7 +746,7 @@ impl WorkspaceDb {
         .bind(cut.run_id.as_str())
         .bind(cut.node_id.as_str())
         .bind(i64::from(cut.attempt.get()))
-        .bind(cut.cli_session_id.as_deref())
+        .bind(cli_session_id.as_deref())
         .bind(cut.patch_asset_hash.as_ref().map(Blake3Hash::as_str))
         .bind(reason.as_str().unwrap_or_default())
         .bind(cut.cut_at_utc_ms)
@@ -907,7 +909,8 @@ impl WorkspaceDb {
             .launch_snapshot
             .as_ref()
             .map(serde_json::to_string)
-            .transpose()?;
+            .transpose()?
+            .map(|raw| mask_secrets(&raw).into_owned());
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
@@ -930,6 +933,7 @@ impl WorkspaceDb {
         .await?;
 
         for handle in assets {
+            let filename = mask_secrets(&handle.filename);
             sqlx::query(
                 "INSERT INTO assets (
                     hash, kind, mime, size_bytes, filename, producer_node, created_at_ms
@@ -940,7 +944,7 @@ impl WorkspaceDb {
             .bind(asset_kind_to_str(handle.kind))
             .bind(&handle.mime)
             .bind(i64::try_from(handle.size_bytes).unwrap_or(i64::MAX))
-            .bind(&handle.filename)
+            .bind(filename.as_ref())
             .bind(handle.producer_node.as_str())
             .bind(session.created_at_utc_ms)
             .execute(&mut *tx)
@@ -1335,6 +1339,7 @@ impl WorkspaceDb {
         state: Option<ReviewCommentState>,
         updated_at_ms: i64,
     ) -> Result<Option<ReviewComment>, DaemonError> {
+        let masked_body = body.map(mask_secrets);
         let row = sqlx::query(
             "UPDATE review_comments
              SET body = COALESCE(?4, body),
@@ -1348,7 +1353,7 @@ impl WorkspaceDb {
         .bind(comment_id.as_str())
         .bind(session_id.as_str())
         .bind(card_id.as_str())
-        .bind(body)
+        .bind(masked_body.as_deref())
         .bind(state.map(review_comment_state_to_str))
         .bind(updated_at_ms)
         .fetch_optional(self.pool())
@@ -1365,6 +1370,7 @@ impl WorkspaceDb {
         developer_answer: &str,
         updated_at_ms: i64,
     ) -> Result<bool, DaemonError> {
+        let masked_answer = mask_secrets(developer_answer);
         let result = sqlx::query(
             "UPDATE review_comments
              SET developer_answer = ?4, updated_at_ms = ?5
@@ -1373,7 +1379,7 @@ impl WorkspaceDb {
         .bind(comment_id.as_str())
         .bind(session_id.as_str())
         .bind(card_id.as_str())
-        .bind(developer_answer)
+        .bind(masked_answer.as_ref())
         .bind(updated_at_ms)
         .execute(self.pool())
         .await?;
@@ -1509,12 +1515,13 @@ impl WorkspaceDb {
                 closed_note: Some(note.to_owned()),
                 ..gate
             };
+            let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
             sqlx::query(
                 "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                     updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1 AND version = ?5",
             )
             .bind(i64::from(closed.version.get()))
-            .bind(serde_json::to_string(&closed)?)
+            .bind(gate_json)
             .bind(now_utc_ms())
             .bind(closed.gate_id.as_str())
             .bind(i64::from(gate.version.get()))
@@ -1562,6 +1569,7 @@ impl WorkspaceDb {
             })?;
             return Ok(Some((serde_json::from_str(&raw)?, open)));
         };
+        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
                 decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1569,7 +1577,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1613,6 +1621,7 @@ impl WorkspaceDb {
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
+        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
                 decision_json, decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1620,7 +1629,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1660,6 +1669,7 @@ fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt>
 /// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
 /// changes nothing.
 async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
+    let gate_json = mask_secrets(&serde_json::to_string(gate)?).into_owned();
     sqlx::query(
         "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
             card_id, node_id, gate_json, updated_at_utc_ms)
@@ -1676,7 +1686,7 @@ async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(),
     .bind(gate.turn_id.as_ref().map(TurnId::as_str))
     .bind(gate.card_id.as_ref().map(CardId::as_str))
     .bind(gate.node_id.as_ref().map(NodeId::as_str))
-    .bind(serde_json::to_string(gate)?)
+    .bind(gate_json)
     .bind(gate.opened_at_utc_ms)
     .execute(&mut *conn)
     .await?;
@@ -1721,12 +1731,13 @@ async fn close_stale_gates(
             closed_note: Some(note.to_owned()),
             ..gate
         };
+        let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
         sqlx::query(
             "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                 updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
         )
         .bind(i64::from(closed.version.get()))
-        .bind(serde_json::to_string(&closed)?)
+        .bind(gate_json)
         .bind(session.updated_at_utc_ms)
         .bind(closed.gate_id.as_str())
         .execute(&mut *conn)
@@ -1814,6 +1825,9 @@ async fn insert_review_comment_on(
     conn: &mut SqliteConnection,
     comment: &ReviewComment,
 ) -> Result<(), DaemonError> {
+    let line_text = mask_secrets(&comment.line_text);
+    let body = mask_secrets(&comment.body);
+    let developer_answer = comment.developer_answer.as_deref().map(mask_secrets);
     sqlx::query(
         "INSERT INTO review_comments (
             id, session_id, card_id, folder_id, commit_sha, path, side,
@@ -1830,10 +1844,10 @@ async fn insert_review_comment_on(
     .bind(review_comment_side_to_str(comment.side))
     .bind(i64::from(comment.start_line))
     .bind(i64::from(comment.end_line))
-    .bind(&comment.line_text)
-    .bind(&comment.body)
+    .bind(line_text.as_ref())
+    .bind(body.as_ref())
     .bind(review_comment_state_to_str(comment.state))
-    .bind(comment.developer_answer.as_deref())
+    .bind(developer_answer.as_deref())
     .bind(review_comment_anchor_status_to_str(comment.anchor_status))
     .bind(comment.created_at_ms)
     .bind(comment.updated_at_ms)
@@ -1903,6 +1917,7 @@ async fn save_checkpoint_on(
     cp: &SessionCheckpoint,
 ) -> Result<(), DaemonError> {
     let state = serde_json::to_value(cp.state)?;
+    let checkpoint_json = mask_secrets(&serde_json::to_string(cp)?).into_owned();
     sqlx::query(
         "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
             checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -1915,7 +1930,7 @@ async fn save_checkpoint_on(
     .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
     .bind(i64::from(cp.attempt.get()))
     .bind(state.as_str().unwrap_or_default())
-    .bind(serde_json::to_string(cp)?)
+    .bind(checkpoint_json)
     .bind(cp.updated_at_utc_ms)
     .execute(conn)
     .await?;

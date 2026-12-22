@@ -18,6 +18,7 @@ use flow_contracts::{
     RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind, TokenUsage,
     TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
+use flow_engine::mask_secrets;
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
     Connection, Row, SqliteConnection, SqlitePool,
@@ -514,6 +515,7 @@ impl WorkspaceDb {
         .fetch_all(&self.pool)
         .await?;
 
+        let masked_reason = mask_secrets(reason);
         let mut failed = Vec::new();
         for run_id in rows.into_iter().map(RunId::new) {
             if active_run_ids.contains(&run_id) {
@@ -524,7 +526,7 @@ impl WorkspaceDb {
                 run_id: run_id.clone(),
                 status: RunStatus::Failed,
                 timestamp_unix_ms: finished_at_ms,
-                error: Some(reason.to_owned()),
+                error: Some(masked_reason.as_ref().to_owned()),
             };
             self.event_store
                 .append(NewEvent::run(run_id.clone(), None, event))
@@ -537,7 +539,7 @@ impl WorkspaceDb {
             )
             .bind(run_status_to_str(RunStatus::Failed))
             .bind(u64_to_i64(finished_at_ms))
-            .bind(reason)
+            .bind(masked_reason.as_ref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -569,7 +571,8 @@ impl WorkspaceDb {
         status: RunStatus,
         started_at_ms: u64,
     ) -> Result<(), DaemonError> {
-        let flow_snapshot_json = serde_json::to_string(flow)?;
+        let raw_snapshot_json = serde_json::to_string(flow)?;
+        let flow_snapshot_json = mask_secrets(&raw_snapshot_json);
         let healthy_quota_json = serde_json::to_string(&QuotaStatus::Healthy)?;
         let empty_outputs_json = "{}";
 
@@ -583,7 +586,7 @@ impl WorkspaceDb {
         )
         .bind(run_id.as_str())
         .bind(flow.id.as_str())
-        .bind(&flow_snapshot_json)
+        .bind(flow_snapshot_json.as_ref())
         .bind(run_status_to_str(status))
         .bind(u64_to_i64(started_at_ms))
         .execute(&mut *tx)
@@ -624,12 +627,13 @@ impl WorkspaceDb {
         }
         let mut tx = self.pool.begin().await?;
         for (node_id, prompt) in composed_prompts {
-            let json = serde_json::to_string(prompt)?;
+            let raw_json = serde_json::to_string(prompt)?;
+            let json = mask_secrets(&raw_json);
             sqlx::query(
                 "UPDATE node_runs SET composed_prompt_json = ?1
                  WHERE run_id = ?2 AND node_id = ?3 AND iteration = 0",
             )
-            .bind(&json)
+            .bind(json.as_ref())
             .bind(run_id.as_str())
             .bind(node_id.as_str())
             .execute(&mut *tx)
@@ -646,9 +650,10 @@ impl WorkspaceDb {
         status: RunStatus,
         error: Option<&str>,
     ) -> Result<(), DaemonError> {
+        let masked_err = error.map(mask_secrets);
         sqlx::query("UPDATE runs SET status = ?1, error = ?2 WHERE id = ?3")
             .bind(run_status_to_str(status))
-            .bind(error)
+            .bind(masked_err.as_deref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -682,9 +687,10 @@ impl WorkspaceDb {
         result_branches: Option<&[RunResultBranch]>,
     ) -> Result<(), DaemonError> {
         let result_branches_json = match result_branches.filter(|b| !b.is_empty()) {
-            Some(branches) => Some(serde_json::to_string(branches)?),
+            Some(branches) => Some(mask_secrets(&serde_json::to_string(branches)?).into_owned()),
             None => None,
         };
+        let masked_err = error.map(mask_secrets);
         sqlx::query(
             "UPDATE runs
              SET status = ?1,
@@ -699,7 +705,7 @@ impl WorkspaceDb {
         .bind(u64_to_i64(finished_at_ms))
         .bind(u64_to_i64(total_tokens.input_tokens))
         .bind(u64_to_i64(total_tokens.output_tokens))
-        .bind(error)
+        .bind(masked_err.as_deref())
         .bind(result_branches_json.as_deref())
         .bind(run_id.as_str())
         .execute(&self.pool)
@@ -713,21 +719,23 @@ impl WorkspaceDb {
         run_id: &RunId,
         snapshot: &NodeExecutionSnapshot,
     ) -> Result<(), DaemonError> {
-        let quota_json = serde_json::to_string(&snapshot.quota_status)?;
+        let quota_json = mask_secrets(&serde_json::to_string(&snapshot.quota_status)?).into_owned();
         let break_reason_json = match &snapshot.break_reason {
-            Some(reason) => Some(serde_json::to_string(reason)?),
+            Some(reason) => Some(mask_secrets(&serde_json::to_string(reason)?).into_owned()),
             None => None,
         };
-        let outputs_json = serde_json::to_string(&snapshot.outputs)?;
+        let outputs_json = mask_secrets(&serde_json::to_string(&snapshot.outputs)?).into_owned();
         let log_asset_json = match &snapshot.log_asset {
-            Some(asset) => Some(serde_json::to_string(asset)?),
+            Some(asset) => Some(mask_secrets(&serde_json::to_string(asset)?).into_owned()),
             None => None,
         };
         let composed_prompt_json = snapshot
             .composed_prompt
             .as_ref()
             .map(serde_json::to_string)
-            .transpose()?;
+            .transpose()?
+            .map(|raw| mask_secrets(&raw).into_owned());
+        let masked_error = snapshot.error.as_deref().map(mask_secrets);
 
         sqlx::query(
             "INSERT INTO node_runs (
@@ -756,7 +764,7 @@ impl WorkspaceDb {
         .bind(break_reason_json.as_deref())
         .bind(&outputs_json)
         .bind(log_asset_json.as_deref())
-        .bind(snapshot.error.as_deref())
+        .bind(masked_error.as_deref())
         .bind(composed_prompt_json.as_deref())
         .execute(&self.pool)
         .await?;
@@ -933,11 +941,12 @@ impl WorkspaceDb {
         aid: &AgentId,
         brief: &str,
     ) -> Result<(), DaemonError> {
+        let masked_brief = mask_secrets(brief);
         let sql = "INSERT INTO trial_runs (run_id, agent_id, brief, output_check_json) VALUES (?1, ?2, ?3, NULL)";
         sqlx::query(sql)
             .bind(id.as_str())
             .bind(aid.as_str())
-            .bind(brief)
+            .bind(masked_brief.as_ref())
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -945,8 +954,10 @@ impl WorkspaceDb {
 
     /// Marks a trial as the run of one Prompt Lab cell.
     pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(lab)?;
+        let masked = mask_secrets(&raw);
         sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(lab)?)
+            .bind(masked.as_ref())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -958,8 +969,10 @@ impl WorkspaceDb {
         id: &RunId,
         check: &OutputCheckResult,
     ) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(check)?;
+        let masked = mask_secrets(&raw);
         sqlx::query("UPDATE trial_runs SET output_check_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(check)?)
+            .bind(masked.as_ref())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -1028,6 +1041,7 @@ impl WorkspaceDb {
     /// Persists an [`AssetHandle`]'s metadata row into the `assets` table (idempotent on `hash`).
     pub async fn insert_asset(&self, handle: &AssetHandle) -> Result<(), DaemonError> {
         let created_at_ms = now_unix_ms();
+        let filename = mask_secrets(&handle.filename);
 
         sqlx::query(
             "INSERT INTO assets (
@@ -1039,7 +1053,7 @@ impl WorkspaceDb {
         .bind(asset_kind_to_str(handle.kind))
         .bind(&handle.mime)
         .bind(u64_to_i64(handle.size_bytes))
-        .bind(&handle.filename)
+        .bind(filename.as_ref())
         .bind(handle.producer_node.as_str())
         .bind(u64_to_i64(created_at_ms))
         .execute(&self.pool)
