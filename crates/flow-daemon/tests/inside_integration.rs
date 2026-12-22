@@ -1620,7 +1620,7 @@ mod inside_06c {
 
         let tree = inside(&router, &daemon, "inv_cancel_tree").await?;
         assert!(tree.recorded);
-        let summary: Vec<_> = tree
+        let mut summary: Vec<_> = tree
             .sub_runs
             .iter()
             .map(|r| {
@@ -1634,6 +1634,7 @@ mod inside_06c {
                 )
             })
             .collect();
+        summary.sort_by_key(|r| (r.1, r.0));
         assert_eq!(
             summary,
             [
