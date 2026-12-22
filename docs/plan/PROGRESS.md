@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 844 | 572 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011` (`5d63050f`); `KEYS`+`CUSTOM`+`CONTEXT` on `epic/EPC-006` (`9a4b943b`); `INSIDE` 16/25 (`b1f14448`) | — |
-| **Line A** | 394 | 221 | 56% | `CHAT`+`ATTENTION`+`ORCHESTRATOR` on `epic/EPC-011`; `QUESTIONS-04, 04B, 05` next -> H4; `INSIDE-06D` building -> H6 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 844 | 573 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011` (`5d63050f`); `KEYS`+`CUSTOM`+`CONTEXT` on `epic/EPC-006` (`9a4b943b`); `INSIDE` 17/25 (`1edbbada`) | — |
+| **Line A** | 394 | 222 | 56% | `CHAT`+`ATTENTION`+`ORCHESTRATOR` on `epic/EPC-011`; `QUESTIONS-04` `SHIP` + fast gate finishing -> `04B, 05` -> H4; `INSIDE` 17/25 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -46,7 +46,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 19 | 18 | 95% | `COACH-01..06` merged (`6fb03a2b`); only `COACH-07` remains (awaits `holds_tool_limits` from H4) |
 | 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 72 | 38 | 53% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`b1f14448`, 16/25 merged, `06C` done, `06D` building) |
+| 012 Run visibility | 72 | 39 | 54% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`1edbbada`, 17/25 merged, `06C` & `06D` done) |
 | 011 Human coordination | 44 | 36 | 82% | `CHAT` 6/6, `ATTENTION` 8/8 & `ORCHESTRATOR` 12/12 (+ Decisions 1 & 2) full-gated on `epic/EPC-011` (`5d63050f`); `QUESTIONS` 10/13 (`04, 04B, 05` remain -> H4) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
@@ -77,7 +77,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 04C, 05B) | 12 | 12 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`5d63050f`) after whole-feature reviews `SHIP`, 4-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ORCHESTRATOR` | 2026-12-22 |
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 10 | 77% | `epic/EPC-011` + `LIVE` merged in; `04, 04B, 05` next to finish `EPC-011` -> H4 | `feature/EPC-011-QUESTIONS` | 2026-12-22 |
 | A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 8 | 100% | DONE: merged into `epic/EPC-011-human-coordination` after whole-feature reviews `SHIP`, 6-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ATTENTION` | 2026-12-22 |
-| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 16 | 64% | `LIVE` merged; 16 rows merged (`b1f14448`, `INSIDE-06C` live sub-agent fold & token reconciler done); `06D` building, `04B, 06F, 06G, 07D` next | `feature/EPC-012-INSIDE` | 2026-12-22 |
+| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 17 | 68% | `LIVE` merged; 17 rows merged (`1edbbada`, `06C` & `06D` done); `04B, 06F, 06G, 07D` remain for H6 cut | `feature/EPC-012-INSIDE` | 2026-12-22 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 10 | 100% | on `dev` (`e7397636`, schema 38; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS) | — | 2026-12-22 |
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 6 | 86% | `01..06` merged (`37b5ec08`); only `MASKING-07` remains | `feature/EPC-018-MASKING` | 2026-12-22 |
 | A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 8 | 89% | `01..05` on `epic/EPC-014` (`97e9bc67`), `06` merged (`6fb03a2b`); `07` awaits H4 `holds_tool_limits` | `feature/EPC-014-COACH` | 2026-12-22 |
