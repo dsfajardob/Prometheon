@@ -114,10 +114,12 @@ const MIGRATION_EPC006_SESSION_ROUNDS: &str =
     include_str!("../migrations/epc006_session_rounds.sql");
 const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
     include_str!("../migrations/epc018_old_text_scrub.sql");
+const MIGRATION_EPC006_CHILD_SESSIONS: &str =
+    include_str!("../migrations/epc006_child_sessions.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 46;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 47;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1436,6 +1438,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // Where the cleaning of the texts stored before masking stands (EPC-018 FTR-MASKING, step 46;
     // written as 44 on its own branch).
     apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
+    // A child session's link to its parent and its tree (EPC-006 FTR-NESTED, step 47).
+    apply_additive_migration(pool, MIGRATION_EPC006_CHILD_SESSIONS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2861,7 +2865,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (46, 46));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2931,7 +2935,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (46, 46));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2978,7 +2982,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (46, 46));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3289,6 +3293,98 @@ mod tests {
         assert_eq!(
             in_state_db, 0,
             "HC8: rounds live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_46_gains_the_child_session_columns_and_one_child_per_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let commented = MIGRATION_EPC006_CHILD_SESSIONS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+        let columns = [
+            "parent_session_id",
+            "top_session_id",
+            "parent_run_key",
+            "parent_attempt",
+            "depth",
+            "session_path_json",
+        ];
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP INDEX idx_sessions_parent_run_key; DROP INDEX idx_sessions_top_session;
+             ALTER TABLE sessions DROP COLUMN parent_session_id;
+             ALTER TABLE sessions DROP COLUMN top_session_id;
+             ALTER TABLE sessions DROP COLUMN parent_run_key;
+             ALTER TABLE sessions DROP COLUMN parent_attempt;
+             ALTER TABLE sessions DROP COLUMN depth;
+             ALTER TABLE sessions DROP COLUMN session_path_json; PRAGMA user_version = 46",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
+        let nullable: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
+             AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
+                         WHERE name = 'parent_session_id') ORDER BY cid",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(nullable, columns);
+        let (foreign_keys, flow_uses, indexes): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM pragma_foreign_key_list('sessions')), \
+                    (SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%flow_uses%'), \
+                    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN \
+                        ('idx_sessions_parent_run_key', 'idx_sessions_top_session'))",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((foreign_keys, flow_uses, indexes), (0, 0, 2));
+        // (session, parent, attempt, stored): many top sessions, one child per work and attempt.
+        for (id, parent, attempt, stored) in [
+            ("ses_a", None, None, true),
+            ("ses_b", None, None, true),
+            ("ses_c1", Some("ses_a"), Some(1), true),
+            ("ses_c2", Some("ses_a"), Some(1), false),
+            ("ses_c3", Some("ses_a"), Some(2), true),
+            ("ses_c4", Some("ses_b"), Some(1), true),
+        ] {
+            let insert = sqlx::query(
+                "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, \
+                 updated_at_utc_ms, parent_session_id, top_session_id, parent_run_key, \
+                 parent_attempt, depth) VALUES (?1, 'Running', '{}', 1, 1, ?2, ?2, 'k', ?3, 1)",
+            )
+            .bind(id)
+            .bind(parent)
+            .bind(attempt)
+            .execute(pool)
+            .await;
+            assert_eq!(insert.is_ok(), stored, "{id}");
+        }
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%parent_session_id%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: child sessions live only in the workspace store"
         );
         Ok(())
     }

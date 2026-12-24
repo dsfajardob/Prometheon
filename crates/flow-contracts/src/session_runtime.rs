@@ -1674,6 +1674,24 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sub_run: Option<Box<crate::inside::SubRunRecord>>,
     },
+    /// A flow step of this session started its child session, or found the one of its work
+    /// (`Session.child_of` links them). Logged in the parent.
+    ChildSessionStarted {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        /// The text of the flow step's `RunKey`.
+        run_key: String,
+        attempt: NonZeroU32,
+    },
+    /// The child session of a flow step ended; logged in the parent.
+    ChildSessionEnded {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: SessionStatus,
+        /// Why it stopped or failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// A process that ran below the invocation's CLI was still alive when the run ended.
     ProcessLeftRunning {
         invocation_id: String,

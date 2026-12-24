@@ -25,6 +25,7 @@ import type {
   ReviseSessionSpecResponse,
   Session,
   SessionCard,
+  SessionEvent,
   SessionId,
   SessionPlanResponse,
   RouteTarget,
@@ -258,6 +259,9 @@ export function applyQueueChange(line: readonly QueuedNode[], change: SessionQue
     ? [...rest, { runId: change.runId, nodeId: change.nodeId, position: change.position }]
     : rest;
 }
+
+/** The events a session logs when a child session of one of its flow steps starts or ends: its tree changed. */
+export const CHILD_SESSION_EVENT_TYPES: ReadonlySet<SessionEvent['type']> = new Set<SessionEvent['type']>(['child_session_started', 'child_session_ended']);
 
 /** Session events after which no node of the session waits in line (asking for a pause drains the line). */
 const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_pausing', 'session_paused', 'session_finished']);

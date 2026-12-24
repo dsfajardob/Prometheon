@@ -358,6 +358,7 @@ impl HarnessAdapter for PermitGatedHarness {
             run_id: req.run_id.clone(),
             node_id: req.node_id.clone(),
             session_id: self.session_id.clone(),
+            top_session_id: None,
             harness_id: req.harness_id.clone().unwrap_or_else(|| HarnessId::new("")),
             local_model: facts.local_model,
             lane: facts.lane,

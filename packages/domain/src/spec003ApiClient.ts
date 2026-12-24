@@ -27,6 +27,7 @@ import type {
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
+  ChildSessionLink,
   CommitAuthorMode,
   ConcurrencySettings,
   CreateDirectoryRequest,
@@ -45,6 +46,7 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   FolderIdentity,
+  FrozenTreeFlow,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -1701,6 +1703,33 @@ function parseSessionStop(value: unknown, field: string): SessionStop {
   };
 }
 
+/** The session whose flow step started this one (`Session.child_of`). */
+function parseChildSessionLink(value: unknown, field: string): ChildSessionLink {
+  const rec = expectRecord(value, field);
+  return {
+    parent_session_id: expectString(rec['parent_session_id'], `${field}.parent_session_id`),
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    parent_node_id: expectString(rec['parent_node_id'], `${field}.parent_node_id`),
+    parent_run_key: expectString(rec['parent_run_key'], `${field}.parent_run_key`),
+    attempt: expectNumber(rec['attempt'], `${field}.attempt`),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    session_path: expectStringArray(rec['session_path'], `${field}.session_path`),
+    start_commits: parseNamedInputs(rec['start_commits'], `${field}.start_commits`),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['paused_with_parent'] === undefined ? {} : { paused_with_parent: parseNullableBoolean(rec['paused_with_parent'], `${field}.paused_with_parent`) }),
+  };
+}
+
+/** One flow of a session tree as the top session froze it (`SessionLaunchSnapshot.tree_flows`). */
+function parseFrozenTreeFlow(value: unknown, field: string): FrozenTreeFlow {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
+  };
+}
+
 /** What changes while a session repeats (`Session.repeat_state`). */
 function parseSessionRepeatState(value: unknown, field: string): SessionRepeatState {
   const rec = expectRecord(value, field);
@@ -1769,6 +1798,7 @@ export function parseSession(
     ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
     ...(rec['repeat_state'] !== undefined ? { repeat_state: rec['repeat_state'] === null ? null : parseSessionRepeatState(rec['repeat_state'], `${field}.repeat_state`) } : {}),
     ...(rec['stop'] !== undefined ? { stop: rec['stop'] === null ? null : parseSessionStop(rec['stop'], `${field}.stop`) } : {}),
+    ...(rec['child_of'] !== undefined ? { child_of: rec['child_of'] === null ? null : parseChildSessionLink(rec['child_of'], `${field}.child_of`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1829,6 +1859,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
         ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
         ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
+        ...(rec['tree_flows'] === undefined ? {} : { tree_flows: rec['tree_flows'] === null ? null : list(parseFrozenTreeFlow)(rec['tree_flows'], `${field}.tree_flows`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };

@@ -294,6 +294,7 @@ mod tests {
             run_id: RunId(format!("run_{}", session.unwrap_or(node))),
             node_id: NodeId(node.to_string()),
             session_id: session.map(|s| SessionId(s.to_string())),
+            top_session_id: None,
             harness_id: HarnessId(harness.to_string()),
             local_model: false,
             lane: ExecutionLane::Normal,

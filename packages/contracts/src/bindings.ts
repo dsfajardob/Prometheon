@@ -1609,6 +1609,41 @@ export type CheckDirectoryResponse = {
 };
 
 /**
+ *  A child session's link to the session whose flow step started it (`Session.child_of`). The
+ *  store repeats it in columns of `sessions`, so a tree and the one child of a step's work are
+ *  found without reading JSON.
+ */
+export type ChildSessionLink = {
+	parent_session_id: SessionId,
+	top_session_id: SessionId,
+	/**  The flow step of the parent that started this session. */
+	parent_node_id: NodeId,
+	/**
+	 *  The text of the flow step's [`RunKey`] (`RunKey::to_string()`), unchanged: with the
+	 *  parent and the attempt it names the one child of that work.
+	 */
+	parent_run_key: string,
+	/**  1 at first; each "Start it again" of the step adds one. */
+	attempt: number,
+	/**  1 for a child of the top session, at most [`MAX_CHILD_DEPTH`]. */
+	depth: number,
+	/**  The sessions above this one: the top first, the parent last. */
+	session_path: SessionId[],
+	/**
+	 *  Per folder (`LinkedFolder::id`), the commit this session's branch starts at: the work
+	 *  the flow step was handed. A restart makes the same branch again from it.
+	 */
+	start_commits: { [key in string]: string },
+	/**  The card whose work the step does, when it runs once per card. */
+	card_code?: string | null,
+	/**
+	 *  The session was paused or stopped because its parent was; only such a pause is lifted
+	 *  when the parent resumes.
+	 */
+	paused_with_parent?: boolean | null,
+};
+
+/**
  *  The clean-code check of one change. The daemon runs it before a card merge; the agent's
  *  one retry is told the exact paths to remove.
  */
@@ -3510,6 +3545,18 @@ export type FolderPreflightReport = {
 };
 
 export type FolderPreflightStatus = "Pass" | "Warn" | "Fail";
+
+/**
+ *  One flow of a session tree as it was when the top session started
+ *  (`SessionLaunchSnapshot.tree_flows`). A later edit or delete of the definition changes no
+ *  running tree.
+ */
+export type FrozenTreeFlow = {
+	flow_id: FlowId,
+	/**  The version a flow step pinned; `None` is the latest at the top session's start. */
+	pinned_version?: number | null,
+	flow: FlowConfigFile,
+};
 
 export type FsDirectoryEntry = {
 	name: string,
@@ -7469,6 +7516,8 @@ export type Session = {
 	repeat_state?: SessionRepeatState | null,
 	/**  Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`. */
 	stop?: SessionStop | null,
+	/**  The session whose flow step started this one; missing on a top session. */
+	child_of?: ChildSessionLink | null,
 	/**  The flow's nodes that work on cards now. Filled when the session is read, never stored. */
 	active_nodes?: ActiveNodeState[] | null,
 	turns: SessionTurn[],
@@ -8089,6 +8138,17 @@ sub_run?: SubRunRecord | null } |
 { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null; 
 /**  The sub-agent as it ended, without prompt and result. */
 sub_run?: SubRunRecord | null } | 
+/**
+ *  A flow step of this session started its child session, or found the one of its work
+ *  (`Session.child_of` links them). Logged in the parent.
+ */
+{ type: "child_session_started"; node_id: NodeId; child_session_id: SessionId; 
+/**  The text of the flow step's `RunKey`. */
+run_key: string; attempt: number } | 
+/**  The child session of a flow step ended; logged in the parent. */
+{ type: "child_session_ended"; node_id: NodeId; child_session_id: SessionId; status: SessionStatus; 
+/**  Why it stopped or failed. */
+reason?: string | null } | 
 /**  A process that ran below the invocation's CLI was still alive when the run ended. */
 { type: "process_left_running"; invocation_id: string; process: RunProcessRecord } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
 /**
@@ -8195,6 +8255,11 @@ export type SessionLaunchSnapshot = {
 	 *  later with none logged uses these. Absent on sessions launched before it was stored.
 	 */
 	resolved_yolo?: YoloConfig | null,
+	/**
+	 *  Every flow the top session's flow steps run, at any depth, as it was when the top session
+	 *  started. Set on the top session only; a child takes its flow from its top's list.
+	 */
+	tree_flows?: FrozenTreeFlow[] | null,
 	launched_at_utc_ms: number,
 };
 
@@ -8404,6 +8469,39 @@ export type SessionToTriggerRequest = {
 	kind: TriggerKind,
 	daily_ceiling: number,
 	overlap?: TriggerOverlapPolicy | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/tree`: every session of the tree the session is in, and the sums
+ *  over them, each session counted once.
+ */
+export type SessionTreeResponse = {
+	top_session_id: SessionId,
+	/**  The top session first, then each child after its parent, in the order they started. */
+	rows: SessionTreeRow[],
+	waiting_count: number,
+	cards_count: number,
+	tokens: TokenUsage,
+	active_ms: number,
+};
+
+/**  One session of a tree: its own numbers only, never its children's. */
+export type SessionTreeRow = {
+	session_id: SessionId,
+	parent_session_id?: SessionId | null,
+	/**  The parent's flow step that started it. */
+	parent_node_id?: NodeId | null,
+	attempt?: number | null,
+	/**  0 for the top session. */
+	depth: number,
+	title: string,
+	flow_id?: FlowId | null,
+	status: SessionStatus,
+	/**  Open gates, questions and held breakpoints of this session. */
+	waiting_count: number,
+	cards_count: number,
+	tokens: TokenUsage,
+	active_ms: number,
 };
 
 export type SessionTurn = {
