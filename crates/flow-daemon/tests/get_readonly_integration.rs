@@ -1047,6 +1047,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/invocations/{id}/inside",
+            "/api/invocations/inv_missing/inside".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/sub-runs/{id}",
+            "/api/sub-runs/sub_missing".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             "/api/conversations",
             format!(
                 "/api/conversations?session_id={}&turn_id=turn_x",

@@ -1,6 +1,6 @@
 import type {
   CardId, EphemeralEvent, EphemeralPayload, LiveLimitKind, LiveToolCall, LiveWorkerState, LogStream, NodeId, RunId,
-  SessionId, TelemetryReportingState, TurnId, WsClientCommand,
+  SessionId, SubRunLive, TelemetryReportingState, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
 import { parseAttentionChangedFrame } from './attentionApiClient';
 import type { AttentionFrame } from './attentionApiClient';
@@ -111,10 +111,11 @@ const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null
 // Every word of the union, so the compiler says when the contract gains one.
 const TELEMETRY_STATES: Readonly<Record<TelemetryReportingState, true>> = { reported: true, not_reported_until_end: true, unreported: true, incomplete: true };
 const LIMIT_KINDS: Readonly<Record<LiveLimitKind, true>> = { time: true, turns: true, questions: true, plan_window: true };
-const oneOf = <T extends string>(words: Readonly<Record<T, true>>, value: unknown): T | null =>
+/** The word of `words` that `value` is; `null`: a word this client does not know (a newer daemon's). */
+export const knownWord = <T extends string>(words: Readonly<Record<T, unknown>>, value: unknown): T | null =>
   Object.keys(words).find((word): word is T => word === value) ?? null;
 
-const parseToolCall = (value: unknown, field: string): LiveToolCall => {
+export const parseLiveToolCall = (value: unknown, field: string): LiveToolCall => {
   const rec = expectRecord(value, field);
   const ok = rec['ok'];
   return {
@@ -133,7 +134,7 @@ const parseProgressPayload = (rec: Record<string, unknown>, field: string): Ephe
     type: 'progress',
     elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`),
     state: parseWorkerState(rec['state'], `${field}.state`),
-    telemetry: oneOf(TELEMETRY_STATES, rec['telemetry']),
+    telemetry: knownWord(TELEMETRY_STATES, rec['telemetry']),
     reported_tokens: usage === null ? null : {
       input_tokens: expectNumber(usage['input_tokens'], `${field}.reported_tokens.input_tokens`),
       output_tokens: expectNumber(usage['output_tokens'], `${field}.reported_tokens.output_tokens`),
@@ -141,11 +142,34 @@ const parseProgressPayload = (rec: Record<string, unknown>, field: string): Ephe
     last_action: expectNullableString(rec['last_action'], `${field}.last_action`),
     model_turns: expectNullableNumber(rec['model_turns'], `${field}.model_turns`),
     tightest_limit_ratio: expectNullableNumber(rec['tightest_limit_ratio'], `${field}.tightest_limit_ratio`),
-    tightest_limit: oneOf(LIMIT_KINDS, rec['tightest_limit']),
+    tightest_limit: knownWord(LIMIT_KINDS, rec['tightest_limit']),
     active_card_id: expectNullableString(rec['active_card_id'], `${field}.active_card_id`),
     recent_tool_calls: calls === undefined || calls === null ? []
-      : expectArray(calls, `${field}.recent_tool_calls`).map((call, i) => parseToolCall(call, `${field}.recent_tool_calls[${String(i)}]`)),
+      : expectArray(calls, `${field}.recent_tool_calls`).map((call, i) => parseLiveToolCall(call, `${field}.recent_tool_calls[${String(i)}]`)),
     tool_calls_total: expectNullableNumber(rec['tool_calls_total'], `${field}.tool_calls_total`),
+  };
+};
+
+// A sub-agent whose state word this client does not know leaves the list; `active_subagents` still counts it.
+const parseSubRunLive = (value: unknown, field: string): SubRunLive[] => {
+  const rec = expectRecord(value, field), state = parseWorkerState(rec['state'], `${field}.state`);
+  if (state === null) return [];
+  const lastAction = rec['last_action'];
+  return [{
+    sub_run_id: expectString(rec['sub_run_id'], `${field}.sub_run_id`), state,
+    ...(lastAction !== undefined ? { last_action: expectNullableString(lastAction, `${field}.last_action`) } : {}),
+  }];
+};
+
+/** The `inside_changed` frame: the count of sub-agents at work and, when given, the working ones. */
+const parseInsideChangedPayload = (rec: Record<string, unknown>, field: string): EphemeralPayload => {
+  const working = rec['working'];
+  return {
+    type: 'inside_changed',
+    active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`),
+    ...(working !== undefined && working !== null
+      ? { working: expectArray(working, `${field}.working`).flatMap((w, i) => parseSubRunLive(w, `${field}.working[${String(i)}]`)) }
+      : {}),
   };
 };
 
@@ -161,7 +185,7 @@ export function parseEphemeralPayload(value: unknown, field: string = 'Ephemeral
     case 'reasoning_delta': return { type: 'reasoning_delta', text: expectString(rec['text'], `${field}.text`) };
     case 'log': return { type: 'log', stream: parseLogStream(rec['stream'], `${field}.stream`), line: expectString(rec['line'], `${field}.line`) };
     case 'progress': return parseProgressPayload(rec, field);
-    case 'inside_changed': return { type: 'inside_changed', active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`) };
+    case 'inside_changed': return parseInsideChangedPayload(rec, field);
     case 'replay_done': return { type: 'replay_done' };
     case 'text_so_far': return { type: 'text_so_far', text: expectString(rec['text'], `${field}.text`) };
     case 'reasoning_so_far': return { type: 'reasoning_so_far', text: expectString(rec['text'], `${field}.text`) };

@@ -394,9 +394,12 @@ async fn consult(
             fork_session: fork,
             stdin_prompt: None,
             workspace_root: Some(ctx.workspace_root.clone()),
+            // A consult is one short question and never asks another agent
+            // (`invocation_rules.rs`), so it starts no sub-agent either.
+            sub_agents: Some(false),
         },
         budgets,
-        // No run tools: no MCP server, so no sub-agents either.
+        // No run tools: no MCP server.
         grants: ToolGrantSet::default(),
         expected_output: None,
         start_ref: None,

@@ -359,10 +359,40 @@ function writeStdout(text) {
 }
 
 /**
+ * Calls one tool of the app on its MCP endpoint with this run's ticket, both read from the
+ * environment as a real CLI's MCP client gets them. A call that is not answered, or answered
+ * with a tool error, ends this run with that reply.
+ */
+async function callTool(name, args) {
+  const url = process.env.PROMETHEON_TOOL_URL;
+  const ticket = process.env.PROMETHEON_RUN_TICKET;
+  if (!url || !ticket) {
+    throw new Error(`${name}: this run has no tool endpoint`);
+  }
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ticket}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const text = await response.text();
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  if (!response.ok || body?.result?.isError !== false) {
+    throw new Error(`${name}: ${response.status} ${text}`);
+  }
+}
+
+/**
  * Plays a stream fixture line by line. A line `{"fake_cli":{...}}` is an action instead of
  * output, so a test can shape a live run: `pid_file` writes this process's pid there,
  * `sleep_ms` waits, `append_file` + `line` appends one line to a file (a CLI's own session
- * record), `wait_for_file` (+ `timeout_ms`) waits until the test creates that file.
+ * record), `wait_for_file` (+ `timeout_ms`) waits until the test creates that file, and
+ * `mcp_call` + `arguments` calls that tool of the app (see `callTool`).
  */
 async function playStreamScript(content) {
   for (const line of content.split('\n')) {
@@ -385,6 +415,8 @@ async function playStreamScript(content) {
     } else if (action.append_file) {
       fs.mkdirSync(path.dirname(action.append_file), { recursive: true });
       fs.appendFileSync(action.append_file, `${action.line ?? ''}\n`);
+    } else if (action.mcp_call) {
+      await callTool(action.mcp_call, action.arguments ?? {});
     } else if (action.wait_for_file) {
       const deadline = Date.now() + parseNonNegativeInt(action.timeout_ms, 10_000);
       while (!fs.existsSync(action.wait_for_file) && Date.now() < deadline) {

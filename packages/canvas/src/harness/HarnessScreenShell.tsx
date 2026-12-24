@@ -50,7 +50,7 @@ const CAPABILITY_LABELS: Readonly<Record<keyof HarnessCapabilities, string>> = {
   fork: 'Fork conversation',
   reasoning_stream: 'Reasoning stream',
   mcp: 'MCP servers',
-  sub_agents: 'Sub-agents',
+  sub_agents: 'Sub-agents can be turned off',
   plan_windows: 'Plan usage windows',
   list_models: 'List models',
   asset_generation: 'Asset generation',

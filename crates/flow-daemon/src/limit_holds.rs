@@ -131,6 +131,8 @@ impl LimitProbe for AdapterProbe {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(paths.workspace_root.clone()),
+            // A probe starts no sub-agent.
+            sub_agents: Some(false),
         };
         let mut command_line = HarnessCommandLine {
             program: program.to_string_lossy().into_owned(),

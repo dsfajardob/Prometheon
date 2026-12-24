@@ -1599,6 +1599,16 @@ impl RunManager {
             RunLaunch::Config { config, .. } => (config.agents.iter())
                 .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
                 .collect(),
+            // A Prompt Lab run (a cell or the judge) starts no sub-agents: the person confirmed
+            // its cost from an estimate of its prompt alone, and the judge only reads. The same
+            // switch is set on the trial flow's own node below, which the binder reads.
+            RunLaunch::Trial { lab: Some(_), .. } => BTreeMap::from([(
+                NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
+                AgentOverride {
+                    sub_agents: Some(false),
+                    ..AgentOverride::default()
+                },
+            )]),
             RunLaunch::Trial { .. } => BTreeMap::new(),
         };
 
@@ -1733,12 +1743,17 @@ impl RunManager {
                 workspace_root: _,
                 brief,
                 agent,
-                lab: _,
+                lab,
             } => {
                 if let Some(agent) = agent {
                     agents_btree.insert(agent_id.clone(), *agent);
                 }
-                let authored = trial_flow(&agent_id, &brief);
+                let mut authored = trial_flow(&agent_id, &brief);
+                for node in &mut authored.nodes {
+                    if let (Some(_), NodeKind::Agent { overrides, .. }) = (&lab, &mut node.kind) {
+                        overrides.get_or_insert_default().sub_agents = Some(false);
+                    }
+                }
                 validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
                 let bound = bind_flow_graph(
                     authored,
@@ -3779,6 +3794,10 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            sub_agents: flow_engine::invocation_sub_agents(
+                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                caps.sub_agents,
+            ),
         };
         // A granted node reaches the tool service the way every invocation does: the tool MCP
         // server beside its library ones when its CLI takes MCP (else the runner's PATH helper).

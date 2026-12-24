@@ -803,6 +803,8 @@ async fn start_cards_step(
             break;
         }
     }
+    // What the layers explicitly set for the CLI's own sub-agents, the later layer winning.
+    let sub_agents = layers.iter().rev().find_map(|(_, o)| o.sub_agents);
     let resolved = resolve_agent_settings(profile, &layers, &hs, &inst);
     let name = profile.name.clone();
     if !resolved.runnable {
@@ -922,6 +924,7 @@ async fn start_cards_step(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: Some(root),
+        sub_agents,
     };
     let req = InvocationRequest {
         plan: InvocationPlan {

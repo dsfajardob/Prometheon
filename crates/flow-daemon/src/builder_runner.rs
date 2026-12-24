@@ -418,6 +418,7 @@ pub(crate) async fn run_builder_turn(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     cmd.program = program.to_string_lossy().into_owned();
     // Of the user's variables, only what the run environment filter passes: the default rules

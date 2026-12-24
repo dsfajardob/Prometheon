@@ -5,6 +5,7 @@
   "display_name": "Codex",
   "binary_name": "codex",
   "checked_versions": "0.177.1",
+  "sub_agent_token_accounting": "added_separately",
   "default_model": "gpt-5.4",
   "sort_index": 20,
   "estimate_defaults": {

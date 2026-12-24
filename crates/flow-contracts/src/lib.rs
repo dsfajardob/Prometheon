@@ -17,6 +17,7 @@ pub mod environment;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
+pub mod inside;
 pub mod invocations;
 pub mod library;
 pub mod live;
@@ -50,7 +51,7 @@ pub use attention::{
 pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
-    ModelPrice,
+    ModelPrice, SubAgentTokenAccounting,
 };
 pub use chat::{
     CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
@@ -96,6 +97,7 @@ pub use harness::{
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
     RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
+pub use inside::*;
 pub use invocations::*;
 pub use library::*;
 pub use live::*;
@@ -214,8 +216,8 @@ pub use traits::{
     ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
-    WorktreeMergeOutcome, WorktreeOptions,
+    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
+    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{

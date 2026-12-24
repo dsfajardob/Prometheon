@@ -42,9 +42,13 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import {
+  buildSubRunTree,
+  createInsideApiClient,
   createQuestionApiClient,
   parseInvocationRecord,
   selectFirstPendingQuestion,
+  selectInvocationInside,
+  selectLiveInside,
   selectLiveUnreachable,
   selectPendingTotal,
   selectSessionQuestions,
@@ -488,6 +492,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
   // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
+  const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
+  const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
+  const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
+  // The command of a running process is read on demand and handed to its popover; nothing here keeps it.
+  const readProcessCommand = useMemo(() => createInsideApiClient(resolvedApiBaseUrl).readProcessCommand, [resolvedApiBaseUrl]);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -1136,6 +1145,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   key={inspectedInvocationId} invocationId={inspectedInvocationId}
                   loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                   apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
+                  inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
                   onClose={(): void => { setInspectedInvocation(null); }}
                 />
               </Suspense>

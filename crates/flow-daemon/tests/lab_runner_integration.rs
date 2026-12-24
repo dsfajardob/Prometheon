@@ -349,7 +349,9 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
     assert!(
         log.contains("variant")
             && judge.contains("--tools Read,Glob,Grep")
-            && !judge.contains("Bash"),
+            && !judge.contains("Bash")
+            // A lab run starts no sub-agents: its cost was confirmed from its prompt alone.
+            && !log.contains(",Task"),
         "{log}"
     );
     assert!(!state.run_manager.has_active_runs().await);

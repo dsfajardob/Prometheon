@@ -1360,6 +1360,7 @@ async fn record_work_session(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(f.tmp.path().join("ws")),
+            sub_agents: None,
         },
         grants: ToolGrantSet::default(),
         expected_output: None,
