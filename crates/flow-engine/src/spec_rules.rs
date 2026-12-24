@@ -904,6 +904,7 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            child_of: None,
             round_team: None,
             first_estimate: None,
             current_estimate: None,

@@ -1540,7 +1540,7 @@ async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    create_session_as(state, req, None).await
+    Box::pin(create_session_as(state, req, None)).await
 }
 
 /// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
@@ -1815,6 +1815,7 @@ pub(crate) async fn create_session_as(
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
+        tree_flows: None,
         launched_at_utc_ms: now,
     });
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
@@ -1843,6 +1844,7 @@ pub(crate) async fn create_session_as(
         }
     };
     let mut session = Session {
+        child_of: None,
         round_team: None,
         first_estimate: None,
         current_estimate: None,

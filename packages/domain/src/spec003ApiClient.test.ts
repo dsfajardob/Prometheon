@@ -3,6 +3,7 @@ import { createEstimateApiClient } from './estimateApiClient';
 import { computeContinueSessions } from './sessionRules';
 import { createSpec002ApiClient } from './spec002ApiClient';
 import { createSpec003ApiClient, parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
+import { CHILD_SESSION_EVENT_TYPES } from './sessionStore';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -135,5 +136,27 @@ describe('spec003ApiClient repeating rounds', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(report), { status: 200 })));
     const progress = await createSpec002ApiClient('http://127.0.0.1:1').getSpecProgress?.('spc_1');
     expect(progress?.linked_sessions[0]?.status).toBe('BetweenRounds');
+  });
+});
+
+describe('spec003ApiClient child sessions', () => {
+  it('keeps the parent link and the frozen flows of a tree, and leaves them out on an old session', () => {
+    const endpoint = (node_id: string) => ({ node_id, label: node_id, position: { x: 0, y: 0 } });
+    const flow = {
+      schema_version: 1, flow_id: 'flw_art', name: 'Art', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: endpoint('node-start'), end_node: endpoint('node-end'), turns: [], inputs: [], agents: [], loops: [], connections: [],
+    };
+    const link = {
+      parent_session_id: 'ses_p', top_session_id: 'ses_top', parent_node_id: 'art', parent_run_key: 's=ses_p/r=1/t=trn_1/v=1/n=art/i=0',
+      attempt: 2, depth: 2, session_path: ['ses_top', 'ses_p'], start_commits: { fld_1: 'a'.repeat(40) }, paused_with_parent: true,
+    };
+    const launch_snapshot = { flow, skipped_step_ids: [], tree_flows: [{ flow_id: 'flw_art', pinned_version: 3, flow }, { flow_id: 'flw_art', flow }], launched_at_utc_ms: 1 };
+    const parsed = parseSession({ ...makeSession({ id: 'ses_kid' }), child_of: link, launch_snapshot });
+    expect(parsed.child_of).toEqual(link);
+    expect(parsed.launch_snapshot?.tree_flows?.map((f) => [f.flow_id, f.pinned_version, f.flow.name])).toEqual([['flw_art', 3, 'Art'], ['flw_art', undefined, 'Art']]);
+    const old = parseSession({ ...makeSession({ id: 'ses_old' }), launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 } });
+    expect(['child_of' in old, 'tree_flows' in (old.launch_snapshot ?? {})]).toEqual([false, false]);
+    expect(() => parseSession({ ...makeSession({ id: 'ses_bad' }), child_of: { ...link, session_path: 'ses_top' } })).toThrow(/child_of\.session_path/);
+    expect([...CHILD_SESSION_EVENT_TYPES]).toEqual(['child_session_started', 'child_session_ended']);
   });
 });

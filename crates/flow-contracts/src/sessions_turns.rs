@@ -716,6 +716,10 @@ pub struct SessionLaunchSnapshot {
     /// later with none logged uses these. Absent on sessions launched before it was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_yolo: Option<YoloConfig>,
+    /// Every flow the top session's flow steps run, at any depth, as it was when the top session
+    /// started. Set on the top session only; a child takes its flow from its top's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_flows: Option<Vec<crate::FrozenTreeFlow>>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -865,6 +869,9 @@ pub struct Session {
     /// Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<SessionStop>,
+    /// The session whose flow step started this one; missing on a top session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_of: Option<crate::ChildSessionLink>,
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,

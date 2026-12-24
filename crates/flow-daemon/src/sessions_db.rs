@@ -2018,6 +2018,7 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            child_of: None,
             round_team: None,
             first_estimate: None,
             current_estimate: None,

@@ -900,6 +900,11 @@ pub fn collect_types() -> Types {
         .register::<crate::SubFlowGiven>()
         .register::<crate::SubFlowFolderAccess>()
         .register::<crate::FlowSubFlowBindingDef>()
+        // NESTED-01B: a child session's link, its tree's frozen flows and the tree route.
+        .register::<crate::ChildSessionLink>()
+        .register::<crate::FrozenTreeFlow>()
+        .register::<crate::SessionTreeRow>()
+        .register::<crate::SessionTreeResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

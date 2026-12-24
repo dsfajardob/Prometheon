@@ -129,6 +129,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
+            SessionEvent::ChildSessionStarted { .. } => "session.child_session_started",
+            SessionEvent::ChildSessionEnded { .. } => "session.child_session_ended",
             SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
             SessionEvent::ProposalMade { .. } => "session.proposal_made",
@@ -841,10 +843,17 @@ impl WorkspaceEventStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
-        let res = sqlx::query(
+        // An event of a child session carries its tree, read from the session's own row in the
+        // same statement: a read before the insert would make the transaction a reader that
+        // cannot become the writer once another connection has written.
+        let (row_id, top, path): (i64, Option<String>, Option<String>) = sqlx::query_as(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
              invocation_id, top_session_id, session_path_json, kind, payload_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+             COALESCE(?8, (SELECT top_session_id FROM sessions WHERE id = ?2)), \
+             COALESCE(?9, (SELECT json_insert(COALESCE(session_path_json, '[]'), '$[#]', id) \
+                           FROM sessions WHERE id = ?2 AND top_session_id IS NOT NULL)), \
+             ?10, ?11) RETURNING seq, top_session_id, session_path_json",
         )
         .bind(stored.ts_utc_ms)
         .bind(stored.session_id.as_ref().map(SessionId::as_str))
@@ -857,10 +866,13 @@ impl WorkspaceEventStore {
         .bind(path_json.as_deref())
         .bind(event_kind_label(&stored.payload))
         .bind(&payload_json)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|err| ContractError::Database(err.to_string()))?;
-        let row_id = res.last_insert_rowid();
+        stored.top_session_id = top.map(SessionId::new);
+        stored.session_path = (path.as_deref().map(serde_json::from_str))
+            .transpose()
+            .map_err(|e| ContractError::Database(format!("invalid session path: {e}")))?;
         stored.seq = u64::try_from(row_id).map_err(|err| {
             ContractError::Database(format!("invalid event seq '{row_id}': {err}"))
         })?;
@@ -1210,6 +1222,96 @@ mod tests {
             "{elapsed:?}"
         );
         assert_eq!(action.as_deref(), Some("Bash npm test"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_child_sessions_events_carry_its_tree_and_its_parent_hears_of_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::num::NonZeroU32;
+
+        use flow_contracts::SessionStatus;
+
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        for (id, top, path) in [
+            ("ses_top", None, None),
+            ("ses_kid", Some("ses_top"), Some(r#"["ses_top"]"#)),
+            (
+                "ses_grand",
+                Some("ses_top"),
+                Some(r#"["ses_top","ses_kid"]"#),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, \
+                 updated_at_utc_ms, top_session_id, session_path_json) \
+                 VALUES (?1, 'Running', '{}', 1, 1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(top)
+            .bind(path)
+            .execute(ws_db.pool())
+            .await?;
+        }
+        let (top, kid) = (SessionId::from("ses_top"), SessionId::from("ses_kid"));
+        let started = SessionEvent::ChildSessionStarted {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            run_key: "s=ses_top/r=1/t=trn_1/v=1/n=art/i=0".to_owned(),
+            attempt: NonZeroU32::MIN,
+        };
+        let ended = SessionEvent::ChildSessionEnded {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            status: SessionStatus::Completed,
+            reason: None,
+        };
+        let path = |ids: &[&str]| Some(ids.iter().map(|id| SessionId::from(*id)).collect());
+        // (session, event, kind, top session and path it is stored with)
+        let cases = [
+            (&top, started, "session.child_session_started", None, None),
+            (&top, ended, "session.child_session_ended", None, None),
+            (
+                &kid,
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                Some(top.clone()),
+                path(&["ses_top", "ses_kid"]),
+            ),
+            (
+                &SessionId::from("ses_grand"),
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                Some(top.clone()),
+                path(&["ses_top", "ses_kid", "ses_grand"]),
+            ),
+            (
+                &SessionId::from("ses_gone"),
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                None,
+                None,
+            ),
+        ];
+        let mut written = Vec::new();
+        for (session, event, kind, top_session, session_path) in cases {
+            let stored = store
+                .append(NewEvent::session(session.clone(), None, event))
+                .await?;
+            assert_eq!(
+                (&stored.top_session_id, &stored.session_path),
+                (&top_session, &session_path)
+            );
+            let row: String = sqlx::query_scalar("SELECT kind FROM events WHERE seq = ?1")
+                .bind(i64::try_from(stored.seq)?)
+                .fetch_one(ws_db.pool())
+                .await?;
+            assert_eq!(row, kind);
+            written.push(stored);
+        }
+        assert_eq!(store.replay(&EventFilter::default(), 0, 10).await?, written);
         Ok(())
     }
 

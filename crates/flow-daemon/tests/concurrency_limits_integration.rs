@@ -53,6 +53,7 @@ fn ask(session: &str, node: &str, lane: ExecutionLane) -> ExecutionPermitRequest
         run_id: RunId::new(format!("run-{session}")),
         node_id: NodeId::new(node),
         session_id: Some(SessionId::new(session)),
+        top_session_id: None,
         harness_id: HarnessId::new("Fake"),
         local_model: false,
         lane,
