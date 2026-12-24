@@ -102,7 +102,7 @@ fn target_prompt<'a>(agent: &'a AgentProfile, target: &PromptTarget) -> &'a str 
     }
 }
 
-fn is_unsafe_id(id: &str) -> bool {
+pub(crate) fn is_unsafe_id(id: &str) -> bool {
     id.trim_start().starts_with('-') || id.chars().any(char::is_whitespace)
 }
 
@@ -271,7 +271,7 @@ fn average(past: &[TokenUsage]) -> Option<TokenUsage> {
     })
 }
 
-fn tokens_of(text: &str) -> u64 {
+pub(crate) fn tokens_of(text: &str) -> u64 {
     estimate_token_count(text) as u64
 }
 
@@ -644,7 +644,7 @@ const JUDGE_SUMMARY_CHARS: usize = 4000;
 const JUDGE_REASON_CHARS: usize = 1000;
 
 /// `text` trimmed and cut to at most `max` characters.
-fn capped(text: &str, max: usize) -> String {
+pub(crate) fn capped(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 

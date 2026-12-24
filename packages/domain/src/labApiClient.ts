@@ -1,5 +1,6 @@
 import type {
-  AgentId, EntityVersionSummary, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore, VersionOrigin,
+  AgentId, AgentProfile, CoachTrigger, EntityVersionSummary, ImpactRecord, LabProposalId, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewRequest, LabReviewSource, LabReviewStatus,
+  Proposal, ProposalAcceptRequest, ProposalImpact, ProposalLimit, ProposalStatus, ProposalTarget, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore, VersionOrigin,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseRunStatus } from './apiClient';
 import { parseJsonValue } from './libraryApiClient';
@@ -19,6 +20,22 @@ export interface LabTargetOption {
   readonly agentName: string;
   readonly target: PromptTarget;
   readonly current: string;
+  /** True when the agent is a read-only writer whose contract outputs `proposals` (the default experiment reviewer). */
+  readonly defaultReviewer?: boolean | undefined;
+}
+
+/**
+ * Whether `agent` is a read-only prompt writer whose output contract produces `proposals`
+ * (identifies the plugin's contributed improver by contract and metadata, never by id or name — HC1).
+ */
+export function isDefaultExperimentReviewer(agent: AgentProfile): boolean {
+  if (agent.runtime.runtime_kind !== 'cli_harness') return false;
+  const { tools } = agent.runtime;
+  if (tools.edit || tools.shell || tools.web) return false;
+  if (agent.ui_meta?.category !== 'Writer') return false;
+  if (!(agent.ui_meta.capabilities?.includes('read-only-audit') ?? false)) return false;
+  if (agent.output_contract.kind !== 'data') return false;
+  return agent.output_contract.fields?.some((f) => f.name === 'proposals') ?? false;
 }
 
 /** The Prompt Lab routes (`/api/modules/prompt_lab`, in the open project) plus what the workbench reads around them. */
@@ -55,6 +72,15 @@ export interface LabApiClient {
   /** Use this variant: the daemon writes the variant's stored text into the experiment's target prompt, as a version from the experiment. */
   /** `shown` is the prompt text the page compared against: refused when the prompt changed since. */
   readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId, shown: string) => Promise<LabAdoptResponse>;
+  /** Without `confirmed_preflight_hash` the preflight (nothing starts); with the current one, the review it started. */
+  readonly requestReview: (req: LabReviewRequest) => Promise<LabReviewPreflight | LabReview>;
+  /** The reviews and proposals resting on `source`, or every one of the project (the inbox); newest first. */
+  readonly listProposals: (source?: LabReviewSource) => Promise<LabProposalsResponse>;
+  readonly acceptProposal: (id: LabProposalId, req: ProposalAcceptRequest) => Promise<Proposal>;
+  readonly refuseProposal: (id: LabProposalId) => Promise<Proposal>;
+  readonly undoProposal: (id: LabProposalId) => Promise<Proposal>;
+  /** Stops a running review through its run's cancel route (`LabReview.run_id`). */
+  readonly stopReview: (runId: RunId) => Promise<unknown>;
 }
 
 type P<T> = (v: unknown, f: string) => T;
@@ -261,6 +287,86 @@ const parsePreflight: P<LabPreflight> = (v, f) => {
     preflight_hash: at(r, 'preflight_hash', str, f),
   };
 };
+const TRIGGERS: readonly CoachTrigger[] = ['manual', 'offer_after_session'];
+const REVIEW_STATES: readonly LabReviewStatus[] = ['running', 'succeeded', 'failed', 'discarded', 'cancelled'];
+const PROPOSAL_STATES: readonly ProposalStatus[] = ['pending', 'accepted', 'accepted_after_edit', 'refused', 'undone'];
+const parseSource: P<LabReviewSource> = (v, f) => {
+  const r = expectRecord(v, f);
+  if (r['kind'] === 'session') return { kind: 'session', session_id: at(r, 'session_id', str, f) };
+  return r['kind'] === 'experiment' ? { kind: 'experiment', experiment_id: at(r, 'experiment_id', str, f) } : bad(f);
+};
+const parseLimit: P<ProposalLimit> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'agent_timeout_secs': case 'agent_max_turns': case 'agent_max_consults': return { kind: r['kind'], agent_id: at(r, 'agent_id', str, f) };
+    case 'loop_max_iterations': return { kind: 'loop_max_iterations', flow_id: at(r, 'flow_id', str, f), node_id: at(r, 'node_id', str, f) };
+    case 'talk_line_max_messages': return { kind: 'talk_line_max_messages', flow_id: at(r, 'flow_id', str, f), talk_line_id: at(r, 'talk_line_id', str, f) };
+    default: return bad(f);
+  }
+};
+const parseProposalTarget: P<ProposalTarget> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'agent_model': case 'agent_effort': return { kind: r['kind'], agent_id: at(r, 'agent_id', str, f) };
+    case 'talk_line': return { kind: 'talk_line', flow_id: at(r, 'flow_id', str, f), talk_line_id: at(r, 'talk_line_id', str, f) };
+    case 'limit': return { kind: 'limit', limit: at(r, 'limit', parseLimit, f) };
+    default: return parseTarget(v, f);
+  }
+};
+const parseImpactRecord: P<ImpactRecord> = (v, f) => {
+  const r = expectRecord(v, f);
+  const n = (k: string): number => at(r, k, num, f);
+  return { runs: n('runs'), succeeded: n('succeeded'), outputs_refused: n('outputs_refused'), stuck: n('stuck'), fallback_moves: n('fallback_moves') };
+};
+const parseImpact: P<ProposalImpact> = (v, f) => {
+  const r = expectRecord(v, f);
+  const around = r['runs_around'] === true ? { runs_around: true } : {};
+  return { before: at(r, 'before', parseImpactRecord, f), after: at(r, 'after', parseImpactRecord, f), min_runs_threshold: at(r, 'min_runs_threshold', num, f), ...around };
+};
+const parseProposal: P<Proposal> = (v, f) => {
+  const r = expectRecord(v, f);
+  const e = expectRecord(r['evidence'], `${f}.evidence`);
+  return {
+    proposal_id: at(r, 'proposal_id', str, f), review_id: at(r, 'review_id', str, f), target: at(r, 'target', parseProposalTarget, f),
+    before: at(r, 'before', opt(str), f), proposed: at(r, 'proposed', str, f), applied: at(r, 'applied', opt(str), f), diff: at(r, 'diff', str, f),
+    reason: at(r, 'reason', str, f),
+    evidence: e['kind'] === 'session' ? { kind: 'session', session_id: at(e, 'session_id', str, f), run_ids: at(e, 'run_ids', expectStringArray, f) }
+      : e['kind'] === 'experiment' ? { kind: 'experiment', experiment_id: at(e, 'experiment_id', str, f) } : bad(`${f}.evidence`),
+    author_agent_id: at(r, 'author_agent_id', str, f), status: at(r, 'status', oneOf(PROPOSAL_STATES), f),
+    produced_revision: at(r, 'produced_revision', opt(num), f), undo_revision: at(r, 'undo_revision', opt(num), f), created_at_utc_ms: at(r, 'created_at_utc_ms', num, f),
+    accepted_at_utc_ms: at(r, 'accepted_at_utc_ms', opt(num), f), settled_at_utc_ms: at(r, 'settled_at_utc_ms', opt(num), f),
+  };
+};
+const parseReview: P<LabReview> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    review_id: at(r, 'review_id', str, f), source: at(r, 'source', parseSource, f), agent_id: at(r, 'agent_id', str, f), status: at(r, 'status', oneOf(REVIEW_STATES), f),
+    run_id: at(r, 'run_id', opt(str), f), proposals: at(r, 'proposals', num, f), detail: at(r, 'detail', opt(str), f),
+    requested_at_utc_ms: at(r, 'requested_at_utc_ms', num, f), finished_at_utc_ms: at(r, 'finished_at_utc_ms', opt(num), f),
+  };
+};
+const parseReviewPreflight: P<LabReviewPreflight> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    source: at(r, 'source', parseSource, f), agent_id: at(r, 'agent_id', str, f), harness_id: at(r, 'harness_id', str, f), model: at(r, 'model', opt(str), f),
+    plan_label: at(r, 'plan_label', opt(str), f), runs: at(r, 'runs', num, f), estimated_tokens: at(r, 'estimated_tokens', parseUsage, f),
+    estimated_cost_usd: at(r, 'estimated_cost_usd', opt(num), f), preflight_hash: at(r, 'preflight_hash', str, f),
+  };
+};
+/** `POST /reviews` answers 200 with the preflight or 202 with the review it started; a review has a `review_id`. */
+const parseReviewAnswer: P<LabReviewPreflight | LabReview> = (v, f) => (expectRecord(v, f)['review_id'] === undefined ? parseReviewPreflight(v, f) : parseReview(v, f));
+const parseLabProposals: P<LabProposalsResponse> = (v, f) => {
+  const r = expectRecord(v, f);
+  const c = expectRecord(r['coach'], `${f}.coach`);
+  return {
+    coach: { coach_agent_id: at(c, 'coach_agent_id', opt(str), f), trigger: at(c, 'trigger', oneOf(TRIGGERS), f) },
+    reviews: at(r, 'reviews', list(parseReview), f),
+    proposals: at(r, 'proposals', list((x, g) => {
+      const e = expectRecord(x, g);
+      return { proposal: at(e, 'proposal', parseProposal, g), impact: at(e, 'impact', opt(parseImpact), g) };
+    }), f),
+  };
+};
 export const parseLabRunEvent: P<LabRunEvent> = (v, f) => {
   const r = expectRecord(v, f);
   switch (r['kind']) {
@@ -288,12 +394,14 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
     const { kind, id } = owner(t);
     return (await fetchJsonWithEtag(`${base}/api/${kind}s/${encodeURIComponent(id)}`, { method: 'GET' }, () => null)).revision;
   };
-  const url = (id: LabExperimentId | null, tail = ''): string => {
+  /** A route of the module in the open project; `query` goes after `project_id`. */
+  const mod = (path: string, query = ''): string => {
     const project = projectId();
     if (project === null) throw new Error('Open a project to use the Prompt Lab.');
-    const exp = id === null ? '' : `/${encodeURIComponent(id)}`;
-    return `${base}/api/modules/prompt_lab/experiments${exp}${tail}?project_id=${encodeURIComponent(project)}`;
+    return `${base}/api/modules/prompt_lab${path}?project_id=${encodeURIComponent(project)}${query}`;
   };
+  const url = (id: LabExperimentId | null, tail = ''): string => mod(`/experiments${id === null ? '' : `/${encodeURIComponent(id)}`}${tail}`);
+  const proposal = (id: LabProposalId, act: string): string => mod(`/proposals/${encodeURIComponent(id)}/${act}`);
   const send = <T>(method: string, u: string, body: unknown, p: P<T>): Promise<T> =>
     fetchJson(u, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, (raw) => p(raw, 'body'));
   const read = <T>(u: string, p: P<T>): Promise<T> => fetchJson(u, { method: 'GET' }, (raw) => p(raw, 'body'));
@@ -304,7 +412,11 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const [all, summaries] = await Promise.all([agents.listAgents(project ?? undefined), flows.listFlows()]);
       const cli = all.flatMap((a) => (a.runtime.runtime_kind === 'cli_harness' ? [{ a, rt: a.runtime }] : []));
       const out: LabTargetOption[] = cli.flatMap(({ a, rt }) => [
-        { key: `system:${a.id}`, label: `${a.name} · system prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_system_prompt', agent_id: a.id }, current: rt.system_prompt },
+        {
+          key: `system:${a.id}`, label: `${a.name} · system prompt`, agentId: a.id, agentName: a.name,
+          target: { kind: 'agent_system_prompt', agent_id: a.id }, current: rt.system_prompt,
+          ...(isDefaultExperimentReviewer(a) ? { defaultReviewer: true } : {}),
+        },
         { key: `main:${a.id}`, label: `${a.name} · task prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_main_prompt', agent_id: a.id }, current: rt.main_prompt },
       ]);
       for (const g of await Promise.all(summaries.map((s) => flows.getFlow(s.id)))) {
@@ -376,5 +488,15 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const headers = { 'If-Match': `"${String(revision)}"` };
       return fetchJson(u, { method: 'POST', headers }, (raw) => parseAdopt(raw, 'body'));
     },
+    requestReview: async (req) => send('POST', mod('/reviews'), req, parseReviewAnswer),
+    listProposals: async (source) => {
+      const query = source === undefined ? '' : source.kind === 'session' ? `&session_id=${encodeURIComponent(source.session_id)}`
+        : `&experiment_id=${encodeURIComponent(source.experiment_id)}`;
+      return read(mod('/proposals', query), parseLabProposals);
+    },
+    acceptProposal: async (id, req) => send('POST', proposal(id, 'accept'), req, parseProposal),
+    refuseProposal: async (id) => send('POST', proposal(id, 'refuse'), {}, parseProposal),
+    undoProposal: async (id) => send('POST', proposal(id, 'undo'), {}, parseProposal),
+    stopReview: async (runId) => flows.cancelRun(runId),
   };
 }

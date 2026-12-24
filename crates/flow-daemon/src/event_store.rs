@@ -127,6 +127,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
+            SessionEvent::ProposalMade { .. } => "session.proposal_made",
+            SessionEvent::ProposalSettled { .. } => "session.proposal_settled",
             SessionEvent::ChatMessage { .. } => "session.chat_message",
         },
     }

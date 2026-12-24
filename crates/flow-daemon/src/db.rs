@@ -13,10 +13,10 @@ use flow_contracts::{
     AgentId, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AssetStore, BackupContentCounts,
     Blake3Hash, BreakReason, CardId, CommitAuthorMode, ComposedSystemPrompt, ContractError,
     ContractResult, DeliveryPolicy, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue,
-    LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult,
-    PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch,
-    RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind, TokenUsage,
-    TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
+    LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
+    TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -105,7 +105,7 @@ const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 41;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 42;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1006,6 +1006,20 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Marks a trial as the one run of a Prompt Lab review.
+    pub async fn set_trial_review(
+        &self,
+        id: &RunId,
+        review: &LabReviewId,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE trial_runs SET review_id = ?1 WHERE run_id = ?2")
+            .bind(review.as_str())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_trial_output_check(
         &self,
         id: &RunId,
@@ -1044,24 +1058,25 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row6 = (
+        type Row7 = (
             String,
             String,
             i64,
             Option<i64>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let sql =
-            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json
-                   FROM trial_runs t JOIN runs r ON r.id = t.run_id
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json,
+                   t.review_id FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row6> = sqlx::query_as(sql)
+        let rows: Vec<Row7> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw, lab)| {
+            .map(|(rid, st, started, finished, raw, lab, review)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -1073,6 +1088,7 @@ impl WorkspaceDb {
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
                     lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
+                    review: review.map(LabReviewId::new),
                 })
             })
             .collect()
@@ -1366,6 +1382,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC011_QUESTIONS).await?;
     // Indexes for Needs you and What happened reads (EPC-011 FTR-ATTENTION, step 41).
     apply_additive_migration(pool, MIGRATION_EPC011_EVENTS_KIND_INDEX).await?;
+    // The Prompt Lab review a trial ran for (`TrialRunSummary::review`) (step 42; written as 38
+    // on the EPC-014 branch while `dev` took 38 to 41 for EPC-018 and EPC-011).
+    apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN review_id TEXT").await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2791,7 +2810,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (41, 41));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2861,7 +2880,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (41, 41));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2908,7 +2927,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (41, 41));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',

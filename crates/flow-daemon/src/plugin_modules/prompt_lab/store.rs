@@ -1,8 +1,9 @@
 //! The Prompt Lab's own SQLite file, `<workspace>/.prometheon/plugins/<plugin id>/lab.db`:
-//! experiments (with their cases and variants), cells, the user's marks and the judges' verdicts,
-//! each as JSON under its key. Created on the first write; a read opens it read-only, takes no
-//! lock and creates nothing. Nothing is written when a folder on its way, or the file itself, is a
-//! symlink. Nothing goes in the data directory or the workspace store.
+//! experiments (with their cases and variants), cells, the user's marks, the judges' verdicts, and
+//! the coach's reviews and proposals ([`super::proposals`]), each as JSON under its key. Created
+//! on the first write; a read opens it read-only, takes no lock and creates nothing. Nothing is
+//! written when a folder on its way, or the file itself, is a symlink. Nothing goes in the data
+//! directory or the workspace store.
 
 use std::path::{Path, PathBuf};
 
@@ -18,9 +19,18 @@ use sqlx::{
 use crate::error::DaemonError;
 
 const FILE: &str = "lab.db";
-/// `PRAGMA user_version` of the file; a newer file is never written. Tables only ever gain.
+/// `PRAGMA user_version` of the file; a newer file is never written. Tables only ever gain: a
+/// table added later is created by the next write and leaves the version as it is, so an older
+/// daemon still writes the file.
 const SCHEMA_VERSION: i64 = 1;
-const TABLES: [&str; 4] = ["experiments", "cells", "marks", "verdicts"];
+const TABLES: [&str; 6] = [
+    "experiments",
+    "cells",
+    "marks",
+    "verdicts",
+    "reviews",
+    "proposals",
+];
 
 pub struct LabStore {
     path: PathBuf,
@@ -70,7 +80,7 @@ impl LabStore {
         false
     }
 
-    async fn write(&self) -> Result<SqliteConnection, DaemonError> {
+    pub(super) async fn write(&self) -> Result<SqliteConnection, DaemonError> {
         if self.through_symlink().await {
             let msg = format!("{} is reached through a symlink", self.path.display());
             return Err(DaemonError::Unprocessable(msg));
@@ -137,6 +147,31 @@ impl LabStore {
         rows.iter()
             .map(|r| serde_json::from_str(r).map_err(DaemonError::from))
             .collect()
+    }
+
+    /// Every `(first column, k, json)` row of `table`; empty when the file, or the table (a file
+    /// from before it), is not there. Opened read-only, without a lock; creates nothing.
+    pub(super) async fn list_all(
+        &self,
+        table: &str,
+    ) -> Result<Vec<(String, String, String)>, DaemonError> {
+        if !tokio::fs::try_exists(&self.path).await? {
+            return Ok(Vec::new());
+        }
+        let opts = SqliteConnectOptions::new().filename(&self.path);
+        let mut conn = opts.read_only(true).connect().await?;
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1";
+        let there: Option<i64> = sqlx::query_scalar(sql)
+            .bind(table)
+            .fetch_optional(&mut conn)
+            .await?;
+        if there.is_none() {
+            return Ok(Vec::new());
+        }
+        let sql = format!("SELECT experiment_id, k, json FROM {table}");
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
+            .fetch_all(&mut conn)
+            .await?)
     }
 
     /// Every experiment of the file, by id; empty when the file is not there. Opened read-only,

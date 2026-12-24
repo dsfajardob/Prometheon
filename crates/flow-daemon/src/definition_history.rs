@@ -280,7 +280,8 @@ pub(crate) async fn record_version_with_origin(
 /// The 422 field error for an origin a save sent from outside may not name. A generic save is a
 /// manual edit (it names none or `manual_edit`); an experiment's version is written only by the
 /// Prompt Lab's adopt route, a restore only by the restore route, an original only by the first
-/// save of a definition without history, and an accepted proposal by no route yet.
+/// save of a definition without history, and an accepted proposal only by the Prompt Lab's accept
+/// route.
 #[must_use]
 pub(crate) fn wire_origin_error(origin: Option<&VersionOrigin>) -> Option<FieldValidationError> {
     match origin {

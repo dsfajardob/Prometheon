@@ -1605,6 +1605,16 @@ export type CleanCodeViolation = {
 	pattern: string,
 };
 
+/**
+ *  When a session review is offered. Neither value starts a run: a review always waits for the
+ *  user's click on its stated run count (D-088).
+ */
+export type CoachTrigger = 
+/**  Only where the user asks for one. */
+"manual" | 
+/**  A finished session shows the offer of a review first. It still starts only on the click. */
+"offer_after_session";
+
 export type CodeLanguage = "Python" | "Shell";
 
 export type CodeNodeStdinPayload = {
@@ -3953,6 +3963,24 @@ export type IdentityOverview = {
 	commands?: string[],
 };
 
+/**
+ *  What the invocations behind a proposal's target did over one stretch of time, each outcome
+ *  its own count and never blended into one number (D-089). Counted over real work invocations
+ *  of this workspace (never a demo, a consult, a trial or a lab run): those of the target's
+ *  agent, or of the flow nodes the target belongs to. Zero means none happened, not unknown.
+ */
+export type ImpactRecord = {
+	/**  Invocations counted. The other counts are parts of it and may overlap. */
+	runs: number,
+	succeeded: number,
+	/**  Invocations whose output the output check refused at least once. */
+	outputs_refused: number,
+	/**  Invocations the guard stopped as stuck. */
+	stuck: number,
+	/**  Invocations that moved to a fallback. */
+	fallback_moves: number,
+};
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -4388,6 +4416,17 @@ export type LabCell = {
 /**  Where a cell is. A running cell the user stops becomes `Skipped` with `UserStopped`. */
 export type LabCellStatus = { kind: "queued" } | { kind: "running" } | { kind: "succeeded" } | { kind: "failed" } | { kind: "skipped"; reason: LabStopReason };
 
+/**
+ *  The coach settings in force for one project: the plugin's settings with every layer applied
+ *  ([`crate::EffectivePlugin::settings`]). They stay plugin settings (a project's change is in
+ *  `ProjectSettingsFile::plugins`); the project settings file has no field of its own for them.
+ */
+export type LabCoachSettings = {
+	/**  `None` until the user chooses a coach. */
+	coach_agent_id?: AgentId | null,
+	trigger: CoachTrigger,
+};
+
 /**  One rubric criterion's scores for one arm, over every verdict that scored it. */
 export type LabCriterionMean = {
 	criterion_id: string,
@@ -4523,6 +4562,110 @@ export type LabPreflight = {
 
 /**  A change to a prompt that a user accepted in the Prompt Lab. */
 export type LabProposalId = string;
+
+/**
+ *  The answer to `GET /proposals`: with `session_id` or `experiment_id`, the reviews and
+ *  proposals resting on that session or experiment; with neither, every one of the workspace
+ *  (the inbox). Newest first.
+ */
+export type LabProposalsResponse = {
+	/**  The coach settings in force for the project. */
+	coach: LabCoachSettings,
+	reviews: LabReview[],
+	proposals: ProposalView[],
+};
+
+/**  One review as kept in the Prompt Lab's file. */
+export type LabReview = {
+	review_id: LabReviewId,
+	source: LabReviewSource,
+	/**  The agent that ran it, as resolved when it started. */
+	agent_id: AgentId,
+	status: LabReviewStatus,
+	/**  Its one run, a trial run in a scratch folder. `None` only when no run could start. */
+	run_id?: RunId | null,
+	/**  How many proposals it stored. Zero when it found nothing to change or did not succeed. */
+	proposals: number,
+	/**
+	 *  One sentence saying why it failed or was discarded, or what of its reply was left out
+	 *  (a proposal naming a target that does not exist, a value the secret scan flags).
+	 */
+	detail?: string | null,
+	requested_at_utc_ms: number,
+	/**  `None` while it runs. */
+	finished_at_utc_ms?: number | null,
+};
+
+/**  One review: one read-only run of one agent. */
+export type LabReviewId = string;
+
+/**
+ *  What a review would cost, shown before anything runs. Tokens and cost are estimates from the
+ *  size of what the agent is given and from catalog prices, never measurements.
+ */
+export type LabReviewPreflight = {
+	source: LabReviewSource,
+	agent_id: AgentId,
+	harness_id: HarnessId,
+	/**  `None` runs the harness's default model. */
+	model?: string | null,
+	/**  The plan as the CLI reports it; `None` when it reports none. */
+	plan_label?: string | null,
+	/**  The runs the review starts: always 1. */
+	runs: number,
+	/**  An estimate. */
+	estimated_tokens: TokenUsage,
+	/**  An estimate; `None` when the model has no catalog price. */
+	estimated_cost_usd?: number | null,
+	/**
+	 *  Covers the source, the agent with its harness and model, and the text the agent would be
+	 *  given, so a record or an agent that changed since makes the confirmation stale.
+	 */
+	preflight_hash: Blake3Hash,
+	/**
+	 *  One plain sentence when the review's CLI does not keep to the tool limits a run is given:
+	 *  it can still read the project's files. `None` where the review runs with no file tools.
+	 */
+	file_access?: string | null,
+};
+
+/**
+ *  The body of `POST /reviews`. Without `confirmed_preflight_hash` the answer is the
+ *  [`LabReviewPreflight`] and nothing starts; sent again with that preflight's hash, the one run
+ *  starts. A hash that is no longer current is answered 409 `preflight_changed`.
+ */
+export type LabReviewRequest = {
+	source: LabReviewSource,
+	/**
+	 *  The reviewing agent. Required for an experiment (the improver the user picked). Left out
+	 *  for a session, where the project's [`LAB_SETTING_COACH_AGENT_ID`] setting decides.
+	 */
+	agent_id?: AgentId | null,
+	confirmed_preflight_hash?: Blake3Hash | null,
+};
+
+/**  What a review read, and so what its proposals rest on. */
+export type LabReviewSource = 
+/**  A finished session of this workspace. */
+{ kind: "session"; session_id: SessionId } | 
+/**  An experiment of this workspace's Prompt Lab. */
+{ kind: "experiment"; experiment_id: LabExperimentId };
+
+/**  Where a review is. */
+export type LabReviewStatus = 
+/**  Its one run is going. */
+"running" | 
+/**  The run ended and its proposals, possibly none, are stored as pending. */
+"succeeded" | 
+/**  The run failed, or its reply held nothing readable. */
+"failed" | 
+/**
+ *  Its reply was thrown away. No longer written: a change to the project or a definition
+ *  while it ran is now said in a succeeded review's `detail`; kept for reviews stored before.
+ */
+"discarded" | 
+/**  The user or Emergency Stop ended the run. */
+"cancelled";
 
 /**
  *  The criteria a judge scores. Validated purely (positive weights, unique safe ids, no secret)
@@ -6120,6 +6263,156 @@ export type PromptVariant = {
 	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
+/**
+ *  One change an agent proposed, with its reason and what it rests on. Written by the Prompt Lab
+ *  host module only, in its own file in the plugin's data folder of the workspace; a pending or
+ *  refused proposal has changed no definition.
+ * 
+ *  Values are text: a prompt, a task or a talk line's purpose as it is, a limit as a whole
+ *  number in decimal, a model or an effort as its id. Each passes the shared secret scan before
+ *  it is stored and again before it is written to a definition.
+ */
+export type Proposal = {
+	proposal_id: LabProposalId,
+	/**  The review that made it. */
+	review_id: LabReviewId,
+	target: ProposalTarget,
+	/**
+	 *  The target's value when the review read it. `None` when the setting was not set there
+	 *  (no task on the node, no effort, no purpose, no cap); never an empty stand-in.
+	 */
+	before?: string | null,
+	/**  The value the agent proposed, never changed afterwards. */
+	proposed: string,
+	/**
+	 *  The value the acceptance wrote: `proposed`, or the user's edit of it. `None` until
+	 *  accepted. An undo is refused when the target no longer holds it.
+	 */
+	applied?: string | null,
+	/**
+	 *  A unified diff from `before` to `applied` once accepted, to `proposed` until then.
+	 *  Rendered by the pure proposal rules, never by a screen.
+	 */
+	diff: string,
+	/**  Why the agent proposes it, in its own words. */
+	reason: string,
+	evidence: ProposalEvidence,
+	/**  The agent that ran the review. */
+	author_agent_id: AgentId,
+	status: ProposalStatus,
+	/**
+	 *  The revision the acceptance wrote in the history of the target's definition. `None`
+	 *  until accepted.
+	 */
+	produced_revision?: number | null,
+	/**  The revision the undo wrote in that same history. `None` unless undone. */
+	undo_revision?: number | null,
+	created_at_utc_ms: number,
+	/**
+	 *  When the acceptance was written; kept after an undo, so the record after it still has
+	 *  its start. `None` until accepted.
+	 */
+	accepted_at_utc_ms?: number | null,
+	/**  When the user last accepted, refused or undid it. `None` while pending. */
+	settled_at_utc_ms?: number | null,
+};
+
+/**  The body of `POST /proposals/{id}/accept`. */
+export type ProposalAcceptRequest = {
+	/**
+	 *  The user's edit of the proposed value, written in its place (the proposal becomes
+	 *  `accepted_after_edit`). Left out: the proposed value is written as it is.
+	 */
+	edited_value?: string | null,
+};
+
+/**  The record one proposal rests on. */
+export type ProposalEvidence = 
+/**
+ *  A finished session. `run_ids` are the runs of that session the reason points at; empty
+ *  when the agent named none that exist there (the proposal then rests on the session as a
+ *  whole).
+ */
+{ kind: "session"; session_id: SessionId; run_ids: RunId[] } | 
+/**  The cells, marks and verdicts of one experiment. */
+{ kind: "experiment"; experiment_id: LabExperimentId };
+
+/**
+ *  The record before and after an accepted proposal. Computed on every read from the
+ *  workspace's invocations (read-only) and never stored.
+ */
+export type ProposalImpact = {
+	/**
+	 *  Invocations that started before `Proposal::accepted_at_utc_ms` and since the previous
+	 *  accepted or undone change of the same target (or the start of the record).
+	 */
+	before: ImpactRecord,
+	/**
+	 *  Invocations that started after it and before its undo (`Proposal::settled_at_utc_ms`) or
+	 *  the next accepted or undone change of the same target, whichever is first.
+	 */
+	after: ImpactRecord,
+	/**
+	 *  With fewer runs than this on either side, a screen shows the counts and compares
+	 *  nothing (the same threshold as `AgentPerformanceRecord::min_runs_threshold`).
+	 */
+	min_runs_threshold: number,
+	/**
+	 *  The runs counted are those around the setting, not its own (a round limit: every step of
+	 *  its flow; a talk line: the steps at its two ends), so a screen draws no success rate.
+	 */
+	runs_around?: boolean,
+};
+
+/**  A numeric limit a proposal changes. Its value is a whole number written in decimal. */
+export type ProposalLimit = 
+/**  `InvocationBudgets::timeout_secs` of an agent, in seconds. */
+{ kind: "agent_timeout_secs"; agent_id: AgentId } | 
+/**  `InvocationBudgets::max_turns` of an agent. */
+{ kind: "agent_max_turns"; agent_id: AgentId } | 
+/**  `InvocationBudgets::max_consults` of an agent. */
+{ kind: "agent_max_consults"; agent_id: AgentId } | 
+/**  `LoopPolicy::max_iterations` of a loop node of a flow: its rounds. */
+{ kind: "loop_max_iterations"; flow_id: FlowId; node_id: NodeId } | 
+/**  `FlowTalkLineDef::max_messages` of a talk line of a flow. */
+{ kind: "talk_line_max_messages"; flow_id: FlowId; talk_line_id: string };
+
+/**
+ *  Where a proposal is. Only the user moves it out of `Pending`; `Refused` and `Undone` are
+ *  final, and only an accepted proposal can be undone.
+ */
+export type ProposalStatus = "pending" | 
+/**  Written as proposed. */
+"accepted" | 
+/**  Written with the user's own edit of the proposed value. */
+"accepted_after_edit" | 
+/**  Nothing was written: the target is byte for byte as it was. */
+"refused" | 
+/**  Accepted, then the value before was written back as a new version. */
+"undone";
+
+/**
+ *  The one setting of one definition a proposal changes. The first three kinds are those of
+ *  [`crate::PromptTarget`], with the same wire shape. The definition is the agent or the flow the
+ *  target names; its history is where an accepted proposal becomes a version.
+ */
+export type ProposalTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
+/**  The task of one agent node of a flow (`AgentOverride::main_prompt` on the node). */
+{ kind: "flow_node_task"; flow_id: FlowId; node_id: NodeId } | 
+/**  What the agents of one talk line talk about (`FlowTalkLineDef::purpose`). */
+{ kind: "talk_line"; flow_id: FlowId; talk_line_id: string } | { kind: "limit"; limit: ProposalLimit } | 
+/**  An agent's model id (`AgentRuntimeConfig::CliHarness::model`). */
+{ kind: "agent_model"; agent_id: AgentId } | 
+/**  An agent's effort id (`AgentRuntimeConfig::CliHarness::effort`). */
+{ kind: "agent_effort"; agent_id: AgentId };
+
+/**  One proposal as listed. */
+export type ProposalView = {
+	proposal: Proposal,
+	/**  Only for an accepted or undone proposal. */
+	impact?: ProposalImpact | null,
+};
+
 /**  A document a passed check made read-only for later steps, as it was when it was locked. */
 export type ProtectedDocumentSnapshot = {
 	/**
@@ -7358,6 +7651,26 @@ attempt?: number | null } |
  */
 { type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
 /**
+ *  A review of this session by the Prompt Lab stored a proposal as pending (FTR-COACH).
+ *  Nothing changed: the proposal is in the plugin's own file in the workspace and no
+ *  definition was written. Logged in the reviewed session only (a proposal that rests on an
+ *  experiment has no session and logs nothing), after the proposal is stored.
+ */
+{ type: "proposal_made"; proposal_id: LabProposalId; review_id: LabReviewId; target: ProposalTarget; 
+/**  The agent that ran the review. */
+author_agent_id: AgentId } | 
+/**
+ *  The user accepted, refused or undid a proposal made from this session (nobody else
+ *  can); `status` is never `pending`. Logged after the definition file and the proposal
+ *  were written.
+ */
+{ type: "proposal_settled"; proposal_id: LabProposalId; status: ProposalStatus; 
+/**
+ *  The revision written in the history of the target's definition: the acceptance's,
+ *  or the undo's. `None` for a refusal, which writes nothing.
+ */
+revision?: number | null } | 
+/**
  *  A message was added to one of the session's chat threads, by the user, the coordinator,
  *  an agent or the app. Carries the message as the API gives it and is stored in the same
  *  transaction as the message's row. The session engine does not act on it.
@@ -8259,6 +8572,11 @@ export type TrialRunSummary = {
 	passed?: boolean | null,
 	/**  The Prompt Lab cell this trial ran for; `None` for a trial the user started by hand. */
 	lab?: LabRunRef | null,
+	/**
+	 *  The Prompt Lab review this trial ran for (FTR-COACH); `None` for every other trial.
+	 *  Like `lab`, it marks a run the lab started: one that takes a pool permit.
+	 */
+	review?: LabReviewId | null,
 };
 
 /**  `GET /api/trials/{run_id}`: the run with what makes it a trial. */
