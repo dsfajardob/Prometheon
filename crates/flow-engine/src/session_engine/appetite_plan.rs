@@ -9,7 +9,8 @@ use std::{collections::BTreeSet, fmt::Write as _, num::NonZeroU32};
 
 use flow_contracts::{
     AppetiteChoice, BoardColumn, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowTurnDef,
-    OutputKind, PromptPartOrigin, SessionCard, SessionId, StepSkipCondition, StructuredCardDraft,
+    OutputKind, PromptPartOrigin, SessionCard, SessionId, StepSegment, StepSkipCondition,
+    StructuredCardDraft,
     catalog::{EstimateRange, HarnessEstimateDefaults},
 };
 
@@ -28,10 +29,13 @@ pub enum PlanRole {
 }
 
 /// The flow's spec step, by contract. With a Cards step, only the steps before the first one
-/// are considered.
+/// are considered; a step marked before or after the rounds never is.
 #[must_use]
 pub fn spec_step(steps: &[FlowTurnDef]) -> Option<&FlowTurnDef> {
-    let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
+    let main = steps
+        .iter()
+        .filter(|s| s.effective_segment() == StepSegment::Main);
+    let mut ordered: Vec<&FlowTurnDef> = main.collect();
     ordered.sort_by_key(|s| s.order_index);
     let cards = (ordered.iter())
         .find(|s| s.output_kind == Some(OutputKind::Cards))
@@ -333,6 +337,30 @@ mod tests {
             (round_minutes(22.5), round_minutes(90.0)),
             ("22.5".to_owned(), "90".to_owned())
         );
+        Ok(())
+    }
+
+    /// A step marked before the rounds is never the spec step, even a `Text` one with
+    /// protected documents: it is not asked for the `Size:` line; the main step after it is.
+    #[test]
+    fn a_before_text_step_is_not_the_spec_step() -> TestResult {
+        use serde_json::json;
+        let plan = step("plan", 3, json!({"output_kind": "Cards"}))?;
+        let spec = step("spec", 2, json!({"output_kind": "Text", "segment": "main"}))?;
+        let before = json!({"output_kind": "Text", "segment": "before"});
+        let research = step("research", 1, before.clone())?;
+        let mut kept = before;
+        kept["protected_documents"] = json!(["spec.md"]);
+        let kept = step("research", 1, kept)?;
+        for (steps, want) in [
+            (vec![research.clone(), plan.clone()], None),
+            (vec![kept.clone(), plan.clone()], None),
+            (vec![research.clone(), spec, plan], Some("spec")),
+        ] {
+            assert_eq!(spec_step(&steps).map(|s| s.id.as_str()), want);
+            let first = steps.first().ok_or("steps")?;
+            assert_eq!(plan_role(&steps, first), None);
+        }
         Ok(())
     }
 
