@@ -22,6 +22,7 @@ import type {
   OutputKind,
   ValidateFlowResponse,
   ValidationDiagnostic,
+  ValidationError,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseFlowTurnDef } from './apiClient';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -275,6 +276,23 @@ describe('flow graph validation', () => {
         },
       },
     ]);
+  });
+
+  it('closes no cycle with a handoff to the next round or a talk line (twin of validate_flow)', () => {
+    const link = (from: NodeId, to: NodeId, interaction: FlowEdge['interaction'] = null): FlowEdge => ({
+      id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward', interaction,
+    });
+    const graph = (edges: FlowEdge[]): FlowGraph => ({ id: 'f', name: 'F', description: '', nodes: [makeHarnessNode('a'), makeHarnessNode('b')], edges });
+    const cases: ReadonlyArray<readonly [FlowEdge, ValidationError[]]> = [
+      [link('b', 'a', 'NextRound'), []],
+      [link('b', 'b', 'NextRound'), []],
+      [link('b', 'a', 'Conversation'), []],
+      [link('b', 'a', 'OutputHandoff'), [{ UnguardedCycle: { nodes: ['a', 'b'] } }]],
+      [link('b', 'b'), [{ UnguardedCycle: { nodes: ['b'] } }]],
+    ];
+    for (const [back, expected] of cases) expect(validateFlowGraph(graph([link('a', 'b'), back]))).toEqual(expected);
+    // A cycle of handoffs is not laid at the door of a proposed edge to the next round.
+    expect(validateProposedEdge(graph([link('a', 'b'), link('b', 'a')]), { ...link('a', 'b', 'NextRound'), id: 'next' })).toEqual([]);
   });
 
   it('treats node IDs that differ only in case as duplicates', () => {
@@ -688,6 +706,16 @@ describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problem
       ['step_takes_later_output', 'order', "Step 'Place order' takes the output of step 'Check risk', which runs after it"],
     ]);
     expect(found(flow(ordered([1, 3, 2]), nodes, edges), new Set(['r'])).errors.map(([code]) => code)).toEqual(['turn_missing_active_node']);
+  });
+
+  it('ends no step and keeps a value in reach with a handoff to the next round, as the engine does', () => {
+    const next = (from: string, to: string): FlowEdge => ({ ...forward(from, to), interaction: 'NextRound' });
+    const inputs: FlowTurnDef['inputs'] = [{ mode: 'whole', source: 'qa' }, { mode: 'whole', source: 'x' }, { mode: 'whole', source: 'dev' }];
+    const turns = [makeTurn('s', 1, { title: 'S', inputs }), makeTurn('t', 2, { title: 'T' })];
+    const edges = [forward('dev', 'qa'), next('qa', 'dev'), next('qa', 'qa'), next('x', 'dev')];
+    const graph = flow(turns, [agentIn('dev', 's'), agentIn('qa', 's'), agentIn('x', 't')], edges);
+    // Only `dev`, handed on inside the round alone, is out of the step's reach.
+    expect(found(graph)).toEqual({ errors: [], warnings: [['step_input_unused', 's', "Step 'S' narrows 'dev', which nothing hands to it"]] });
   });
 
   it('keeps a flow whose step name breaks the rule valid, with a warning', () => {

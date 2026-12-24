@@ -81,6 +81,11 @@ function findForwardCycles(
   return cycles;
 }
 
+/** Whether `edge` hands a value on within one round, so that it may close a cycle (twin of `validate_flow`). */
+function handsOnWithinRound(edge: FlowEdge): boolean {
+  return edge.kind === 'Forward' && (edge.interaction ?? 'OutputHandoff') === 'OutputHandoff';
+}
+
 export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
   const errors: ValidationError[] = [];
   const nodeMap = new Map<NodeId, FlowNode>();
@@ -197,6 +202,8 @@ export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
 
     switch (edge.kind) {
       case 'Forward': {
+        // A talk line and a handoff to the next round (also to the node itself) close no cycle.
+        if (!handsOnWithinRound(edge)) break;
         const neighbors = forwardAdj.get(edge.source_node);
         if (neighbors !== undefined) {
           neighbors.push(edge.target_node);
@@ -268,7 +275,7 @@ function isErrorForProposedEdge(
   }
   if ('UnguardedCycle' in error) {
     return (
-      edge.kind === 'Forward' &&
+      handsOnWithinRound(edge) &&
       error.UnguardedCycle.nodes.includes(edge.source_node) &&
       error.UnguardedCycle.nodes.includes(edge.target_node)
     );
@@ -445,8 +452,9 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
       if (input.mode === 'selected_fields' && (input.fields.length === 0 || input.fields.some((f) => trimStepText(f).length === 0))) {
         report('error', 'step_input_no_fields', `Step '${name}' takes some fields of '${source}': name them`);
       }
+      // A handoff to the next round brings a value in reach, also one of the step's own.
       const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
-        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && !inside(e.source_node) && inside(e.target_node));
+        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && (!inside(e.source_node) || e.interaction === 'NextRound') && inside(e.target_node));
       if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`);
     }
     for (const later of laterSources(graph, step.id, disabled)) {
