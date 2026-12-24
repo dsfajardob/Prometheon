@@ -932,11 +932,11 @@ const SHAPES = {
 const isWhole = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
 const isTemplateNumber = (n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 100_000;
 const unknownKeys = (obj, allowed) => Object.keys(obj).filter((key) => !allowed.includes(key));
-const isPlainText = (text, maxChars) => typeof text === 'string' && !CONTROL_RE.test(text) && [...text].length <= maxChars;
+const isPlainText = (text, maxChars) => typeof text === 'string' && !CONTROL_RE.test(text) && Array.from(text).length <= maxChars;
 
 // `AssetFolder::new`: relative, inside the project, never `.git` or `.prometheon`.
 function isAssetFolder(raw) {
-  if (typeof raw !== 'string' || [...raw].length > 200 || CONTROL_RE.test(raw) || /[\\:*?"<>|]/.test(raw)) return false;
+  if (typeof raw !== 'string' || Array.from(raw).length > 200 || CONTROL_RE.test(raw) || /[\\:*?"<>|]/.test(raw)) return false;
   const device = (part) => {
     const stem = part.split('.')[0].replace(/[a-z]/g, (c) => c.toUpperCase());
     return WINDOWS_DEVICE_RE.test(stem.replace(/\u00b9/g, '1').replace(/\u00b2/g, '2').replace(/\u00b3/g, '3'));
@@ -1138,8 +1138,8 @@ function runSelfTest() {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30_000,
       });
-      const passed = badFile === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${badFile}: `) && run.stderr.includes(expected);
-      if (!passed) failures.push(`${label}: exit ${String(run.status)}\n${run.stderr.trim()}`);
+      const passed = badFile === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${String(badFile)}: `) && run.stderr.includes(expected);
+      if (!passed) failures.push(`${String(label)}: exit ${String(run.status)}\n${run.stderr.trim()}`);
     }
     if (failures.length > 0) console.error(`sync-definitions self-test failed:\n${failures.join('\n')}`);
     else console.log(`sync-definitions self-test: ${String(cases.length)} cases ok`);
