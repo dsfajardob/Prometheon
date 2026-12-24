@@ -837,36 +837,23 @@ impl WorkspaceEventStore {
             }
         }
         fill_stored_event_scope(&mut stored, &payload_val);
-        if stored.top_session_id.is_none()
-            && let Some(session_id) = &stored.session_id
-        {
-            // An event of a child session carries its tree, read from the session's own row.
-            let tree: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT top_session_id, session_path_json FROM sessions WHERE id = ?1",
-            )
-            .bind(session_id.as_str())
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-            if let Some((Some(top), above)) = tree {
-                let above: Vec<SessionId> = (above.as_deref().map(serde_json::from_str))
-                    .transpose()
-                    .map_err(|e| ContractError::Database(format!("invalid session path: {e}")))?
-                    .unwrap_or_default();
-                stored.session_path = Some(above.into_iter().chain([session_id.clone()]).collect());
-                stored.top_session_id = Some(SessionId::new(top));
-            }
-        }
         let path_json = stored
             .session_path
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
-        let res = sqlx::query(
+        // An event of a child session carries its tree, read from the session's own row in the
+        // same statement: a read before the insert would make the transaction a reader that
+        // cannot become the writer once another connection has written.
+        let (row_id, top, path): (i64, Option<String>, Option<String>) = sqlx::query_as(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
              invocation_id, top_session_id, session_path_json, kind, payload_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+             COALESCE(?8, (SELECT top_session_id FROM sessions WHERE id = ?2)), \
+             COALESCE(?9, (SELECT json_insert(COALESCE(session_path_json, '[]'), '$[#]', id) \
+                           FROM sessions WHERE id = ?2 AND top_session_id IS NOT NULL)), \
+             ?10, ?11) RETURNING seq, top_session_id, session_path_json",
         )
         .bind(stored.ts_utc_ms)
         .bind(stored.session_id.as_ref().map(SessionId::as_str))
@@ -879,10 +866,13 @@ impl WorkspaceEventStore {
         .bind(path_json.as_deref())
         .bind(event_kind_label(&stored.payload))
         .bind(&payload_json)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|err| ContractError::Database(err.to_string()))?;
-        let row_id = res.last_insert_rowid();
+        stored.top_session_id = top.map(SessionId::new);
+        stored.session_path = (path.as_deref().map(serde_json::from_str))
+            .transpose()
+            .map_err(|e| ContractError::Database(format!("invalid session path: {e}")))?;
         stored.seq = u64::try_from(row_id).map_err(|err| {
             ContractError::Database(format!("invalid event seq '{row_id}': {err}"))
         })?;
