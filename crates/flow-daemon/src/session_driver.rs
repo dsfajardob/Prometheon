@@ -2816,6 +2816,14 @@ impl Driver {
                 if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
                     Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
                 }
+                // An after step reports on the round as delivered: the round's delivery is
+                // asked for first (a later ask finds nothing left to deliver).
+                if self.step(&key.turn_id)?.effective_segment()
+                    == flow_contracts::StepSegment::After
+                {
+                    let round_end = round_integrated_trigger(&self.state);
+                    Box::pin(self.deliver_when_due(&[round_end])).await;
+                }
                 self.apply(EngineEvent::TurnStarted { key: key.clone() })?;
                 let turn_id = key.turn_id.clone();
                 let event = SessionEvent::TurnStarted {
@@ -4801,6 +4809,73 @@ impl Driver {
                 tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
             }
         }
+        // An after step is told what its round (at the session's end, the session) finished
+        // and delivered: each Done card's files are read from its merged commits, summary only.
+        let round_report = match (step.effective_after_cadence(), session.as_ref()) {
+            (Some(cadence), Some(s)) => {
+                let scope = match cadence {
+                    flow_contracts::AfterCadence::EachRound => Some(self.state.round),
+                    flow_contracts::AfterCadence::SessionEnd => None,
+                };
+                let folders = session_folders(&self.store, s).await?;
+                let summary_only = flow_git_cas::diff::DiffLimits {
+                    large_file_changed_lines: 0,
+                    large_patch_bytes: 0,
+                    max_diff_lines: 0,
+                    max_diff_bytes: 0,
+                    max_file_patch_bytes: 0,
+                };
+                let done = (s.cards.iter())
+                    .filter(|c| {
+                        c.column == BoardColumn::Done && c.kind != Some(CardKind::Integration)
+                    })
+                    .filter(|c| scope.is_none_or(|round| c.round == round))
+                    .take(flow_contracts::ROUND_REPORT_MAX_CARDS);
+                let mut files = BTreeMap::new();
+                for card in done {
+                    let mut paths = Vec::new();
+                    for commits in card.folder_commits.iter().flatten() {
+                        let git = |f: &&LinkedFolder| {
+                            f.id == commits.folder_id && f.is_git_repo == Some(true)
+                        };
+                        let merged = (commits.merged_base_sha.as_deref())
+                            .zip(commits.merged_head_sha.as_deref());
+                        let (Some(folder), Some((base, head))) = (folders.iter().find(git), merged)
+                        else {
+                            continue;
+                        };
+                        let from = flow_git_cas::DiffFrom::Commit(base);
+                        let diff = flow_git_cas::diff::card_diff_within(
+                            &folder.path,
+                            from,
+                            head,
+                            summary_only,
+                            None,
+                        );
+                        match diff.await {
+                            Ok(diff) => paths.extend(diff.files.into_iter().map(|f| f.path)),
+                            Err(err) => {
+                                let (sid, code) = (&self.sid, &card.code);
+                                tracing::warn!(session = %sid, card = %code, error = %err, "no files of the card in the round report");
+                            }
+                        }
+                    }
+                    files.insert(card.id.clone(), paths);
+                }
+                let deliveries = self.store.db().list_session_deliveries(&self.sid).await?;
+                let outputs = s.turns.iter().flat_map(|t| &t.outputs);
+                let report = flow_engine::session_engine::mixed::build_round_report(
+                    scope,
+                    &s.cards,
+                    outputs,
+                    &files,
+                    &deliveries,
+                    stored_reason,
+                );
+                Some(flow_engine::session_engine::mixed::format_round_report_part(&report))
+            }
+            (Some(_), None) | (None, _) => None,
+        };
         let slot = (key.turn_id.clone(), key.card_id.clone());
         // Every try of the unit's work shares its run key; work delivered and asked again does not.
         let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
@@ -4828,6 +4903,7 @@ impl Driver {
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
+            round_report,
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -4903,10 +4979,13 @@ impl Driver {
                 let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
                 self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done,
-                // and no repeat (the session checks its rules, over every step's values).
+                // and no repeat (the session checks its rules, over every step's values). Alone,
+                // its step stands before or after no card step: it keeps no such mark.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
-                    meta.turns.iter_mut().for_each(|t| t.requires = None);
+                    meta.turns.iter_mut().for_each(|t| {
+                        (t.requires, t.segment, t.after_cadence) = (None, None, None);
+                    });
                     meta.repeat = None;
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
@@ -8172,6 +8251,9 @@ impl Driver {
             max_check_retries: None,
             protected_documents: None,
             forbid_protected_doc_edits: None,
+            // Alone in its run, it stands before or after no card step.
+            segment: None,
+            after_cadence: None,
             ..step.clone()
         };
         let mut graph = self.graph.clone();
@@ -8214,6 +8296,7 @@ impl Driver {
                 .collect(),
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
+            round_report: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
