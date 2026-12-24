@@ -228,6 +228,20 @@ describe('Inside tab of the run inspector (1440x900)', () => {
       return source;
     }
 
+    it('counts a still-going process up to now while the run goes', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(T0 + 9_000);
+      const going = proc(14, { command: 'node', first_seen_utc_ms: T0, last_seen_utc_ms: T0 + 6_000 });
+      const source = makeSource({ read: inside({ processes: [going] }) });
+      const live = { stateLabel: 'Working', elapsedLabel: '9 s', tokens: null, lastAction: null, text: '', reasoning: '', toolCalls: [], toolCallsTotal: null, incomplete: false };
+      render(<InvocationInspectorDrawer invocationId="inv_1" detail={detail()} live={live} inside={source} apiBaseUrl="" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole('tab', { name: 'Inside' }));
+      fireEvent.click(screen.getByTestId('inside-processes-toggle'));
+      expect(screen.getByTestId('inside-process-14').textContent).toContain('9 s');
+      act(() => { vi.advanceTimersByTime(3_000); });
+      expect(screen.getByTestId('inside-process-14').textContent).toContain('12 s');
+    });
+
     it('opens when the pointer rests half a second, asks then, shows each argument as a monospace token with copy, and closes on leaving', async () => {
       vi.useFakeTimers();
       const source = openProcesses();
@@ -240,7 +254,7 @@ describe('Inside tab of the run inspector (1440x900)', () => {
       const text = screen.getByTestId('inside-process-12-command-text');
       expect(Array.from(text.children, (el) => el.textContent)).toEqual(ARGS);
       expect(text.className).toContain('font-mono');
-      expect(text.className).toContain('line-clamp-4');
+      expect(text.className).toContain('overflow-y-auto');
       expect(screen.getByTestId('inside-process-12-command').textContent).toContain('2 more not shown');
       expect(screen.getByRole('button', { name: 'Copy command' })).toBeTruthy();
       expect(TOKEN_VIOLATION.test(screen.getByTestId('inside-process-12-command').outerHTML)).toBe(false);

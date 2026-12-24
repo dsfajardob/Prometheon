@@ -349,8 +349,8 @@ function CommandBody(props: { readonly state: CommandState; readonly testId: str
     <>
       <div className="flex min-w-0 items-start gap-1">
         {/* Each argument is its own token: an argument can hold spaces. */}
-        <p data-testid={`${testId}-text`} className="line-clamp-4 min-w-0 flex-1 break-all font-mono leading-5 text-foreground">
-          {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 rounded-sm bg-muted px-1">{arg}</span>)}
+        <p data-testid={`${testId}-text`} className="max-h-40 min-w-0 flex-1 overflow-y-auto break-words font-mono leading-5 text-foreground">
+          {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 inline-block max-w-full rounded-sm bg-muted px-1 [overflow-wrap:anywhere]">{arg}</span>)}
         </p>
         <Button variant="ghost" size="icon-sm" ariaLabel={copied ? 'Copied' : 'Copy command'} onClick={copy} testId={`${testId}-copy`}>
           {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
@@ -441,6 +441,13 @@ interface ProcessListProps {
 function ProcessList(props: ProcessListProps): ReactElement {
   const { processes, more, running, readCommand } = props;
   const [open, setOpen] = useState<boolean>(false);
+  // A process still going counts its time up to now: its stored last sighting moves only with the watch.
+  const [now, setNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!running || !open) return undefined;
+    const timer = setInterval(() => { setNow(Date.now()); }, 1000);
+    return (): void => { clearInterval(timer); };
+  }, [running, open]);
   const left = running ? 0 : processes.filter((p) => processEnd(p) === null).length;
   return (
     <section data-testid="inside-processes" className="space-y-1 border-t border-border pt-3">
@@ -461,7 +468,7 @@ function ProcessList(props: ProcessListProps): ReactElement {
                   read={(): Promise<InsideCommandRead> => readCommand({ pid: p.pid, first_seen_utc_ms: p.first_seen_utc_ms })}
                 />
                 {p.kind !== null ? <span className="shrink-0 text-muted-foreground">{KIND_WORDS[p.kind]}</span> : null}
-                <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{duration(p.last_seen_utc_ms - p.first_seen_utc_ms)}</span>
+                <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{duration((running && p.ended_by == null ? Math.max(now, p.last_seen_utc_ms) : p.last_seen_utc_ms) - p.first_seen_utc_ms)}</span>
                 {running ? null : end === null
                   ? <Badge tone="warning" title="Still running when its run ended, outside the run's cleanup" testId={`inside-process-${String(p.pid)}-left`}>Left running</Badge>
                   : <span title={end[1]} className="shrink-0 text-muted-foreground">{end[0]}</span>}
