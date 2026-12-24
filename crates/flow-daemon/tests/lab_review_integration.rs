@@ -759,15 +759,35 @@ async fn a_review_runs_with_no_file_tools_where_its_cli_keeps_to_its_tool_limits
 
 #[test]
 fn the_shipped_coach_and_improver_declare_no_file_tool() -> TestResult {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/prompt-lab/definitions/agents");
-    for id in ["agt_lab_coach", "agt_lab_improver"] {
-        let text = std::fs::read_to_string(dir.join(format!("{id}.json")))?;
-        let tools = &serde_json::from_str::<Value>(&text)?["tools"];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/prompt-lab");
+    let json = |file: &str| -> TestResult<Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(
+            dir.join(file),
+        )?)?)
+    };
+    let manifest = json("prometheon-plugin.json")?;
+    let files = manifest["contributes"]["agents"]
+        .as_array()
+        .ok_or("agents")?;
+    // The two that reply with proposals, found by their contract (no agent id named in source).
+    let mut reviewers = 0;
+    for file in files.iter().filter_map(Value::as_str) {
+        let a = json(file)?;
+        let fields = a["output_contract"]["fields"].as_array().cloned();
+        if !fields
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f["name"] == "proposals")
+        {
+            continue;
+        }
+        let tools = &a["tools"];
         let off = ["read", "edit", "shell", "web"]
             .iter()
             .all(|k| tools[*k] == false);
-        assert!(off, "{id}: {tools}");
+        assert!(off, "{file}: {tools}");
+        reviewers += 1;
     }
+    assert_eq!(reviewers, 2);
     Ok(())
 }
