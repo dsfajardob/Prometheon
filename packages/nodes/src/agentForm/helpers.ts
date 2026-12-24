@@ -9,6 +9,7 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  AssetWorkerConfig,
   CreateAgentProfileRequest,
   DataFieldDef,
   DefaultCli,
@@ -222,6 +223,7 @@ export function createInitialFormValues(
   let systemPrompt = '';
   let mainPrompt = '';
   let tools: ToolPermissions = createDefaultTools();
+  let assetWorker: AssetWorkerConfig | undefined;
 
   const runtime = initialAgent.runtime;
   switch (runtime.runtime_kind) {
@@ -249,6 +251,7 @@ export function createInitialFormValues(
         web: runtime.tools.web,
         library_item_ids: [...runtime.tools.library_item_ids],
       };
+      if (runtime.asset_worker != null) assetWorker = { ...runtime.asset_worker, ways: [...runtime.asset_worker.ways] };
       break;
     }
     case 'custom_program': {
@@ -373,6 +376,7 @@ export function createInitialFormValues(
         : [],
     dataFields,
     jsonSchema,
+    ...(assetWorker !== undefined ? { assetWorker } : {}),
   };
 }
 
@@ -465,6 +469,9 @@ export function buildRuntimePayload(
       web: values.tools.web,
       library_item_ids: [...values.tools.library_item_ids],
     },
+    ...(values.assetWorker !== undefined
+      ? { asset_worker: { ...values.assetWorker, ways: [...values.assetWorker.ways] } }
+      : {}),
   };
 }
 

@@ -9,6 +9,7 @@ import type {
   AgentConfigFileDocument,
   AgentOverride,
   AgentProfile,
+  AssetWorkerConfig,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
   CustomAgentContractInput,
@@ -1022,8 +1023,8 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   const loopGuard: Required<LoopGuardConfig> = { enabled: true, repeat_threshold: 3 };
   const budgets: Required<InvocationBudgets> = { timeout_secs: 300, max_turns: 12, max_consults: 3 };
   // Typed Required: a field added to the generated type fails to compile until it is given here.
-  // `asset_worker` is left out until the parser keeps it (ASSET-05 puts it back).
-  const fullAgent: Required<Omit<AgentConfigFile, 'asset_worker'>> = {
+  const assetWorker: Required<AssetWorkerConfig> = { ways: ['code', 'by_hand'], output_path: 'art', max_tries: 4, candidate_count: 2, watch_folder: 'inbox' };
+  const fullAgent: Required<AgentConfigFile> = {
     schema_version: 1, agent_id: 'agt_writer', name: 'Writer', role: 'Writes docs', category: 'Writer', backing_kind: 'ConfigFile',
     harness_class: 'ClaudeCodeHarness', provider: 'ClaudeCode', model: 'claude-opus-4-6', effort: 'high', system_prompt: 'Be brief.',
     main_prompt: 'Write it.', output_contract: { kind: 'text', expected_files: ['docs/a.md'] },
@@ -1033,7 +1034,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     source_path: 'agents/writer', approved_hash: 'abc123', recognized_framework: 'plain', custom_program_enabled: false,
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
-    loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+    loop_guard: loopGuard, asset_worker: assetWorker, definition_version: 2, plugins: { plg_notes: plugin },
   };
 
   it('parseAgentConfigFile keeps every key of AgentConfigFile and names the field it refuses', () => {
@@ -1043,6 +1044,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     for (const [key, bad] of [
       ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+      ['asset_worker', { ways: ['paint'], output_path: 'art' }],
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
     }
@@ -1128,7 +1130,8 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
-    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullAgent), 1);
+    // `fullAgent` names every key, so it is a custom program with asset settings, which an import refuses.
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify({ ...fullAgent, asset_worker: null }), 1);
     if (!imported.ok) throw new Error(imported.errors.join('; '));
     let posted: unknown = null;
     vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
