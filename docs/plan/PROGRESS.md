@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
-| 014 Prompt Lab | 19 | 18 | 95% | `COACH-01..06` merged (`6fb03a2b`); only `COACH-07` remains (awaits `holds_tool_limits` from H4) |
+| 014 Prompt Lab | 19 | 19 | 100% | Done: COACH on `dev` (`4e3b4228`, schema 42, 2026-12-24) after the epic gate |
 | 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 72 | 39 | 54% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`1edbbada`, 17/25 merged, `06C` & `06D` done) |
@@ -80,7 +80,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A5 | 012 | INSIDE (H6; 25 rows) | 25 | 17 | 68% | `LIVE` merged; 17 rows merged (`1edbbada`, `06C` & `06D` done); `04B, 06F, 06G, 07D` remain for H6 cut | `feature/EPC-012-INSIDE` | 2026-12-22 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 10 | 100% | on `dev` (`e7397636`, schema 38; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS) | — | 2026-12-22 |
 | A6 | 018 | MASKING (new, 7 rows) | 7 | 6 | 86% | `01..06` merged (`37b5ec08`); only `MASKING-07` remains | `feature/EPC-018-MASKING` | 2026-12-22 |
-| A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 8 | 89% | `01..05` on `epic/EPC-014` (`97e9bc67`), `06` merged (`6fb03a2b`); `07` awaits H4 `holds_tool_limits` | `feature/EPC-014-COACH` | 2026-12-22 |
+| A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 9 | 100% | On `dev` (`4e3b4228`; the merge message says H5 by mistake: it is the COACH part of EPC-014, no handoff) | `dev` | 2026-12-24 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7 & `CONTEXT` 8/8 (`21/21`) full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next | `epic/EPC-006-custom-and-composite-work` | 2026-12-22 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ASSETPATH-01`, `ASSET-02..08`, `ART-01` unblocked | `feature/EPC-015-ASSET` | 2026-12-22 |
 

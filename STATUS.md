@@ -8,10 +8,13 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
 - **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
   FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
-- **Building:** `ROUND-03B`; `COACH-SYNC` (dev into EPC-014, prompt lab
-  migration -> 42) then `COACH-07`. ROUND 01, 01B, 02, 04 merged on `feature/EPC-006-ROUND` (`a0a093b0`).
-- `QUESTIONS-09` on `dev` (work runs get their step's `app_tools`; review it with the next epic gate onto dev).
-- **Next:** `INSIDE-06G`, `07D` -> H6; `MASKING-07`; `ROUND-03B..04E` -> H8; then H9 and EPC-015.
+- **EPC-014 DONE:** on `dev` (`4e3b4228`, **schema 42**). Epic gate: full gate green x2, review R1-R2 and browser
+  check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
+- **H6 in progress:** `gate/EPC-012-dev` (`.worktrees/EPIC-012-DEV`, INSIDE migration 43); review FIX R1-R3, fix round
+  building on `fix/EPC-012-epic`; then merge dev (schema 42) in, full gate, browser check, onto dev.
+- **Building:** `ROUND-04D` (UI), `ASSET-03B` (daemon). ROUND 01..03E, 04, 04B, 04C on `feature/EPC-006-ROUND`.
+- **Next:** `ROUND-04E` (after 04D) -> H8; `MASKING-07` after H6; ROUND-03C's mask swap to `mask_secrets` at the
+  EPC-006 merge; EPC-015 `ASSET-03C`, `ASSET-04`, `ASSETPATH-01`.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -45,5 +48,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-595 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
-003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
+602 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012, 015, 018.

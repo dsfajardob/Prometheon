@@ -19,6 +19,7 @@ pub mod flow_schema;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
+pub mod lab_proposals;
 pub mod library;
 pub mod live;
 pub mod overrides;
@@ -99,6 +100,7 @@ pub use harness::{
 };
 pub use inside::*;
 pub use invocations::*;
+pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
 pub use overrides::{
