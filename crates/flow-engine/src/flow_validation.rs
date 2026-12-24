@@ -13,8 +13,10 @@ use serde_json::Value;
 
 use crate::{
     agent_binding::resolve_agent,
+    break_rules::break_rule_problems,
     custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
+    flow_context::node_contracts,
     session_engine::rounds::{repeat_problem_text, repeat_problems},
     validator::validate_flow,
 };
@@ -80,6 +82,13 @@ pub fn validate_flow_diagnostics(
             .any(|t| t.step_mode == Some(StepMode::PerCardLoop));
         for problem in repeat_problems(repeat, cards) {
             err!(v, problem.code(), repeat_problem_text(&problem));
+        }
+        let contracts = node_contracts(graph, ctx.agents, &|n| v.disabled(n));
+        for found in break_rule_problems(repeat.rules.as_deref().unwrap_or(&[]), &contracts) {
+            match found.severity {
+                ValidationSeverity::Error => v.errors.push(found),
+                ValidationSeverity::Warning => v.warnings.push(found),
+            }
         }
     }
     ValidateFlowResponse {
@@ -850,7 +859,7 @@ fn expr_uses_verdict(expr: &Expr) -> bool {
             root: ExprRoot::Output,
             fields,
         } => fields.first().map(String::as_str) == Some("verdict"),
-        Expr::Path { .. } | Expr::Literal(_) => false,
+        Expr::Path { .. } | Expr::Name(_) | Expr::Literal(_) => false,
         Expr::List(xs) => xs.iter().any(expr_uses_verdict),
         Expr::Not(inner) => expr_uses_verdict(inner),
         Expr::Binary { left, right, .. } => expr_uses_verdict(left) || expr_uses_verdict(right),
@@ -1854,6 +1863,48 @@ mod tests {
         first.step_mode = Some(StepMode::PerCardLoop);
         let res = validate_flow_diagnostics(&g, &env.ctx());
         assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
+    }
+
+    #[test]
+    fn break_rules_out_of_bounds_are_refused_with_their_sentences() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let rule = |when: String, reason: String| serde_json::json!({ "when": when, "ends": "round", "reason": reason });
+        let mut rules = vec![
+            rule("  ".to_owned(), String::new()),
+            rule(format!("round > {}", "1".repeat(510)), String::new()),
+            rule("qa.verdict == 'fail'".to_owned(), "x".repeat(201)),
+        ];
+        rules.resize(
+            21,
+            rule("round >= 2".to_owned(), "Round {round}".to_owned()),
+        );
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(
+            serde_json::json!({ "mode": { "kind": "rounds", "count": 3 }, "rules": rules }),
+        )
+        .map_err(|e| e.to_string())?;
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let got: Vec<_> = (res.errors.iter())
+            .filter(|e| e.code.starts_with("break_rule"))
+            .map(|e| (e.code.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("break_rules_too_many", "A flow has at most 20 break rules."),
+                ("break_rule_empty", "Rule 1: write a condition."),
+                (
+                    "break_rule_too_long",
+                    "Rule 2: the condition is longer than 512 characters."
+                ),
+                (
+                    "break_rule_reason_too_long",
+                    "Rule 3: the reason is longer than 200 characters."
+                ),
+            ]
+        );
         Ok(())
     }
 }
