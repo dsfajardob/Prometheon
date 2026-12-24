@@ -456,6 +456,8 @@ export interface Spec003ApiClient {
   getCardTestResults?: ((sessionId: SessionId, cardId: CardId) => Promise<TestResultsResponse>) | undefined;
   /** All persisted check-command test runs for a session (`GET /api/sessions/{id}/test-results`). */
   getSessionTestResults?: ((sessionId: SessionId) => Promise<TestResultsResponse>) | undefined;
+  /** The session as one redacted zip (`POST /api/sessions/{id}/export`): no home path, environment value or key. */
+  exportSession?: ((sessionId: SessionId) => Promise<Blob>) | undefined;
   listPreviews?: ((query?: PreviewListQuery) => Promise<PreviewInstance[]>) | undefined;
   startPreview?: ((request: StartPreviewRequest) => Promise<PreviewInstance>) | undefined;
   openPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
@@ -2845,6 +2847,12 @@ export function createSpec003ApiClient(
 
     getCardTestResults(sessionId: SessionId, cardId: CardId): Promise<TestResultsResponse> {
       return fetchJson(`${cardUrl(sessionId, cardId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
+    },
+
+    async exportSession(sessionId: SessionId): Promise<Blob> {
+      const res = await fetch(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/export`, { method: 'POST' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The session could not be exported (HTTP ${String(res.status)})`, []);
+      return res.blob();
     },
 
     getSessionTestResults(sessionId: SessionId): Promise<TestResultsResponse> {

@@ -228,6 +228,7 @@ export function FlowImportModal(
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [quarantineReview, setQuarantineReview] =
     useState<QuarantineReviewState | null>(null);
+  const [renamed, setRenamed] = useState<{ readonly from: string; readonly to: string } | null>(null);
 
   const resetFormState = useCallback((): void => {
     setRawJson('');
@@ -235,6 +236,7 @@ export function FlowImportModal(
     setAsTemplate(false);
     setErrors([]);
     setQuarantineReview(null);
+    setRenamed(null);
   }, []);
 
   const handleClose = useCallback((): void => {
@@ -316,8 +318,14 @@ export function FlowImportModal(
       } else {
         importResult = { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph) };
       }
+      const renamedFrom = importResult.renamed_from
+        ?? (importResult.flow.name !== resolvedConfig.name ? resolvedConfig.name : undefined);
+      const rename = renamedFrom !== undefined ? { from: renamedFrom, to: importResult.flow.name } : null;
       if (hasQuarantineItems(importResult.quarantine)) {
         setQuarantineReview({ result: importResult, config: resolvedConfig, asTemplate, brainWriteGrants: {} });
+        setRenamed(rename);
+      } else if (rename !== null) {
+        setRenamed(rename);
       } else {
         resetFormState();
         onClose();
@@ -344,6 +352,12 @@ export function FlowImportModal(
   };
 
   const inQuarantineMode = quarantineReview !== null && quarantineReview.result.quarantine !== undefined;
+  const importedRenamed = renamed !== null && !inQuarantineMode;
+  const renameNotice = renamed === null ? null : (
+    <p data-testid="flow-import-renamed-notice" className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
+      {`Imported as “${renamed.to}”: a flow named “${renamed.from}” already exists.`}
+    </p>
+  );
 
   return (
     <div
@@ -380,7 +394,8 @@ export function FlowImportModal(
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {inQuarantineMode ? (
+          {renameNotice}
+          {importedRenamed ? null : inQuarantineMode ? (
             <QuarantineChecklistContent
               review={quarantineReview}
               onJumpToEditor={handleJumpToEditor}
@@ -472,7 +487,9 @@ export function FlowImportModal(
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
-          {inQuarantineMode ? (
+          {importedRenamed ? (
+            <Button variant="primary" size="md" onClick={handleClose} testId="flow-import-done"><span>Done</span></Button>
+          ) : inQuarantineMode ? (
             <>
               <Button variant="secondary" size="md" onClick={handleClose} testId="quarantine-close"><span>Close</span></Button>
               <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>Review in Flow</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>
