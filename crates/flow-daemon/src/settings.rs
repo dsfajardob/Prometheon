@@ -11,8 +11,8 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, DaemonSettingsFile, DailyBackupSchedule, DisclaimerAcceptance,
-    FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
+    AppSettings, CoordinatorSettings, DaemonSettingsFile, DailyBackupSchedule,
+    DisclaimerAcceptance, FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
 };
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
@@ -64,6 +64,10 @@ const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
 /// (`DaemonSettingsFile::daily_backup`). Carried across every settings write and changed only by
 /// `/api/storage/settings` or the daily backup scheduler.
 const DAILY_BACKUP_KEY: &str = "daily_backup";
+
+/// The settings key of the app's coordinator settings (`DaemonSettingsFile::coordinator`).
+/// Carried across every settings write; only `/api/settings/orchestrator` changes it.
+const COORDINATOR_KEY: &str = "coordinator";
 
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
@@ -396,6 +400,7 @@ async fn write_settings(
         // Carried over like the acceptance: only the emergency stop's hold changes it.
         triggers_held_since_utc_ms: held_in(stored),
         daily_backup: daily_backup_in(stored),
+        coordinator: coordinator_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
     })
@@ -503,6 +508,11 @@ fn daily_backup_in(file: &Map<String, Value>) -> Option<DailyBackupSchedule> {
     serde_json::from_value(file.get(DAILY_BACKUP_KEY)?.clone()).ok()
 }
 
+/// The coordinator settings of a settings file, `None` when it has none (or they do not parse).
+pub(crate) fn coordinator_in(file: &Map<String, Value>) -> Option<CoordinatorSettings> {
+    serde_json::from_value(file.get(COORDINATOR_KEY)?.clone()).ok()
+}
+
 /// Reads the persisted opt-in daily backup schedule without writing anything (defaults to disabled).
 pub(crate) async fn read_daily_backup_schedule(
     data_dir: &Path,
@@ -536,6 +546,36 @@ where
     write_settings(state, &merged, kept, Some(&nothing), &stored)
         .await
         .map(|_| schedule)
+}
+
+/// The stored coordinator settings without writing anything (none stored: every key unset).
+pub(crate) async fn read_coordinator_settings(
+    data_dir: &Path,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let path = settings_file_path(data_dir);
+    let Some(text) = read_settings_raw(&path).await? else {
+        return Ok(CoordinatorSettings::default());
+    };
+    let file = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(&path, &err))?;
+    Ok(coordinator_in(&file).unwrap_or_default())
+}
+
+/// Stores `settings` whole (a key left out is unset) through the one settings writer, every
+/// other stored key kept as it is.
+pub(crate) async fn update_coordinator_settings(
+    state: &AppState,
+    settings: CoordinatorSettings,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    let value = serde_json::to_value(&settings)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize: {err}")))?;
+    stored.insert(COORDINATOR_KEY.to_owned(), value);
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(|_| settings)
 }
 
 /// The disclaimer acceptance stored in the settings file, `None` when there is none (or it does

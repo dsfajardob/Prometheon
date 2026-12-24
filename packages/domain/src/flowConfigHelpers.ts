@@ -138,6 +138,7 @@ export function cloneTurnDef(turn: FlowTurnDef): FlowTurnDef {
       : {}),
     ...(turn.forbid_protected_doc_edits !== undefined ? { forbid_protected_doc_edits: turn.forbid_protected_doc_edits } : {}),
     ...(turn.allow_off_round_consults !== undefined ? { allow_off_round_consults: turn.allow_off_round_consults } : {}),
+    ...(turn.question_policy !== undefined ? { question_policy: turn.question_policy } : {}),
   };
 }
 
@@ -293,7 +294,7 @@ function cloneDefaultPins(
 
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -303,12 +304,17 @@ export function extractGraphMetaExtras(
     ...(uiMeta?.default_pins !== undefined
       ? { default_pins: cloneDefaultPins(uiMeta.default_pins) }
       : {}),
+    ...(uiMeta?.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: uiMeta.default_responder_agent_id }
+      : {}),
+    ...(uiMeta?.question_policy !== undefined ? { question_policy: uiMeta.question_policy } : {}),
+    ...(uiMeta?.max_questions_per_asking !== undefined ? { max_questions_per_asking: uiMeta.max_questions_per_asking } : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -318,5 +324,10 @@ export function compileConfigMetaExtras(
     ...(config.default_pins !== undefined
       ? { default_pins: cloneDefaultPins(config.default_pins) }
       : {}),
+    ...(config.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: config.default_responder_agent_id }
+      : {}),
+    ...(config.question_policy !== undefined ? { question_policy: config.question_policy } : {}),
+    ...(config.max_questions_per_asking !== undefined ? { max_questions_per_asking: config.max_questions_per_asking } : {}),
   };
 }

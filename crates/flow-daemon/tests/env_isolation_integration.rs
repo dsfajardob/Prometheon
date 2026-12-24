@@ -828,6 +828,7 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
             owned_paths: None,
             check_command: check,
             publish_node_events: true,
+            coordinator: None,
             cancel: CancellationToken::new(),
         };
         runner.run(&store, req).await;

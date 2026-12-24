@@ -351,7 +351,7 @@ async fn gated_session(dirs: &Dirs) -> TestResult<(RunningDaemon, Session, Value
     let session: Session = serde_json::from_value(session)?;
     for _ in 0..300 {
         let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
-        let gate = items
+        let gate = items["items"]
             .as_array()
             .into_iter()
             .flatten()

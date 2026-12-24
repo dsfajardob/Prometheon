@@ -16,6 +16,7 @@
 
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     num::NonZeroU32,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -23,20 +24,25 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
-    AssetStore, Blake3Hash, CardId, DashboardPointRecord, FlowAgentBindingDef, GetArtifactToolArgs,
-    NodeId, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
-    PluginToolOutcome, ReportKpiToolArgs, RunId, RunTicket, SaveArtifactToolArgs, SessionId,
-    SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, WorkspacePaths,
-    is_safe_relative_path, now_utc_ms,
+    AgentId, AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs,
+    AskUserToolInput, AssetKind, AssetStore, Blake3Hash, CardId, DashboardPointRecord,
+    FlowAgentBindingDef, FlowConfigFile, FlowGraph, GetArtifactToolArgs, NodeId, NodeKind,
+    OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome,
+    QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs, RunId, RunTicket,
+    SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubmitOutputToolArgs,
+    TaskProgressToolArgs, ToolCallRecord, ToolGrantSet, TurnId, UserQuestion, WORKSPACE_DIR_NAME,
+    WorkspacePaths, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
 };
 use flow_engine::{
+    QuestionInputError,
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
+    chat_rules::has_control_characters,
     dashboard_pins::infer_value_kind,
     library_inject::{RunPlugin, is_safe_plugin_tool_id},
     output_checks::validate_submission,
+    question_cap, validate_and_dedup_questions,
 };
 use flow_git_cas::FsAssetStore;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -45,12 +51,15 @@ use sqlx::Row;
 
 use flow_contracts::traits::HostModuleScope;
 use flow_harnesses::{DEFAULT_PLUGIN_CALL_TIMEOUT, PluginCallLimits};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
+    coordinator_tools::CoordinatorScope,
     error::DaemonError,
+    live_progress::{LiveInput, cleaned, refusal},
     plugin_context::{
         PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
         StillAllowed, call_plugin_tool, plugin_still_allowed,
@@ -60,8 +69,9 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 5] = [
+pub const SERVED_TOOLS: [AgentToolName; 6] = [
     AgentToolName::AskAgent,
+    AgentToolName::AskUser,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
     AgentToolName::GetArtifact,
@@ -95,7 +105,50 @@ struct TicketEntry {
     expires_at: Instant,
     submit_attempts: u32,
     submitted: Option<SubmitOutputPayload>,
+    /// Ensures at most one `ask_user` asking is accepted per run invocation, without races.
+    asked_user: Arc<tokio::sync::Mutex<bool>>,
+    /// Set on the ticket of a run that answers a session's chat: valid only on the chat's tool
+    /// server, never on `/mcp`.
+    coordinator: Option<Arc<CoordinatorScope>>,
+    /// The live picture of the ticket's attempt, fed by `task_progress` and its open questions.
+    live: Option<mpsc::Sender<LiveInput>>,
 }
+
+/// Holds an invocation at `WaitingAnswer` while a question it put is open; when the call ends,
+/// answered, refused or dropped, the state before it comes back. The slot of the close is taken
+/// when it opens, so a full channel never loses the close: it only keeps the question unshown.
+struct OpenQuestion {
+    close: Option<mpsc::OwnedPermit<LiveInput>>,
+    /// The question made a consult.
+    counted: bool,
+}
+
+impl OpenQuestion {
+    fn open(live: Option<mpsc::Sender<LiveInput>>) -> Self {
+        let close = live.and_then(|tx| {
+            let close = tx.clone().try_reserve_owned().ok()?;
+            tx.try_send(LiveInput::AskOpened).ok().map(|()| close)
+        });
+        let counted = false;
+        Self { close, counted }
+    }
+}
+
+impl Drop for OpenQuestion {
+    fn drop(&mut self) {
+        let counted = self.counted;
+        if let Some(close) = self.close.take() {
+            close.send(LiveInput::AskClosed { counted });
+        }
+    }
+}
+
+/// A live ticket's context, cancel token and plugin call slots.
+type LiveTicket = (
+    Arc<ToolContext>,
+    CancellationToken,
+    Arc<tokio::sync::Semaphore>,
+);
 
 /// Why a call was not answered at all (as opposed to a tool error the agent reads).
 #[derive(Debug)]
@@ -114,12 +167,12 @@ pub struct ToolReply {
     pub is_error: bool,
 }
 
-fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
+pub(crate) fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
     let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
     ToolReply { payload, is_error }
 }
 
-fn refused(reason: impl Into<String>) -> ToolReply {
+pub(crate) fn refused(reason: impl Into<String>) -> ToolReply {
     reply(
         &AgentToolResult::Refused {
             reason: reason.into(),
@@ -140,6 +193,146 @@ const PLUGIN_CALLS_PER_TICKET: usize = 2;
 /// How a plugin tool's calls through the helper are stored in `tool_calls.tool`: the prefix,
 /// then `<plugin>/<tool>`.
 const PLUGIN_TOOL_PREFIX: &str = "plugin_tool:";
+/// How a coordinator command's calls are stored in `tool_calls.tool`: the prefix, then
+/// `<command>`.
+const COORDINATOR_COMMAND_PREFIX: &str = "coordinator_command:";
+
+/// Stored `tool_calls.tool` key for one coordinator `tools/call` command name.
+pub(crate) fn coordinator_tool_name(name: &str) -> String {
+    if is_safe_plugin_tool_id(name) && crate::secret_scan::detect_secret_pattern(name).is_none() {
+        format!("{COORDINATOR_COMMAND_PREFIX}{name}")
+    } else {
+        format!("{COORDINATOR_COMMAND_PREFIX}?")
+    }
+}
+
+const SECRET_MARK: &str = "[withheld: it looked like a secret]";
+
+fn is_hidden_char(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
+}
+
+fn has_hidden_char(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.chars().any(is_hidden_char),
+        Value::Array(items) => items.iter().any(has_hidden_char),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.chars().any(is_hidden_char) || has_hidden_char(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn strip_hidden_chars(value: &mut Value) {
+    match value {
+        Value::String(s) => s.retain(|c| !is_hidden_char(c)),
+        Value::Array(items) => items.iter_mut().for_each(strip_hidden_chars),
+        Value::Object(map) => {
+            for (mut k, mut v) in std::mem::take(map) {
+                k.retain(|c| !is_hidden_char(c));
+                strip_hidden_chars(&mut v);
+                map.insert(k, v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn scrub_secret_text(s: &str) -> String {
+    if crate::secret_scan::detect_secret_pattern(s).is_none() {
+        return s.to_owned();
+    }
+    if flow_engine::has_secret_line_marker(s) {
+        return SECRET_MARK.to_owned();
+    }
+    let joined = s
+        .split('\n')
+        .map(|line| {
+            if crate::secret_scan::detect_secret_pattern(line).is_none() {
+                return line.to_owned();
+            }
+            let masked = line
+                .split(' ')
+                .map(|w| {
+                    if crate::secret_scan::detect_secret_pattern(w).is_some() {
+                        SECRET_MARK
+                    } else {
+                        w
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if crate::secret_scan::detect_secret_pattern(&masked).is_some() {
+                SECRET_MARK.to_owned()
+            } else {
+                masked
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if crate::secret_scan::detect_secret_pattern(&joined).is_some() {
+        SECRET_MARK.to_owned()
+    } else {
+        joined
+    }
+}
+
+fn scrub_value_in_place(value: &mut Value) {
+    match value {
+        Value::String(s) => *s = scrub_secret_text(s),
+        Value::Array(items) => items.iter_mut().for_each(scrub_value_in_place),
+        Value::Object(map) => {
+            for (mut k, mut v) in std::mem::take(map) {
+                scrub_value_in_place(&mut v);
+                if crate::secret_scan::detect_secret_pattern(&k).is_some() {
+                    k = SECRET_MARK.to_owned();
+                }
+                if crate::secret_scan::ensure_no_secret(&serde_json::json!({ &k: &v })).is_err() {
+                    v = Value::String(SECRET_MARK.to_owned());
+                }
+                map.insert(k, v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn value_has_line_marker(value: &Value) -> bool {
+    match value {
+        Value::String(s) => flow_engine::has_secret_line_marker(s),
+        Value::Array(items) => items.iter().any(value_has_line_marker),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| flow_engine::has_secret_line_marker(k) || value_has_line_marker(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
+    if !has_hidden_char(value) && crate::secret_scan::ensure_no_secret(value).is_ok() {
+        let raw = serde_json::to_string(value).unwrap_or_default();
+        if crate::secret_scan::detect_secret_pattern(&raw).is_none() {
+            return std::borrow::Cow::Borrowed(value);
+        }
+    }
+    let mut clean = value.clone();
+    strip_hidden_chars(&mut clean);
+    let pre_raw = serde_json::to_string(&clean).unwrap_or_default();
+    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&pre_raw) {
+        return std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
+    }
+    scrub_value_in_place(&mut clean);
+    let raw = serde_json::to_string(&clean).unwrap_or_default();
+    if crate::secret_scan::ensure_no_secret(&clean).is_err()
+        || crate::secret_scan::detect_secret_pattern(&raw).is_some()
+    {
+        clean = serde_json::json!({ "withheld": SECRET_MARK });
+    }
+    std::borrow::Cow::Owned(clean)
+}
 
 /// The arguments of `plugin_tool`, as the helper's plugin form sends them.
 #[derive(Deserialize)]
@@ -253,22 +446,30 @@ pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
 pub const GET_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
 
 /// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
-/// (the file itself is in the workspace), and the whole is cut to [`LOGGED_ARGS_MAX_BYTES`].
-fn log_text(value: &Value, body_key: &str) -> String {
-    let mut logged = value.clone();
-    if let Some(field) = logged.get_mut(body_key)
-        && let Value::String(body) = field
-    {
-        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-        *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+/// (the file itself is in the workspace), secrets are masked, and `preview` is cut to
+/// [`LOGGED_ARGS_MAX_BYTES`] while `full` (when `body_key` is empty) preserves >64 KB payloads.
+fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
+    if !body_key.is_empty() {
+        let mut logged = value.clone();
+        if let Some(field) = logged.get_mut(body_key)
+            && let Value::String(body) = field
+        {
+            let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+            *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+        }
+        let scrubbed = scrub_tool_json(&logged);
+        let mut text = serde_json::to_string(&*scrubbed).unwrap_or_default();
+        text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
+        return (None, text);
     }
-    let mut text = serde_json::to_string(&logged).unwrap_or_default();
-    text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
-    text
+    let scrubbed = scrub_tool_json(value);
+    let full = serde_json::to_string(&*scrubbed).unwrap_or_default();
+    let preview = full[..full.floor_char_boundary(LOGGED_ARGS_MAX_BYTES)].to_owned();
+    (Some(full), preview)
 }
 
 /// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
-fn is_env_file(path: &Path) -> bool {
+pub(crate) fn is_env_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();
         name == ".env" || name.starts_with(".env.")
@@ -292,11 +493,33 @@ pub fn tool_to_str(tool: AgentToolName) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SeqEntry {
+    last_seq: u32,
+    active_refs: usize,
+}
+
+fn retain_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
+    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    let e = m.entry(inv_id.to_owned()).or_default();
+    e.active_refs = e.active_refs.saturating_add(1);
+}
+
+fn release_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
+    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(e) = m.get_mut(inv_id) {
+        e.active_refs = e.active_refs.saturating_sub(1);
+        if e.active_refs == 0 {
+            m.remove(inv_id);
+        }
+    }
+}
+
 /// In-memory ticket store and dispatcher for agent tool calls.
 #[derive(Clone, Default)]
 pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
-    call_seqs: Arc<Mutex<HashMap<String, u32>>>,
+    call_seqs: Arc<Mutex<HashMap<String, SeqEntry>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
     /// The host modules, and the module tools offered to each live node.
@@ -318,14 +541,40 @@ impl AgentToolService {
 
     /// Issues a fresh ticket (244 bits from the OS CSPRNG) for `ctx`, valid for `ttl`.
     pub fn issue(&self, ctx: ToolContext, ttl: Duration) -> RunTicket {
+        self.issue_entry(ctx, None, ttl)
+    }
+
+    /// Issues a ticket for a run that answers a session's chat, valid for `ttl`: it is accepted
+    /// only by [`crate::coordinator_tools::COORDINATOR_MCP_PATH`], for `scope` alone, and `/mcp`
+    /// refuses it. Kept in memory only, like every ticket. `None`, and no ticket, when `ctx`
+    /// names another session than `scope` (or none).
+    pub fn issue_coordinator(
+        &self,
+        ctx: ToolContext,
+        scope: CoordinatorScope,
+        ttl: Duration,
+    ) -> Option<RunTicket> {
+        let same = ctx.session_id.as_ref() == Some(&scope.session_id);
+        same.then(|| self.issue_entry(ctx, Some(Arc::new(scope)), ttl))
+    }
+
+    fn issue_entry(
+        &self,
+        ctx: ToolContext,
+        coordinator: Option<Arc<CoordinatorScope>>,
+        ttl: Duration,
+    ) -> RunTicket {
         let (a, b) = (uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let ticket = RunTicket::new(format!("ptk_{a}{b}"));
         let now = Instant::now();
+        let inv_id = ctx.invocation_id.clone();
+        let mut expired = Vec::new();
         let mut tickets = self.lock();
         tickets.retain(|_, entry| {
             let live = entry.expires_at > now;
             if !live {
                 entry.cancel.cancel();
+                expired.push(entry.ctx.invocation_id.clone());
             }
             live
         });
@@ -338,39 +587,96 @@ impl AgentToolService {
                 expires_at: now + ttl,
                 submit_attempts: 0,
                 submitted: None,
+                asked_user: Arc::new(tokio::sync::Mutex::new(false)),
+                coordinator,
+                live: None,
             },
         );
+        drop(tickets);
+        retain_seq(&self.call_seqs, &inv_id);
+        for old_inv in expired {
+            release_seq(&self.call_seqs, &old_inv);
+        }
         ticket
+    }
+
+    /// Points the live inputs of `invocation_id`'s ticket at the fold of its running attempt.
+    pub fn attach_live(&self, invocation_id: &str, live: &mpsc::Sender<LiveInput>) {
+        let mut tickets = self.lock();
+        let ours = tickets.values_mut();
+        for entry in ours.filter(|e| e.ctx.invocation_id == invocation_id) {
+            entry.live = Some(live.clone());
+        }
+    }
+
+    fn live_of(&self, raw_ticket: &str) -> Option<mpsc::Sender<LiveInput>> {
+        let tickets = self.lock();
+        tickets
+            .get(&digest(raw_ticket))
+            .and_then(|e| e.live.clone())
+    }
+
+    /// `task_progress`, offered to every ticket: what the agent says about its own run goes,
+    /// cut to clean lines, into the next progress frame of its invocation, under the same rate
+    /// limit; a full channel drops it. No tool call row, no event, nothing stored.
+    pub fn task_progress(&self, raw_ticket: &str, args: Value) -> Result<ToolReply, ToolCallError> {
+        self.context(raw_ticket)
+            .ok_or(ToolCallError::Unauthorized)?;
+        let args = match parse::<TaskProgressToolArgs>(args) {
+            Ok(args) => args,
+            Err(reply) => return Ok(reply),
+        };
+        if let Some(why) = refusal(&args) {
+            return Ok(refused(why));
+        }
+        let live = self.live_of(raw_ticket);
+        let sent = live.map(|tx| tx.try_send(LiveInput::Report(cleaned(args))));
+        Ok(match sent {
+            Some(Ok(())) => reply(&AgentToolResult::Accepted { note: None }, false),
+            Some(Err(TrySendError::Full(_))) => {
+                refused("Too many reports at once; this one was dropped.")
+            }
+            Some(Err(TrySendError::Closed(_))) | None => {
+                refused("This run shows no live activity now.")
+            }
+        })
     }
 
     /// Drops the ticket (the run's process exited), cancels the plugin calls still running for
     /// it and returns the output it last handed in through an accepted `submit_output`.
     pub fn revoke(&self, ticket: &RunTicket) -> Option<SubmitOutputPayload> {
         let entry = self.lock().remove(&digest(ticket.expose()))?;
-        self.call_seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&entry.ctx.invocation_id);
+        release_seq(&self.call_seqs, &entry.ctx.invocation_id);
         entry.cancel.cancel();
         entry.submitted
     }
 
-    /// The context of a live ticket; an expired ticket is dropped and answers `None`.
+    /// The context of a live worker ticket; an expired ticket is dropped and answers `None`,
+    /// and so does a coordinator's.
     #[must_use]
     pub fn context(&self, raw_ticket: &str) -> Option<Arc<ToolContext>> {
         self.live(raw_ticket).map(|(ctx, _, _)| ctx)
     }
 
-    /// A live ticket's context, cancel token and plugin call slots, read under one lock; an
-    /// expired ticket is dropped (its token cancelled) and answers `None`.
-    fn live(
+    /// The context and scope of a live coordinator ticket; a worker's ticket answers `None`.
+    #[must_use]
+    pub fn coordinator_context(
         &self,
         raw_ticket: &str,
-    ) -> Option<(
-        Arc<ToolContext>,
-        CancellationToken,
-        Arc<tokio::sync::Semaphore>,
-    )> {
+    ) -> Option<(Arc<ToolContext>, Arc<CoordinatorScope>)> {
+        let ((ctx, _, _), scope) = self.live_scoped(raw_ticket)?;
+        Some((ctx, scope?))
+    }
+
+    /// [`Self::live_scoped`] for a worker's ticket only.
+    fn live(&self, raw_ticket: &str) -> Option<LiveTicket> {
+        let (live, scope) = self.live_scoped(raw_ticket)?;
+        scope.is_none().then_some(live)
+    }
+
+    /// A live ticket's context, cancel token, plugin call slots and coordinator scope, read
+    /// under one lock; an expired ticket is dropped (its token cancelled) and answers `None`.
+    fn live_scoped(&self, raw_ticket: &str) -> Option<(LiveTicket, Option<Arc<CoordinatorScope>>)> {
         let key = digest(raw_ticket);
         let mut tickets = self.lock();
         let entry = tickets.get(&key)?;
@@ -379,14 +685,12 @@ impl AgentToolService {
             entry.cancel.cancel();
             tickets.remove(&key);
             drop(tickets);
-            self.call_seqs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&inv_id);
+            release_seq(&self.call_seqs, &inv_id);
             return None;
         }
         let calls = Arc::clone(&entry.plugin_calls);
-        Some((Arc::clone(&entry.ctx), entry.cancel.clone(), calls))
+        let scope = entry.coordinator.clone();
+        Some(((Arc::clone(&entry.ctx), entry.cancel.clone(), calls), scope))
     }
 
     /// Runs one tool call for the ticket's invocation and logs it in the workspace store.
@@ -400,20 +704,26 @@ impl AgentToolService {
         let ctx = self
             .context(raw_ticket)
             .ok_or(ToolCallError::Unauthorized)?;
-        if !ctx.grants.tools.contains(&tool) {
+        if matches!(
+            tool,
+            AgentToolName::HostModuleTool
+                | AgentToolName::PluginTool
+                | AgentToolName::CoordinatorCommand
+        ) || !ctx.grants.tools.contains(&tool)
+        {
             return Err(ToolCallError::Forbidden(tool));
         }
         let store = workspaces
             .open(&ctx.workspace_root)
             .await
             .map_err(ToolCallError::Internal)?;
-        let started_at = now_utc_ms();
-        let clock = Instant::now();
-        let raw_args = (tool != AgentToolName::SaveArtifact)
-            .then(|| serde_json::to_string(&args).unwrap_or_default());
-        let args_json = log_text(&args, "text");
-        let meta = self.before_call(&store, &ctx, tool, &args_json).await;
-        let mut consult_invocation_id = None;
+        let args_body = if tool == AgentToolName::SaveArtifact {
+            "text"
+        } else {
+            ""
+        };
+        let span = self.begin_call(&store, &ctx, tool, &args, args_body).await;
+        let (mut consult_invocation_id, mut question) = (None, None);
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
@@ -424,59 +734,70 @@ impl AgentToolService {
                 {
                     refused(why)
                 }
-                Ok(args) => match self.consultations.ask(&store, &ctx, args).await {
-                    Ok((text, thread, inv_id)) => {
-                        consult_invocation_id = Some(inv_id);
-                        let conversation_id = Some(thread);
-                        reply(
-                            &AgentToolResult::Answer {
+                Ok(args) => {
+                    // Waiting from here on: a question refused above never shows as waiting.
+                    question = Some(OpenQuestion::open(self.live_of(raw_ticket)));
+                    match self.consultations.ask(&store, &ctx, args).await {
+                        Ok((text, thread, inv_id)) => {
+                            consult_invocation_id = Some(inv_id);
+                            let conversation_id = Some(thread);
+                            let answer = AgentToolResult::Answer {
                                 text,
                                 conversation_id,
-                            },
-                            false,
-                        )
+                            };
+                            reply(&answer, false)
+                        }
+                        Err(err) => {
+                            consult_invocation_id = err.invocation_id;
+                            refused(err.reason)
+                        }
                     }
-                    Err(err) => {
-                        consult_invocation_id = err.invocation_id;
-                        refused(err.reason)
-                    }
-                },
+                }
+                Err(reply) => reply,
+            },
+            AgentToolName::AskUser => match parse::<AskUserToolInput>(args) {
+                Ok(_) if ctx.kind != InvocationKind::Work => {
+                    refused("Only a work run may ask the person; a consulted agent cannot.")
+                }
+                Ok(_) if ctx.session_id.is_none() || ctx.turn_id.is_none() => {
+                    refused("ask_user is available only inside a session step or card run.")
+                }
+                Ok(input) => {
+                    question = Some(OpenQuestion::open(self.live_of(raw_ticket)));
+                    self.ask_user(raw_ticket, workspaces, &store, &ctx, input)
+                        .await
+                }
                 Err(reply) => reply,
             },
             AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
-            AgentToolName::AskUser
-            | AgentToolName::StateGet
+            AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
-            | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
+            | AgentToolName::PluginTool
+            | AgentToolName::CoordinatorCommand => {
+                refused("This tool is not served by this daemon yet.")
+            }
         };
-        let result_text = if tool == AgentToolName::GetArtifact {
-            log_text(&reply.payload, "text")
+        if let Some(question) = question.as_mut() {
+            question.counted = consult_invocation_id.is_some();
+        }
+        drop(question);
+        let res_body = if tool == AgentToolName::GetArtifact {
+            "text"
         } else {
-            serde_json::to_string(&reply.payload).unwrap_or_default()
+            ""
         };
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let tool_name = tool_to_str(tool);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &tool_name,
-            args_json: row_args(raw_args.as_deref().unwrap_or(""), &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: consult_invocation_id.as_deref(),
-        };
-        store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row)
-            .await
-            .map_err(ToolCallError::Internal)?;
-        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-            .await;
-        Ok(reply)
+        span.record(
+            &store,
+            &ctx,
+            &tool_to_str(tool),
+            reply,
+            res_body,
+            consult_invocation_id.as_deref(),
+        )
+        .await
+        .map_err(ToolCallError::Internal)
     }
 
     /// Runs a host module tool offered to the ticket's node for its invocation kind, bounded by
@@ -504,10 +825,8 @@ impl AgentToolService {
             plugin_id,
             workspace_root: Some(ctx.workspace_root.clone()),
         };
-        let raw_args = serde_json::to_string(&args).unwrap_or_default();
-        let (started_at, clock, args_json) = (now_utc_ms(), Instant::now(), log_text(&args, ""));
-        let meta = self
-            .before_call(&store, &ctx, AgentToolName::HostModuleTool, &args_json)
+        let span = self
+            .begin_call(&store, &ctx, AgentToolName::HostModuleTool, &args, "")
             .await;
         let reply = match self
             .still_allowed(app_data_dir, &ctx, &scope.plugin_id)
@@ -530,28 +849,11 @@ impl AgentToolService {
             }
         };
         let logged = format!("{MODULE_TOOL_PREFIX}{}/{name}", module.module_id());
-        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &logged,
-            args_json: row_args(&raw_args, &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: None,
-        };
-        let insert = store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        let res = insert.await.map_err(ToolCallError::Internal);
-        if res.is_ok() {
-            meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-                .await;
-        }
-        Some(res.map(|()| reply))
+        Some(
+            span.record(&store, &ctx, &logged, reply, "", None)
+                .await
+                .map_err(ToolCallError::Internal),
+        )
     }
 
     /// Runs one tool of a plugin effective for the ticket's node and invocation kind (the
@@ -569,11 +871,8 @@ impl AgentToolService {
         let (ctx, cancel, slots) = self.live(raw_ticket).ok_or(ToolCallError::Unauthorized)?;
         let store =
             (workspaces.open(&ctx.workspace_root).await).map_err(ToolCallError::Internal)?;
-        let (started_at, clock) = (now_utc_ms(), Instant::now());
-        let raw_args = serde_json::to_string(&args).unwrap_or_default();
-        let args_json = log_text(&args, "");
-        let meta = self
-            .before_call(&store, &ctx, AgentToolName::PluginTool, &args_json)
+        let span = self
+            .begin_call(&store, &ctx, AgentToolName::PluginTool, &args, "")
             .await;
         let call = parse::<PluginToolArgs>(args);
         let safe = call
@@ -597,35 +896,22 @@ impl AgentToolService {
                 Ok(_) | Err(_) => refused("The run ended before the plugin tool could start."),
             },
         };
-        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
-        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let row = ToolCallRow {
-            call_id: Some(meta.0.as_str()),
-            seq: Some(meta.1),
-            tool: &logged,
-            args_json: row_args(&raw_args, &args_json),
-            result_text: &result_text,
-            is_error: reply.is_error,
-            started_at_utc_ms: started_at,
-            duration_ms,
-            consult_invocation_id: None,
-        };
-        let insert = store
-            .db()
-            .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        insert.await.map_err(ToolCallError::Internal)?;
-        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
-            .await;
-        Ok(reply)
+        span.record(&store, &ctx, &logged, reply, "", None)
+            .await
+            .map_err(ToolCallError::Internal)
     }
 
-    async fn before_call(
+    /// Starts one logged tool call: scrubs `args`, assigns `seq` and emits `ToolCalled`.
+    pub(crate) async fn begin_call(
         &self,
         s: &WorkspaceStore,
         c: &ToolContext,
         tool: AgentToolName,
-        a: &str,
+        args: &Value,
+        args_body_key: &str,
     ) -> CallSpan {
+        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let (raw_args, args_json) = logged_json(args, args_body_key);
         let db_max: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(seq), 0) FROM tool_calls WHERE invocation_id = ?1",
         )
@@ -639,9 +925,10 @@ impl AgentToolService {
                 .call_seqs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let e = m.entry(c.invocation_id.clone()).or_insert(db_max);
-            *e = (*e).max(db_max).saturating_add(1);
-            *e
+            let e = m.entry(c.invocation_id.clone()).or_default();
+            e.active_refs = e.active_refs.saturating_add(1);
+            e.last_seq = e.last_seq.max(db_max).saturating_add(1);
+            e.last_seq
         };
         let call_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
         let ev = flow_contracts::SessionEvent::ToolCalled {
@@ -649,10 +936,20 @@ impl AgentToolService {
             call_id: call_id.clone(),
             seq,
             tool,
-            args_preview: crate::event_store::preview_240(a),
+            args_preview: crate::event_store::preview_240(&args_json),
         };
         let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
-        CallSpan(call_id, seq, tool)
+        CallSpan {
+            call_id,
+            seq,
+            tool,
+            started_at,
+            clock,
+            raw_args,
+            args_json,
+            invocation_id: c.invocation_id.clone(),
+            call_seqs: Arc::clone(&self.call_seqs),
+        }
     }
 
     /// The plugin `id` offered to the ticket's node, held and checked again with
@@ -781,6 +1078,272 @@ impl AgentToolService {
         }
         reply(&record, true)
     }
+
+    async fn ask_user(
+        &self,
+        raw_ticket: &str,
+        workspaces: &WorkspaceStores,
+        store: &WorkspaceStore,
+        ctx: &ToolContext,
+        input: AskUserToolInput,
+    ) -> ToolReply {
+        let (Some(session_id), Some(turn_id)) = (&ctx.session_id, &ctx.turn_id) else {
+            return refused("ask_user is available only inside a session step or card run.");
+        };
+        let asked_lock = {
+            let tickets = self.lock();
+            tickets
+                .get(&digest(raw_ticket))
+                .map(|entry| Arc::clone(&entry.asked_user))
+        };
+        let Some(asked_lock) = asked_lock else {
+            return refused("The ticket was revoked.");
+        };
+        let mut asked_user = asked_lock.lock().await;
+        if *asked_user {
+            return refused(
+                "This run already called ask_user; stop now without output and wait for the answers.",
+            );
+        }
+        if let Some(reason) = scan_ask_user_input(&input) {
+            return refused(reason);
+        }
+        let session = match store.db().get_session(session_id, None).await {
+            Ok(Some(session)) => session,
+            Ok(None) => return refused("Session not found."),
+            Err(err) => return refused(format!("Could not load session: {err}")),
+        };
+        if matches!(
+            session.status,
+            SessionStatus::Completed
+                | SessionStatus::Failed
+                | SessionStatus::Stopped
+                | SessionStatus::StoppedAtLimit
+                | SessionStatus::Cancelled
+        ) {
+            return refused("This session has already ended.");
+        }
+        let scope = match &ctx.card_id {
+            Some(card_id) => crate::questions_db::QuestionScope::Card(card_id.clone()),
+            None => crate::questions_db::QuestionScope::Turn(turn_id.clone()),
+        };
+        let earlier = match store
+            .db()
+            .questions_of_scope(session_id, &scope, &ctx.node_id)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => return refused(format!("Could not read earlier questions: {err}")),
+        };
+        if earlier.iter().any(|q| q.invocation_id == ctx.invocation_id) {
+            *asked_user = true;
+            return refused(
+                "This run already called ask_user; stop now without output and wait for the answers.",
+            );
+        }
+        let (raw_cap, asker) =
+            resolve_ask_user_flow_meta(workspaces.data_dir(), store, &session, ctx).await;
+        let cap = question_cap(raw_cap);
+        let asking =
+            match validate_and_dedup_questions(&input, cap, scope.id(), &ctx.node_id, &earlier) {
+                Ok(asking) => asking,
+                Err(err) => return refused(err.to_string()),
+            };
+        let asked_at_utc_ms = now_utc_ms();
+        let rows: Vec<UserQuestion> = asking
+            .new
+            .into_iter()
+            .map(|(q, dedup_key)| UserQuestion {
+                id: QuestionId(generate_prefixed_ulid(QUESTION_ID_PREFIX)),
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+                card_id: ctx.card_id.clone(),
+                node_id: ctx.node_id.clone(),
+                invocation_id: ctx.invocation_id.clone(),
+                round_number: asking.round_number,
+                dedup_key,
+                prompt_text: q.question,
+                rationale: q.why,
+                choices: q.choices,
+                default_answer: q.default_answer,
+                asked_at_utc_ms,
+                answer: None,
+                answer_mode: None,
+                answered_by: None,
+                answer_reason: None,
+                attribution: None,
+                answered_at_utc_ms: None,
+                ask_more: None,
+            })
+            .collect();
+        let recorded = match crate::questions_db::record_asking(store, &session, &asker, rows).await
+        {
+            Ok(recorded) => recorded,
+            Err(DaemonError::FieldValidation(fields)) => {
+                let reason = fields.first().map_or_else(
+                    || "Question input refused.".to_owned(),
+                    |f| f.message.clone(),
+                );
+                return refused(reason);
+            }
+            Err(err) => return refused(format!("Questions could not be recorded: {err}")),
+        };
+        if recorded.is_empty() {
+            return refused(QuestionInputError::OnlyKnown.to_string());
+        }
+        *asked_user = true;
+        let mut note = format!(
+            "Recorded {} question{}. Stop now without calling submit_output: this run ends here and you will be run again once the answers are in.",
+            recorded.len(),
+            if recorded.len() == 1 { "" } else { "s" }
+        );
+        if !asking.known.is_empty() {
+            note.push_str("\n\nAlready asked earlier (not asked again):");
+            for known in &asking.known {
+                let detail = match (
+                    known.answered_by,
+                    known.answer_mode,
+                    known.answer.as_deref(),
+                ) {
+                    (Some(_), Some(QuestionAnswerMode::YouDecide), _) | (Some(_), _, None) => {
+                        "left to you — decide yourself and hand the decision in as `decisions`"
+                            .to_owned()
+                    }
+                    (Some(_), _, Some(ans)) => format!("answered: {ans}"),
+                    (None, _, _) => "still waiting for an answer".to_owned(),
+                };
+                let _ = write!(note, "\n- {}: {detail}", known.prompt_text);
+            }
+        }
+        reply(&AgentToolResult::Accepted { note: Some(note) }, false)
+    }
+}
+
+/// Scans every text field of `AskUserToolInput` for forbidden secrets (both raw and with hidden
+/// characters stripped) and control characters before anything is written. Never echoes user or
+/// agent text back in the refusal reason.
+fn scan_ask_user_input(input: &AskUserToolInput) -> Option<String> {
+    let check_field = |index: usize, field: &str, text: &str| -> Option<String> {
+        let stripped: String = text.chars().filter(|c| !is_hidden_char(*c)).collect();
+        if let Some(pattern) = crate::secret_scan::detect_secret_pattern(text)
+            .or_else(|| crate::secret_scan::detect_secret_pattern(&stripped))
+        {
+            return Some(format!(
+                "Field 'questions[{index}].{field}' contains forbidden secret/API-key pattern ({pattern}); Prometheon enforces a zero-credential policy"
+            ));
+        }
+        if has_control_characters(text) {
+            return Some(format!(
+                "Field 'questions[{index}].{field}' holds a control character"
+            ));
+        }
+        None
+    };
+    for (index, q) in input.questions.iter().enumerate() {
+        if let Some(hit) = check_field(index, "question", &q.question)
+            .or_else(|| check_field(index, "why", &q.why))
+        {
+            return Some(hit);
+        }
+        for (choice_idx, choice) in q.choices.iter().enumerate() {
+            if let Some(hit) = check_field(index, &format!("choices[{choice_idx}]"), choice) {
+                return Some(hit);
+            }
+        }
+        if let Some(hit) = check_field(index, "default_answer", &q.default_answer) {
+            return Some(hit);
+        }
+    }
+    crate::secret_scan::ensure_no_secret(input)
+        .err()
+        .map(|err| err.message)
+}
+
+async fn resolve_ask_user_flow_meta(
+    data_dir: Option<&Path>,
+    store: &WorkspaceStore,
+    session: &Session,
+    ctx: &ToolContext,
+) -> (Option<NonZeroU32>, AgentId) {
+    let mut cap = session
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snap| snap.flow.max_questions_per_asking);
+    let mut asker = session.launch_snapshot.as_ref().and_then(|snap| {
+        snap.flow
+            .agents
+            .iter()
+            .find(|a| a.node_id == ctx.node_id)
+            .and_then(|a| a.agent_id.clone())
+    });
+    if cap.is_none() || asker.is_none() {
+        let raw_graph: Option<String> =
+            sqlx::query_scalar("SELECT flow_snapshot_json FROM runs WHERE id = ?1")
+                .bind(ctx.run_id.as_str())
+                .fetch_optional(store.db().pool())
+                .await
+                .ok()
+                .flatten();
+        if let Some(graph) = raw_graph
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<FlowGraph>(raw).ok())
+        {
+            if cap.is_none() {
+                cap = graph
+                    .ui_meta
+                    .as_ref()
+                    .and_then(|m| m.max_questions_per_asking);
+            }
+            if asker.is_none() {
+                asker = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == ctx.node_id)
+                    .and_then(|n| match &n.kind {
+                        NodeKind::Harness { agent_id, .. } | NodeKind::Agent { agent_id, .. } => {
+                            agent_id.clone()
+                        }
+                        NodeKind::Start {}
+                        | NodeKind::End {}
+                        | NodeKind::Input { .. }
+                        | NodeKind::Code { .. }
+                        | NodeKind::LoopController { .. }
+                        | NodeKind::Router { .. } => None,
+                    });
+            }
+        }
+    }
+    if (cap.is_none() || asker.is_none())
+        && let (Some(dir), Some(flow_id)) = (data_dir, session.flow_id.as_ref())
+        && crate::flow_configs::validate_safe_flow_id(flow_id).is_ok()
+    {
+        for candidate in [
+            crate::flow_configs::flow_config_path(dir, flow_id),
+            crate::flow_configs::flow_template_config_path(dir, flow_id),
+        ] {
+            let Ok(raw) = tokio::fs::read_to_string(&candidate).await else {
+                continue;
+            };
+            let Ok(cfg) = serde_json::from_str::<FlowConfigFile>(&raw) else {
+                continue;
+            };
+            if cap.is_none() {
+                cap = cfg.max_questions_per_asking;
+            }
+            if asker.is_none() {
+                asker = cfg
+                    .agents
+                    .iter()
+                    .find(|a| a.node_id == ctx.node_id)
+                    .and_then(|a| a.agent_id.clone());
+            }
+            break;
+        }
+    }
+    (
+        cap,
+        asker.unwrap_or_else(|| AgentId::from(ctx.node_id.as_str())),
+    )
 }
 
 /// Why `ask_agent` may not reach `wanted` (a node or agent id): the asking step keeps its
@@ -969,25 +1532,63 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
     reply(&AgentToolResult::ArtifactSaved { hash }, false)
 }
 
-struct CallSpan(String, u32, AgentToolName);
+pub(crate) struct CallSpan {
+    call_id: String,
+    seq: u32,
+    tool: AgentToolName,
+    started_at: i64,
+    clock: Instant,
+    raw_args: Option<String>,
+    args_json: String,
+    invocation_id: String,
+    call_seqs: Arc<Mutex<HashMap<String, SeqEntry>>>,
+}
+
+impl Drop for CallSpan {
+    fn drop(&mut self) {
+        release_seq(&self.call_seqs, &self.invocation_id);
+    }
+}
 
 impl CallSpan {
-    async fn finish(
+    /// Writes the scrubbed `tool_calls` row and emits `ToolReturned`.
+    pub(crate) async fn record(
         self,
         s: &WorkspaceStore,
         c: &ToolContext,
-        (res, is_error, duration_ms): (&str, bool, u64),
-    ) {
+        stored_tool: &str,
+        reply: ToolReply,
+        result_body_key: &str,
+        consult_invocation_id: Option<&str>,
+    ) -> Result<ToolReply, DaemonError> {
+        let (raw_res, preview_res) = logged_json(&reply.payload, result_body_key);
+        let result_text = raw_res.as_deref().unwrap_or(&preview_res);
+        let duration_ms = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let row = ToolCallRow {
+            call_id: Some(self.call_id.as_str()),
+            seq: Some(self.seq),
+            tool: stored_tool,
+            args_json: row_args(self.raw_args.as_deref().unwrap_or(""), &self.args_json),
+            result_text,
+            is_error: reply.is_error,
+            started_at_utc_ms: self.started_at,
+            duration_ms,
+            consult_invocation_id,
+        };
+        s.db()
+            .insert_tool_call_row(&s.paths().assets, c, row)
+            .await?;
         let ev = flow_contracts::SessionEvent::ToolReturned {
             invocation_id: c.invocation_id.clone(),
-            call_id: self.0,
-            seq: self.1,
-            tool: self.2,
-            result_preview: crate::event_store::preview_240(res),
-            is_error,
+            call_id: self.call_id.clone(),
+            seq: self.seq,
+            tool: self.tool,
+            result_preview: crate::event_store::preview_240(result_text),
+            is_error: reply.is_error,
             duration_ms,
         };
         let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
+        Ok(reply)
     }
 }
 
@@ -1255,16 +1856,26 @@ impl WorkspaceDb {
             .iter()
             .map(|row| {
                 let tool: String = row.try_get("tool")?;
-                let (tool, module_tool, plugin_tool) = match (
-                    tool.strip_prefix(MODULE_TOOL_PREFIX),
-                    tool.strip_prefix(PLUGIN_TOOL_PREFIX),
-                ) {
-                    (Some(named), _) => {
-                        ("host_module_tool".to_owned(), Some(named.to_owned()), None)
-                    }
-                    (None, Some(named)) => ("plugin_tool".to_owned(), None, Some(named.to_owned())),
-                    (None, None) => (tool, None, None),
-                };
+                let (tool, module_tool, plugin_tool, coordinator_command) =
+                    if let Some(named) = tool.strip_prefix(MODULE_TOOL_PREFIX) {
+                        (
+                            "host_module_tool".to_owned(),
+                            Some(named.to_owned()),
+                            None,
+                            None,
+                        )
+                    } else if let Some(named) = tool.strip_prefix(PLUGIN_TOOL_PREFIX) {
+                        ("plugin_tool".to_owned(), None, Some(named.to_owned()), None)
+                    } else if let Some(named) = tool.strip_prefix(COORDINATOR_COMMAND_PREFIX) {
+                        (
+                            "coordinator_command".to_owned(),
+                            None,
+                            None,
+                            Some(named.to_owned()),
+                        )
+                    } else {
+                        (tool, None, None, None)
+                    };
                 let Ok(tool) = serde_json::from_value(Value::String(tool.clone())) else {
                     tracing::warn!(
                         invocation_id,
@@ -1291,6 +1902,7 @@ impl WorkspaceDb {
                     duration_ms: u64::try_from(duration_ms).unwrap_or(0),
                     module_tool,
                     plugin_tool,
+                    coordinator_command,
                 }))
             })
             .collect();
@@ -1372,5 +1984,276 @@ mod tests {
         }
         let off = [NodeId::from("docs"), NodeId::from("web_2")];
         assert!(off_round_refusal(Some(false), &agents, &off, "writer").is_some());
+    }
+
+    #[test]
+    fn a_coordinator_ticket_is_issued_only_when_its_context_names_the_scopes_session() {
+        let ctx = |session: Option<&str>| ToolContext {
+            invocation_id: "inv".to_owned(),
+            run_id: RunId::new("run"),
+            node_id: NodeId::from("n"),
+            kind: InvocationKind::Consult,
+            session_id: session.map(SessionId::new),
+            turn_id: None,
+            card_id: None,
+            workspace_root: PathBuf::from("/w"),
+            grants: ToolGrantSet::default(),
+            output_contract: OutputContract::Any,
+        };
+        let scope = || CoordinatorScope::new(SessionId::new("ses_a"), None, Vec::new(), 0);
+        let (service, ttl) = (AgentToolService::default(), Duration::from_secs(60));
+        for other in [Some("ses_b"), None] {
+            assert!(
+                service
+                    .issue_coordinator(ctx(other), scope(), ttl)
+                    .is_none()
+            );
+        }
+        let ticket = service.issue_coordinator(ctx(Some("ses_a")), scope(), ttl);
+        assert!(ticket.is_some_and(|t| service.coordinator_context(t.expose()).is_some()));
+    }
+
+    #[test]
+    fn scrub_tool_json_withholds_split_pem_and_control_obfuscated_keys() {
+        let split_pem = serde_json::json!({
+            "title": "Split PEM",
+            "acceptance_criteria": [
+                "-----BEGIN\u{0007} OPENSSH PRIVATE KEY-----",
+                "MIIEpAIBAAKCAQEA7splitPemBodyLine999",
+                "-----END OPENSSH PRIVATE KEY-----"
+            ]
+        });
+        let scrubbed_pem = serde_json::to_string(&*scrub_tool_json(&split_pem)).unwrap_or_default();
+        assert!(!scrubbed_pem.contains("MIIEpAIBAAKCAQEA7splitPemBodyLine999"));
+        assert!(!scrubbed_pem.contains("PRIVATE KEY"));
+
+        let c0_c1 = serde_json::json!({
+            "a": "sk-\u{0007}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+            "b": "sk-\u{0085}ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
+        });
+        let scrubbed_keys = serde_json::to_string(&*scrub_tool_json(&c0_c1)).unwrap_or_default();
+        assert!(!scrubbed_keys.contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[tokio::test]
+    async fn call_seqs_survive_ticket_revocation_while_an_in_flight_span_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let stores = WorkspaceStores::default();
+        let store = stores.open(tmp.path()).await?;
+        let ctx = ToolContext {
+            invocation_id: "inv_shared".to_owned(),
+            run_id: RunId::new("run_1"),
+            node_id: NodeId::from("n"),
+            kind: InvocationKind::Consult,
+            session_id: Some(SessionId::new("ses_a")),
+            turn_id: None,
+            card_id: None,
+            workspace_root: tmp.path().to_path_buf(),
+            grants: ToolGrantSet {
+                tools: vec![
+                    AgentToolName::HostModuleTool,
+                    AgentToolName::PluginTool,
+                    AgentToolName::CoordinatorCommand,
+                ],
+                ..ToolGrantSet::default()
+            },
+            output_contract: OutputContract::Any,
+        };
+        let service = AgentToolService::default();
+        let ttl = Duration::from_secs(60);
+
+        // Log-only tool variants are forbidden on `/mcp` even if present in `ctx.grants.tools`.
+        let worker = service.issue(ctx.clone(), ttl);
+        for log_only in [
+            AgentToolName::HostModuleTool,
+            AgentToolName::PluginTool,
+            AgentToolName::CoordinatorCommand,
+        ] {
+            let err = service
+                .call(&stores, worker.expose(), log_only, serde_json::json!({}))
+                .await;
+            assert!(matches!(err, Err(ToolCallError::Forbidden(t)) if t == log_only));
+        }
+        service.revoke(&worker);
+
+        let scope = || CoordinatorScope::new(SessionId::new("ses_a"), None, Vec::new(), 0);
+        let t1 = service
+            .issue_coordinator(ctx.clone(), scope(), ttl)
+            .ok_or("t1")?;
+        let span1 = service
+            .begin_call(
+                &store,
+                &ctx,
+                AgentToolName::CoordinatorCommand,
+                &serde_json::json!({}),
+                "",
+            )
+            .await;
+        assert_eq!(span1.seq, 1);
+
+        // Attempt 1's ticket is revoked while `span1` has not written row 1 to SQLite yet.
+        service.revoke(&t1);
+        let t2 = service
+            .issue_coordinator(ctx.clone(), scope(), ttl)
+            .ok_or("t2")?;
+        let span2 = service
+            .begin_call(
+                &store,
+                &ctx,
+                AgentToolName::CoordinatorCommand,
+                &serde_json::json!({}),
+                "",
+            )
+            .await;
+        assert_eq!(span2.seq, 2);
+
+        let ok = reply(&serde_json::json!({"ok": true}), false);
+        span2
+            .record(
+                &store,
+                &ctx,
+                "coordinator_command:session_state",
+                ok.clone(),
+                "",
+                None,
+            )
+            .await?;
+        span1
+            .record(
+                &store,
+                &ctx,
+                "coordinator_command:session_state",
+                ok,
+                "",
+                None,
+            )
+            .await?;
+        service.revoke(&t2);
+
+        let rows = store.db().list_tool_calls("inv_shared").await?;
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(
+            service
+                .call_seqs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_says_at_once_that_it_waits_and_its_end_is_never_lost() {
+        let (tx, mut rx) = mpsc::channel(3);
+        let mut question = OpenQuestion::open(Some(tx.clone()));
+        assert!(matches!(rx.try_recv(), Ok(LiveInput::AskOpened)));
+        // Reports take every free slot; the end of the question keeps its own.
+        let report = || LiveInput::Report(TaskProgressToolArgs::default());
+        while tx.try_send(report()).is_ok() {}
+        assert!(
+            OpenQuestion::open(Some(tx.clone())).close.is_none(),
+            "full: not shown"
+        );
+        question.counted = true;
+        drop(question);
+        let mut last = None;
+        while let Ok(input) = rx.try_recv() {
+            last = Some(input);
+        }
+        assert!(matches!(last, Some(LiveInput::AskClosed { counted: true })));
+    }
+
+    #[tokio::test]
+    async fn ask_agent_holds_its_run_at_waiting_while_the_question_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let service = AgentToolService::default();
+        let ctx = ToolContext {
+            invocation_id: "inv_ask".into(),
+            run_id: RunId::from("run_ask"),
+            node_id: NodeId::from("node_ask"),
+            kind: InvocationKind::Work,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            workspace_root: tmp.path().to_path_buf(),
+            grants: ToolGrantSet {
+                tools: vec![AgentToolName::AskAgent],
+                ask_agents: vec!["peer".into()],
+                writable_paths: Vec::new(),
+            },
+            output_contract: OutputContract::Any,
+        };
+        let ticket = service.issue(ctx, Duration::from_secs(60));
+        let (live, mut rx) = mpsc::channel(4);
+        service.attach_live("inv_ask", &live);
+        let question = serde_json::json!({ "agent_id": "peer", "question": "Ready?" });
+        let asked = service
+            .call(
+                &WorkspaceStores::new(),
+                ticket.expose(),
+                AgentToolName::AskAgent,
+                question,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        // No peer answers here: the question opened, then ended without making a consult.
+        assert!(asked.is_error, "{:?}", asked.payload);
+        assert!(matches!(rx.try_recv(), Ok(LiveInput::AskOpened)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(LiveInput::AskClosed { counted: false })
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ask_user_holds_its_run_at_waiting_while_the_question_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let service = AgentToolService::default();
+        let ctx = ToolContext {
+            invocation_id: "inv_ask_user".into(),
+            run_id: RunId::from("run_ask_user"),
+            node_id: NodeId::from("node_ask_user"),
+            kind: InvocationKind::Work,
+            session_id: Some(SessionId::from("ses_missing")),
+            turn_id: Some(TurnId::from("trn_1")),
+            card_id: None,
+            workspace_root: tmp.path().to_path_buf(),
+            grants: ToolGrantSet {
+                tools: vec![AgentToolName::AskUser],
+                ask_agents: Vec::new(),
+                writable_paths: Vec::new(),
+            },
+            output_contract: OutputContract::Any,
+        };
+        let ticket = service.issue(ctx, Duration::from_secs(60));
+        let (live, mut rx) = mpsc::channel(4);
+        service.attach_live("inv_ask_user", &live);
+        let payload = serde_json::json!({
+            "questions": [{
+                "question": "Which database?",
+                "why": "Schema depends on it.",
+                "default_answer": "SQLite"
+            }]
+        });
+        let asked = service
+            .call(
+                &WorkspaceStores::new(),
+                ticket.expose(),
+                AgentToolName::AskUser,
+                payload,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(asked.is_error, "{:?}", asked.payload);
+        assert!(matches!(rx.try_recv(), Ok(LiveInput::AskOpened)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(LiveInput::AskClosed { counted: false })
+        ));
+        Ok(())
     }
 }

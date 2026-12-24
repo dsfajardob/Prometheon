@@ -6,7 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import { createEnvironmentApiClient, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type {
-  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
+  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, SettingsApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
 } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -29,6 +29,8 @@ export interface SettingsClients {
   readonly spec003Client?: Pick<Spec003ApiClient, 'getGeneralSettings' | 'updateGeneralSettings'> | undefined;
   /** Opens a project from the Projects section; without one its rows only list the projects. */
   readonly spec002Client?: Spec002ApiClient | undefined;
+  /** Reads and saves who answers a session's chat (Orchestrator); without one that section only shows. */
+  readonly settingsApiClient?: SettingsApiClient | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
@@ -58,14 +60,14 @@ function SectionSlot(props: { readonly Component: ComponentType<SettingsSectionP
 const LIST_ITEM = 'rounded-md px-2 py-1.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export function SettingsPage(props: SettingsPageProps): ReactElement {
-  const { registry, harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const { registry, harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, settingsApiClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const environmentClient = useMemo(
     () => props.environmentClient ?? (workerClient != null ? createEnvironmentApiClient(resolveApiBaseUrl()) : undefined),
     [props.environmentClient, workerClient],
   );
   const clients = useMemo<SettingsClients>(
-    () => ({ harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
-    [harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
+    () => ({ harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, settingsApiClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
+    [harnesses, workerClient, storageClient, catalogClient, harnessClient, environmentClient, spec003Client, spec002Client, settingsApiClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
   );
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const requestedId = useNavigationStore((s) => s.settingsSectionId);

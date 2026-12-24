@@ -308,6 +308,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, cancel: CancellationToken) -> Invoca
         check_command: None,
         publish_node_events: true,
         cancel,
+        coordinator: None,
     };
     fx.runner.run(&fx.store, req).await
 }

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
-    UsageScope,
+    TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value, json};
 
@@ -59,7 +59,9 @@ impl_cli_harness_backend! {
 
         fn harness_capabilities(&self) -> HarnessCapabilities {
             // `system_prompt` stays false: `opencode run` has no `--system-prompt` flag, so
-            // `build_invocation` folds it into the task prompt.
+            // `build_invocation` folds it into the task prompt. `holds_tool_limits` stays false:
+            // `opencode run` 2.6.5 has no `--tools` flag, and the scratch config alone denies
+            // edit, bash and task but not web fetch, merged with the user's own config.
             HarnessCapabilities {
                 structured_stream: true,
                 cost_reporting: true,
@@ -191,6 +193,11 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_opencode_json)
+        }
+
+        /// Each `step_finish` carries the usage of its step (`Delta`): the run's count is their sum.
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::Reported
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {

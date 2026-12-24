@@ -22,10 +22,9 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AttentionItem, AttentionKind, CardId, EventPayload, EventStore, FlowId, FlowNode, NewEvent,
-    NodeId, NodeKind, OutputKind, ProjectId, RunId, Session, SessionCheckpoint, SessionEvent,
-    SessionId, SessionTimelineSpan, StoredEvent, TimelineSpanKind, TurnId, generate_prefixed_ulid,
-    now_utc_ms,
+    CardId, EventPayload, EventStore, FlowId, FlowNode, NewEvent, NodeId, NodeKind, OutputKind,
+    ProjectId, RunId, Session, SessionCheckpoint, SessionEvent, SessionId, SessionTimelineSpan,
+    StoredEvent, TimelineSpanKind, TurnId, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{
         Actor, BreakpointActionRequest, BreakpointId, BreakpointRelease, BreakpointTarget,
         HeldBreakpoint, HeldBreakpointState, RunOverrideAudit, SetBreakpointsRequest,
@@ -405,8 +404,18 @@ impl HeldBreakpoints {
     /// The holds of `sid` the person decides at: a hold that took a decision just before a
     /// pause is no longer theirs to decide.
     fn of_session(&self, sid: &SessionId) -> Vec<HeldBreakpoint> {
+        self.undecided_of(|state| &state.session_id == sid)
+    }
+
+    /// The holds of every session the person decides at (as [`Self::of_session`]).
+    pub fn undecided(&self) -> Vec<HeldBreakpoint> {
+        self.undecided_of(|_| true)
+    }
+
+    /// The undecided holds `keep` takes, each copied only once it is taken.
+    fn undecided_of(&self, keep: impl Fn(&HeldBreakpointState) -> bool) -> Vec<HeldBreakpoint> {
         let held = self.lock();
-        let open = (held.iter()).filter(|(_, h)| &h.state.session_id == sid && h.decided.is_none());
+        let open = (held.iter()).filter(|(_, h)| h.decided.is_none() && keep(&h.state));
         open.map(|(id, h)| HeldBreakpoint {
             breakpoint_id: id.clone(),
             run_id: h.run_id.clone(),
@@ -901,37 +910,6 @@ fn card_code(session: &Session, target: &BreakpointTarget) -> Option<String> {
     card.map(|c| c.code.clone())
 }
 
-/// The "Needs you" items of the nodes held now, for the sessions listed.
-pub fn attention_items(held: &HeldBreakpoints, sessions: &[Session]) -> Vec<AttentionItem> {
-    let held = held.lock();
-    let item = |(id, h): (&BreakpointId, &Held)| {
-        // A hold that took a decision just before a pause needs nobody.
-        if h.decided.is_some() {
-            return None;
-        }
-        let s = sessions.iter().find(|s| s.id == h.state.session_id);
-        let s = s.filter(|s| !is_ended(s.status))?;
-        let (_, label) = node_agent(s, &h.state.node_id);
-        Some(AttentionItem {
-            id: format!("att_bkp_{id}"),
-            kind: AttentionKind::BreakpointReached,
-            session_id: s.id.clone(),
-            session_title: s.title.clone(),
-            project_id: s.project_id.clone(),
-            project_name: s.project_name.clone(),
-            turn_id: h.state.turn_id.clone(),
-            card_code: card_code(s, &h.state.target),
-            sentence: format!("'{label}' holds at a breakpoint before it runs"),
-            action_label: "Inspect".to_owned(),
-            waiting_since_utc_ms: h.state.held_at_utc_ms,
-            gate: None,
-            trigger_id: None,
-            breakpoint_id: Some(id.clone()),
-        })
-    };
-    held.iter().filter_map(item).collect()
-}
-
 /// The node breakpoints of the latest earlier session a person started of `project` and
 /// `flow`, for a new launch of it to start with (cards belong to their session and are left
 /// behind; a trigger's session has none to give).
@@ -1115,7 +1093,7 @@ mod tests {
         };
         register.lock().insert(id.clone(), entry);
         assert!(register.of_session(&sid).is_empty());
-        assert!(attention_items(&register, &[]).is_empty());
+        assert!(register.undecided().is_empty());
         let stop = (BreakpointRelease::Stopped, Actor::User, true);
         release_holds(&register, &db, &sid, stop).await;
         assert_eq!(resolutions(&db, &sid).await?, [(id, None)]);

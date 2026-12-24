@@ -18,7 +18,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use flow_contracts::{AgentToolName, ToolCallRecord};
+use flow_contracts::{
+    AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_TEXT_MAX_CHARS,
+    QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME, ToolCallRecord,
+};
+use flow_engine::NO_PROSE_QUESTIONS_RULE;
 use serde_json::{Value, json};
 
 use crate::{
@@ -39,7 +43,7 @@ pub fn tool_calls_router() -> Router<AppState> {
     Router::new().route("/invocations/{id}/tool-calls", get(list_tool_calls))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return None;
@@ -49,20 +53,20 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn status_error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn status_error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "code": code, "message": message }))).into_response()
 }
 
-fn rpc_ok(id: Value, result: Value) -> Response {
+pub(crate) fn rpc_ok(id: Value, result: Value) -> Response {
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
 }
 
-fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
+pub(crate) fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
     let error = json!({ "code": code, "message": message.into() });
     Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
 }
 
-fn tool_result(reply: ToolReply) -> Value {
+pub(crate) fn tool_result(reply: ToolReply) -> Value {
     let text = serde_json::to_string(&reply.payload).unwrap_or_default();
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -74,9 +78,11 @@ fn tool_result(reply: ToolReply) -> Value {
 /// The `tools/list` entry of a tool: its name, one sentence and the JSON schema of its arguments.
 fn tool_def(tool: AgentToolName) -> Value {
     let string = json!({ "type": "string" });
-    let (description, properties, required) = match tool {
+    let (description, properties, required): (String, Value, Value) = match tool {
         AgentToolName::SubmitOutput => (
-            "Hand in this step's output once, in the shape its kind calls for.",
+            format!(
+                "Hand in this step's output once, in the shape its kind calls for. {NO_PROSE_QUESTIONS_RULE}"
+            ),
             json!({
                 "output": {
                     "type": "object",
@@ -102,8 +108,50 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["output"]),
         ),
+        AgentToolName::AskUser => (
+            "Ask the person every open question of this run in one call, then stop at once without output; you will run again once answered.".to_owned(),
+            json!({
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": QUESTIONS_PER_ASKING_MAX,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "The question for the person."
+                            },
+                            "why": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "Why you need to know."
+                            },
+                            "choices": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "maxLength": QUESTION_CHOICE_MAX_CHARS
+                                },
+                                "maxItems": QUESTION_CHOICES_MAX,
+                                "description": "Leave out or empty for a free answer, or give 2 to 4 distinct choices."
+                            },
+                            "default_answer": {
+                                "type": "string",
+                                "maxLength": QUESTION_TEXT_MAX_CHARS,
+                                "description": "The answer you would take if nobody answered (must be one of choices when choices are given)."
+                            }
+                        },
+                        "required": ["question", "why", "default_answer"]
+                    }
+                }
+            }),
+            json!(["questions"]),
+        ),
         AgentToolName::SaveArtifact => (
-            "Write a text file at a path relative to the workspace and record it as an artifact.",
+            "Write a text file at a path relative to the workspace and record it as an artifact."
+                .to_owned(),
             json!({
                 "path": string,
                 "text": string,
@@ -112,17 +160,19 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!(["path", "text"]),
         ),
         AgentToolName::GetArtifact => (
-            "Read a text file (up to 1 MiB) at a path relative to the workspace.",
+            "Read a text file (up to 1 MiB) at a path relative to the workspace.".to_owned(),
             json!({ "path": string }),
             json!(["path"]),
         ),
         AgentToolName::AskAgent => (
-            "Consult a peer agent of this step and wait for its answer; pass conversation_id from an earlier answer to follow up.",
+            "Consult a peer agent of this step and wait for its answer; pass conversation_id from an earlier answer to follow up."
+                .to_owned(),
             json!({ "agent_id": string, "question": string, "conversation_id": string }),
             json!(["agent_id", "question"]),
         ),
         AgentToolName::ReportKpi => (
-            "Report a named KPI value for the current session round; may be called any number of times.",
+            "Report a named KPI value for the current session round; may be called any number of times."
+                .to_owned(),
             json!({
                 "name": string,
                 "value": {},
@@ -130,17 +180,42 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["name", "value"]),
         ),
-        AgentToolName::AskUser
-        | AgentToolName::StateGet
+        AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
-        | AgentToolName::PluginTool => ("Not served by this daemon yet.", json!({}), json!([])),
+        | AgentToolName::PluginTool
+        | AgentToolName::CoordinatorCommand => (
+            "Not served by this daemon yet.".to_owned(),
+            json!({}),
+            json!([]),
+        ),
     };
     json!({
         "name": tool_to_str(tool),
         "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required }
+    })
+}
+
+/// The `tools/list` entry of `task_progress`, which every ticket is offered (FTR-LIVE).
+fn task_progress_def() -> Value {
+    let count = json!({ "type": "integer", "minimum": 0 });
+    // A flat object with a `type`: a client that rewrites a schema for a narrower dialect keeps
+    // it. The type in Rust refuses a `tool_call` without `tool_name`, with a reason.
+    json!({
+        "name": TASK_PROGRESS_TOOL_NAME,
+        "description": "Say what this run is doing now. It is shown live, at most twice a second, and never stored.",
+        "inputSchema": { "type": "object", "required": [], "properties": {
+            "state": { "type": "object", "description": "Thinking, writing, or calling the tool named.", "properties": {
+                "kind": { "type": "string", "enum": ["thinking", "writing", "tool_call"] },
+                "tool_name": { "type": "string", "description": "Needed when kind is tool_call." }
+            }, "required": ["kind"] },
+            "last_action": { "type": "string", "description": "One line; longer text is cut." },
+            "reported_tokens": { "type": "object", "description": "Tokens used so far in this run: the running total.",
+                "properties": { "input_tokens": count, "output_tokens": count }, "required": ["input_tokens", "output_tokens"] },
+            "model_turns": count
+        } }
     })
 }
 
@@ -185,14 +260,19 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
                 .collect();
-            // A host module's tools, only where its plugin is on for this node.
+            // A host module's tools, only where its plugin is on for this node. As at
+            // `tools/call`, the app's own name wins: a module tool named so is never listed.
             let kind = crate::plugin_modules::run_kind(ctx.kind);
             let modules =
                 (state.tool_service.host_modules).tool_specs(&ctx.run_id, &ctx.node_id, kind);
-            let modules = modules.into_iter().map(|t| {
+            let modules = modules
+                .into_iter()
+                .filter(|t| t.name != TASK_PROGRESS_TOOL_NAME);
+            let modules = modules.map(|t| {
                 json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
             });
-            let tools: Vec<Value> = tools.into_iter().chain(modules).collect();
+            let own = std::iter::once(task_progress_def());
+            let tools: Vec<Value> = tools.into_iter().chain(modules).chain(own).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -206,6 +286,8 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .unwrap_or_else(|| json!({}));
             let service = &state.tool_service;
             let result = match serde_json::from_value::<AgentToolName>(json!(name)) {
+                // Every ticket's own progress line, before any tool: no grant, no row, no event.
+                _ if name == TASK_PROGRESS_TOOL_NAME => service.task_progress(ticket, args),
                 // The helper's plugin form: a tool of a plugin that is on for this node.
                 Ok(AgentToolName::PluginTool) => {
                     let (ws, data) = (&state.workspaces, &state.data_dir);

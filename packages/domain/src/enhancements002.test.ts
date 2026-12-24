@@ -139,7 +139,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
   it('loads built-in agents, flows, and session templates cleanly from bundled definitions', () => {
     const agents = createStarterAgents(1_700_000_000_000);
-    expect(agents).toHaveLength(17);
+    expect(agents).toHaveLength(18);
     expect(
       agents.slice(0, 6).every((a) => a.ui_meta?.backing_kind === 'CliHarnessClass'),
     ).toBe(true);
@@ -636,7 +636,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
-    expect(registry.listAgents()).toHaveLength(17);
+    expect(registry.listAgents()).toHaveLength(18);
     expect(registry.listFlowTemplates()).toHaveLength(10);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
@@ -646,7 +646,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       1_700_000_000_123,
     );
     expect(regAgent.ok).toBe(true);
-    expect(registry.listAgents()).toHaveLength(18);
+    expect(registry.listAgents()).toHaveLength(19);
     expect(
       registry.listAgents().some((a) => a.id === 'agt_backlog_architect'),
     ).toBe(true);
@@ -736,11 +736,11 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // Reset restores built-in baseline cleanly
     registry.reset();
-    expect(registry.listAgents()).toHaveLength(17);
+    expect(registry.listAgents()).toHaveLength(18);
     expect(registry.listFlowTemplates()).toHaveLength(10);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
-    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(17);
+    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(18);
   });
 
   it('exercises HarnessConfigApiClient & Spec003ApiClient import/export and offline fallback', async () => {

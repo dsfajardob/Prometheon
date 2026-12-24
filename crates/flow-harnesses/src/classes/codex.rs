@@ -1,6 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, SessionRecordLocator,
+    StreamSource, TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -70,6 +71,12 @@ impl_cli_harness_backend! {
                 reasoning: true,
                 session_resume: true,
                 permission_rules: true,
+                // Decision 2: `build_invocation` always passes `--sandbox read-only` (or
+                // `-c sandbox_mode="read-only"` on resume) when neither `edit` nor `shell` is
+                // granted, holding model shell commands to read-only. Local Codex MCP servers
+                // and plugins configured in the user's `config.toml` remain reachable and are
+                // disclosed in Settings > Orchestrator and the session chat drawer.
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -96,21 +103,21 @@ impl_cli_harness_backend! {
                 args.push("-c".to_owned());
                 args.push(format!("model_reasoning_effort=\"{level}\""));
             }
+            // Always a sandbox, so the user's own config never decides: read-only unless edit or
+            // shell is on.
             let p = &invocation.permissions;
-            if p.read || p.edit || p.shell || p.web {
-                let mode = if p.edit || p.shell {
-                    "workspace-write"
-                } else {
-                    "read-only"
-                };
-                // `codex exec resume` has no `--sandbox`; a config override works on both.
-                if resume_id.is_some() {
-                    args.push("-c".to_owned());
-                    args.push(format!("sandbox_mode=\"{mode}\""));
-                } else {
-                    args.push("--sandbox".to_owned());
-                    args.push(mode.to_owned());
-                }
+            let mode = if p.edit || p.shell {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            // `codex exec resume` has no `--sandbox`; a config override works on both.
+            if resume_id.is_some() {
+                args.push("-c".to_owned());
+                args.push(format!("sandbox_mode=\"{mode}\""));
+            } else {
+                args.push("--sandbox".to_owned());
+                args.push(mode.to_owned());
             }
             // No MCP flag: `codex exec --help` offers none, and its `-c` keys for MCP servers are
             // not confirmed, so `mcp` stays false and runs reach the tools through the helper.
@@ -128,6 +135,43 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_codex_json)
+        }
+
+        /// `codex exec --json` prints usage only with `turn.completed`, at the end. While it
+        /// runs, its counts come from the session record (`session_record_locator`).
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::NotReportedUntilEnd
+        }
+
+        /// Codex keeps each session as `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`
+        /// below `CODEX_HOME`, or below `~/.codex` when that is not set.
+        fn session_record_locator(&self, session_id: &str) -> Option<SessionRecordLocator> {
+            Some(SessionRecordLocator {
+                search_dirs: vec!["$CODEX_HOME/sessions".to_owned(), "~/.codex/sessions".to_owned()],
+                file_name_suffix: format!("-{session_id}.jsonl"),
+            })
+        }
+
+        /// Reads only `token_count` lines, and of them only the session's running total: every
+        /// other line of the record holds prompts, answers or tool output and is never parsed.
+        fn parse_session_record_line(&self, line: &str) -> Vec<HarnessStreamEvent> {
+            if !line.contains(r#""token_count""#) {
+                return Vec::new();
+            }
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) else {
+                return Vec::new();
+            };
+            let payload = map.get("payload").and_then(Value::as_object);
+            if payload.and_then(|p| p.get("type")).and_then(Value::as_str) != Some("token_count") {
+                return Vec::new();
+            }
+            payload
+                .and_then(|p| p.get("info"))
+                .and_then(|info| info.get("total_token_usage"))
+                .and_then(Value::as_object)
+                .and_then(|u| codex_usage_from_obj(u, None, UsageScope::Total))
+                .into_iter()
+                .collect()
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {
@@ -153,6 +197,7 @@ impl_cli_harness_backend! {
 fn codex_usage_from_obj(
     u: &Map<String, Value>,
     model: Option<String>,
+    scope: UsageScope,
 ) -> Option<HarnessStreamEvent> {
     let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
     let cache_write = u
@@ -165,6 +210,7 @@ fn codex_usage_from_obj(
         .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
     let reasoning = u
         .get("reasoning_tokens")
+        .or_else(|| u.get("reasoning_output_tokens"))
         .and_then(Value::as_u64)
         .or_else(|| {
             u.get("output_tokens_details")
@@ -180,7 +226,7 @@ fn codex_usage_from_obj(
         reasoning,
         u.get("cost_usd").and_then(Value::as_f64),
         model,
-        UsageScope::Delta,
+        scope,
     )
 }
 
@@ -202,7 +248,7 @@ fn parse_codex_json(
             let mut events: Vec<HarnessStreamEvent> = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model))
+                .and_then(|u| codex_usage_from_obj(u, model, UsageScope::Delta))
                 .into_iter()
                 .collect();
             let is_error = map.get("status").and_then(Value::as_str) == Some("failed")
@@ -229,7 +275,7 @@ fn parse_codex_json(
             let usage = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model));
+                .and_then(|u| codex_usage_from_obj(u, model, UsageScope::Delta));
             let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true);
             finalize_result_events(map, trimmed, source, usage, is_error)
         }
@@ -339,7 +385,15 @@ mod tests {
         ];
         let base = preview_invocation(None, None, String::new(), "Fix bug".to_owned());
         let fresh = CodexHarness.build_invocation(&base);
-        assert_eq!(fresh.args, [CLEAN, &["--json", "--", "Fix bug"]].concat());
+        // Every tool off is read-only, never the user's own config.
+        assert_eq!(
+            fresh.args,
+            [
+                CLEAN,
+                &["--json", "--sandbox", "read-only", "--", "Fix bug"]
+            ]
+            .concat()
+        );
 
         let via_field = CodexHarness.build_invocation(&AgentInvocation {
             resume_session_id: Some("thr_123".to_owned()),
@@ -347,7 +401,19 @@ mod tests {
         });
         assert_eq!(
             via_field.args,
-            [CLEAN, &["resume", "--json", "thr_123", "--", "Fix bug"]].concat()
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_123",
+                    "-c",
+                    "sandbox_mode=\"read-only\"",
+                    "--",
+                    "Fix bug"
+                ]
+            ]
+            .concat()
         );
 
         let via_mode = CodexHarness.build_invocation(&AgentInvocation {
@@ -358,7 +424,19 @@ mod tests {
         });
         assert_eq!(
             via_mode.args,
-            [CLEAN, &["resume", "--json", "thr_456", "--", "Fix bug"]].concat()
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_456",
+                    "-c",
+                    "sandbox_mode=\"read-only\"",
+                    "--",
+                    "Fix bug"
+                ]
+            ]
+            .concat()
         );
 
         let mut with_tools = base;

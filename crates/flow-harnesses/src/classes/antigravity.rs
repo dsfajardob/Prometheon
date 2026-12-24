@@ -1,7 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    ReportMeter, ReportTone, StreamSource, UsageScope,
+    ReportMeter, ReportTone, StreamSource, TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -84,6 +84,13 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_antigravity_json)
+        }
+
+        /// `--output-format json` prints one object when the run ends: nothing is known before it.
+        /// That its usage is summed over the run's responses (`num_turns` of them) is assumed, not
+        /// checked against the CLI.
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::NotReportedUntilEnd
         }
 
         fn output_parsers(&self) -> &'static [&'static str] {

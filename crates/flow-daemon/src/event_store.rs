@@ -20,8 +20,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent, NodeId,
-    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
+    LiveRunningInvocation, NewEvent, NodeId, RunEvent, RunId, SessionEvent, SessionId, StoredEvent,
+    TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -126,6 +127,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
+            SessionEvent::ChatMessage { .. } => "session.chat_message",
         },
     }
 }
@@ -198,18 +200,23 @@ pub struct InvocationDeltaSnapshot {
     template: EphemeralEvent,
     pub joined_text: String,
     pub joined_reasoning: String,
+    /// The last progress frame sent, the whole live picture (FTR-LIVE), with its `elapsed_ms`
+    /// counted on to the moment of the follow.
+    pub progress: Option<InvocationProgressEvent>,
 }
 
 impl InvocationDeltaSnapshot {
     #[must_use]
     pub fn catchup_events(&self, ts_utc_ms: i64) -> Vec<EphemeralEvent> {
-        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningDelta {
+        // Marked as the whole text so far: a client replaces what it holds, never adds to it.
+        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningSoFar {
             text: self.joined_reasoning.clone(),
         });
-        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextDelta {
+        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextSoFar {
             text: self.joined_text.clone(),
         });
-        [r, t]
+        let p = self.progress.clone().map(EphemeralPayload::Progress);
+        [r, t, p]
             .into_iter()
             .flatten()
             .map(|payload| EphemeralEvent {
@@ -236,6 +243,8 @@ struct ActiveInvocationStream {
     joined_text: String,
     joined_reasoning: String,
     raw_log_bytes: Vec<u8>,
+    /// The last progress frame sent, and when: a catch-up counts its time on to now.
+    progress: Option<(InvocationProgressEvent, std::time::Instant)>,
 }
 
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
@@ -247,6 +256,8 @@ pub struct WorkspaceEventStore {
     latest_seq: Arc<AtomicU64>,
     ephemeral_tx: broadcast::Sender<EphemeralEvent>,
     active_streams: std::sync::Mutex<HashMap<String, ActiveInvocationStream>>,
+    /// The invocations that run now, by id, with their session: memory only (FTR-LIVE).
+    running: std::sync::Mutex<HashMap<String, (SessionId, LiveRunningInvocation)>>,
 }
 
 impl WorkspaceEventStore {
@@ -261,6 +272,7 @@ impl WorkspaceEventStore {
             latest_seq: Arc::new(AtomicU64::new(0)),
             ephemeral_tx,
             active_streams: std::sync::Mutex::new(HashMap::new()),
+            running: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -303,21 +315,37 @@ impl WorkspaceEventStore {
         self.ephemeral_tx.subscribe()
     }
 
-    pub fn publish_ephemeral(&self, mut event: EphemeralEvent) {
+    pub fn publish_ephemeral(&self, event: EphemeralEvent) {
+        self.publish(event, true);
+    }
+
+    /// [`Self::publish_ephemeral`] only while the invocation's stream is open: once
+    /// [`Self::finish_invocation_stream`] has run, the frame is dropped and `false` comes back.
+    /// For a frame sent late, which must never follow `invocation_finished`.
+    pub fn publish_ephemeral_if_open(&self, event: EphemeralEvent) -> bool {
+        self.publish(event, false)
+    }
+
+    fn publish(&self, mut event: EphemeralEvent, open: bool) -> bool {
         event.seq = 0;
         let mut guard = self
             .active_streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let e =
-            guard
-                .entry(event.invocation_id.clone())
-                .or_insert_with(|| ActiveInvocationStream {
-                    template: event.clone(),
-                    joined_text: String::new(),
-                    joined_reasoning: String::new(),
-                    raw_log_bytes: Vec::new(),
-                });
+        let key = event.invocation_id.clone();
+        let e = if open {
+            guard.entry(key).or_insert_with(|| ActiveInvocationStream {
+                template: event.clone(),
+                joined_text: String::new(),
+                joined_reasoning: String::new(),
+                raw_log_bytes: Vec::new(),
+                progress: None,
+            })
+        } else if let Some(e) = guard.get_mut(&key) {
+            e
+        } else {
+            return false;
+        };
         sync_opt(&mut e.template.session_id, &mut event.session_id);
         sync_opt(&mut e.template.run_id, &mut event.run_id);
         sync_opt(&mut e.template.turn_id, &mut event.turn_id);
@@ -344,13 +372,19 @@ impl WorkspaceEventStore {
                     e.raw_log_bytes.push(b'\n');
                 }
             }
+            EphemeralPayload::Progress(progress) => {
+                e.progress = Some((progress.clone(), std::time::Instant::now()));
+            }
             EphemeralPayload::TextDelta { .. }
             | EphemeralPayload::ReasoningDelta { .. }
             | EphemeralPayload::Log { .. }
-            | EphemeralPayload::Progress { .. }
-            | EphemeralPayload::InsideChanged { .. } => {}
+            | EphemeralPayload::InsideChanged { .. }
+            | EphemeralPayload::ReplayDone
+            | EphemeralPayload::TextSoFar { .. }
+            | EphemeralPayload::ReasoningSoFar { .. } => {}
         }
         let _ = self.ephemeral_tx.send(event);
+        true
     }
 
     #[must_use]
@@ -371,6 +405,14 @@ impl WorkspaceEventStore {
             template: e.template.clone(),
             joined_text: e.joined_text.clone(),
             joined_reasoning: e.joined_reasoning.clone(),
+            // The frame is as old as the time since it was made: a late follow reads the time now.
+            progress: e.progress.as_ref().map(|(frame, made)| {
+                let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
+                InvocationProgressEvent {
+                    elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                    ..frame.clone()
+                }
+            }),
         });
         (snap, rx)
     }
@@ -380,6 +422,7 @@ impl WorkspaceEventStore {
         invocation_id: &str,
         assets: Option<(&dyn AssetStore, &NodeId)>,
     ) -> ContractResult<Option<CompletedInvocationStream>> {
+        self.forget_running(invocation_id);
         let Some(s) = self
             .active_streams
             .lock()
@@ -463,6 +506,27 @@ impl WorkspaceEventStore {
 }
 
 impl WorkspaceEventStore {
+    /// The newest `limit` events of `kind` in this workspace, newest first (`ORDER BY seq DESC`).
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn latest_of_kind(&self, kind: &str, limit: u32) -> ContractResult<Vec<StoredEvent>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE kind = ?1
+             ORDER BY seq DESC LIMIT ?2"
+        )))
+        .bind(kind)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
     /// The session's breakpoint holds and decisions, oldest first.
     ///
     /// # Errors
@@ -658,8 +722,68 @@ impl WorkspaceEventStore {
 
     /// Broadcasts an event once its transaction committed.
     pub(crate) fn announce(&self, stored: &StoredEvent) {
+        self.note_running(stored);
         self.latest_seq.store(stored.seq, Ordering::Release);
         let _ = self.broadcast_tx.send(stored.clone());
+    }
+
+    /// Keeps the running list in step with the log, before the event goes out: a stored
+    /// `invocation_started` adds the invocation, `invocation_finished` takes it away (as does
+    /// [`Self::finish_invocation_stream`], which comes first).
+    fn note_running(&self, stored: &StoredEvent) {
+        let (EventPayload::Session(event), Some(session)) = (&stored.payload, &stored.session_id)
+        else {
+            return;
+        };
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let SessionEvent::InvocationStarted {
+            invocation_id,
+            kind,
+            node_id,
+            agent_id,
+            turn_id,
+            card_id,
+            ..
+        } = event
+        {
+            let entry = LiveRunningInvocation {
+                invocation_id: invocation_id.clone(),
+                node_id: node_id.clone(),
+                agent_id: agent_id.clone(),
+                turn_id: turn_id.clone(),
+                card_id: card_id.clone(),
+                started_at_utc_ms: stored.ts_utc_ms,
+                kind: Some(*kind),
+            };
+            running.insert(invocation_id.clone(), (session.clone(), entry));
+        } else if let SessionEvent::InvocationFinished { invocation_id, .. } = event {
+            running.remove(invocation_id);
+        }
+    }
+
+    /// Takes the invocation out of the running list. For an end that never reaches
+    /// [`Self::finish_invocation_stream`] (a panic, an early return): the list names no run that ended.
+    pub fn forget_running(&self, invocation_id: &str) {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(invocation_id);
+    }
+
+    /// The invocations of `session` that run now, the oldest first: started in this store and
+    /// not finished. Held in memory only, so a store opened after a restart names none.
+    #[must_use]
+    pub fn running_invocations(&self, session: &SessionId) -> Vec<LiveRunningInvocation> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out: Vec<LiveRunningInvocation> = (running.values())
+            .filter(|(sid, _)| sid == session)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        drop(running);
+        out.sort_by(|a, b| {
+            (a.started_at_utc_ms, &a.invocation_id).cmp(&(b.started_at_utc_ms, &b.invocation_id))
+        });
+        out
     }
 }
 
@@ -910,6 +1034,38 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_late_follow_reads_the_last_frame_with_its_time_counted_on_to_the_follow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        let frame = InvocationProgressEvent {
+            last_action: Some("Bash npm test".to_owned()),
+            ..InvocationProgressEvent::at(1_000)
+        };
+        store.publish_ephemeral(EphemeralEvent::new(
+            1,
+            "inv_late",
+            EphemeralPayload::Progress(frame),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let progress = store
+            .follow_invocation("inv_late")
+            .0
+            .and_then(|s| s.progress);
+        let (elapsed, action) = (
+            progress.as_ref().map(|p| p.elapsed_ms),
+            progress.and_then(|p| p.last_action),
+        );
+        assert!(
+            elapsed.is_some_and(|ms| (1_300..60_000).contains(&ms)),
+            "{elapsed:?}"
+        );
+        assert_eq!(action.as_deref(), Some("Bash npm test"));
+        Ok(())
+    }
+
     #[test]
     fn integration_card_event_kinds_have_stable_labels() {
         use flow_contracts::CardId;
@@ -942,5 +1098,56 @@ mod tests {
         for (event, want) in cases {
             assert_eq!(event_kind_label(&EventPayload::Session(event)), want);
         }
+    }
+
+    #[tokio::test]
+    async fn latest_of_kind_reads_newest_first_over_kind_seq_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store();
+        let sid = SessionId::from("ses_kind");
+        for round in 1..=3 {
+            store
+                .append(NewEvent::session(
+                    sid.clone(),
+                    None,
+                    SessionEvent::RoundStarted { round },
+                ))
+                .await?;
+        }
+        store
+            .append(NewEvent::session(
+                sid,
+                None,
+                SessionEvent::SessionFinished {
+                    status: flow_contracts::SessionStatus::Completed,
+                },
+            ))
+            .await?;
+
+        let got = store.latest_of_kind("session.round_started", 2).await?;
+        let seqs: Vec<u64> = got.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [3, 2]);
+        assert!(
+            store
+                .latest_of_kind("session.round_started", 0)
+                .await?
+                .is_empty()
+        );
+
+        let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT seq FROM events \
+             WHERE kind = 'session.round_started' ORDER BY seq DESC LIMIT 2",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert!(
+            plan_rows
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("idx_events_kind_seq")),
+            "expected idx_events_kind_seq in query plan, got: {plan_rows:?}"
+        );
+        Ok(())
     }
 }

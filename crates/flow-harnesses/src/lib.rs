@@ -11,6 +11,8 @@ pub mod classes;
 #[forbid(unsafe_code)]
 pub mod coalescer;
 #[forbid(unsafe_code)]
+mod codex_session;
+#[forbid(unsafe_code)]
 pub mod command_runner;
 #[forbid(unsafe_code)]
 pub mod custom_program_runner;

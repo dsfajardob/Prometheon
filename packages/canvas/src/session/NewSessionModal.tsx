@@ -182,7 +182,7 @@ const IMPACT_BY_STATUS: Record<FolderPreflightStatus, DisabledImpactSeverity> = 
   Pass: 'no_effect',
 };
 
-function attachmentKind(mime: string): AssetKind {
+export function attachmentKind(mime: string): AssetKind {
   if (mime.startsWith('image/')) return 'Image';
   if (mime.startsWith('video/')) return 'Video';
   return mime.startsWith('text/') ? 'Text' : 'Binary';
@@ -200,7 +200,7 @@ function attachmentLimitError(held: number, files: readonly File[]): string | nu
 }
 
 /** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
-function readAttachment(file: File): Promise<SessionAttachment> {
+export function readAttachment(file: File): Promise<SessionAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (): void => {

@@ -352,6 +352,7 @@ mod tests {
                 turns: vec![
                     FlowTurnDef {
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::from("turn_2"),
                         order_index: 2,
                         title: "Verify".to_owned(),
@@ -379,6 +380,7 @@ mod tests {
                     },
                     FlowTurnDef {
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::from("turn_1"),
                         order_index: 1,
                         title: "Plan".to_owned(),

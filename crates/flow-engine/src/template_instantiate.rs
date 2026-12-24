@@ -202,6 +202,7 @@ fn build_cloned_agent(
             avatar_file: None,
             plugins: None,
             source_plugin_id: None,
+            coordinator_commands: config.coordinator_commands.clone(),
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -416,6 +417,7 @@ mod tests {
             definition_version: None,
             extra: Default::default(),
             plugins: None,
+            coordinator_commands: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),
@@ -468,6 +470,9 @@ mod tests {
         FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -490,6 +495,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("turn_1"),
                 order_index: 1,
                 title: "1 Build".to_owned(),

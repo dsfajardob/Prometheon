@@ -16,6 +16,40 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**  One row of "What happened". Derived from one stored event and never stored itself. */
+export type ActivityFeedItem = {
+	/**  Stable for the event it comes from, and unique across every workspace. */
+	id: string,
+	kind: ActivityKind,
+	/**  What happened, in one sentence a person understands. */
+	sentence: string,
+	/**  The session to open; missing when the row belongs to no session. */
+	session_id?: SessionId | null,
+	session_title: string,
+	project_id?: ProjectId | null,
+	project_name: string,
+	/**  The turn it happened in, when it happened in one. */
+	turn_id?: TurnId | null,
+	at_utc_ms: number,
+};
+
+/**  What a row of "What happened" tells. These only inform: none of them waits for the person. */
+export type ActivityKind = 
+/**
+ *  A session ended: it finished, failed, was stopped (by the person or at its round
+ *  limit) or was cancelled.
+ */
+"session_ended" | 
+/**  A session's active work went past its appetite; work goes on. */
+"appetite_exceeded" | 
+/**  A session's work reached a folder's target branch. */
+"delivered" | 
+/**
+ *  Something was decided without the person: a gate resolved by the session's own rules,
+ *  or a question answered by an agent or by its default.
+ */
+"decided_for_you";
+
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
 /**  The engine itself: a rule of the flow, an automatic approval, a timer. */
@@ -58,6 +92,32 @@ export type AfterRestartPolicy =
 "wait_paused" | 
 /**  They continue on their own once the app is back. */
 "auto_resume";
+
+/**
+ *  Which agent, CLI and model wrote something: a chat message ([`crate::ChatMessage`]) or an
+ *  answer given for the user. Written once by the daemon code that ran the CLI, from the agent
+ *  as it was resolved for that run, and stored with the record it describes, so it stays true
+ *  after the agent, its CLI or the settings change. Shown as
+ *  `<agent_name> · <harness_display_name> · <model>`.
+ */
+export type AgentAttribution = {
+	/**  The agent definition that ran. */
+	agent_id: AgentId,
+	/**  The agent's name when it ran. */
+	agent_name: string,
+	/**
+	 *  The CLI harness of the attempt that answered (a fallback's when the run moved to one);
+	 *  the UI looks the model's label up in this harness's descriptor.
+	 */
+	harness_id: HarnessId,
+	/**  That harness's display name when it ran. */
+	harness_display_name: string,
+	/**
+	 *  The model id the CLI was asked for. `None`: no model was named and the CLI used its own
+	 *  default, which the UI shows as the CLI's default and not as a model name.
+	 */
+	model_id?: string | null,
+};
 
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
@@ -129,6 +189,14 @@ export type AgentConfigFile = {
 	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  The coordinator commands this agent has when it answers a session's chat as the
+	 *  coordinator (FTR-ORCHESTRATOR), by wire name. The definition file is the only place they
+	 *  are declared: no code lists them for an agent. `None` or empty: the agent declares none,
+	 *  so it is not offered as the app's coordinator; as a flow's default responder it still
+	 *  answers, with no command. Order and repeats mean nothing.
+	 */
+	coordinator_commands?: CoordinatorCommandKind[] | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -143,6 +211,27 @@ export type AgentConfigFileDocument = {
 	 *  read, never stored in it.
 	 */
 	update_available_version?: number | null,
+};
+
+/**
+ *  One decision an agent made itself and handed in with its output (`decisions` of
+ *  `submit_output`), as a session lists it. Read from the invocations of the session
+ *  (`invocations.output_json`); never stored on its own.
+ */
+export type AgentDecisionRecord = {
+	session_id: SessionId,
+	turn_id: TurnId,
+	/**  The card the deciding run worked on; `None` for a run on the step as a whole. */
+	card_id?: CardId | null,
+	node_id: NodeId,
+	/**  The CLI run that decided (`invocations.id`). */
+	invocation_id: string,
+	/**  What was decided, as the agent wrote it. */
+	summary: string,
+	/**  Why, as the agent wrote it. `None`: it gave no reason. */
+	rationale?: string | null,
+	/**  When the deciding run ended, in milliseconds since the Unix epoch (UTC). */
+	decided_at_utc_ms: number,
 };
 
 /**  Immutable resolved agent definition snapshot captured at invocation start. */
@@ -375,7 +464,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
-"plugin_tool";
+"plugin_tool" | 
+/**
+ *  A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
+ *  are logged. Never granted: commands come only from the coordinator ticket's declared set.
+ */
+"coordinator_command";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -421,6 +515,12 @@ export type AgentUiMetadata = {
 	 *  for shipped and user agents. Read-only: an edit writes the user's own copy.
 	 */
 	source_plugin_id?: PluginId | null,
+	/**
+	 *  The agent file's `AgentConfigFile::coordinator_commands`, kept through reads and writes
+	 *  as `plugins` is: the daemon fills it when it loads the file and writes it back to the
+	 *  file. `None`: the file has no such key.
+	 */
+	coordinator_commands?: CoordinatorCommandKind[] | null,
 };
 
 export type AgentUsageReference = {
@@ -428,6 +528,36 @@ export type AgentUsageReference = {
 	project_name: string,
 	flow_template_id: FlowTemplateId,
 	slot_key: string,
+};
+
+/**
+ *  Body of `POST /api/sessions/{id}/questions/answer` (any pending question of the session)
+ *  and of `POST /api/sessions/{id}/cards/{card_id}/questions/answer` (only that card's).
+ * 
+ *  All of it is written or none: an unknown question answers 404, one already answered 409,
+ *  an answer that breaks its mode 400, a secret 422. Some questions of an asking may be left
+ *  pending; its node runs again once none is.
+ */
+export type AnswerQuestionsRequest = {
+	answers?: QuestionAnswerInput[],
+	/**
+	 *  `Some(true)`: every other pending question the route covers is answered
+	 *  [`QuestionAnswerMode::YouDecide`].
+	 */
+	you_decide_rest?: boolean | null,
+	/**
+	 *  `Some(true)`: the nodes of the turn questions answered here may ask once more
+	 *  ([`UserQuestion::ask_more`]). Refused (400) on the card route.
+	 */
+	ask_more?: boolean | null,
+};
+
+/**  Answer of the two answer routes. */
+export type AnswerQuestionsResponse = {
+	/**  The questions this request answered, as stored. */
+	answered: UserQuestion[],
+	/**  How many questions of the session are still pending after it. */
+	pending: number,
 };
 
 export type ApiErrorEnvelope = {
@@ -570,6 +700,36 @@ export type AskAgentToolArgs = {
 	conversation_id?: string | null,
 };
 
+/**  One question of an `ask_user` call, as the agent writes it. */
+export type AskUserQuestionInput = {
+	/**
+	 *  The question ([`UserQuestion::prompt_text`]). Not empty, at most
+	 *  [`QUESTION_TEXT_MAX_CHARS`].
+	 */
+	question: string,
+	/**  Why the agent needs to know ([`UserQuestion::rationale`]). Not empty. */
+	why: string,
+	/**  The answers to pick from; left out or empty for a free answer. */
+	choices?: string[],
+	/**  What the agent takes if nobody answers. Not empty; one of `choices` when there are any. */
+	default_answer: string,
+};
+
+/**
+ *  The arguments of the `ask_user` app tool: every question of one asking, in one call.
+ * 
+ *  The daemon answers at once and the call never waits for the person: with
+ *  `AgentToolResult::Accepted` when at least one question is new (its note tells the agent to
+ *  stop and what was already answered), else with `AgentToolResult::Refused` naming why (too
+ *  many questions, a question with one choice or more than [`QUESTION_CHOICES_MAX`], the
+ *  asking past [`QUESTION_ROUNDS_MAX`], a second call in one run, only questions already
+ *  asked, a secret). A refused call records nothing.
+ */
+export type AskUserToolInput = {
+	/**  One to `max_questions_per_asking` questions (default [`QUESTIONS_PER_ASKING_DEFAULT`]). */
+	questions: AskUserQuestionInput[],
+};
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
@@ -590,9 +750,32 @@ export type AttemptEnd =
 /**  The daemon stopped while it ran. */
 "shutdown";
 
+/**
+ *  `attention.changed`: the frame the global stream sends a client that asked for it
+ *  (`GET /ws/global?attention=1`) when what waits for the person, or what happened, is no
+ *  longer what was last sent.
+ * 
+ *  It carries the whole new snapshot, so a client replaces its lists and reads nothing again.
+ *  It is not an event of any store: it is never written, never replayed and has no sequence
+ *  number (`seq` is 0, as on every frame that is not a stored event). A client reads
+ *  `GET /api/attention` once when its socket opens and is kept current by these frames. It is
+ *  told from the stream's other frames by its `attention` field.
+ */
+export type AttentionChangedFrame = {
+	seq: number,
+	ts_utc_ms: number,
+	attention: AttentionSnapshot,
+};
+
+/**
+ *  One row of "Needs you". Derived, never stored: it is there while its record waits and gone
+ *  when that record is settled.
+ */
 export type AttentionItem = {
+	/**  Stable while the same thing waits, and unique across every workspace. */
 	id: string,
 	kind: AttentionKind,
+	/**  Empty when the item belongs to no session (a trigger, an agent, a flow, a held CLI). */
 	session_id: SessionId,
 	session_title: string,
 	project_id?: ProjectId | null,
@@ -614,9 +797,43 @@ export type AttentionItem = {
 	 *  inspector without reading the item's id.
 	 */
 	breakpoint_id?: BreakpointId | null,
+	/**
+	 *  Why it waits, in words a person understands, when `sentence` does not say it: the
+	 *  failure, the refusal, the first question, the check that held a trigger back.
+	 */
+	reason?: string | null,
+	/**  The card the item is about (`card_code` is what the person reads). */
+	card_id?: CardId | null,
+	/**  The agent to open for `ModelRemoved`, `UnreadProgram` and `QuotaWarning`. */
+	agent_id?: AgentId | null,
+	/**  The CLI of a `QuotaExhausted` or `ModelRemoved` item. */
+	harness_id?: HarnessId | null,
+	/**  The flow to open for `UnreadCodeNode`. */
+	flow_id?: FlowId | null,
 };
 
-export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
+/**
+ *  What an item of "Needs you" is about. One kind per record that says "this waits for the
+ *  person"; a kind is added with the feature that builds its record, never before.
+ */
+export type AttentionKind = 
+/**
+ *  An open gate waits for a decision: cards to select, a card or an output to review,
+ *  a fix or a delivery to approve. Which one is `AttentionItem::gate`'s `kind`; a card
+ *  in Human review that no gate holds is of this kind too.
+ */
+"HumanReviewGate" | 
+/**  A turn waits for the person and no gate, question or failed check says why. */
+"TurnWaitingForYou" | "BlockedCard" | 
+/**  A turn failed, or its check failed with no retry left. */
+"FailedTurn" | 
+/**
+ *  Agents asked the person: one item per card that waits for answers, and one per turn
+ *  for the questions that belong to no card, however many questions wait there.
+ */
+"AgentQuestion" | 
+/**  A quota window kept on an agent is nearly used up. It informs and waits for nothing. */
+"QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
 "ModelRemoved" | 
 /**  A session holds at a breakpoint before a node runs. */
@@ -624,7 +841,52 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
 "BlockedTrigger" | 
 /**  A session's active work went past its appetite. Work goes on; the user is told once. */
-"AppetiteExceeded";
+"AppetiteExceeded" | 
+/**
+ *  A session is paused (by the person, a restart, a stop of everything, a limit or a
+ *  failure) and goes on only when the person resumes it.
+ */
+"SessionPaused" | 
+/**
+ *  The latest delivery of a session's work into a folder's target branch did not go
+ *  through (a conflict, or a refusal with its reason): the work waits on the session's
+ *  branch.
+ */
+"DeliveryWaiting" | 
+/**
+ *  A CLI is held in a project (out of quota, down or logged out): the work that needs
+ *  it waits until it answers again or the person gives that work another model.
+ */
+"QuotaExhausted" | 
+/**  A custom agent's program was never read and approved by the person, or changed since. */
+"UnreadProgram" | 
+/**  A flow holds code nodes whose script the person has not read and approved. */
+"UnreadCodeNode";
+
+/**
+ *  What `GET /api/attention` answers: everything that waits for the person and what happened
+ *  lately, over every known workspace.
+ * 
+ *  Order, the same in each list: newest first (`waiting_since_utc_ms`, or `at_utc_ms`,
+ *  descending), then by `id`.
+ */
+export type AttentionSnapshot = {
+	/**
+	 *  What waits for the person. Its length is the number beside Home in the sidebar and in
+	 *  the title of the browser's tab.
+	 */
+	items: AttentionItem[],
+	/**
+	 *  What the person should know and that asks nothing of them (`AppetiteExceeded`,
+	 *  `QuotaWarning`): shown after `items`, never counted.
+	 */
+	notices: AttentionItem[],
+	/**
+	 *  "What happened": at most [`ACTIVITY_FEED_MAX_ITEMS`] rows of the last
+	 *  [`ACTIVITY_FEED_WINDOW_MS`].
+	 */
+	activity: ActivityFeedItem[],
+};
 
 /**
  *  The owners a card in one folder of a session may get, computed from the flow's router edges
@@ -1142,6 +1404,168 @@ export type CatalogRefreshDiff = {
 	removed: CatalogDiffModelEntry[],
 };
 
+/**
+ *  One chat thread of a session: `cht_` and a ULID, or [`DEFAULT_CHAT_ID_PREFIX`] and the
+ *  session's id for the default thread. Attached files name it in `ArtifactRecord::chat_id`.
+ */
+export type ChatId = string;
+
+/**
+ *  The limits a chat message is checked against, sent with the thread list so the composer
+ *  checks the same numbers the daemon does.
+ */
+export type ChatLimits = {
+	/**  [`CHAT_MESSAGE_MAX_CHARS`]. */
+	max_chars: number,
+	/**  [`CHAT_MESSAGE_MAX_ATTACHMENTS`]. */
+	max_attachments: number,
+	/**  [`CHAT_ATTACHMENT_MAX_BYTES`]. */
+	max_attachment_bytes: number,
+};
+
+/**
+ *  An agent of the session's flow that a message can address with a leading `@`: an agent node
+ *  of the flow as launched that has an agent bound, is switched on and is not a gate.
+ */
+export type ChatMentionTarget = {
+	/**  The agent's node in the flow; `@<node_id>` addresses it. */
+	node_id: NodeId,
+	/**
+	 *  The node's label in the flow; `@<name>` addresses it. Letter case is ignored, and where
+	 *  more than one name or id fits the start of a message the longest wins.
+	 */
+	name: string,
+	/**  The agent definition bound to the node. */
+	agent_id: AgentId,
+};
+
+/**
+ *  One message of a thread, as the API gives it and as [`crate::SessionEvent::ChatMessage`]
+ *  carries it. A row of the workspace store's `chat_messages` table; never changed once stored.
+ *  Messages of a thread are listed in the order they were stored.
+ */
+export type ChatMessage = {
+	id: ChatMessageId,
+	chat_id: ChatId,
+	role: ChatRole,
+	/**  The flow node whose agent wrote the message. Set exactly when `role` is `Agent`. */
+	agent_node_id?: NodeId | null,
+	/**
+	 *  The text as written, at most [`CHAT_MESSAGE_MAX_CHARS`] characters for a user's
+	 *  message. Empty only when the message carries files.
+	 */
+	content: string,
+	/**
+	 *  The message's files in the order they were attached: ids of `ArtifactRecord`s of type
+	 *  `attachment` whose `chat_id` is this thread (`GET /api/artifacts?chat_id=` lists them,
+	 *  `GET /api/artifacts/{id}/content` serves one). Empty when it has none.
+	 */
+	attachment_ids: string[],
+	/**
+	 *  The user's message this one answers or closes: set on the reply of the coordinator or
+	 *  an agent and on a `System` note about a message nobody was asked for. `None` on a user's
+	 *  message and on a `System` message nobody asked for. A user's message that was dispatched
+	 *  is waiting until a message with its id here arrives.
+	 */
+	in_reply_to?: ChatMessageId | null,
+	/**
+	 *  The CLI run the message comes from (`GET /api/invocations/{id}`): the run that wrote a
+	 *  reply, or the run whose command a `System` note records. Set by whoever ran the
+	 *  responder. `None` on a user's message and on a `System` message no command made.
+	 */
+	invocation_id?: string | null,
+	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
+	created_at_utc_ms: number,
+	/**
+	 *  Which agent, CLI and model wrote the message. Set by whoever ran the responder, on
+	 *  every message a model wrote (`role` `Orchestrator` or `Agent`), and stored with the
+	 *  message. `None` on a user's or a `System` message, and on a message stored before
+	 *  attributions existed.
+	 */
+	attribution?: AgentAttribution | null,
+	/**
+	 *  Its place in the store's order of messages (`chat_messages.seq`): a later message of a
+	 *  thread has a greater one. The daemon sets it on every message it answers or announces;
+	 *  a client shows a thread in this order, in order of arrival where it is missing.
+	 */
+	seq?: number | null,
+};
+
+/**  One chat message (`cmg_` and a ULID). */
+export type ChatMessageId = string;
+
+/**
+ *  What `GET /api/chats/{id}/messages` answers: the thread's messages in the order they were
+ *  stored. Empty for a default thread that has no message yet.
+ */
+export type ChatMessagesResponse = {
+	messages: ChatMessage[],
+};
+
+/**  Who wrote a chat message. */
+export type ChatRole = 
+/**  The person using the app. */
+"user" | 
+/**
+ *  The coordinator: whoever answers a message that mentions nobody (the flow's default
+ *  responder, else the app's coordinator).
+ */
+"orchestrator" | 
+/**  An agent of the session's flow answering a message that mentioned it. */
+"agent" | 
+/**
+ *  The app itself: the result of a command ("Paused session") or a note that nobody was
+ *  asked. Never the output of a model.
+ */
+"system";
+
+/**
+ *  Whom a user's message is for, read from its start and the session's flow. Worked out by the
+ *  pure chat rules; never stored.
+ */
+export type ChatRoute = 
+/**
+ *  The message starts with `@` and a mention target: that node's agent is asked, as a
+ *  read-only consult from the user.
+ */
+{ kind: "direct_consult"; node_id: NodeId; agent_id: AgentId; 
+/**
+ *  The message without its mention, trimmed: what the agent is asked. Empty when only
+ *  files follow the mention.
+ */
+question: string } | 
+/**
+ *  The message starts with `@` and names no mention target. Nobody is asked; a `System`
+ *  message lists `available_names` (the mention targets' names, in flow order).
+ */
+{ kind: "unknown_mention"; available_names: string[] } | 
+/**
+ *  The message mentions nobody: it is for the coordinator. `agent_id` is the flow's
+ *  `default_responder_agent_id` as launched; `None` leaves the choice to the app.
+ */
+{ kind: "default_responder"; agent_id?: AgentId | null };
+
+/**
+ *  One conversation of a session. Every session has exactly one default thread and any number
+ *  of further ones the user opened. A row of the workspace store's `chats` table.
+ */
+export type ChatThread = {
+	id: ChatId,
+	session_id: SessionId,
+	/**  What the thread switcher shows. Never empty: the daemon names a thread made without one. */
+	title: string,
+	/**
+	 *  The session's default thread: the one the drawer opens on and the one the app itself
+	 *  posts to. It is listed from the session's first read on and stored with its first message.
+	 */
+	is_default: boolean,
+	/**
+	 *  When the thread was made, in milliseconds since the Unix epoch (UTC). For a default
+	 *  thread not stored yet: when its session was created.
+	 */
+	created_at_utc_ms: number,
+};
+
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
 export type CheckCommandEvidence = {
 	command: string,
@@ -1316,6 +1740,148 @@ export type ConversationsResponse = {
 	messages?: AgentMessageRecord[],
 };
 
+/**
+ *  One command as a coordinator run calls it: `command` is the tool's name and the other keys
+ *  are the tool's arguments (a `tools/call` with `name` and `arguments` reads as this once the
+ *  name is put beside the arguments). Keys this version does not know are ignored.
+ */
+export type CoordinatorCommand = { command: "session_state" } | { command: "read_artifact"; 
+/**  An artifact of this session, by its id as `session_state` lists it. */
+artifact_id: string } | { command: "pause_session" } | { command: "resume_session" } | { command: "create_card"; title: string; 
+/**  What the card asks for. May be empty. */
+brief?: string; 
+/**  `None`: the card has no acceptance criteria. */
+acceptance_criteria?: string[] | null } | { command: "return_card_to_backlog"; 
+/**  The card's code as `session_state` lists it; letter case is ignored. */
+card_code: string; 
+/**  Why, shown on the card. `None`: no comment. */
+comment?: string | null } | { command: "request_cards_step"; 
+/**
+ *  What the user wants more cards for, passed on to the cards-producing agent as
+ *  written.
+ */
+request: string };
+
+/**
+ *  One command a coordinator may be given. An agent definition lists the ones it has in
+ *  `coordinator_commands`. The snake case wire name is what the definition file holds and the
+ *  name of the tool on the coordinator's tool server. A command acts on the session its run's
+ *  ticket was issued for and on no other.
+ */
+export type CoordinatorCommandKind = 
+/**  Reads the session: its status, its turns, its cards and what waits for the user. */
+"session_state" | 
+/**  Reads one artifact of the session. */
+"read_artifact" | 
+/**  Pauses the session as the user's Pause does: work already started finishes first. */
+"pause_session" | 
+/**  Resumes the session as the user's Resume does. */
+"resume_session" | 
+/**  Adds a card to the Backlog. The card's author is the user, never the coordinator. */
+"create_card" | 
+/**  Sends a card back to the Backlog as the user's own action does. */
+"return_card_to_backlog" | 
+/**
+ *  Asks the agent of the flow's cards-producing step for more cards; what it delivers is
+ *  put in the Backlog.
+ */
+"request_cards_step";
+
+/**
+ *  What no coordinator may do, whatever its definition declares: these stay the user's own
+ *  actions in the app. A coordinator asked for one answers where in the app it is done; the
+ *  tool server offers no tool for any of them and refuses a call that names one.
+ */
+export type CoordinatorForbiddenAction = 
+/**  Approving or rejecting a turn, a card or a review. */
+"approve" | 
+/**  Merging or delivering work. */
+"merge" | 
+/**  Choosing which cards are worked on. */
+"select_cards" | 
+/**  Cancelling or ending the session. */
+"cancel";
+
+/**
+ *  The app's coordinator: who answers a chat message that mentions nobody in a session whose
+ *  flow names no `default_responder_agent_id`, and on which CLI and model. App-level
+ *  configuration: the `coordinator` key of `{FLOW_DATA_DIR}/settings.json`, read and written
+ *  only through `GET` and `PATCH /api/settings/orchestrator` (the body of the `PATCH` is this
+ *  struct as a whole: a key left out is unset). No other settings route names the key and a
+ *  settings write that is not this route keeps it as it is. It holds ids only and never a
+ *  secret. A settings file without the key reads as the default: every field `None`.
+ * 
+ *  These choices apply to the app's coordinator only. A flow's own default responder runs as
+ *  its agent definition says.
+ */
+export type CoordinatorSettings = {
+	/**
+	 *  The agent definition that coordinates. It must exist and declare at least one of
+	 *  `coordinator_commands`. `None`: the global agent definition that declares some; among
+	 *  several, the one whose id sorts first.
+	 */
+	agent_id?: AgentId | null,
+	/**
+	 *  The CLI harness the coordinator runs on. `None`: the default CLI of Settings when one is
+	 *  chosen and installed, else the harness the agent definition names.
+	 */
+	default_harness_id?: HarnessId | null,
+	/**
+	 *  The model id for that harness. `None`: the default CLI's model when the harness came
+	 *  from that setting; the agent definition's model when the harness is the definition's
+	 *  own; otherwise the harness catalog's `default_model`. Where that is unset too, no model
+	 *  is named and the CLI uses its own default.
+	 */
+	model_override?: string | null,
+	/**  The effort level, one the chosen model accepts. `None`: found the same way as the model. */
+	effort_override?: EffortId | null,
+	/**
+	 *  What a coordinator run moves to, in order, when its CLI is cut by a quota or an outage:
+	 *  at most [`crate::MAX_FALLBACKS`] entries, each a CLI, a model and optionally an effort
+	 *  (the typed list the invocation runner walks, not a list of bare model ids). `None`: the
+	 *  agent definition's own fallbacks. An empty list: none.
+	 */
+	fallback_models?: FallbackList | null,
+};
+
+/**
+ *  What `GET` and `PATCH /api/settings/orchestrator` answer. Worked out when asked, from the
+ *  settings, the agent definitions and the installed CLIs; reading it starts no process and
+ *  stores nothing.
+ */
+export type CoordinatorSettingsResponse = {
+	/**  The settings as stored. */
+	settings: CoordinatorSettings,
+	/**
+	 *  Who would answer now, with every `None` of the settings filled in. `None`: nobody
+	 *  (`unavailable` says why).
+	 */
+	resolved?: AgentAttribution | null,
+	/**  The effort that run would use. `None`: the CLI's own default. */
+	resolved_effort?: EffortId | null,
+	/**
+	 *  The commands the resolved agent declares, in [`CoordinatorCommandKind::ALL`] order and
+	 *  without repeats. Empty when no agent is resolved.
+	 */
+	commands: CoordinatorCommandKind[],
+	/**  Set exactly when `resolved` is `None`. */
+	unavailable?: CoordinatorUnavailable | null,
+};
+
+/**  Why no coordinator can answer now. */
+export type CoordinatorUnavailable = 
+/**  No agent is chosen and no global agent definition declares `coordinator_commands`. */
+{ kind: "no_agent" } | 
+/**  The chosen agent does not exist (it was deleted) or declares no command. */
+{ kind: "unknown_agent"; agent_id: AgentId } | 
+/**  The agent cannot run on its CLI. */
+{ kind: "not_runnable"; reason: AgentNotRunnableReason } | 
+/**
+ *  The CLI cannot be given the coordinator's tool server (its harness capabilities have
+ *  no `mcp`).
+ */
+{ kind: "no_tool_server"; harness_id: HarnessId };
+
 export type CopySessionDocsRequest = {
 	folder_id: string,
 	/**  `SessionDocumentItem::relative_path`s to copy; all when missing. */
@@ -1375,6 +1941,15 @@ export type CreateBackupResponse = {
 	manifest: BackupArchiveManifest,
 };
 
+/**
+ *  Body of `POST /api/sessions/{id}/chats`: one more thread for the session. Answers the new
+ *  [`ChatThread`].
+ */
+export type CreateChatThreadRequest = {
+	/**  `None` or blank: the daemon names the thread. */
+	title?: string | null,
+};
+
 export type CreateDirectoryRequest = {
 	parent_path: string,
 	name: string,
@@ -1409,6 +1984,7 @@ export type CreateSessionCardRequest = {
 	author_name?: string | null,
 	round?: number | null,
 	size?: CardSize | null,
+	chat_draft?: boolean | null,
 };
 
 export type CreateSessionRequest = {
@@ -1545,6 +2121,11 @@ export type DaemonSettingsFile = {
 	triggers_held_since_utc_ms?: number | null,
 	/**  Opt-in daily workspace backup schedule (`enabled` defaults to `false`). */
 	daily_backup?: DailyBackupSchedule | null,
+	/**
+	 *  The app's coordinator settings. Only `PATCH /api/settings/orchestrator` changes the
+	 *  key; every other settings write carries it over as stored. `None`: never set.
+	 */
+	coordinator?: CoordinatorSettings | null,
 } & AppSettings;
 
 /**
@@ -2124,7 +2705,29 @@ export type EphemeralEvent = {
 };
 
 /**  High-frequency live payloads sent over WebSocket without being written to SQLite. */
-export type EphemeralPayload = { type: "text_delta"; text: string } | { type: "reasoning_delta"; text: string } | { type: "log"; stream: LogStream; line: string } | { type: "progress"; last_action?: string | null; elapsed_ms: number } | { type: "inside_changed"; active_subagents: number };
+export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "reasoning_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "log"; stream: LogStream; line: string }) & { active_subagents?: never; text?: never } | 
+/**
+ *  The live picture of the invocation (the spec's `invocation.progress`): at most two a
+ *  second per invocation, never stored. On the wire its fields sit next to `type`, so a
+ *  frame that holds only `last_action` and `elapsed_ms` still decodes.
+ */
+{
+	type: "progress",
+} & InvocationProgressEvent | ({ type: "inside_changed"; active_subagents: number }) & { line?: never; stream?: never; text?: never } | 
+/**
+ *  Sent once on a session stream, after its last replayed event (at once to a subscriber
+ *  that tails). Its `invocation_id` is empty. Every start before it is covered by
+ *  `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+ *  that read and from the starts and ends that come after this frame.
+ */
+({ type: "replay_done" }) & { active_subagents?: never; line?: never; stream?: never; text?: never } | 
+/**
+ *  The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+ *  text a client holds, where a `text_delta` adds to it.
+ */
+({ type: "text_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | 
+/**  The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer. */
+({ type: "reasoning_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never };
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
@@ -2290,6 +2893,25 @@ export type FlowConfigFile = {
 	appetite?: FlowAppetitePolicy | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**
+	 *  The agent that answers a session chat message that mentions nobody, by the id of its
+	 *  definition (`agents/<id>.json`); it need not be a node of the flow. `None`: the flow
+	 *  names none and the app's coordinator answers. A session reads it from the flow as
+	 *  launched, so a later edit does not change a running session.
+	 */
+	default_responder_agent_id?: AgentId | null,
+	/**
+	 *  Whether the flow's agents may ask the person; a step's own `question_policy` wins.
+	 *  `None` means [`QuestionAskingPolicy::Never`]. A session reads it from the flow as
+	 *  launched, so a later edit does not change a running session.
+	 */
+	question_policy?: QuestionAskingPolicy | null,
+	/**
+	 *  The most questions one `ask_user` call of this flow's agents may hold. `None` means
+	 *  [`QUESTIONS_PER_ASKING_DEFAULT`]; a value above [`QUESTIONS_PER_ASKING_MAX`] is refused
+	 *  when the flow is written. Read from the flow as launched, like `question_policy`.
+	 */
+	max_questions_per_asking?: number | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -2387,6 +3009,18 @@ export type FlowGraphUiMeta = {
 	requested_brain_write_node_ids?: NodeId[] | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**
+	 *  `FlowConfigFile::default_responder_agent_id`, carried on the graph so saving the graph
+	 *  keeps it.
+	 */
+	default_responder_agent_id?: AgentId | null,
+	/**  `FlowConfigFile::question_policy`, carried on the graph so saving the graph keeps it. */
+	question_policy?: QuestionAskingPolicy | null,
+	/**
+	 *  `FlowConfigFile::max_questions_per_asking`, carried on the graph so saving the graph
+	 *  keeps it.
+	 */
+	max_questions_per_asking?: number | null,
 };
 
 export type FlowId = string;
@@ -2642,6 +3276,11 @@ export type FlowTurnDef = {
 	 *  (D-028).
 	 */
 	allow_off_round_consults?: boolean | null,
+	/**
+	 *  Whether this step's agents may ask the person. `None` means the flow's
+	 *  `question_policy` ([`QuestionAskingPolicy`]).
+	 */
+	question_policy?: QuestionAskingPolicy | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -2945,6 +3584,13 @@ export type HarnessCapabilities = {
 	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
 	 */
 	live_tool_events?: boolean,
+	/**
+	 *  Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+	 *  off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+	 *  read-only run can still read every file the person can (it runs as the person):
+	 *  read-only means it changes nothing.
+	 */
+	holds_tool_limits?: boolean,
 };
 
 /**
@@ -3357,6 +4003,7 @@ export type InspectedToolCall = {
 	duration_ms: number,
 	module_tool?: string | null,
 	plugin_tool?: string | null,
+	coordinator_command?: string | null,
 	consult_invocation_id?: string | null,
 	args_blob?: InspectableBlobRef | null,
 	result_blob?: InspectableBlobRef | null,
@@ -3546,6 +4193,56 @@ export type InvocationPreviewRequest = {
 	effort?: EffortId | null,
 	system_prompt: string,
 	prompt: string,
+};
+
+/**
+ *  The live picture of one invocation: the body of the ephemeral frame `invocation.progress`
+ *  (`EphemeralEvent` with `payload.type == "progress"`). Written by the daemon, at most once
+ *  every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`] per invocation, sent to the sockets that
+ *  follow the invocation and never stored. Every frame is the whole picture, not a change, so
+ *  a screen replaces what it had. A missing field means not known, never zero.
+ */
+export type InvocationProgressEvent = {
+	/**  What the worker is doing. `None` only in a frame of a sender older than this field. */
+	state?: LiveWorkerState | null,
+	/**  Whether `reported_tokens` can be believed. `None` only from an older sender. */
+	telemetry?: TelemetryReportingState | null,
+	/**
+	 *  Tokens counted so far, over all models and attempts of the invocation. `None`: no
+	 *  usage report has arrived, which is not the same as zero tokens.
+	 */
+	reported_tokens?: TokenUsage | null,
+	/**
+	 *  The last thing the worker did, in one line of at most [`LIVE_LINE_MAX_CHARS`]
+	 *  characters. `None`: nothing yet.
+	 */
+	last_action?: string | null,
+	/**
+	 *  Milliseconds since the invocation started, on the daemon's clock, when the frame was
+	 *  made. A screen counts on from here by itself between frames.
+	 */
+	elapsed_ms: number,
+	/**
+	 *  Model round trips so far: the count that `InvocationBudgets::max_turns` limits. `None`:
+	 *  the CLI's stream does not show them.
+	 */
+	model_turns?: number | null,
+	/**
+	 *  How far the tightest limit is used. Until EPC-013 adds the plan windows this covers the
+	 *  agent's own limits only (time, turns, questions). `None`: nothing to show, no ring.
+	 */
+	tightest_limit_ratio?: number | null,
+	/**  Which limit `tightest_limit_ratio` is about. `None` exactly when the ratio is `None`. */
+	tightest_limit?: LiveLimitKind | null,
+	/**  The card the worker is on right now. `None`: the work belongs to no card. */
+	active_card_id?: CardId | null,
+	/**  The latest tool calls, oldest first, at most [`LIVE_TOOL_CALL_WINDOW`]. */
+	recent_tool_calls?: LiveToolCall[],
+	/**
+	 *  Tool calls so far, including those that have left `recent_tool_calls`. `None`: the CLI
+	 *  reports no tool calls.
+	 */
+	tool_calls_total?: number | null,
 };
 
 export type InvocationRecord = {
@@ -4045,6 +4742,80 @@ export type LinkedFolderInput = {
 	link_status?: FolderLinkStatus | null,
 	confirm_git_init?: boolean | null,
 };
+
+/**  Which limit [`InvocationProgressEvent::tightest_limit_ratio`] is about. */
+export type LiveLimitKind = 
+/**  The agent's own time (`InvocationBudgets::timeout_secs`). */
+"time" | 
+/**  The agent's own model round trips (`InvocationBudgets::max_turns`). */
+"turns" | 
+/**  The agent's own questions to other agents (`InvocationBudgets::max_consults`). */
+"questions" | 
+/**  A plan window of the CLI. Not written before the meter of EPC-013 exists. */
+"plan_window";
+
+/**
+ *  An invocation of a session that runs now: one entry of
+ *  `GET /api/sessions/{id}/invocations/running`, so a screen opened in the middle of a run knows
+ *  at once what to follow. The daemon answers from what it holds in memory for the invocations
+ *  it runs, from their stored `invocation_started` until their stream is closed. Nothing is
+ *  stored for it, so after a restart the list is empty and never names a run that a stopped
+ *  daemon left behind.
+ */
+export type LiveRunningInvocation = {
+	invocation_id: string,
+	node_id: NodeId,
+	agent_id: AgentId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  When its `invocation_started` was stored, in Unix milliseconds. */
+	started_at_utc_ms: number,
+	/**
+	 *  The `kind` of its `invocation_started`: a screen shows the work run where a consult of
+	 *  the same agent runs too. Absent from an older daemon.
+	 */
+	kind?: InvocationKind | null,
+};
+
+/**
+ *  One tool call of a running invocation, as its CLI or the app reported it. Tool calls of a
+ *  CLI are not stored events, so the growing list of a screen is fed by the progress frames.
+ */
+export type LiveToolCall = {
+	/**
+	 *  Position of the call within its invocation, from 1. A screen keys its list on this: a
+	 *  call comes again in later frames, with `ok` filled in once it has finished.
+	 */
+	seq: number,
+	/**  The tool's name as the CLI gives it. */
+	name: string,
+	/**  One line about the call, at most [`LIVE_LINE_MAX_CHARS`] characters. */
+	summary?: string | null,
+	/**  How it ended. `None`: still running, or the CLI reports no result for its tools. */
+	ok?: boolean | null,
+};
+
+/**  What a running worker is doing, in a word. Written by the daemon, one per progress frame. */
+export type LiveWorkerState = 
+/**  The process is up and has shown nothing yet. */
+{ kind: "starting" } | 
+/**  Reasoning, or reading the result of a tool. */
+{ kind: "thinking" } | 
+/**  Text of its answer is coming. */
+{ kind: "writing" } | 
+/**  A tool of the CLI or of the app is running. `tool_name` is the name the CLI gives it. */
+{ kind: "tool_call"; tool_name: string } | 
+/**
+ *  It asked another agent or the user and the answer is not there yet. Set by the daemon
+ *  while an `ask_agent` or `ask_user` call of this invocation is open.
+ */
+{ kind: "waiting_answer" } | 
+/**  The CLI's plan window is used up and the run waits for it to reset. */
+{ kind: "waiting_plan" } | 
+/**  It gave its final answer and the app is checking it against the output contract. */
+{ kind: "checking_output" } | 
+/**  The loop guard found it stuck. Set by the daemon only, never by a CLI or a program. */
+{ kind: "stuck" };
 
 export type LocalMcpServerConfig = {
 	id: LibraryItemId,
@@ -4961,6 +5732,38 @@ export type PortSpec = {
 	is_loop_feedback: boolean,
 };
 
+/**  Body of `POST /api/chats/{id}/messages`: a message of the user. It needs text or a file. */
+export type PostChatMessageRequest = {
+	/**  The text, at most [`CHAT_MESSAGE_MAX_CHARS`] characters. Blank only with a file. */
+	content: string,
+	/**
+	 *  The files to attach, at most [`CHAT_MESSAGE_MAX_ATTACHMENTS`] of at most
+	 *  [`CHAT_ATTACHMENT_MAX_BYTES`] each. As at launch, a file is named by a plain file name
+	 *  and carries its content as base64 (or a `data:` URL) in `path`.
+	 */
+	attachments?: SessionAttachment[] | null,
+	/**
+	 *  The card open in the UI when the message was sent. Transient: read when the message
+	 *  is routed to a consult and never stored with the message.
+	 */
+	active_card_id?: CardId | null,
+};
+
+/**
+ *  What `POST /api/chats/{id}/messages` answers. The message also reaches every client as
+ *  [`crate::SessionEvent::ChatMessage`].
+ */
+export type PostChatMessageResponse = {
+	/**  The user's message as stored. */
+	message: ChatMessage,
+	route: ChatRoute,
+	/**
+	 *  Whether someone was asked to answer. `false` for an unknown mention and while nobody
+	 *  answers that route: the UI then waits for no reply.
+	 */
+	dispatched: boolean,
+};
+
 /**
  *  The estimate shown before a session starts, when it has no cards yet: one card of each
  *  size, S first.
@@ -5329,6 +6132,66 @@ export type ProtectedDocumentSnapshot = {
 	step_id: StepId,
 	locked_at_utc_ms: number,
 };
+
+/**  The person's answer to one question. */
+export type QuestionAnswerInput = {
+	question_id: QuestionId,
+	mode: QuestionAnswerMode,
+	/**
+	 *  Needed for [`QuestionAnswerMode::Choice`] (one of the question's choices, word for
+	 *  word) and [`QuestionAnswerMode::FreeText`] (not empty, at most
+	 *  [`QUESTION_TEXT_MAX_CHARS`]); refused with the other two modes.
+	 */
+	answer?: string | null,
+};
+
+/**  How a question was answered ([`UserQuestion::answer_mode`]). */
+export type QuestionAnswerMode = 
+/**  One of the question's `choices`, word for word. */
+"choice" | 
+/**  The answerer's own words. */
+"free_text" | 
+/**  The question's `default_answer` was taken. */
+"default" | 
+/**
+ *  The person left it to the agent: there is no answer text, and the agent is told to
+ *  decide itself and to hand the decision in with its output.
+ */
+"you_decide";
+
+/**  Who answered a question ([`UserQuestion::answered_by`]). */
+export type QuestionAnsweredBy = 
+/**  The person. */
+"human" | 
+/**  The agent that answers for the person while the session's `auto_answer_questions` is on. */
+"orchestrator" | 
+/**  Nobody: that agent could not run, so the question's `default_answer` was taken. */
+"default_fallback";
+
+/**
+ *  Whether the agents of a flow, or of one of its steps, may ask the person: `question_policy`
+ *  on [`crate::FlowConfigFile`], [`crate::FlowGraphUiMeta`] and [`crate::FlowTurnDef`].
+ * 
+ *  A step's value wins over its flow's; a step without one takes the flow's; a flow without
+ *  one means [`Self::Never`], so a flow written before this field runs as it did. Whatever the
+ *  policy, only a work run is offered `ask_user`: a consulted agent, a step's checker and an
+ *  agent whose verdict only advises a review never are. A step that lists its `app_tools` is
+ *  offered it only when that list names it too. In every case an agent is told never to leave a
+ *  question in its prose and to hand in what it decided itself as `decisions`.
+ */
+export type QuestionAskingPolicy = 
+/**  `ask_user` is not offered: the agent settles every open point itself. */
+"never" | 
+/**
+ *  `ask_user` is offered, and the agent is told to ask only what it cannot settle from the
+ *  request, the documents and its card, where a wrong guess would cost rework.
+ */
+"when_unclear" | 
+/**
+ *  `ask_user` is offered, and the agent is told to ask about every open point before it
+ *  starts to work.
+ */
+"always";
 
 export type QuestionId = string;
 
@@ -6026,6 +6889,40 @@ export type SessionCard = {
 	 *  when the session is read.
 	 */
 	chosen_for_round?: boolean | null,
+	/**
+	 *  Created by the chat coordinator and waiting on the Backlog until a person clicks
+	 *  Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+	 *  driver until accepted (`None`). Kept in the workspace store.
+	 */
+	chat_draft?: boolean | null,
+	/**
+	 *  Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+	 *  card, awaiting user confirmation on the Board before cutting running work. Kept in
+	 *  the workspace store.
+	 */
+	pending_chat_return?: string | null,
+};
+
+/**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
+export type SessionChatsResponse = {
+	/**
+	 *  The session's threads: the default one first, then the others, oldest first. Never
+	 *  empty.
+	 */
+	chats: ChatThread[],
+	/**  Whom a leading `@` can address, in flow order. Empty for a session without a flow. */
+	mention_targets: ChatMentionTarget[],
+	/**  The flow's `default_responder_agent_id` as launched. `None`: the flow names none. */
+	default_responder_agent_id?: AgentId | null,
+	limits: ChatLimits,
+	/**
+	 *  Who would answer a message that mentions nobody, as resolved when this was read: the
+	 *  flow's default responder, else the app's coordinator ([`crate::CoordinatorSettings`]).
+	 *  Filled by the coordinator runner without starting a process or storing anything; the
+	 *  session's status plays no part. `None`: nobody can answer now, or no coordinator runner
+	 *  is registered.
+	 */
+	responder?: AgentAttribution | null,
 };
 
 /**
@@ -6084,8 +6981,11 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
-/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
-{ type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+ *  Backlog, with an optional comment kept on its move.
+ */
+{ type: "return_card"; card_id: CardId; comment?: string | null; from_chat?: boolean | null } | 
 /**
  *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
  *  added or taken off): refused, with nothing changed, while the run holds the card.
@@ -6123,7 +7023,37 @@ dependency?: CardDependencyEdit | null } |
 /**  Tell the user that something needs them. */
 { type: "notify"; kind: AttentionKind; text: string } | { type: "pause_runs"; reason: PauseReason } | { type: "resume_runs" } | 
 /**  End every run of the session now. */
-{ type: "stop_all" } | { type: "finish_session"; status: SessionStatus };
+{ type: "stop_all" } | { type: "finish_session"; status: SessionStatus } | 
+/**
+ *  The run of `node_id` for this turn (and card) ended after it asked `question_ids`: keep
+ *  what the unit did (its worktree, branch and checkpoints), free its place among the cards
+ *  run at once, and start nothing for it until [`Self::ResumeAfterQuestions`]. Nothing
+ *  times out. The session says that it waits only when nothing else of it can move.
+ */
+{ type: "hold_for_questions"; turn_id: TurnId; 
+/**  `None`: the run worked on the step as a whole ([`Self::OpenAnswerGate`] follows). */
+card_id?: CardId | null; node_id: NodeId; question_ids: QuestionId[] } | 
+/**
+ *  The turn waits for the person's answers to `question_ids`, which belong to no card:
+ *  set it waiting for the person and say why. The answers are given on the turn; no
+ *  [`OpenGate`] is stored for it, the pending questions are the gate.
+ */
+{ type: "open_answer_gate"; turn_id: TurnId; question_ids: QuestionId[] } | 
+/**
+ *  Hand the pending questions of one asking to the agent that answers for the person: one
+ *  run for all of them. Decided only while the session's `auto_answer_questions` is on and
+ *  the session is neither paused nor ended; never decided twice for the same asking.
+ */
+{ type: "dispatch_auto_answer"; 
+/**  The run that asked: its questions are the asking. */
+invocation_id: string; question_ids: QuestionId[] } | 
+/**
+ *  No question of the unit's asking is pending any more: run `node_id` again as the unit's
+ *  next attempt, told the questions and their answers. The answer route hands it to the
+ *  session's driver after it stored the answers; a driver that starts later finds the same
+ *  in the store. A paused or ended session starts nothing for it.
+ */
+{ type: "resume_after_questions"; turn_id: TurnId; card_id?: CardId | null; node_id: NodeId };
 
 /**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
@@ -6146,6 +7076,14 @@ export type SessionDashboardResponse = {
 	pins: SessionDashboardPin[],
 	points: DashboardPointRecord[],
 	available_unpinned_kpis?: string[],
+};
+
+/**
+ *  Answer of `GET /api/sessions/{id}/decisions`: what the session's agents decided themselves,
+ *  oldest first.
+ */
+export type SessionDecisionsResponse = {
+	decisions: AgentDecisionRecord[],
 };
 
 /**  One document of a session that can be copied into a linked folder. */
@@ -6265,14 +7203,40 @@ reason?: CardMoveReason | null;
 /**  What the person who moved the card wrote about it. */
 comment?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
-{ type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
+{ type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | 
+/**
+ *  A question was recorded (`question.asked` in the product's words). For an agent's
+ *  question to the person (FTR-QUESTIONS) one event per question of the asking, committed
+ *  in the transaction that stores the questions: `from` is the asking agent
+ *  ([`Actor::Agent`]), `to` is [`QuestionTarget::User`], and the event is scoped to the
+ *  turn, card, node and invocation that asked.
+ */
+{ type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
-choices: string[]; turn_id?: TurnId | null } | 
+choices: string[]; turn_id?: TurnId | null; 
+/**
+ *  The question as stored and as the API gives it, pending. `None` in events written
+ *  before FTR-QUESTIONS; always set since.
+ */
+question?: UserQuestion | null } | 
 /**
  *  The question was handed to someone other than whom it was asked of (the flow lets an
  *  agent answer for the user).
  */
-{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
+{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | 
+/**
+ *  A question got its answer (`question.answered`), committed in the transaction that
+ *  stores it. `by` is [`Actor::User`] for the person, the answering agent
+ *  ([`Actor::Agent`]) when it answered for the person, and [`Actor::System`] when the
+ *  default was taken because nobody could answer; `text` is the answer, empty when the
+ *  person left the decision to the agent.
+ */
+{ type: "question_answered"; question_id: QuestionId; by: Actor; text: string; 
+/**
+ *  The question as stored after the answer: who answered, how and why. `None` in
+ *  events written before FTR-QUESTIONS; always set since.
+ */
+question?: UserQuestion | null } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | 
 /**
@@ -6392,7 +7356,13 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
+/**
+ *  A message was added to one of the session's chat threads, by the user, the coordinator,
+ *  an agent or the app. Carries the message as the API gives it and is stored in the same
+ *  transaction as the message's row. The session engine does not act on it.
+ */
+{ type: "chat_message"; message: ChatMessage };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -6536,6 +7506,15 @@ export type SessionPreflightResponse = {
 	 *  `missing_git_identity` with the same commands to copy.
 	 */
 	missing_git_identity?: MissingGitIdentity[] | null,
+};
+
+/**
+ *  Answer of `GET /api/sessions/{id}/questions` (every question of the session) and of
+ *  `GET /api/sessions/{id}/cards/{card_id}/questions` (those of one card): pending and
+ *  answered, oldest first.
+ */
+export type SessionQuestionsResponse = {
+	questions: UserQuestion[],
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -7094,6 +8073,53 @@ export type TalkLineStepOverride = {
 	max_messages?: number | null,
 };
 
+/**
+ *  Arguments of the progress tool ([`TASK_PROGRESS_TOOL_NAME`]): what a custom program, or any
+ *  agent, says about its own run. Every field is optional and a missing field keeps what the
+ *  daemon had. The daemon takes the call into the next progress frame of the caller's
+ *  invocation, under the same rate limit, and stores nothing.
+ */
+export type TaskProgressToolArgs = {
+	/**
+	 *  What the program is doing. Only thinking, writing and a tool call are taken from a
+	 *  program; every other state is the daemon's.
+	 */
+	state?: LiveWorkerState | null,
+	/**  Its last action, in one line. The daemon shortens it with [`live_line`]. */
+	last_action?: string | null,
+	/**
+	 *  Tokens used so far in this run: the running total, not what was used since the call
+	 *  before. A program that never sends it stays [`TelemetryReportingState::Unreported`].
+	 */
+	reported_tokens?: TokenUsage | null,
+	/**  Model round trips so far: the running total. */
+	model_turns?: number | null,
+};
+
+/**
+ *  Whether the token counts of a run can be believed, kept apart from the number zero. A
+ *  screen shows a token number only next to [`Self::Reported`] or [`Self::Incomplete`], and
+ *  only when the count itself is there; it never prints 0 for a count that was not given.
+ */
+export type TelemetryReportingState = 
+/**  The CLI reports usage as it goes. The counts are right up to its last report. */
+"reported" | 
+/**
+ *  The CLI reports usage only when it ends, and nothing is known before that (Codex when
+ *  its session record cannot be found). Only a running invocation has this state.
+ */
+"not_reported_until_end" | 
+/**
+ *  Nothing reports usage: a program that stays silent, a CLI with plain text output. Only
+ *  the time is known.
+ */
+"unreported" | 
+/**
+ *  The run was cancelled, timed out or was cut. The counts are what was collected until
+ *  then, a lower bound.
+ */
+"incomplete";
+
 export type ThemePreference = "light" | "dark" | "system";
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
@@ -7134,6 +8160,8 @@ export type ToolCallRecord = {
 	module_tool?: string | null,
 	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
 	plugin_tool?: string | null,
+	/**  `<command>` when `tool` is `coordinator_command`. */
+	coordinator_command?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */
@@ -7505,6 +8533,10 @@ export type UpdateSessionCardRequest = {
 	later?: boolean | null,
 	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
 	preselected?: boolean | null,
+	/**  Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`). */
+	chat_draft?: boolean | null,
+	/**  Clears `card.pending_chat_return` (`true`) without stopping the card's running work. */
+	dismiss_chat_return?: boolean | null,
 };
 
 export type UpdateSessionRequest = {
@@ -7579,6 +8611,87 @@ export type UsdRange = {
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {
 	display_name?: string | null,
+};
+
+/**
+ *  One question an agent asked the person, with its answer once it has one. A row of
+ *  `user_questions` in the workspace store, written by the daemon only: when `ask_user` is
+ *  called (every field up to `asked_at_utc_ms`), and once when it is answered (the fields after
+ *  it, all in one write). An answered question is never answered again or edited.
+ * 
+ *  It is pending while `answered_by` is `None`. Its asking is every question with the same
+ *  `invocation_id`; the node runs again only when no question of its asking is pending.
+ */
+export type UserQuestion = {
+	id: QuestionId,
+	session_id: SessionId,
+	/**  The turn whose run asked. */
+	turn_id: TurnId,
+	/**
+	 *  The card the asking run worked on. `None`: the run worked on the step as a whole, and
+	 *  the question is answered on the turn and not on a card.
+	 */
+	card_id?: CardId | null,
+	/**  The flow node whose agent asked. */
+	node_id: NodeId,
+	/**  The CLI run that asked (`invocations.id`). */
+	invocation_id: string,
+	/**
+	 *  Which asking of this node for this card (or for this turn, without a card) it belongs
+	 *  to: 1 for the first, never above [`QUESTION_ROUNDS_MAX`].
+	 */
+	round_number: number,
+	/**
+	 *  What makes the same question known again, also after a restart: the lowercase hex BLAKE3
+	 *  of the card's id (the turn's id without a card), the node's id and the question's text
+	 *  in lower case with every run of whitespace as one space, joined by a line feed. Unique
+	 *  in a session.
+	 */
+	dedup_key: string,
+	/**  The question, as the agent wrote it. */
+	prompt_text: string,
+	/**  Why the agent needs to know, as it wrote it. Never empty. */
+	rationale: string,
+	/**
+	 *  The answers offered to pick from: none (a free answer), or [`QUESTION_CHOICES_MIN`] to
+	 *  [`QUESTION_CHOICES_MAX`] different ones.
+	 */
+	choices: string[],
+	/**
+	 *  What the agent would take if nobody answered. Never empty; one of `choices` when there
+	 *  are any.
+	 */
+	default_answer: string,
+	/**  When the question was recorded, in milliseconds since the Unix epoch (UTC). */
+	asked_at_utc_ms: number,
+	/**
+	 *  The answer's text. `None` while pending and for [`QuestionAnswerMode::YouDecide`];
+	 *  the default's text for [`QuestionAnswerMode::Default`].
+	 */
+	answer?: string | null,
+	/**  `None` exactly while pending. */
+	answer_mode?: QuestionAnswerMode | null,
+	/**  `None` exactly while pending. */
+	answered_by?: QuestionAnsweredBy | null,
+	/**
+	 *  Why this answer: the answering agent's reason ([`QuestionAnsweredBy::Orchestrator`],
+	 *  never empty) or why nobody answered ([`QuestionAnsweredBy::DefaultFallback`]). `None`
+	 *  while pending and for the person's own answer.
+	 */
+	answer_reason?: string | null,
+	/**
+	 *  The agent, CLI and model that answered: set exactly for
+	 *  [`QuestionAnsweredBy::Orchestrator`].
+	 */
+	attribution?: AgentAttribution | null,
+	/**  When it was answered, in milliseconds since the Unix epoch (UTC). `None` while pending. */
+	answered_at_utc_ms?: number | null,
+	/**
+	 *  `Some(true)`: the person answered this question of a turn and asked to be asked more,
+	 *  so its node may make one more asking for that turn. Never set on a card's question (a
+	 *  card's node may ask up to [`QUESTION_ROUNDS_MAX`] times without it).
+	 */
+	ask_more?: boolean | null,
 };
 
 export type ValidateFlowRequest = {
