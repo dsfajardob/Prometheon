@@ -124,6 +124,11 @@ function seedYoloEnabled(project: boolean | null | undefined, flowDefault: boole
   return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
 }
 
+/** What the start checks said: the daemon's answer, or why it refused these choices (a 422). */
+type CheckOutcome =
+  | { readonly answer: SessionPreflightResponse; readonly refusal: null }
+  | { readonly answer: null; readonly refusal: string };
+
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
   readonly projects: readonly Project[];
@@ -812,21 +817,18 @@ function NewSessionModalBody(
   });
 
   /**
-   * The checks of `req`: the daemon's answer, or its refusal, which takes the place of the
-   * answer before it. `null` when nothing new is known (no daemon, or it could not be reached).
+   * The checks of `req`: the daemon's answer, or its refusal (a 422, in its words), which takes
+   * the place of the answer before it. `null` when nothing new is known (no daemon, or it could
+   * not be reached). The caller applies it, so an answer that came too late is dropped.
    */
-  const runChecks = useCallback((req: CreateSessionRequest): Promise<SessionPreflightResponse | null> => {
+  const runChecks = useCallback((req: CreateSessionRequest): Promise<CheckOutcome | null> => {
     const client = spec003Client ?? useSessionStore.getState().client;
     if (client?.preflightSession === undefined) return Promise.resolve(null);
     return client.preflightSession(req).then(
-      (answer) => { setPreflightRefusal(null); return answer; },
-      (err: unknown) => {
-        if (err instanceof Spec002ApiError && err.status === 422) {
-          setPreflight(null);
-          setPreflightRefusal(err.fields.length > 0 ? err.fields.map((f) => f.message).join(' ') : err.detail);
-        }
-        return null;
-      },
+      (answer): CheckOutcome => ({ answer, refusal: null }),
+      (err: unknown): CheckOutcome | null => (err instanceof Spec002ApiError && err.status === 422
+        ? { answer: null, refusal: err.fields.length > 0 ? err.fields.map((f) => f.message).join(' ') : err.detail }
+        : null),
     );
   }, [spec003Client]);
 
@@ -838,10 +840,12 @@ function NewSessionModalBody(
     const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
-    void runChecks(req).then((res) => {
-      if (cancelled || res === null) return;
-      setPreflight(res);
-      if (seededLaunchRef.current === seedKey) return;
+    void runChecks(req).then((checked) => {
+      if (cancelled || checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+      const res = checked.answer;
+      if (res === null || seededLaunchRef.current === seedKey) return;
       seededLaunchRef.current = seedKey;
       // The choices of the latest session of this project and flow are the starting point.
       const d = res.defaults;
@@ -892,7 +896,11 @@ function NewSessionModalBody(
     const current = launchReqRef.current;
     if (current === null) return;
     const { attachments: _files, ...req } = current;
-    void runChecks(req).then((res) => { if (res !== null) setPreflight(res); });
+    void runChecks(req).then((checked) => {
+      if (checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+    });
   };
   // A repeat the form already refuses (too many rounds, too long a wait) never starts.
   const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&

@@ -28,17 +28,25 @@ const preflight: SessionPreflightResponse = {
   inputs: [],
 };
 
+const TOO_MANY: FieldValidationError = { field: 'repeat.mode', code: 'repeat_rounds_too_many', message: 'A flow repeats at most 10,000 rounds.' };
+/** The daemon's checks refuse 10,001 rounds. */
+const refuse10001 = (body: string): FieldValidationError | null => (body.includes('"max_rounds":10001') ? TOO_MANY : null);
+
 /** Opens the start dialog on `flow` against a fake daemon; returns the bodies posted to start a session. */
 async function renderStart(
   flow: FlowGraph,
   refused: readonly FieldValidationError[] = [],
   refuseChecks: (body: string) => FieldValidationError | null = () => null,
+  refusalDelayMs = 0,
 ): Promise<Array<Record<string, unknown>>> {
   const created: Array<Record<string, unknown>> = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/sessions/preflight')) {
       const refusal = typeof init?.body === 'string' ? refuseChecks(init.body) : null;
-      if (refusal !== null) return Promise.resolve(new Response(JSON.stringify({ status: 422, detail: 'Session launch validation failed', fields: [refusal] }), { status: 422 }));
+      if (refusal !== null) {
+        const answer422 = (): Response => new Response(JSON.stringify({ status: 422, detail: 'Session launch validation failed', fields: [refusal] }), { status: 422 });
+        return new Promise((resolve) => { setTimeout(() => { resolve(answer422()); }, refusalDelayMs); });
+      }
       return Promise.resolve(new Response(JSON.stringify(preflight)));
     }
     if (url.endsWith('/api/sessions') && init?.method === 'POST' && typeof init.body === 'string') {
@@ -142,11 +150,10 @@ describe('starting a session that repeats (ROUND-04C)', () => {
   });
 
   it('at a number of rounds the daemon refuses, drops the old answer, says the refusal and keeps Start off', async () => {
-    const tooMany: FieldValidationError = { field: 'repeat.mode', code: 'repeat_rounds_too_many', message: 'A flow repeats at most 10,000 rounds.' };
-    await renderStart(flowOf(TRADING), [], (body) => (body.includes('"max_rounds":10001') ? tooMany : null));
+    await renderStart(flowOf(TRADING), [], refuse10001);
     fireEvent.click(screen.getByTestId('new-session-change-toggle'));
     fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '10001' } });
-    expect((await screen.findByTestId('new-session-preflight-refused')).textContent).toContain(tooMany.message);
+    expect((await screen.findByTestId('new-session-preflight-refused')).textContent).toContain(TOO_MANY.message);
     expect(screen.queryByTestId('new-session-preflight-repeat_rounds')).toBeNull();
     const summary = screen.getByTestId('new-session-launch-summary').textContent ?? '';
     expect(summary).not.toContain('10,001');
@@ -155,6 +162,17 @@ describe('starting a session that repeats (ROUND-04C)', () => {
     fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '6' } });
     await screen.findByTestId('new-session-preflight-repeat_rounds');
     expect(screen.queryByTestId('new-session-preflight-refused')).toBeNull();
+    expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', false);
+  });
+
+  it('drops a refusal that comes back after the number was changed again', async () => {
+    await renderStart(flowOf(TRADING), [], refuse10001, 60);
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '10001' } });
+    fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '6' } });
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    expect(screen.queryByTestId('new-session-preflight-refused')).toBeNull();
+    expect(screen.getByTestId('new-session-preflight-repeat_rounds')).not.toBeNull();
     expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', false);
   });
 
