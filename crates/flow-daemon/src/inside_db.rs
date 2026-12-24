@@ -21,8 +21,9 @@
 use std::path::Path;
 
 use flow_contracts::{
-    LibraryItemId, LiveToolCall, NodeId, PROCESS_COMMAND_MAX_CHARS, RunProcessRecord,
-    SubAgentTokenAccounting, SubRunDetailResponse, SubRunId, SubRunRecord, SubRunTokens,
+    LibraryItemId, LiveToolCall, NodeId, PROCESS_COMMAND_MAX_CHARS, ProcessEndedBy, RunId,
+    RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunId, SubRunRecord,
+    SubRunTokens,
 };
 use serde::de::DeserializeOwned;
 use sqlx::{Row, sqlite::SqliteRow};
@@ -62,6 +63,14 @@ fn small(row: &SqliteRow, column: &str) -> Result<Option<u32>, DaemonError> {
     Ok(value.map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
 }
 
+/// A kept process that a run left running, with the invocation and the run it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRunningProcess {
+    pub invocation_id: String,
+    pub run_id: RunId,
+    pub process: RunProcessRecord,
+}
+
 /// A unit enum from the snake_case name it was stored under.
 fn wire<T: DeserializeOwned>(name: String) -> Result<T, DaemonError> {
     Ok(serde_json::from_value(serde_json::Value::String(name))?)
@@ -84,6 +93,22 @@ fn check_command(command: &str) -> Result<(), DaemonError> {
         )));
     }
     Ok(())
+}
+
+/// A `run_processes` row as its record.
+fn process_from_row(row: &SqliteRow) -> Result<RunProcessRecord, DaemonError> {
+    let ended_by: Option<String> = row.try_get("ended_by")?;
+    Ok(RunProcessRecord {
+        pid: small(row, "pid")?.unwrap_or(0),
+        parent_pid: small(row, "parent_pid")?,
+        start_token: row.try_get("start_token")?,
+        kind: wire(row.try_get("kind")?)?,
+        command: row.try_get("command")?,
+        first_seen_utc_ms: row.try_get("first_seen_utc_ms")?,
+        last_seen_utc_ms: row.try_get("last_seen_utc_ms")?,
+        left_running: row.try_get::<i64, _>("left_running")? != 0,
+        ended_by: ended_by.map(wire).transpose()?,
+    })
 }
 
 /// A `sub_runs` row as its record; `prompt` and `result` only `with_texts`.
@@ -330,22 +355,63 @@ impl WorkspaceDb {
         .bind(invocation_id)
         .fetch_all(self.pool())
         .await?;
+        rows.iter().map(process_from_row).collect()
+    }
+
+    /// The kept processes left running that may still run, of runs that are neither queued nor
+    /// running: `ended_by` empty, or `run`, which is only the forecast written before the run's
+    /// cleanup from the row's last listing. A row whose invocation has no row yet (it still goes
+    /// on, or a stopped daemon cut it) is never listed: its run is not known.
+    pub async fn list_left_running_processes(
+        &self,
+    ) -> Result<Vec<LeftRunningProcess>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT p.invocation_id, i.run_id, p.pid, p.parent_pid, p.start_token, p.kind,
+                p.command, p.first_seen_utc_ms, p.last_seen_utc_ms, p.left_running, p.ended_by
+             FROM run_processes p
+             JOIN invocations i ON i.id = p.invocation_id
+             JOIN runs r ON r.id = i.run_id
+             WHERE p.left_running = 1 AND (p.ended_by IS NULL OR p.ended_by = ?1)
+                AND r.status NOT IN ('Queued', 'Running')
+             ORDER BY p.first_seen_utc_ms ASC, p.pid ASC",
+        )
+        .bind(wire_name(&ProcessEndedBy::Run))
+        .fetch_all(self.pool())
+        .await?;
         rows.iter()
-            .map(|row| -> Result<RunProcessRecord, DaemonError> {
-                let ended_by: Option<String> = row.try_get("ended_by")?;
-                Ok(RunProcessRecord {
-                    pid: small(row, "pid")?.unwrap_or(0),
-                    parent_pid: small(row, "parent_pid")?,
-                    start_token: row.try_get("start_token")?,
-                    kind: wire(row.try_get("kind")?)?,
-                    command: row.try_get("command")?,
-                    first_seen_utc_ms: row.try_get("first_seen_utc_ms")?,
-                    last_seen_utc_ms: row.try_get("last_seen_utc_ms")?,
-                    left_running: row.try_get::<i64, _>("left_running")? != 0,
-                    ended_by: ended_by.map(wire).transpose()?,
+            .map(|row| -> Result<LeftRunningProcess, DaemonError> {
+                let run_id: String = row.try_get("run_id")?;
+                Ok(LeftRunningProcess {
+                    invocation_id: row.try_get("invocation_id")?,
+                    run_id: RunId::new(run_id),
+                    process: process_from_row(row)?,
                 })
             })
             .collect()
+    }
+
+    /// Sets `ended_by` of the row `left` was read from, only while that row still says what it
+    /// said then (left running, the same `ended_by` and start token). `false`: it changed.
+    pub async fn mark_run_process_ended(
+        &self,
+        left: &LeftRunningProcess,
+        by: ProcessEndedBy,
+    ) -> Result<bool, DaemonError> {
+        let p = &left.process;
+        let res = sqlx::query(
+            "UPDATE run_processes SET ended_by = ?1
+             WHERE invocation_id = ?2 AND pid = ?3 AND first_seen_utc_ms = ?4
+                AND left_running = 1 AND ended_by IS ?5 AND start_token IS ?6",
+        )
+        .bind(wire_name(&by))
+        .bind(&left.invocation_id)
+        .bind(i64::from(p.pid))
+        .bind(p.first_seen_utc_ms)
+        .bind(p.ended_by.as_ref().and_then(wire_name))
+        .bind(p.start_token.as_deref())
+        .execute(self.pool())
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// Sets the inside columns of an invocation's row that `columns` knows: a `None` keeps what
