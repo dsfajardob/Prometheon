@@ -12,7 +12,7 @@
 
 use std::num::NonZeroU32;
 
-use flow_contracts::{RoundEnding, RoundSummary, SessionId, SessionRoundRecord, TokenUsage};
+use flow_contracts::{RoundEnding, RoundSummary, RunId, SessionId, SessionRoundRecord, TokenUsage};
 use sqlx::Row;
 
 use crate::{dashboard_recorder::list_round_run_ids, db::WorkspaceDb, error::DaemonError};
@@ -61,6 +61,47 @@ impl WorkspaceDb {
         .bind(i64::try_from(tokens.output_tokens).unwrap_or(i64::MAX))
         .execute(self.pool())
         .await?;
+        Ok(())
+    }
+
+    /// Leaves round `number` of `sid` its one line (ROUND-03D), in one transaction: its
+    /// checkpoints and the events of its `runs` go, except the usage and the starts and ends of
+    /// rounds, and `summary` is written. A round that has its line already keeps it.
+    pub async fn compact_session_round(
+        &self,
+        sid: &SessionId,
+        number: NonZeroU32,
+        runs: &[RunId],
+        summary: RoundSummary,
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query(
+            "DELETE FROM session_checkpoints
+             WHERE session_id = ?1 AND json_extract(checkpoint_json, '$.round') = ?2",
+        )
+        .bind(sid.as_str())
+        .bind(i64::from(number.get()))
+        .execute(&mut *tx)
+        .await?;
+        for run in runs {
+            sqlx::query(
+                "DELETE FROM events WHERE run_id = ?1 AND kind NOT IN
+                     ('session.usage_recorded', 'session.round_started', 'session.round_ended')",
+            )
+            .bind(run.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE session_rounds SET summary_json = ?3
+             WHERE session_id = ?1 AND number = ?2 AND summary_json IS NULL",
+        )
+        .bind(sid.as_str())
+        .bind(i64::from(number.get()))
+        .bind(serde_json::to_string(&summary)?)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
