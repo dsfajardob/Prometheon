@@ -486,6 +486,7 @@ function getSessionStatusTone(status: SessionStatus): BadgeTone {
       return 'info';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'neutral';
@@ -504,6 +505,8 @@ function getSessionStatusLabel(status: SessionStatus): string {
       return 'Blocked: needs you';
     case 'StoppedAtLimit':
       return 'Stopped at limit';
+    case 'BetweenRounds':
+      return 'Between rounds';
     case 'Stopped':
     case 'Cancelled':
     case 'Completed':

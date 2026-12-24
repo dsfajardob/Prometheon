@@ -480,10 +480,11 @@ fn timed_out(queue: &AskQueue, ids: &[u64]) -> Spec002ApiError {
 }
 /// Why a session in `status` does not bring a target in, if it does not: it was cancelled,
 /// stopped or failed (it has ended), or it waits for a decision or is pausing. Only
-/// `Running`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
+/// `Running`, `BetweenRounds`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
 pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'static str> {
     match status {
         SessionStatus::Running
+        | SessionStatus::BetweenRounds
         | SessionStatus::Paused
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Completed => None,
@@ -504,6 +505,7 @@ pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'stat
 pub(crate) const fn requeue_refusal(status: SessionStatus) -> Option<&'static str> {
     match status {
         SessionStatus::Running
+        | SessionStatus::BetweenRounds
         | SessionStatus::Paused
         | SessionStatus::Pausing
         | SessionStatus::NeedsYou

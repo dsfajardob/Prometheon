@@ -134,6 +134,9 @@ pub enum SessionStatus {
     /// Pause was asked for; CLI runs already started finish before the session is `Paused`.
     Pausing,
     Paused,
+    /// A session that repeats, waiting for its next round: no run is going and the next round
+    /// starts at `repeat_state.next_round_at_utc_ms`. It has not ended.
+    BetweenRounds,
     Completed,
     Failed,
     /// The user ended the session at a gate ("Stop here"); it does not go on.
@@ -1337,6 +1340,7 @@ mod tests {
         for (status, wire) in [
             (SessionStatus::Pausing, "\"Pausing\""),
             (SessionStatus::Cancelled, "\"Cancelled\""),
+            (SessionStatus::BetweenRounds, "\"BetweenRounds\""),
         ] {
             assert_eq!(serde_json::to_string(&status)?, wire);
             assert_eq!(serde_json::from_str::<SessionStatus>(wire)?, status);

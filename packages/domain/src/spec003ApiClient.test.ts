@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
+import { computeContinueSessions } from './sessionRules';
+import { createSpec002ApiClient } from './spec002ApiClient';
 import { parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
 import { makeSession } from './testing';
 
@@ -50,6 +52,8 @@ describe('spec003ApiClient round team', () => {
 });
 
 describe('spec003ApiClient repeating rounds', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   it('keeps repeat on a start request and a launch snapshot, and repeat_state and stop on a session', () => {
     const repeat = { mode: { kind: 'rounds', count: 3 }, delay_secs: 60, rules: [{ when: 'round >= 2', ends: 'session', reason: 'Enough.' }] };
     const endpoint = (node_id: string) => ({ node_id, label: node_id, position: { x: 0, y: 0 } });
@@ -71,5 +75,18 @@ describe('spec003ApiClient repeating rounds', () => {
     const defaults = { title: 'T', brief: '', yolo_enabled: false, turns: [], repeat };
     const report = { can_launch: true, skipped_step_ids: [], checks: [] };
     expect(parseSessionPreflightResponse({ report, defaults, inputs: [] }).defaults.repeat).toEqual(repeat);
+  });
+
+  it('reads a session between rounds from the wire and lists it with the running ones', async () => {
+    const between = parseSession(makeSession({ id: 'ses_wait', status: 'BetweenRounds', updated_at_utc_ms: 1 }));
+    expect(between.status).toBe('BetweenRounds');
+    const sessions = [makeSession({ id: 'ses_paused', status: 'Paused', updated_at_utc_ms: 9 }), between, makeSession({ id: 'ses_run', status: 'Running', updated_at_utc_ms: 2 })];
+    expect(computeContinueSessions(sessions).map((s) => s.id)).toEqual(['ses_run', 'ses_wait', 'ses_paused']);
+    const counts = { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 0, blocked: 0 };
+    const linked = { session_id: 'ses_wait', title: 'T', status: 'BetweenRounds', card_counts: counts, total_cards: 0, done_cards: 0, non_done_cards: 0, updated_at_utc_ms: 1 };
+    const report = { spec_id: 'spc_1', current_version: 1, card_counts: counts, total_cards: 0, done_cards: 0, non_done_cards: 0, all_sessions_completed: false, suggest_done: false, linked_sessions: [linked] };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(report), { status: 200 })));
+    const progress = await createSpec002ApiClient('http://127.0.0.1:1').getSpecProgress?.('spc_1');
+    expect(progress?.linked_sessions[0]?.status).toBe('BetweenRounds');
   });
 });
