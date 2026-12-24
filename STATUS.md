@@ -10,8 +10,8 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
 - **Building:** `INSIDE-06G`; `ROUND-03`, `ROUND-02B`, `ROUND-04B`; `COACH-SYNC` (dev into EPC-014, prompt lab
   migration -> 42) then `COACH-07`. ROUND 01, 01B, 02, 04 merged on `feature/EPC-006-ROUND` (`a0a093b0`).
-- **Next:** `QUESTIONS-09` (backlog: work runs are never granted `submit_output`, so "Agent decisions" stays
-  empty); `INSIDE-06G`, `07D` -> H6; `MASKING-07`; `ROUND-03B..04E` -> H8; then H9 and EPC-015.
+- `QUESTIONS-09` on `dev` (work runs get their step's `app_tools`; review it with the next epic gate onto dev).
+- **Next:** `INSIDE-06G`, `07D` -> H6; `MASKING-07`; `ROUND-03B..04E` -> H8; then H9 and EPC-015.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
