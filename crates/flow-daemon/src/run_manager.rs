@@ -3247,6 +3247,7 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
                     ExecutionLane::Normal
                 },
                 local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
+                exclusive_items: Vec::new(),
             };
             (id.clone(), facts)
         })

@@ -1190,6 +1190,7 @@ async fn a_node_held_in_line_gets_a_queue_wait_span_of_its_waited_time() -> Test
             local_model: false,
             lane: ExecutionLane::Normal,
             bypass: None,
+            exclusive_items: Vec::new(),
         })
         .await?;
     let s = launch(&d, &project, "flw_line").await?;
