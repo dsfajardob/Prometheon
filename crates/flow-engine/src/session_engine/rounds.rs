@@ -208,8 +208,8 @@ pub enum AfterStep {
 }
 
 /// After a step of round `round`: (1) a rule that ends the session; then, with the round over
-/// also when a rule ends it, (2) the last round of "once" or "N rounds" is over: go on, the
-/// session completes; (3) a limit (time, then tokens, then the cap of "until stopped" once the
+/// also when a rule ends it, (2) the last round of "once" or "N rounds" is over: the session
+/// completes (a rule that ended it still cuts its steps left); (3) a limit (time, then tokens, then the cap of "until stopped" once the
 /// round is over); (4) a stop asked for after this round, once it is over; (5) a rule that ends
 /// the round.
 #[must_use]
@@ -225,7 +225,9 @@ pub fn after_step(plan: &RoundPlan, round: u32, facts: &StepFacts) -> AfterStep 
     let over = facts.round_over || rule.is_some();
     let last = round >= plan.max_rounds.get();
     if over && last && plan.at_last == SessionStatus::Completed {
-        return AfterStep::GoOn;
+        return rule.map_or(AfterStep::GoOn, |hit| AfterStep::EndRound {
+            reason: Some(hit.reason.clone()),
+        });
     }
     let limits = SessionGuardLimits {
         max_duration_ms: plan.max_duration_ms,
@@ -298,17 +300,19 @@ pub fn plan_round_compaction(
     out
 }
 
-/// What a repeating session does when its round has nothing left to run: it stops when the
-/// person asked to after this round, starts the next round while one is left, and after the
-/// last ends as the plan says.
+/// What a repeating session does when its round has nothing left to run, in the order of
+/// [`after_step`]: after the last round it ends as the plan says; before it, it stops when the
+/// person asked to after this round, else the next round starts.
 pub(super) fn after_round(state: &SessionState, plan: &RoundPlan) -> EngineCommand {
-    if state.stop_after.is_some_and(|r| r <= state.round) {
-        EngineCommand::EndSession {
-            status: SessionStatus::Stopped,
-        }
-    } else if state.round < plan.max_rounds.get() {
-        EngineCommand::StartRound {
-            round: state.round.saturating_add(1),
+    if state.round < plan.max_rounds.get() {
+        if state.stop_after.is_some_and(|r| r <= state.round) {
+            EngineCommand::EndSession {
+                status: SessionStatus::Stopped,
+            }
+        } else {
+            EngineCommand::StartRound {
+                round: state.round.saturating_add(1),
+            }
         }
     } else if plan.at_last == SessionStatus::Completed {
         EngineCommand::FinishSession
@@ -517,7 +521,7 @@ mod tests {
     fn an_ended_round_skips_its_other_steps_and_a_stop_waits_for_the_round() -> Res<()> {
         let s = session(
             &["a", "b"],
-            Some(json!({ "mode": { "kind": "rounds", "count": 2 } })),
+            Some(json!({ "mode": { "kind": "rounds", "count": 3 } })),
         )?;
         let s = step(
             run(s, &[E::RoundStarted { round: 1 }])?,
@@ -536,7 +540,10 @@ mod tests {
             "not the current round"
         );
         let s = run(s, &[E::RoundStarted { round: 2 }])?;
-        assert_eq!(decide(&run(s.clone(), &[ended(2)])?), [C::FinishSession]);
+        assert_eq!(
+            decide(&run(s.clone(), &[ended(2)])?),
+            [C::StartRound { round: 3 }]
+        );
         let s = run(s, &[E::StopAsked { round: 2 }])?;
         let a = key("a", None, 2)?;
         let start = C::StartTurn {
@@ -552,6 +559,56 @@ mod tests {
                 status: SessionStatus::Stopped
             }]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rule_that_ends_the_last_round_skips_its_steps_left_and_completes() -> Res<()> {
+        let rule = StepFacts {
+            rule: Some(RuleHit {
+                index: 0,
+                ends: RuleEnds::Round,
+                reason: "Done early.".into(),
+            }),
+            stop_after_asked: true,
+            ..StepFacts::default()
+        };
+        let cut = AfterStep::EndRound {
+            reason: Some("Done early.".into()),
+        };
+        for (repeat, rounds) in [
+            (json!({ "mode": { "kind": "rounds", "count": 2 } }), 2),
+            (json!({ "mode": { "kind": "once" } }), 1),
+        ] {
+            let mut s = session(&["a", "b"], Some(repeat))?;
+            for round in 1..rounds {
+                s = run(s, &[E::RoundStarted { round }])?;
+                s = step(
+                    step(s, &key("a", None, round)?, true)?,
+                    &key("b", None, round)?,
+                    true,
+                )?;
+            }
+            s = run(
+                s,
+                &[
+                    E::RoundStarted { round: rounds },
+                    E::StopAsked { round: rounds },
+                ],
+            )?;
+            s = step(s, &key("a", None, rounds)?, true)?;
+            let plan = s.repeat.ok_or("a plan")?;
+            assert_eq!(after_step(&plan, rounds, &rule), cut);
+            let ending = RoundEnding::EndedByRule;
+            s = run(
+                s,
+                &[E::RoundEnded {
+                    round: rounds,
+                    ending,
+                }],
+            )?;
+            assert_eq!(decide(&s), [C::FinishSession], "b is left out");
+        }
         Ok(())
     }
 
@@ -611,8 +668,11 @@ mod tests {
                 last,
                 3,
                 facts(hit(RuleEnds::Round), false, 50, 0, true),
-                AfterStep::GoOn,
+                AfterStep::EndRound {
+                    reason: Some("Rejected.".into()),
+                },
             ),
+            (last, 3, facts(None, true, 50, 0, true), AfterStep::GoOn),
             (
                 until,
                 2,
