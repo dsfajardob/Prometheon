@@ -434,7 +434,7 @@ function parseBreakReason(value: unknown, field: string): BreakReason {
   throw new Error(`Invalid BreakReason for ${field}`);
 }
 
-function parseAssetHandle(value: unknown, field: string): AssetHandle {
+export function parseAssetHandle(value: unknown, field: string): AssetHandle {
   const rec = expectRecord(value, field);
   return {
     hash: expectString(rec.hash, `${field}.hash`),

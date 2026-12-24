@@ -27,6 +27,7 @@ import type {
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
+  FolderAssetRules,
   FolderLinkStatus,
   FolderPreflightCategory,
   FolderPreflightCheck,
@@ -317,6 +318,16 @@ function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
     ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
     ...(rec['is_git_repo'] !== undefined ? { is_git_repo: parseOpt(rec['is_git_repo'], (v) => expectBoolean(v, `${field}.is_git_repo`)) } : {}),
     ...(rec['link_status'] !== undefined ? { link_status: parseOpt(rec['link_status'], (v) => parseFolderLinkStatus(v, `${field}.link_status`)) } : {}),
+    ...(rec['asset_rules'] !== undefined ? { asset_rules: parseOpt(rec['asset_rules'], (v) => parseFolderAssetRules(v, `${field}.asset_rules`)) } : {}),
+  };
+}
+
+/** A folder's asset rules; a part left out stays out, and an empty list of paths stays empty (no check). */
+function parseFolderAssetRules(value: unknown, field: string): FolderAssetRules {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['asset_paths'] !== undefined ? { asset_paths: parseOpt(rec['asset_paths'], (v) => expectStringArray(v, `${field}.asset_paths`)) } : {}),
+    ...(rec['max_file_bytes'] !== undefined ? { max_file_bytes: expectNullableNumber(rec['max_file_bytes'], `${field}.max_file_bytes`) } : {}),
   };
 }
 

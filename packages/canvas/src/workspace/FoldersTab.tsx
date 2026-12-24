@@ -15,13 +15,15 @@ import type { NativeSelectOption } from '@prometheon/ui';
 import {
   CheckCircle2, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
+import { FolderAssetRulesFields } from './FolderAssetRulesFields';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
 import { GitInitConfirmModal } from './GitInitConfirmModal';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
 import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from './TargetBranchPicker';
+import type { AssetRulesDraft } from './shared';
 import {
-  buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
+  assetRulesToDraft, buildInputClassName, checkAssetRulesDraft, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
 } from './shared';
 
@@ -53,7 +55,7 @@ export interface FoldersTabProps {
   readonly agents?: readonly AgentProfile[] | undefined;
 }
 
-interface FolderDraft {
+interface FolderDraft extends AssetRulesDraft {
   readonly editingId: string | null; readonly isPrimary: boolean; readonly path: string; readonly label: string;
   readonly access: FolderAccessMode; readonly description: string; readonly defaultTargetBranch: string;
   readonly checkCommand: string; readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean;
@@ -61,8 +63,8 @@ interface FolderDraft {
 }
 function makeEmptyDraft(f?: LinkedFolder): FolderDraft {
   return f === undefined
-    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
-    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
+    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [], ...assetRulesToDraft(undefined) }
+    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [], ...assetRulesToDraft(f.asset_rules) };
 }
 
 const FOLDER_ACCESS_OPTIONS: readonly NativeSelectOption[] = [
@@ -451,7 +453,9 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.includes(norm) ? p.ignoredFilesToCopy : [...p.ignoredFilesToCopy, norm] }));
     setIgnoredDraft(''); setIgnoredError(null);
   }
+  const assetRules = checkAssetRulesDraft(dialogDraft);
   async function submitDialog(): Promise<void> {
+    if (!assetRules.ok) return;
     const errs: Record<string, string> = {};
     if (dialogDraft.path.trim().length === 0) errs['path'] = 'Folder path is required.';
     if (dialogDraft.label.trim().length === 0) errs['label'] = 'Folder label is required.';
@@ -462,6 +466,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           access: dialogDraft.access, description: dialogDraft.description.trim(), default_target_branch: dialogDraft.defaultTargetBranch.trim() || null,
           check_command: dialogDraft.checkCommand.trim() || null, hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits,
           ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
+          ...(assetRules.rules !== null ? { asset_rules: assetRules.rules } : {}),
         };
     try {
       if (dialogDraft.editingId !== null) {
@@ -1184,6 +1189,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 <label htmlFor="dialog-folder-description" className="text-xs font-medium text-foreground">Description</label>
                 <input id="dialog-folder-description" data-testid="dialog-folder-description" type="text" value={dialogDraft.description} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, description: v })); }} className={buildInputClassName(false)} />
               </div>
+              <FolderAssetRulesFields draft={dialogDraft} checked={assetRules} disabled={dialogSaving} onChange={(patch): void => setDialogDraft((p) => ({ ...p, ...patch }))} />
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
                 <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.hooksEnabled} checked={dialogDraft.hooksEnabled} data-testid="dialog-folder-hooks-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, hooksEnabled: c })); }} /><span>Run Git hooks</span></label>
                 <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.allowSubmoduleCommits} checked={dialogDraft.allowSubmoduleCommits} data-testid="dialog-folder-submodules-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, allowSubmoduleCommits: c })); }} /><span>Allow submodule commits</span></label>
@@ -1208,7 +1214,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               </div>
               <DialogFooter className="px-0 pb-0">
                 <Button type="button" variant="secondary" size="sm" disabled={dialogSaving} testId="folder-editor-cancel" onClick={(): void => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="primary" size="sm" disabled={dialogSaving} testId="folder-editor-submit">{dialogSaving ? 'Saving...' : dialogDraft.editingId !== null ? 'Save changes' : 'Add folder'}</Button>
+                <Button type="submit" variant="primary" size="sm" disabled={dialogSaving || !assetRules.ok} testId="folder-editor-submit">{dialogSaving ? 'Saving...' : dialogDraft.editingId !== null ? 'Save changes' : 'Add folder'}</Button>
               </DialogFooter>
           </form>
         </DialogContent>
