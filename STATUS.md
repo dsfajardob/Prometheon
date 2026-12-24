@@ -12,11 +12,13 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
 - **H6 DELIVERED:** EPC-012 INSIDE on `dev` (`e95da540`, **schema 43**). Epic gate: full gate green, review R1-R3
   and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
-- **ROUND complete** (merged into `epic/EPC-006`); **H8 next:** gate branch from dev + epic EPC-006 (KEYS, CUSTOM,
-  CONTEXT, ROUND), renumber ROUND's `session_rounds` migration to 44, swap ROUND-03C's mask to `mask_secrets` if
-  on dev, full gate, review, browser check.
-- **Building:** `CHANGES-01` (contract, `feature/EPC-006-CHANGES`), `ASSET-04B`, `ASSET-03D`.
-- **Next:** CHANGES rows; `MASKING-07` (H6 is in); EPC-015 `ASSETPATH-02` (needs FTR-OVERRIDES, FTR-FOLDER).
+- **H8 in progress:** gate/EPC-006-dev (`.worktrees/EPIC-006-DEV`, schema 45: 44 replay_keys, 45 session_rounds).
+  Review R1 fixed + coverage rulings recorded; full gate green but one test, fixed (attention lock wait); browser
+  check FIX R1-R7 (`_orchestration/captures/EPC-006/REPORT.md`): fix round on `fix/EPC-006-epic`. Then full gate,
+  merge onto dev, then merge dev into epic/EPC-006 and into feature/EPC-015-* (renumber epc015 migration).
+- **Building:** `MASKING-07` (feature/EPC-018-MASKING now has dev synced in, a985f062).
+- **Waiting:** CHANGES-04 (needs MASKING-01 in its base); ASSET-04C/04D (need EPC-011 in the EPC-015 base: after H8).
+- **Next after H8:** MIXED-01 and NESTED-01 (contracts, from the refreshed epic/EPC-006); ASSETPATH-02 (FTR-OVERRIDES, FTR-FOLDER).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -34,7 +36,7 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   4. Single `agy` recording run approved for `ASSET-07B` only.
   5. Compact rounds > 200 (configurable in Settings), keeping one-line summary, pinned KPIs, and usage totals (`ROUND-03D`).
 - **Earlier 2026-12-21 rulings still binding:** only the user resumes a session (`resume_session` unserved); unreadable project `settings.json` refuses the run; Settings app-level env-name tick for Builder (`ENVIRONMENT-06B`, merged); process watch shows program name only with live on-demand command inspection (`INSIDE`); run texts masked before storage with `[secret removed]` (`MASKING`, covering `.flow-inputs/<name>/<name>.md` from `KEYS-03C`); "Size" replaces "Appetite" on screen.
-- **Handoffs:** H1, H2, H3 delivered. H4 delivered 2026-12-24. Next: **H6** (`012 INSIDE`), **H8** (`006 ROUND`).
+- **Handoffs:** H1-H4 and H6 delivered (H6 2026-12-24). Next: **H8** (`006` KEYS, CUSTOM, CONTEXT, ROUND).
 
 ## Waiting on the user
 1. Merge `dev` into `main` when ready (nothing is pushed).
