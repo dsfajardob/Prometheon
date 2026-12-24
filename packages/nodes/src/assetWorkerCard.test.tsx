@@ -28,7 +28,7 @@ function makeAgent(id: string, ways: readonly AssetWay[] | null): AgentProfile {
       tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] },
       ...(ways !== null ? { asset_worker: { ways: [...ways], output_path: 'assets' } } : {}),
     },
-    output_contract: ways !== null ? { kind: 'asset', accepted_mimes: [] } : { kind: 'text' },
+    output_contract: ways !== null ? { kind: 'asset', accepted_mimes: [] } : { kind: 'text', expected_files: [] },
     budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
     created_at_utc_ms: 0,
     updated_at_utc_ms: 0,
