@@ -26,6 +26,7 @@ export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
     case 'round_integration': return 'waits for the end of the round';
     case 'final_turn': return 'waits for the final turn';
     case 'you': return 'waits for you to deliver';
+    case 'review': return 'waits for your review';
     default: return wait satisfies never;
   }
 }

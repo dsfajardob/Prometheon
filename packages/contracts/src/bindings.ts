@@ -1141,6 +1141,85 @@ export type CatalogRefreshDiff = {
 	removed: CatalogDiffModelEntry[],
 };
 
+/**  One commit of a change set. */
+export type ChangeSetCommit = {
+	sha: string,
+	/**  One line, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	subject: string,
+	/**  The author's name only, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	author: string,
+	committed_at_utc_ms: number,
+};
+
+/**  Whether the change set's diff was stored. */
+export type ChangeSetDiffState = 
+/**  Stored whole. */
+"stored" | 
+/**  Stored, but too large to keep whole: some files are listed without their lines. */
+"cut" | 
+/**  Not stored: Git failed or took too long. The work is on the branch all the same. */
+"unavailable";
+
+/**  A change set as a session's list shows it, with what became of it. */
+export type ChangeSetEntry = {
+	record: ChangeSetRecord,
+	/**  The delivery that brought it to the target branch. */
+	delivery_id?: DeliveryId | null,
+	/**  That delivery was taken back. */
+	taken_back?: boolean | null,
+};
+
+/**  `chs_<ulid>`. Also the name of the change set's stored diff file. */
+export type ChangeSetId = string;
+
+/**  What one run of a step without a card put on the session branch in one folder. */
+export type ChangeSetRecord = {
+	id: ChangeSetId,
+	session_id: SessionId,
+	turn_id: TurnId,
+	round: number,
+	attempt: number,
+	/**  The text of the unit's `RunKeyScope`. */
+	run_scope?: string | null,
+	run_id: RunId,
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	/**  The session branch, `prometheon/session-<8hex>`. */
+	branch: string,
+	/**  The branch before this run's work. */
+	base_sha: string,
+	/**  The branch after it. */
+	head_sha: string,
+	/**
+	 *  Where the stored diff starts: the branch before the step's first work of this round, as
+	 *  long as nothing else moved the branch between the step's runs.
+	 */
+	review_base_sha: string,
+	/**  The nodes whose work was combined, in run order. */
+	node_ids: NodeId[],
+	/**  The node that gives the step's value. */
+	last_node_id?: NodeId | null,
+	/**  `review_base_sha..head_sha`, newest first, at most [`CHANGE_SET_MAX_COMMITS`]. */
+	commits: ChangeSetCommit[],
+	/**  Every commit of `review_base_sha..head_sha`, listed or not. */
+	commit_count: number,
+	/**  Files cut at [`CHANGE_SET_MAX_FILES`]; the totals are whole. */
+	summary: DiffSummary,
+	/**  Files changed but not listed in `summary`. */
+	files_left_out?: number | null,
+	diff: ChangeSetDiffState,
+	/**  One sentence when `diff` is not `stored`. */
+	diff_note?: string | null,
+	/**  How many secrets were masked in the stored diff and the commits. */
+	secrets_removed?: number | null,
+	recorded_at_utc_ms: number,
+};
+
+/**  A session's change sets, oldest first. */
+export type ChangeSetsResponse = {
+	change_sets: ChangeSetEntry[],
+};
+
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
 export type CheckCommandEvidence = {
 	command: string,
@@ -1760,6 +1839,8 @@ export type DeliveryRecord = {
 	folder_id?: string | null,
 	/**  The Done cards whose work this delivery brought. */
 	cards?: CardId[] | null,
+	/**  The change sets of steps without a card whose work this delivery brought. */
+	change_sets?: ChangeSetId[] | null,
 	/**
 	 *  Where the identity the delivery was committed as came from, read fresh just before
 	 *  it. Never the name or address: the commit records those.
@@ -1784,7 +1865,9 @@ export type DeliveryWaitInfo =
 /**  Waits for the session's last turn. */
 { wait: "final_turn" } | 
 /**  Waits for the user to deliver. */
-{ wait: "you" };
+{ wait: "you" } | 
+/**  Waits while a step with a change in this folder and round waits for the user's review. */
+{ wait: "review"; turn_id: TurnId };
 
 export type DensityPreference = "comfortable" | "compact";
 
@@ -2634,6 +2717,8 @@ export type FolderDeliveryStatus = {
 	folder_id: string,
 	delivered: CardId[],
 	undelivered: CardId[],
+	/**  The change sets of steps without a card that have not reached the target branch. */
+	undelivered_change_sets?: ChangeSetId[] | null,
 	/**  Why the undelivered cards wait; absent when every card is delivered. */
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
@@ -6222,7 +6307,13 @@ choices: string[]; turn_id?: TurnId | null } |
  *  The question was handed to someone other than whom it was asked of (the flow lets an
  *  agent answer for the user).
  */
-{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
+{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | 
+/**
+ *  A step without a card moved the session branch of a folder: its change set is kept in
+ *  the workspace store, its diff beside it. The counts are those of the change set's
+ *  summary.
+ */
+{ type: "change_set_recorded"; change_set_id: ChangeSetId; turn_id: TurnId; folder_id: string; files: number; insertions: number; deletions: number } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | 
 /**

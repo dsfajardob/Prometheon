@@ -8,6 +8,7 @@
 pub mod agent_cards;
 pub mod builder;
 pub mod catalog;
+pub mod change_sets;
 pub mod delivery;
 pub mod disclaimer;
 pub mod export;
@@ -45,6 +46,7 @@ pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice,
 };
+pub use change_sets::*;
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
     CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveryRecord,

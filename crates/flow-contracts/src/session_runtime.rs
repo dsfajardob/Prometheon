@@ -17,10 +17,10 @@ use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
-    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle,
-    CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection, EffortId, FlowId,
-    FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
-    InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
+    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ChangeSetId,
+    ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection,
+    EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId,
+    InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
     OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
     RoundEnding, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StopWhen,
     StructuredCardDraft, TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
@@ -1279,6 +1279,17 @@ pub enum SessionEvent {
         question_id: QuestionId,
         by: Actor,
         text: String,
+    },
+    /// A step without a card moved the session branch of a folder: its change set is kept in
+    /// the workspace store, its diff beside it. The counts are those of the change set's
+    /// summary.
+    ChangeSetRecorded {
+        change_set_id: ChangeSetId,
+        turn_id: TurnId,
+        folder_id: String,
+        files: u32,
+        insertions: u32,
+        deletions: u32,
     },
     DeliveryStarted {
         delivery_id: DeliveryId,

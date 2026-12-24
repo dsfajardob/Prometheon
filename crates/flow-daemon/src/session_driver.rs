@@ -3735,6 +3735,7 @@ impl Driver {
             session_id: Some(self.sid.clone()),
             folder_id: Some(folder.id.clone()),
             cards: Some(cards),
+            change_sets: None,
             identity_source,
             taken_back: None,
         };

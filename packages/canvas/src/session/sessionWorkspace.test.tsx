@@ -1401,6 +1401,17 @@ describe('Session delivery status bar', () => {
     expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('The target is in the session now. Try again to deliver.');
   });
 
+  it('a step waiting for review is worded on the line; a recorded change set reads the status again', async () => {
+    let status = folder({ wait: 'review', turn_id: 'trn_build' });
+    stubDaemon({ 'GET /delivery-status': () => json(status) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain('1 waiting: waits for your review');
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 3, stream: 'session', type: 'change_set_recorded' });
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+  });
+
   it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
     let status = folder({ wait: 'you' });
     const pending: (() => void)[] = [];
