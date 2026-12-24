@@ -1158,6 +1158,7 @@ async fn check_flow_launch(
         limit_holds: &holds,
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
+        repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
     });
     Ok(Some(FlowLaunch {
         flow,
