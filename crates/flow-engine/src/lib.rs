@@ -14,6 +14,7 @@ pub mod agent_score;
 pub mod artifact_rules;
 pub mod backup_rules;
 pub mod branch_gate;
+pub mod break_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod clean_code;
