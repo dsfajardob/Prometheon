@@ -24,7 +24,7 @@ use flow_contracts::{
     traits::NodeExecutionFailure,
 };
 use flow_contracts::{
-    ContractResult, HarnessId, HarnessOutcome, HarnessRequest, RawLogChunk,
+    ContractResult, HarnessId, HarnessOutcome, HarnessRequest, LibraryItemId, RawLogChunk,
     session_runtime::{ExecutionLane, PermitBypassReason},
     traits::{ExecutionPermitPool, ExecutionPermitRequest},
 };
@@ -318,11 +318,13 @@ async fn wait_until(deadline: Option<tokio::time::Instant>) {
 }
 
 /// What the permit pool is told about one agent node of a run (FTR-QUEUE).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodePermitFacts {
     pub lane: ExecutionLane,
     /// It runs on the user's local model server, so the local cap applies as well.
     pub local_model: bool,
+    /// The Library tools of its agent that only one run may use at a time.
+    pub exclusive_items: Vec<LibraryItemId>,
 }
 
 /// A run's [`HarnessAdapter`] behind the daemon-wide [`ExecutionPermitPool`]: an agent takes
@@ -353,7 +355,7 @@ impl HarnessAdapter for PermitGatedHarness {
         log_tx: mpsc::Sender<RawLogChunk>,
         cancel: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
-        let facts = self.nodes.get(&req.node_id).copied().unwrap_or_default();
+        let facts = self.nodes.get(&req.node_id).cloned().unwrap_or_default();
         let ask = ExecutionPermitRequest {
             run_id: req.run_id.clone(),
             node_id: req.node_id.clone(),
@@ -362,6 +364,7 @@ impl HarnessAdapter for PermitGatedHarness {
             local_model: facts.local_model,
             lane: facts.lane,
             bypass: self.bypass,
+            exclusive_items: facts.exclusive_items,
         };
         let asked = clock_now();
         // A pause drain or a stop that comes while the node waits in line takes it out of the
@@ -6885,6 +6888,59 @@ mod tests {
             tokio::time::sleep(self.0).await;
             Ok(ExecutionPermit::granted(req.lane, self.0, ()))
         }
+    }
+
+    /// Keeps the one-at-a-time tools each request named.
+    #[derive(Default)]
+    struct NamingPool(Mutex<Vec<Vec<LibraryItemId>>>);
+
+    #[async_trait]
+    impl ExecutionPermitPool for NamingPool {
+        async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit> {
+            self.0.lock().await.push(req.exclusive_items);
+            Ok(ExecutionPermit::granted(req.lane, Duration::ZERO, ()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_asks_for_its_place_with_its_one_at_a_time_tools() -> TestResult {
+        let pool = Arc::new(NamingPool::default());
+        let tools = vec![LibraryItemId::from("lib_x")];
+        let facts = NodePermitFacts {
+            exclusive_items: tools.clone(),
+            ..NodePermitFacts::default()
+        };
+        let harness = PermitGatedHarness {
+            inner: Arc::new(ScriptedHarnessAdapter::new(|_req, _log, _cancel| async {
+                Ok(ok_outcome(json!({})))
+            })),
+            pool: Arc::clone(&pool) as Arc<dyn ExecutionPermitPool>,
+            session_id: None,
+            bypass: None,
+            nodes: BTreeMap::from([(NodeId::from("a"), facts)]),
+            waits: Arc::new(QueueWaits::default()),
+        };
+        for node in ["a", "b"] {
+            let req = HarnessRequest {
+                run_id: RunId::from("run_1"),
+                node_id: NodeId::from(node),
+                iteration: 0,
+                harness_id: None,
+                command_line: flow_contracts::HarnessCommandLine::default(),
+                output_globs: Vec::new(),
+                workdir: PathBuf::new(),
+                scratch_dir: PathBuf::new(),
+                log_file: PathBuf::new(),
+                inputs: BTreeMap::new(),
+                tool_access: None,
+            };
+            let (log_tx, _log_rx) = mpsc::channel(4);
+            harness
+                .execute(req, log_tx, CancellationToken::new())
+                .await?;
+        }
+        assert_eq!(*pool.0.lock().await, vec![tools, Vec::new()]);
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
