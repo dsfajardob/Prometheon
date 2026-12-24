@@ -27,7 +27,12 @@ use sqlx::{
     },
 };
 
-use crate::{error::DaemonError, event_store::WorkspaceEventStore, storage_compat};
+use crate::{
+    error::DaemonError,
+    event_store::WorkspaceEventStore,
+    old_text_scrub::{self, ScrubStop},
+    storage_compat,
+};
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
@@ -104,10 +109,12 @@ const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_ques
 const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
     include_str!("../migrations/epc011_events_kind_index.sql");
 const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_runs.sql");
+const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
+    include_str!("../migrations/epc018_old_text_scrub.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 43;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 44;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -466,8 +473,20 @@ impl WorkspaceDb {
     /// workspace store schema migrations.
     ///
     /// Like [`DaemonDb::connect`], a newer store is refused untouched and an older one is backed
-    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700.
+    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700. An
+    /// upgraded store then has the texts it held from before masking cleaned, once
+    /// ([`crate::old_text_scrub`]).
     pub async fn connect(store_db_path: &Path) -> Result<Self, DaemonError> {
+        Self::connect_scrubbing(store_db_path, ScrubStop::Never).await
+    }
+
+    /// [`Self::connect`] whose cleaning of old texts stops at `stop`, as a daemon stopped there
+    /// leaves it (for tests).
+    #[doc(hidden)]
+    pub async fn connect_scrubbing(
+        store_db_path: &Path,
+        stop: ScrubStop,
+    ) -> Result<Self, DaemonError> {
         if let Some(parent) = store_db_path.parent() {
             storage_compat::create_private_dirs(parent)?;
         }
@@ -489,6 +508,7 @@ impl WorkspaceDb {
             run_workspace_migrations,
         )
         .await?;
+        old_text_scrub::run(&pool, store_db_path, stored.is_none(), stop).await;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Self {
             pool,
@@ -1403,6 +1423,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // The sub-agents a CLI started inside one invocation and the processes kept below a run
     // (EPC-012 FTR-INSIDE, step 43; written as 38 on its own branch).
     apply_additive_migration(pool, MIGRATION_EPC012_SUB_RUNS).await?;
+    // Where the cleaning of the texts stored before masking stands (EPC-018 FTR-MASKING, step 44).
+    apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2828,7 +2850,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (44, 44));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2898,7 +2920,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (44, 44));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2945,7 +2967,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (44, 44));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
