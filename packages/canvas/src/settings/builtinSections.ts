@@ -37,6 +37,24 @@ export const defaultsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => DEFAULTS_SEARCH_ENTRIES,
 };
 
+/** The rows of Orchestrator the search finds: who answers a session's plain chat messages. */
+export const ORCHESTRATOR_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'orchestrator-agent', label: 'Agent', keywords: ['orchestrator', 'coordinator', 'chat', 'answers', 'messages', 'commands'] },
+  { id: 'orchestrator-cli', label: 'CLI', keywords: ['orchestrator', 'coordinator', 'chat', 'harness'] },
+  { id: 'orchestrator-model', label: 'Model', keywords: ['orchestrator', 'coordinator', 'chat', 'model'] },
+  { id: 'orchestrator-effort', label: 'Effort', keywords: ['orchestrator', 'coordinator', 'chat', 'effort', 'reasoning'] },
+  { id: 'orchestrator-fallbacks', label: 'Fallbacks', keywords: ['orchestrator', 'coordinator', 'chat', 'fallback', 'quota', 'limit'] },
+];
+
+export const orchestratorSectionPlugin: SettingsSectionPlugin = {
+  id: 'orchestrator',
+  label: 'Orchestrator',
+  order: 25,
+  loadComponent: () => import('./OrchestratorSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => ORCHESTRATOR_SEARCH_ENTRIES,
+};
+
 /** The rows of Personal the search finds. */
 export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'display-name', label: 'Display name', keywords: ['name', 'profile', 'author', 'you'] },
@@ -172,4 +190,5 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   pluginsSectionPlugin,
   dataStorageSectionPlugin,
   aboutSectionPlugin,
+  orchestratorSectionPlugin,
 ];

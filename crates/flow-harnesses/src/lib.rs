@@ -11,6 +11,8 @@ pub mod classes;
 #[forbid(unsafe_code)]
 pub mod coalescer;
 #[forbid(unsafe_code)]
+mod codex_session;
+#[forbid(unsafe_code)]
 pub mod command_runner;
 #[forbid(unsafe_code)]
 pub mod custom_program_runner;
@@ -19,6 +21,7 @@ pub mod parser;
 pub mod platform;
 #[forbid(unsafe_code)]
 pub mod plugin_tool_runner;
+mod process_watch; // `#![forbid(unsafe_code)]` at its top
 pub mod provider_detect;
 #[forbid(unsafe_code)]
 pub mod registry;

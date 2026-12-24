@@ -505,6 +505,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
                 case_id: LabCaseId::new("case_1"),
                 arm: LabArm::Baseline,
             }),
+            review: None,
         })
         .await
         .map_err(|e| format!("{e:?}"))?

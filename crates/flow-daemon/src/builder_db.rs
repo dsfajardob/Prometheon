@@ -16,6 +16,7 @@ use flow_contracts::{
     BuilderDraftStep, BuilderMessage, BuilderMessageId, BuilderMessageRole, BuilderStepId,
     BuilderToolCallSummary, FlowId, HarnessId, TokenUsage, now_utc_ms,
 };
+use flow_engine::mask_secrets;
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
 use crate::{WorkspaceDb, error::DaemonError};
@@ -173,8 +174,8 @@ async fn persist_draft<'e, E>(executor: E, draft: &BuilderDraft) -> Result<(), D
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    let current_json = serde_json::to_string(&draft.current)?;
-    let steps_json = serde_json::to_string(&draft.steps)?;
+    let current_json = mask_secrets(&serde_json::to_string(&draft.current)?).into_owned();
+    let steps_json = mask_secrets(&serde_json::to_string(&draft.steps)?).into_owned();
     let pending_int = i64::from(draft.edited_by_hand_pending_note);
 
     sqlx::query(
@@ -208,8 +209,8 @@ impl WorkspaceDb {
 
         let chat = BuilderChat {
             id: chat_id.clone(),
-            title: params.title,
-            summary: params.summary,
+            title: mask_secrets(&params.title).into_owned(),
+            summary: params.summary.map(|s| mask_secrets(&s).into_owned()),
             archived: false,
             orchestrator_agent_id: params.orchestrator_agent_id,
             cli_conversation_id: None,
@@ -307,11 +308,12 @@ impl WorkspaceDb {
         title: &str,
     ) -> Result<Option<BuilderChat>, DaemonError> {
         let now = now_utc_ms();
+        let masked_title = mask_secrets(title);
         let mut tx = self.pool().begin().await?;
         let res = sqlx::query(
             "UPDATE builder_chats SET title = ?1, updated_at_utc_ms = ?2 WHERE id = ?3",
         )
-        .bind(title)
+        .bind(masked_title.as_ref())
         .bind(now)
         .bind(chat_id.as_str())
         .execute(&mut *tx)
@@ -365,7 +367,7 @@ impl WorkspaceDb {
             return Ok(None);
         };
         if let Some(t) = title {
-            chat.title = t.to_owned();
+            chat.title = mask_secrets(t).into_owned();
         }
         if let Some(a) = archived {
             chat.archived = a;
@@ -390,6 +392,7 @@ impl WorkspaceDb {
         harness_id: Option<&HarnessId>,
     ) -> Result<Option<BuilderChat>, DaemonError> {
         let now = now_utc_ms();
+        let masked_conv = cli_conversation_id.map(mask_secrets);
         let mut tx = self.pool().begin().await?;
         let res = sqlx::query(
             "UPDATE builder_chats
@@ -397,7 +400,7 @@ impl WorkspaceDb {
                  updated_at_utc_ms = ?3
              WHERE id = ?4",
         )
-        .bind(cli_conversation_id)
+        .bind(masked_conv.as_deref())
         .bind(harness_id.map(HarnessId::as_str))
         .bind(now)
         .bind(chat_id.as_str())
@@ -429,13 +432,27 @@ impl WorkspaceDb {
         params: AppendBuilderMessageParams,
     ) -> Result<BuilderMessage, DaemonError> {
         let now = now_utc_ms();
+        let tool_summaries: Vec<BuilderToolCallSummary> = params
+            .tool_summaries
+            .into_iter()
+            .map(|t| BuilderToolCallSummary {
+                tool_name: mask_secrets(&t.tool_name).into_owned(),
+                summary: mask_secrets(&t.summary).into_owned(),
+                succeeded: t.succeeded,
+            })
+            .collect();
+        let changed_items: Vec<String> = params
+            .changed_items
+            .into_iter()
+            .map(|s| mask_secrets(&s).into_owned())
+            .collect();
         let message = BuilderMessage {
             id: BuilderMessageId::generate(),
             chat_id: params.chat_id,
             role: params.role,
-            content: params.content,
-            tool_summaries: params.tool_summaries,
-            changed_items: params.changed_items,
+            content: mask_secrets(&params.content).into_owned(),
+            tool_summaries,
+            changed_items,
             step_id_before: params.step_id_before,
             token_usage: params.token_usage,
             created_at_utc_ms: now,
@@ -537,10 +554,11 @@ impl WorkspaceDb {
         message_id: Option<BuilderMessageId>,
     ) -> Result<(BuilderDraft, BuilderDraftStep), DaemonError> {
         let now = now_utc_ms();
+        let label = mask_secrets(&label.into()).into_owned();
         let step = BuilderDraftStep {
             step_id: BuilderStepId::generate(),
             message_id,
-            label: label.into(),
+            label,
             snapshot: snapshot.clone(),
             created_at_utc_ms: now,
         };
@@ -724,6 +742,7 @@ mod tests {
             definition_version: None,
             extra: Default::default(),
             plugins: None,
+            coordinator_commands: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),

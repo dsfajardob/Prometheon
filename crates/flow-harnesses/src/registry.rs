@@ -49,6 +49,7 @@ struct RegisteredHarness {
     descriptor: HarnessDescriptor,
     estimate_defaults: Option<flow_contracts::catalog::HarnessEstimateDefaults>,
     env_facts: Option<HarnessEnvFacts>,
+    sub_agent_token_accounting: Option<flow_contracts::SubAgentTokenAccounting>,
 }
 
 impl RegisteredHarness {
@@ -71,6 +72,7 @@ impl RegisteredHarness {
             descriptor,
             estimate_defaults: None,
             env_facts: None,
+            sub_agent_token_accounting: None,
         }
     }
 }
@@ -210,6 +212,7 @@ impl DefaultHarnessRegistry {
                                 descriptor,
                                 estimate_defaults: def.estimate_defaults,
                                 env_facts,
+                                sub_agent_token_accounting: def.sub_agent_token_accounting,
                             },
                         ));
                     }
@@ -262,6 +265,17 @@ impl HarnessRegistry for DefaultHarnessRegistry {
             .find(|entry| entry.descriptor.harness_id == *id)
             .and_then(|entry| entry.env_facts.clone())
     }
+
+    fn sub_agent_token_accounting(
+        &self,
+        id: &HarnessId,
+    ) -> flow_contracts::SubAgentTokenAccounting {
+        self.entries
+            .iter()
+            .find(|entry| entry.descriptor.harness_id == *id)
+            .and_then(|entry| entry.sub_agent_token_accounting)
+            .unwrap_or_default()
+    }
 }
 
 /// Returns the ordered list of registered harness IDs in `registry`.
@@ -302,7 +316,9 @@ pub fn find_harness_by_binary(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{EffortId, HarnessCapabilities, HarnessCommandDef, HarnessModelDef};
+    use flow_contracts::{
+        EffortId, HarnessCapabilities, HarnessCommandDef, HarnessModelDef, SubAgentTokenAccounting,
+    };
 
     use super::*;
 
@@ -323,6 +339,7 @@ mod tests {
                 login_env_names: None,
                 billing_env_vars: None,
                 isolation_limits: None,
+                sub_agent_token_accounting: None,
                 commands: vec![
                     HarnessCommandDef {
                         command: "/usage".to_owned(),
@@ -362,6 +379,7 @@ mod tests {
                 login_env_names: None,
                 billing_env_vars: None,
                 isolation_limits: None,
+                sub_agent_token_accounting: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -420,6 +438,7 @@ mod tests {
                 login_env_names: None,
                 billing_env_vars: None,
                 isolation_limits: None,
+                sub_agent_token_accounting: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -438,6 +457,7 @@ mod tests {
                 login_env_names: None,
                 billing_env_vars: None,
                 isolation_limits: None,
+                sub_agent_token_accounting: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -501,6 +521,7 @@ mod tests {
             login_env_names: None,
             billing_env_vars: None,
             isolation_limits: None,
+            sub_agent_token_accounting: Some(SubAgentTokenAccounting::IncludedInParent),
             commands: Vec::new(),
             models: Vec::new(),
             default_model: None,
@@ -525,6 +546,18 @@ mod tests {
                 ..HarnessCapabilities::default()
             }
         );
+        // The file's accounting is read through the registry; a harness whose file does not
+        // say, or that has no file, is not reported.
+        let accounting = |id: &str| registry.sub_agent_token_accounting(&HarnessId::new(id));
+        assert_eq!(
+            accounting("Antigravity"),
+            SubAgentTokenAccounting::IncludedInParent
+        );
+        assert_eq!(
+            accounting("ClaudeCode"),
+            SubAgentTokenAccounting::NotReported
+        );
+        assert_eq!(accounting("nope"), SubAgentTokenAccounting::NotReported);
         Ok(())
     }
 }

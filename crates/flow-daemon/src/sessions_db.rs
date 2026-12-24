@@ -11,15 +11,18 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
-    Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
-    GateDecision, GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId,
-    ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentSide, ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint,
-    SessionEvent, SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn,
+    CardExecutionState, CardId, CreateSessionTurnInput, EventStore, GateDecision,
+    GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
+    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
+    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
     session_runtime::CutRunRecord,
 };
+pub use flow_engine::attention::WENT_ON_UNCHECKED;
+use flow_engine::attention::check_failed;
+use flow_engine::mask_secrets;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -450,144 +453,6 @@ pub fn next_card_code(cards: &[SessionCard], issued: u32) -> String {
     }
 }
 
-/// Pure derivation of Home "Needs You" [`AttentionItem`]s across all persisted [`Session`]s,
-/// sorted newest-first (`waiting_since_utc_ms DESC`).
-#[must_use]
-pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
-    let mut items = Vec::new();
-
-    for session in sessions {
-        for turn in &session.turns {
-            match turn.status {
-                TurnStatus::WaitingForYou => {
-                    let (kind, action_label, sentence) = if let Some(check) = check_failed(turn) {
-                        let why = check.findings.first().map_or("", |f| f.message.as_str());
-                        (
-                            AttentionKind::FailedTurn,
-                            "Decide".to_owned(),
-                            format!(
-                                "The check of turn '{}' failed {} times: {why}. Revise it or go on anyway",
-                                turn.title,
-                                check.attempt.get()
-                            ),
-                        )
-                    } else if turn.human_gate {
-                        (
-                            AttentionKind::HumanReviewGate,
-                            "Review".to_owned(),
-                            format!("Turn '{}' requires human review", turn.title),
-                        )
-                    } else {
-                        (
-                            AttentionKind::TurnWaitingForYou,
-                            "Continue".to_owned(),
-                            format!("Turn '{}' is waiting for your input", turn.title),
-                        )
-                    };
-                    items.push(AttentionItem {
-                        id: format!("att_turn_{}", turn.id),
-                        kind,
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_id: session.project_id.clone(),
-                        project_name: session.project_name.clone(),
-                        turn_id: Some(turn.id.clone()),
-                        card_code: None,
-                        sentence,
-                        action_label,
-                        waiting_since_utc_ms: turn
-                            .started_at_utc_ms
-                            .unwrap_or(session.updated_at_utc_ms),
-                        gate: None,
-                        trigger_id: None,
-                        breakpoint_id: None,
-                    });
-                }
-                TurnStatus::Failed => {
-                    items.push(AttentionItem {
-                        id: format!("att_turn_failed_{}", turn.id),
-                        kind: AttentionKind::FailedTurn,
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_id: session.project_id.clone(),
-                        project_name: session.project_name.clone(),
-                        turn_id: Some(turn.id.clone()),
-                        card_code: None,
-                        sentence: format!("Turn '{}' failed", turn.title),
-                        action_label: "Retry".to_owned(),
-                        waiting_since_utc_ms: turn
-                            .ended_at_utc_ms
-                            .unwrap_or(session.updated_at_utc_ms),
-                        gate: None,
-                        trigger_id: None,
-                        breakpoint_id: None,
-                    });
-                }
-                TurnStatus::Pending
-                | TurnStatus::Running
-                | TurnStatus::Done
-                | TurnStatus::Skipped => {}
-            }
-        }
-
-        for card in &session.cards {
-            match card.column {
-                BoardColumn::HumanReview => {
-                    items.push(AttentionItem {
-                        id: format!("att_card_review_{}", card.id),
-                        kind: AttentionKind::HumanReviewGate,
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_id: session.project_id.clone(),
-                        project_name: session.project_name.clone(),
-                        turn_id: None,
-                        card_code: Some(card.code.clone()),
-                        sentence: format!(
-                            "Card {} '{}' is ready for human review",
-                            card.code, card.title
-                        ),
-                        action_label: "Review".to_owned(),
-                        waiting_since_utc_ms: card.updated_at_utc_ms,
-                        gate: None,
-                        trigger_id: None,
-                        breakpoint_id: None,
-                    });
-                }
-                BoardColumn::Blocked => {
-                    items.push(AttentionItem {
-                        id: format!("att_card_blocked_{}", card.id),
-                        kind: AttentionKind::BlockedCard,
-                        session_id: session.id.clone(),
-                        session_title: session.title.clone(),
-                        project_id: session.project_id.clone(),
-                        project_name: session.project_name.clone(),
-                        turn_id: None,
-                        card_code: Some(card.code.clone()),
-                        sentence: format!("Card {} '{}' is blocked", card.code, card.title),
-                        action_label: "Inspect".to_owned(),
-                        waiting_since_utc_ms: card.updated_at_utc_ms,
-                        gate: None,
-                        trigger_id: None,
-                        breakpoint_id: None,
-                    });
-                }
-                BoardColumn::Backlog
-                | BoardColumn::InProgress
-                | BoardColumn::ToTest
-                | BoardColumn::Done => {}
-            }
-        }
-    }
-
-    items.sort_by(|a, b| {
-        b.waiting_since_utc_ms
-            .cmp(&a.waiting_since_utc_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    items
-}
-
 /// The JSON a session is stored as: without what a read derives (active nodes, each turn's
 /// card progress, each card's round-selection mark), whoever filled it on the copy written.
 fn stored_session_json(session: &Session) -> serde_json::Result<String> {
@@ -599,7 +464,7 @@ fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     for card in &mut stored.cards {
         card.chosen_for_round = None;
     }
-    serde_json::to_string(&stored)
+    serde_json::to_string(&stored).map(|raw| mask_secrets(&raw).into_owned())
 }
 
 fn row_to_session(
@@ -647,6 +512,10 @@ fn apply_session_folder_bindings(
         Some(_) | None => {}
     }
 }
+
+/// The sessions that have not ended: a failed one keeps its failed turn and is kept.
+const NOT_ENDED: &str =
+    "WHERE status NOT IN ('Completed', 'Stopped', 'StoppedAtLimit', 'Cancelled')";
 
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
@@ -735,6 +604,7 @@ impl WorkspaceDb {
     /// Keeps a CLI run a stop cut, so the work can resume; keeping it again changes nothing.
     pub async fn save_cut_run(&self, cut: &CutRunRecord) -> Result<(), DaemonError> {
         let reason = serde_json::to_value(cut.cut_reason)?;
+        let cli_session_id = cut.cli_session_id.as_deref().map(mask_secrets);
         sqlx::query(
             "INSERT OR IGNORE INTO cut_runs (session_id, run_id, node_id, attempt,
                 cli_session_id, patch_asset_hash, cut_reason, cut_at_utc_ms)
@@ -744,7 +614,7 @@ impl WorkspaceDb {
         .bind(cut.run_id.as_str())
         .bind(cut.node_id.as_str())
         .bind(i64::from(cut.attempt.get()))
-        .bind(cut.cli_session_id.as_deref())
+        .bind(cli_session_id.as_deref())
         .bind(cut.patch_asset_hash.as_ref().map(Blake3Hash::as_str))
         .bind(reason.as_str().unwrap_or_default())
         .bind(cut.cut_at_utc_ms)
@@ -807,22 +677,42 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        let rows = sqlx::query(
+        self.read_sessions(project_override, "").await
+    }
+
+    /// The sessions that have not ended, ordered as [`Self::list_sessions`]: a failed one is
+    /// kept (it keeps its failed turn), a completed, stopped or cancelled one is never read.
+    pub async fn list_sessions_waiting(
+        &self,
+        project_override: Option<(&ProjectId, &str)>,
+    ) -> Result<Vec<Session>, DaemonError> {
+        self.read_sessions(project_override, NOT_ENDED).await
+    }
+
+    /// The sessions `filter` (a constant `WHERE` clause, or empty) keeps, with their folders.
+    async fn read_sessions(
+        &self,
+        project_override: Option<(&ProjectId, &str)>,
+        filter: &'static str,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
              first_version_at_utc_ms
-             FROM sessions
-             ORDER BY updated_at_utc_ms DESC, id ASC",
-        )
+             FROM sessions {filter}
+             ORDER BY updated_at_utc_ms DESC, id ASC"
+        )))
         .fetch_all(self.pool())
         .await?;
 
-        let folder_rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT session_id, folder_id, target_branch, session_branch
-             FROM session_folders
-             ORDER BY session_id ASC, rowid ASC",
-        )
-        .fetch_all(self.pool())
-        .await?;
+        let folder_rows: Vec<(String, String, Option<String>, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT session_id, folder_id, target_branch, session_branch
+                 FROM session_folders
+                 WHERE session_id IN (SELECT id FROM sessions {filter})
+                 ORDER BY session_id ASC, rowid ASC"
+            )))
+            .fetch_all(self.pool())
+            .await?;
 
         let mut bindings_by_session: HashMap<String, Vec<SessionFolderBinding>> = HashMap::new();
         for (sid, folder_id, target_branch, session_branch) in folder_rows {
@@ -907,7 +797,8 @@ impl WorkspaceDb {
             .launch_snapshot
             .as_ref()
             .map(serde_json::to_string)
-            .transpose()?;
+            .transpose()?
+            .map(|raw| mask_secrets(&raw).into_owned());
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
@@ -930,6 +821,7 @@ impl WorkspaceDb {
         .await?;
 
         for handle in assets {
+            let filename = mask_secrets(&handle.filename);
             sqlx::query(
                 "INSERT INTO assets (
                     hash, kind, mime, size_bytes, filename, producer_node, created_at_ms
@@ -940,7 +832,7 @@ impl WorkspaceDb {
             .bind(asset_kind_to_str(handle.kind))
             .bind(&handle.mime)
             .bind(i64::try_from(handle.size_bytes).unwrap_or(i64::MAX))
-            .bind(&handle.filename)
+            .bind(filename.as_ref())
             .bind(handle.producer_node.as_str())
             .bind(session.created_at_utc_ms)
             .execute(&mut *tx)
@@ -1335,6 +1227,7 @@ impl WorkspaceDb {
         state: Option<ReviewCommentState>,
         updated_at_ms: i64,
     ) -> Result<Option<ReviewComment>, DaemonError> {
+        let masked_body = body.map(mask_secrets);
         let row = sqlx::query(
             "UPDATE review_comments
              SET body = COALESCE(?4, body),
@@ -1348,7 +1241,7 @@ impl WorkspaceDb {
         .bind(comment_id.as_str())
         .bind(session_id.as_str())
         .bind(card_id.as_str())
-        .bind(body)
+        .bind(masked_body.as_deref())
         .bind(state.map(review_comment_state_to_str))
         .bind(updated_at_ms)
         .fetch_optional(self.pool())
@@ -1365,6 +1258,7 @@ impl WorkspaceDb {
         developer_answer: &str,
         updated_at_ms: i64,
     ) -> Result<bool, DaemonError> {
+        let masked_answer = mask_secrets(developer_answer);
         let result = sqlx::query(
             "UPDATE review_comments
              SET developer_answer = ?4, updated_at_ms = ?5
@@ -1373,7 +1267,7 @@ impl WorkspaceDb {
         .bind(comment_id.as_str())
         .bind(session_id.as_str())
         .bind(card_id.as_str())
-        .bind(developer_answer)
+        .bind(masked_answer.as_ref())
         .bind(updated_at_ms)
         .execute(self.pool())
         .await?;
@@ -1458,6 +1352,20 @@ impl WorkspaceDb {
             .collect()
     }
 
+    /// The gates whose row is still open of every session that has not ended, oldest first; a
+    /// closed one is never read. One may no longer hold its session: see [`gate_closed_by`].
+    pub async fn list_open_gates(&self) -> Result<Vec<OpenGate>, DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT gate_json FROM session_gates WHERE is_open = 1
+             AND session_id IN (SELECT id FROM sessions {NOT_ENDED}) ORDER BY rowid"
+        )))
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
+    }
+
     /// Every decision on the session's gates, oldest first.
     pub async fn list_gate_decisions(
         &self,
@@ -1509,12 +1417,13 @@ impl WorkspaceDb {
                 closed_note: Some(note.to_owned()),
                 ..gate
             };
+            let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
             sqlx::query(
                 "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                     updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1 AND version = ?5",
             )
             .bind(i64::from(closed.version.get()))
-            .bind(serde_json::to_string(&closed)?)
+            .bind(gate_json)
             .bind(now_utc_ms())
             .bind(closed.gate_id.as_str())
             .bind(i64::from(gate.version.get()))
@@ -1562,6 +1471,7 @@ impl WorkspaceDb {
             })?;
             return Ok(Some((serde_json::from_str(&raw)?, open)));
         };
+        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
                 decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1569,7 +1479,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1613,6 +1523,7 @@ impl WorkspaceDb {
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
+        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
                 decision_json, decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1620,7 +1531,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1642,24 +1553,13 @@ pub fn check_answer_gate(turn_id: &TurnId) -> GateId {
     GateId::new(format!("chk_{turn_id}"))
 }
 
-/// What a turn says when a person let its output go on without a passing check.
-pub const WENT_ON_UNCHECKED: &str = "Went on without a passing check";
-
 /// What a turn says when a person asked to run a check that could not run once more.
 pub const RETRY_THE_CHECK: &str = "Retry the check";
-
-/// The turn waits for a person because its last check failed with no retry left and nobody
-/// let it go on since: a "go on anyway" given in an earlier round does not answer a later one.
-fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt> {
-    let last = turn.spec_checks.as_ref().and_then(|c| c.last())?;
-    let went_on = (turn.activity.iter())
-        .any(|a| a.text == WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
-    (!last.passed && turn.status == TurnStatus::WaitingForYou && !went_on).then_some(last)
-}
 
 /// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
 /// changes nothing.
 async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
+    let gate_json = mask_secrets(&serde_json::to_string(gate)?).into_owned();
     sqlx::query(
         "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
             card_id, node_id, gate_json, updated_at_utc_ms)
@@ -1676,7 +1576,7 @@ async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(),
     .bind(gate.turn_id.as_ref().map(TurnId::as_str))
     .bind(gate.card_id.as_ref().map(CardId::as_str))
     .bind(gate.node_id.as_ref().map(NodeId::as_str))
-    .bind(serde_json::to_string(gate)?)
+    .bind(gate_json)
     .bind(gate.opened_at_utc_ms)
     .execute(&mut *conn)
     .await?;
@@ -1721,12 +1621,13 @@ async fn close_stale_gates(
             closed_note: Some(note.to_owned()),
             ..gate
         };
+        let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
         sqlx::query(
             "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                 updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
         )
         .bind(i64::from(closed.version.get()))
-        .bind(serde_json::to_string(&closed)?)
+        .bind(gate_json)
         .bind(session.updated_at_utc_ms)
         .bind(closed.gate_id.as_str())
         .execute(&mut *conn)
@@ -1814,6 +1715,9 @@ async fn insert_review_comment_on(
     conn: &mut SqliteConnection,
     comment: &ReviewComment,
 ) -> Result<(), DaemonError> {
+    let line_text = mask_secrets(&comment.line_text);
+    let body = mask_secrets(&comment.body);
+    let developer_answer = comment.developer_answer.as_deref().map(mask_secrets);
     sqlx::query(
         "INSERT INTO review_comments (
             id, session_id, card_id, folder_id, commit_sha, path, side,
@@ -1830,10 +1734,10 @@ async fn insert_review_comment_on(
     .bind(review_comment_side_to_str(comment.side))
     .bind(i64::from(comment.start_line))
     .bind(i64::from(comment.end_line))
-    .bind(&comment.line_text)
-    .bind(&comment.body)
+    .bind(line_text.as_ref())
+    .bind(body.as_ref())
     .bind(review_comment_state_to_str(comment.state))
-    .bind(comment.developer_answer.as_deref())
+    .bind(developer_answer.as_deref())
     .bind(review_comment_anchor_status_to_str(comment.anchor_status))
     .bind(comment.created_at_ms)
     .bind(comment.updated_at_ms)
@@ -1903,6 +1807,7 @@ async fn save_checkpoint_on(
     cp: &SessionCheckpoint,
 ) -> Result<(), DaemonError> {
     let state = serde_json::to_value(cp.state)?;
+    let checkpoint_json = mask_secrets(&serde_json::to_string(cp)?).into_owned();
     sqlx::query(
         "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
             checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -1915,61 +1820,11 @@ async fn save_checkpoint_on(
     .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
     .bind(i64::from(cp.attempt.get()))
     .bind(state.as_str().unwrap_or_default())
-    .bind(serde_json::to_string(cp)?)
+    .bind(checkpoint_json)
     .bind(cp.updated_at_utc_ms)
     .execute(conn)
     .await?;
     Ok(())
-}
-
-/// Puts each open gate on the "Needs you" item of the turn it holds, or on an item of its own
-/// when no item shows that turn.
-pub fn attach_open_gates(
-    items: &mut Vec<AttentionItem>,
-    sessions: &[Session],
-    gates: Vec<OpenGate>,
-) {
-    for gate in gates {
-        let session = sessions.iter().find(|s| s.id == gate.session_id);
-        let Some(session) = session.filter(|s| gate_closed_by(s, &gate).is_none()) else {
-            continue;
-        };
-        let held = items.iter().position(|i| {
-            i.session_id == gate.session_id
-                && i.turn_id.is_some()
-                && i.turn_id == gate.turn_id
-                && matches!(
-                    i.kind,
-                    AttentionKind::TurnWaitingForYou | AttentionKind::HumanReviewGate
-                )
-        });
-        let at = held.unwrap_or(items.len());
-        if held.is_none() {
-            items.push(AttentionItem {
-                id: format!("att_gate_{}", gate.gate_id),
-                kind: AttentionKind::HumanReviewGate,
-                session_id: session.id.clone(),
-                session_title: session.title.clone(),
-                project_id: session.project_id.clone(),
-                project_name: session.project_name.clone(),
-                turn_id: gate.turn_id.clone(),
-                card_code: None,
-                sentence: String::new(),
-                action_label: String::new(),
-                waiting_since_utc_ms: gate.opened_at_utc_ms,
-                gate: None,
-                trigger_id: None,
-                breakpoint_id: None,
-            });
-        }
-        let Some(item) = items.get_mut(at) else {
-            continue;
-        };
-        item.kind = AttentionKind::HumanReviewGate;
-        item.sentence = gate.prompt.clone();
-        item.action_label = "Decide".to_owned();
-        item.gate = Some(gate);
-    }
 }
 
 #[cfg(test)]
@@ -2059,6 +1914,8 @@ mod tests {
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }
     }
 
@@ -2177,11 +2034,6 @@ mod tests {
         assert_eq!(sf_count, 1);
         assert_eq!(db.get_session(&sid, None).await?, Some(session.clone()));
         assert_eq!(db.list_sessions(None).await?, vec![session.clone()]);
-
-        let attention = derive_attention_items(std::slice::from_ref(&session));
-        assert_eq!(attention.len(), 2);
-        assert_eq!(attention[0].kind, AttentionKind::TurnWaitingForYou);
-        assert_eq!(attention[1].kind, AttentionKind::BlockedCard);
 
         // The highest card is deleted: its code is never issued again.
         let mut grown = session.clone();

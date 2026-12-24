@@ -6,7 +6,8 @@
 )]
 
 //! `GET /api/invocations/{id}` and `GET /api/runs/{id}/invocations`: the invocation records of
-//! every known workspace store, read-only.
+//! every known workspace store, read-only. `GET /api/sessions/{id}/invocations/running`: the
+//! invocations of a session that run now, from the daemon's memory.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +18,8 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentDefinitionSnapshot, AgentId, ArtifactFilter, Blake3Hash, CardId,
-    ComposedPromptBundle, InvocationDetailResponse, PromptPartRecord, RunId, SessionId, TurnId,
+    ComposedPromptBundle, InvocationDetailResponse, LiveRunningInvocation, PromptPartRecord, RunId,
+    SessionId, TurnId,
     session_runtime::{InspectableBlobRef, InvocationKind},
 };
 use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config};
@@ -28,12 +30,16 @@ pub fn invocations_router() -> Router<AppState> {
     Router::new()
         .route("/runs/{id}/invocations", get(list_run_invocations))
         .route("/sessions/{id}/invocations", get(list_session_invocations))
+        .route(
+            "/sessions/{id}/invocations/running",
+            get(list_running_invocations),
+        )
         .route("/invocations/{id}", get(get_invocation))
 }
 
 /// Which invocations [`read_invocations`] returns.
 #[derive(Clone, Copy)]
-enum InvocationScope {
+pub(crate) enum InvocationScope {
     One,
     Run,
     Session,
@@ -45,7 +51,7 @@ fn parse_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>) -> 
 }
 
 /// Invocation records of one workspace store, each with its tokens per model.
-async fn read_invocations(
+pub(crate) async fn read_invocations(
     db: &crate::WorkspaceDb,
     scope: InvocationScope,
     key: &str,
@@ -61,7 +67,7 @@ async fn read_invocations(
             duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
             reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
             error_class, error_message, stuck_json, meant_harness_id, meant_model, moved_reason,
-            agent_snapshot_json, kind, session_id, turn_id, card_id
+            agent_snapshot_json, kind, session_id, turn_id, card_id, sub_agent_count
          FROM invocations
          WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1) OR (?2 = 2 AND session_id = ?1)
          ORDER BY started_at_utc_ms, id";
@@ -138,6 +144,8 @@ async fn read_invocations(
             session_id: opt_str("session_id")?.map(SessionId::new),
             turn_id: opt_str("turn_id")?.map(TurnId::new),
             card_id: opt_str("card_id")?.map(CardId::new),
+            sub_agent_count: (row.try_get::<Option<i64>, _>("sub_agent_count")?)
+                .and_then(|n| u32::try_from(n).ok()),
         });
     }
     Ok(out)
@@ -201,7 +209,7 @@ async fn invocations_everywhere(
     Ok(known.then_some(out))
 }
 
-fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
+pub(crate) fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
     InspectableBlobRef {
         download_url: format!("/api/assets/{hash}"),
         blake3_hash: Blake3Hash::new(hash),
@@ -462,4 +470,24 @@ async fn list_session_invocations(
     found
         .map(Json)
         .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))
+}
+
+/// The invocations of a session that run now, the oldest first, as each workspace store holds
+/// them in memory (`WorkspaceEventStore::running_invocations`). An invocation row is written
+/// only when the invocation ends, so the rows cannot tell this. Reads no row, writes nothing,
+/// and answers an empty list after a restart or for a session where nothing runs.
+async fn list_running_invocations(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<LiveRunningInvocation>>, DaemonError> {
+    let sid = SessionId::new(id);
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    let mut out = Vec::new();
+    for entry in workspaces {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            out.extend(store.db().event_store().running_invocations(&sid));
+        }
+    }
+    Ok(Json(out))
 }

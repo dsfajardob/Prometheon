@@ -23,9 +23,9 @@ const PERMISSION_TEXT: Readonly<Record<NotificationPermissionState, string>> = {
 };
 
 const KIND_LABELS: Readonly<Record<NotificationKind, string>> = {
-  needs_you: 'A session needs you',
-  session_ended: 'A session ends',
-  quota_exhausted: 'A CLI quota is almost used up',
+  needs_you: 'Something needs you',
+  session_ended: 'A session ended',
+  quota_exhausted: 'A CLI is out of quota or everybody waits for a plan',
 };
 
 const SWITCH_CLASS = 'size-4 accent-primary disabled:opacity-50';

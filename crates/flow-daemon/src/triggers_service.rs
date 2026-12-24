@@ -14,17 +14,17 @@ use std::{
 use async_trait::async_trait;
 use axum::Json;
 use flow_contracts::{
-    AppSettings, AttentionItem, AttentionKind, ContractError, ContractResult, CreateSessionRequest,
-    EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, ProjectId, SessionId,
-    SessionPreflightReport, SessionStatus, TriggerAttribution, TriggerConfig, TriggerId,
-    TriggerKind, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, now_utc_ms,
-    session_runtime::PauseReason, traits::EmergencyStopHook,
+    AppSettings, ContractError, ContractResult, CreateSessionRequest, EmergencyStopCounts,
+    FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, ProjectId, SessionId, SessionPreflightReport,
+    SessionStatus, TriggerAttribution, TriggerConfig, TriggerId, TriggerKind, TriggerRunOutcome,
+    TriggerRunRecord, TriggerSchedule, now_utc_ms, session_runtime::PauseReason,
+    traits::EmergencyStopHook,
 };
 use flow_engine::{
     TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
-    compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire, render_trigger_input,
-    render_trigger_launch, schedule_idempotency_key, session_engine::lifecycle::is_ended,
-    triggers::MAX_MISSED_SLOTS,
+    attention::BlockedTriggerFact, compute_next_fire_times, detect_missed_runs,
+    evaluate_trigger_fire, render_trigger_input, render_trigger_launch, schedule_idempotency_key,
+    session_engine::lifecycle::is_ended, triggers::MAX_MISSED_SLOTS,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -32,11 +32,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     db::{DaemonDb, WorkspaceDb},
     error::DaemonError,
+    projects_db::WorkspaceListEntry,
     recovery,
     routes::AppState,
     sessions_routes::{create_session_as, preflight_session, stop_session_now_as},
     settings::settings_file_path,
-    workspace_stores::{WorkspaceLookup, WorkspaceStore},
+    workspace_stores::WorkspaceStore,
 };
 
 /// A watched file: its size, its modified time and since when both are unchanged.
@@ -482,8 +483,10 @@ fn run(c: &TriggerConfig, key: String, outcome: TriggerRunOutcome, at: i64) -> T
 }
 
 /// Records a firing with the launch it waits to start, `false` when this trigger and key
-/// already fired; `update` instead replaces what became of a recorded one.
+/// already fired; `update` instead replaces what became of a recorded one. A recorded firing
+/// pokes the "Needs you" watch: the scheduler is no request.
 async fn write_run(
+    state: &AppState,
     db: &WorkspaceDb,
     r: &TriggerRunRecord,
     launch: Option<&CreateSessionRequest>,
@@ -508,7 +511,11 @@ async fn write_run(
         .bind(launch.map(serde_json::to_string).transpose()?)
         .execute(db.pool())
         .await?;
-    Ok(done.rows_affected() == 1)
+    let written = done.rows_affected() == 1;
+    if written {
+        state.attention.poke();
+    }
+    Ok(written)
 }
 
 /// The local time's offset from UTC at `at`, as the triggers' clock has it.
@@ -612,7 +619,7 @@ async fn start(
             (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(detail));
         }
     }
-    write_run(store.db(), &record, None, true).await?;
+    write_run(state, store.db(), &record, None, true).await?;
     if let Some(sid) = record.session_id.clone()
         && state.emergency_stop.triggers_suspended()
     {
@@ -684,7 +691,7 @@ async fn fire_as(
         ..run(config, key, outcome, now)
     };
     let queued = outcome == TriggerRunOutcome::Queued;
-    if !write_run(store.db(), &record, queued.then_some(&launch), false).await? {
+    if !write_run(state, store.db(), &record, queued.then_some(&launch), false).await? {
         return Ok(None);
     }
     if queued {
@@ -722,7 +729,9 @@ async fn drain_queue(
     let mut record = run(config, key.clone(), TriggerRunOutcome::Failed, fired_at);
     let Some(launch) = launch else {
         record.detail = Some("The waiting start was lost at a restart.".to_owned());
-        return write_run(store.db(), &record, None, true).await.map(|_| ());
+        return write_run(state, store.db(), &record, None, true)
+            .await
+            .map(|_| ());
     };
     let launch: CreateSessionRequest = serde_json::from_str(&launch)?;
     match decide(state, store, config, (&key, true), &launch, (now, offset)).await? {
@@ -734,7 +743,9 @@ async fn drain_queue(
             .map(|_| ()),
         TriggerFireDecision::Record { outcome, detail } => {
             (record.outcome, record.detail) = (outcome, detail);
-            write_run(store.db(), &record, None, true).await.map(|_| ())
+            write_run(state, store.db(), &record, None, true)
+                .await
+                .map(|_| ())
         }
         TriggerFireDecision::Disabled | TriggerFireDecision::AlreadyFired => Ok(()),
     }
@@ -832,7 +843,7 @@ async fn tick_schedule(
             missed.len(),
             at.join(" to ")
         ));
-        if write_run(store.db(), &record, None, false).await? {
+        if write_run(state, store.db(), &record, None, false).await? {
             tracing::info!(trigger = %config.id, count = missed.len(), "missed trigger starts logged");
         }
     }
@@ -1161,62 +1172,55 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
     })
 }
 
-/// Needs you: a trigger that is on and whose latest firing was held by its checks or its daily
-/// ceiling.
-pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
-    let mut items = Vec::new();
-    let Ok(entries) = state.db.list_workspaces().await else {
-        return items;
+/// Needs you: the triggers of the workspace `entry` that are on and whose newest firing did not
+/// start its session (held by its checks or its daily ceiling, or failed). Each waits since the
+/// first such firing after its last start, so it does not grow younger at every firing, and
+/// says why in the words of the newest.
+///
+/// # Errors
+/// The workspace store could not be read.
+pub async fn blocked_trigger_facts(
+    db: &WorkspaceDb,
+    entry: &WorkspaceListEntry,
+) -> Result<Vec<BlockedTriggerFact>, DaemonError> {
+    let blocked = |r: &&TriggerRunRecord| {
+        matches!(
+            r.outcome,
+            TriggerRunOutcome::BlockedPreflight
+                | TriggerRunOutcome::BlockedCeiling
+                | TriggerRunOutcome::Failed
+        )
     };
-    for entry in entries {
-        let Ok(WorkspaceLookup::Open(store)) = state.workspaces.lookup(&entry.root_path).await
-        else {
+    let mut facts = Vec::new();
+    // A trigger turned off asks nothing of the person.
+    for config in list_triggers(db).await?.into_iter().filter(|c| c.enabled) {
+        // The newest firing that started or did not decides: a later start clears it.
+        let runs = list_runs(db, &config.id, 30).await?;
+        let deciding = runs
+            .iter()
+            .find(|r| r.outcome == TriggerRunOutcome::Started || blocked(r));
+        let Some(newest) = deciding.filter(blocked) else {
             continue;
         };
-        let configs = list_triggers(store.db()).await.unwrap_or_default();
-        // A trigger turned off asks nothing of the person.
-        for config in configs.into_iter().filter(|c| c.enabled) {
-            // The newest run that started or was held decides: a later start clears it.
-            let runs = list_runs(store.db(), &config.id, 30)
-                .await
-                .unwrap_or_default();
-            let Some(run) = runs
-                .into_iter()
-                .find(|r| {
-                    matches!(
-                        r.outcome,
-                        TriggerRunOutcome::Started
-                            | TriggerRunOutcome::BlockedPreflight
-                            | TriggerRunOutcome::BlockedCeiling
-                    )
-                })
-                .filter(|r| r.outcome != TriggerRunOutcome::Started)
-            else {
-                continue;
-            };
-            items.push(AttentionItem {
-                id: format!("att_trigger_{}", config.id),
-                kind: AttentionKind::BlockedTrigger,
-                session_id: SessionId::new(String::new()),
-                session_title: String::new(),
-                project_id: Some(entry.id.clone()),
-                project_name: entry.name.clone(),
-                turn_id: None,
-                card_code: None,
-                sentence: format!(
-                    "Trigger '{}' did not start its session. {}",
-                    config.name,
-                    run.detail.unwrap_or_default()
-                ),
-                action_label: "Open trigger".to_owned(),
-                waiting_since_utc_ms: run.fired_at_utc_ms,
-                gate: None,
-                trigger_id: Some(config.id.clone()),
-                breakpoint_id: None,
-            });
-        }
+        let since = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MIN(fired_at_utc_ms) FROM trigger_runs WHERE trigger_id = ?1
+             AND outcome IN ('blocked_preflight', 'blocked_ceiling', 'failed')
+             AND fired_at_utc_ms > COALESCE((SELECT MAX(fired_at_utc_ms) FROM trigger_runs
+                 WHERE trigger_id = ?1 AND outcome = 'started'), -1)",
+        )
+        .bind(config.id.as_str())
+        .fetch_one(db.pool())
+        .await?;
+        facts.push(BlockedTriggerFact {
+            project_id: Some(entry.id.clone()),
+            project_name: entry.name.clone(),
+            trigger_id: config.id,
+            trigger_name: config.name,
+            detail: newest.detail.clone(),
+            fired_at_utc_ms: since.unwrap_or(newest.fired_at_utc_ms),
+        });
     }
-    items
+    Ok(facts)
 }
 
 /// The emergency stop holds triggers back (the coordinator's flag stops every tick and call);

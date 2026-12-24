@@ -101,7 +101,7 @@ fn check_capabilities_and_effort(
         deny(
             &mut s.provenance,
             "sub_agents",
-            format!("Harness '{name}' does not support sub-agents"),
+            format!("'{name}' has no switch for its own sub-agents"),
         );
     }
     if s.context_mode == ContextMode::Resume && !cap.resume {

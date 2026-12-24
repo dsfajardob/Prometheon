@@ -43,7 +43,9 @@ use flow_engine::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
+        cards::{
+            CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
+        },
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -136,6 +138,12 @@ pub struct SessionDrivers {
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnCardOutcome {
+    Returned,
+    StagedPendingConfirm,
+}
+
 pub(crate) enum Answer {
     Delivered(FolderDeliveryResult),
     BroughtIn(MergeOutcome),
@@ -146,9 +154,9 @@ pub(crate) enum Answer {
     CardDeleted(Result<(), DriverRefusal>),
     /// The delivery's record with its taken-back mark, or why nothing was changed.
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
-    /// The cards went back to the Backlog (put back after a take-back, or returned by a
-    /// person), or why none did.
-    Requeued(Result<(), DriverRefusal>),
+    /// The cards went back to the Backlog (put back after a take-back, returned by a person,
+    /// or staged for Board confirmation from chat), or why none did.
+    Requeued(Result<ReturnCardOutcome, DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
     /// A person's change of a card (an edit, a merge tried again) was made, or why not.
@@ -727,6 +735,7 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            self.sync_auto_answers(halt).await?;
             if halt != Some(Halt::Ended) {
                 Box::pin(self.apply_pending_send_backs()).await?;
             }
@@ -770,6 +779,8 @@ impl Driver {
             // A step checker that ends records its check; the pass ends with no run and no
             // checker left.
             let waits_check = self.running.is_empty() && !self.checking.is_empty();
+            let auto_on = self.runs.coordinator_runs().auto_busy(&self.sid, None);
+            let waits_auto = self.running.is_empty() && self.checking.is_empty() && auto_on;
             // A per-card run's loop moves its card: its events are read live, and read again
             // from the store after a lag (subscribed first, so nothing falls between).
             if self.rounds.is_none()
@@ -781,7 +792,7 @@ impl Driver {
             }
             ready.take().map(|tx| tx.send(()));
             let joined = tokio::select! {
-                joined = self.running.join_next(), if !waits_check => joined,
+                joined = self.running.join_next(), if !waits_check && !waits_auto => joined,
                 Some(checked) = self.checking.join_next() => {
                     let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
                     Box::pin(self.checked(checked)).await?;
@@ -837,8 +848,12 @@ impl Driver {
                 Box::pin(self.finish_run(key.clone(), result)).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
-                let open = unit
-                    .is_some_and(|u| !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed));
+                let open = unit.is_some_and(|u| {
+                    !matches!(
+                        u.phase,
+                        UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Asked
+                    )
+                });
                 if open && self.sync().await? == Some(Halt::Paused) {
                     let text = "Paused before its output was checked";
                     let end = Some(AttemptEnd::Drained);
@@ -872,6 +887,20 @@ impl Driver {
             None => None,
         };
         let cancelled = matches!(result, Ok(d) if d.summary.status == RunStatus::Cancelled);
+        if cancelled
+            && let Some(run_id) = &run_id
+            && !run_pending_question_nodes(
+                self.store.db(),
+                &self.sid,
+                &key.turn_id,
+                key.card_id.as_ref(),
+                run_id,
+            )
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
         let session = self.store.db().get_session(&self.sid, None).await?;
         let Some(session) = session.filter(|_| cancelled) else {
             return Ok(None);
@@ -1183,7 +1212,9 @@ impl Driver {
         self.store.db().save_checkpoint(&cp).await?;
         self.state
             .units
-            .insert(slot, checkpoint_unit(&cp, unit.seq));
+            // `false`: only a unit that waits for no answer is given its next attempt here; one
+            // that waits would start again at once.
+            .insert(slot, checkpoint_unit(&cp, unit.seq, false));
         Ok(())
     }
 
@@ -1511,7 +1542,45 @@ impl Driver {
                         .await?;
                 }
             }
-            return Ok(out.commands);
+            let mut cmds = out.commands;
+            use EngineCommand as EC;
+            use flow_engine::session_engine::yolo::askings_to_auto_answer;
+            let end = cmds
+                .iter()
+                .any(|c| matches!(c, EC::EndSession { .. } | EC::FinishSession));
+            if !end && settings.auto_answer_questions == Some(true) {
+                let pend = db.list_pending_questions(Some(&self.sid)).await?;
+                if !pend.is_empty() {
+                    let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                    let rset: BTreeSet<_> = rmap.keys().cloned().collect();
+                    let ask = askings_to_auto_answer(&pend, settings, &rset);
+                    let cr = self.runs.coordinator_runs();
+                    if !ask.is_empty() || cr.auto_busy(&self.sid, None) {
+                        let u = &flow_contracts::QuestionTarget::User;
+                        let busy =
+                            |id: &String| cr.auto_busy(&self.sid, Some(id)) || ask.contains(id);
+                        cmds.retain(|c| {
+                            if let EC::Hold {
+                                turn_id: Some(t),
+                                reason: HoldReason::Answers(_),
+                            } = c
+                            {
+                                pend.iter()
+                                    .any(|q| &q.turn_id == t && rmap.get(&q.id) == Some(u))
+                                    || !pend
+                                        .iter()
+                                        .any(|q| &q.turn_id == t && busy(&q.invocation_id))
+                            } else {
+                                !matches!(c, EC::BlockSession { .. })
+                            }
+                        });
+                    }
+                    for invocation_id in ask.into_iter().rev() {
+                        cmds.insert(0, EC::DispatchAutoAnswer { invocation_id });
+                    }
+                }
+            }
+            return Ok(cmds);
         }
     }
 
@@ -1869,7 +1938,16 @@ impl Driver {
         // The attempt before the latest one of each unit: the run a paused session's restart
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
+        let mut latest_run: BTreeMap<UnitSlot, RunId> = BTreeMap::new();
+        let question_runs = session_question_runs(db, sid).await?;
         for (seq, mut cp) in (0u64..).zip(checkpoints) {
+            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            if let Some(run_id) = &cp.run_id {
+                latest_run.insert(slot.clone(), run_id.clone());
+            }
+            let slot_run_asked = latest_run
+                .get(&slot)
+                .is_some_and(|r| question_runs.has_pending(&slot.0, slot.1.as_ref(), r));
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
@@ -1896,18 +1974,44 @@ impl Driver {
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
-                        cp.error = Some(RUN_GONE.to_owned());
-                        cp.ended_by = Some(AttemptEnd::Shutdown);
+                        if !slot_run_asked {
+                            cp.error = Some(RUN_GONE.to_owned());
+                            cp.ended_by = Some(AttemptEnd::Shutdown);
+                        }
                         cp.updated_at_utc_ms = now_utc_ms();
                         db.save_checkpoint(&cp).await?;
                     }
                 }
             }
-            let unit = checkpoint_unit(&cp, seq);
-            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            let asked = cp.state != Cp::Running && slot_run_asked;
+            let unit = checkpoint_unit(&cp, seq, asked);
             state.units.insert(slot.clone(), unit);
             if let Some(before) = latest.insert(slot.clone(), cp) {
                 previous.insert(slot, before);
+            }
+        }
+        for (slot, cp) in &latest {
+            let needs_pending = cp.state != Cp::Pending
+                && cp.state != Cp::Running
+                && latest_run
+                    .get(slot)
+                    .is_some_and(|r| question_runs.has_pending(&slot.0, slot.1.as_ref(), r));
+            if needs_pending {
+                db.save_checkpoint(&SessionCheckpoint {
+                    session_id: sid.clone(),
+                    turn_id: slot.0.clone(),
+                    card_id: slot.1.clone(),
+                    attempt: cp.attempt.saturating_add(1),
+                    state: Cp::Pending,
+                    run_id: None,
+                    output_validation: Vec::new(),
+                    error: None,
+                    verdict_approved: None,
+                    ended_by: None,
+                    round: cp.round,
+                    updated_at_utc_ms: now_utc_ms(),
+                })
+                .await?;
             }
         }
         let mut merge_repairs = BTreeMap::new();
@@ -2111,9 +2215,11 @@ impl Driver {
                 .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
             let gone = interrupted.ended_by.is_some() || legacy;
             // Its next attempt picks up what the stopped run finished, and its cut work.
-            if let Some(from) = (interrupted.run_id.clone())
-                .filter(|_| asked_again && interrupted.state == Cp::Failed && gone)
-            {
+            if let Some(from) = (interrupted.run_id.clone()).filter(|from| {
+                asked_again
+                    && interrupted.state == Cp::Failed
+                    && (gone || question_runs.ever_asked(from))
+            }) {
                 driver.picks_up.insert(slot.clone(), from);
             }
             let Some(run_id) = interrupted.run_id.clone().filter(|_| {
@@ -2419,6 +2525,9 @@ impl Driver {
                     self.edit(|_| {}).await?;
                 }
                 return Ok(false);
+            }
+            EngineCommand::DispatchAutoAnswer { invocation_id } => {
+                return Box::pin(self.dispatch_auto_answer(invocation_id)).await;
             }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
@@ -2833,19 +2942,128 @@ impl Driver {
         } else if let SessionCommand::TakeBack { delivery_id } = command {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
-            Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
-        } else if let SessionCommand::ReturnCard { card_id, comment } = command {
-            Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
+            let outcome = self
+                .requeue_taken_back(card_ids)
+                .await?
+                .map(|()| ReturnCardOutcome::Returned);
+            Ok(Answer::Requeued(outcome))
+        } else if let SessionCommand::ReturnCard {
+            card_id,
+            comment,
+            from_chat,
+        } = command
+        {
+            Ok(Answer::Requeued(
+                self.return_card(&card_id, comment, from_chat == Some(true))
+                    .await?,
+            ))
         } else if let SessionCommand::EditCard { .. } | SessionCommand::MergeCard { .. } = command {
             self.change_card(command).await
         } else if let SessionCommand::DeliveryTimingChanged = command {
             Box::pin(self.deliver_when_due(&[DeliveryTrigger::TimingChanged])).await;
+            Ok(Answer::TimingApplied)
+        } else if let SessionCommand::ResumeAfterQuestions {
+            turn_id,
+            card_id,
+            node_id: _,
+        } = command
+        {
+            self.resume_after_questions(turn_id, card_id).await?;
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    async fn resume_after_questions(
+        &mut self,
+        turn_id: TurnId,
+        card_id: Option<CardId>,
+    ) -> Result<(), DaemonError> {
+        let is_asked = self
+            .state
+            .current_unit(&turn_id, card_id.as_ref())
+            .is_some_and(|u| u.phase == UnitPhase::Asked);
+        if !is_asked {
+            return Ok(());
+        }
+        let pending = self
+            .store
+            .db()
+            .list_pending_questions(Some(&self.sid))
+            .await?;
+        if pending
+            .iter()
+            .any(|q| q.turn_id == turn_id && q.card_id == card_id)
+        {
+            return Ok(());
+        }
+        self.apply(EngineEvent::QuestionsAnswered {
+            turn_id: turn_id.clone(),
+            card_id: card_id.clone(),
+        })?;
+        self.next_attempt((turn_id, card_id)).await
+    }
+
+    async fn auto_answer_on(&self, s: &Session) -> Result<bool, DaemonError> {
+        use flow_engine::check_coordinator_session_eligibility as elig;
+        if self.runs.stopping()
+            || !s.yolo_enabled
+            || elig(s.status, s.pause_reason.as_ref()).is_err()
+        {
+            return Ok(false);
+        }
+        let db = self.store.db();
+        let c = match &self.settings {
+            Some(c) => Some(c.clone()),
+            None => db.event_store().latest_settings(&self.sid).await?,
+        };
+        Ok(c.is_some_and(|c| c.auto_answer_questions == Some(true)))
+    }
+
+    async fn sync_auto_answers(&mut self, halt: Option<Halt>) -> Result<(), DaemonError> {
+        use flow_contracts::QuestionTarget::Agent;
+        if halt.is_some() {
+            self.runs.coordinator_runs().cut_auto_answers(&self.sid);
+        } else if let Some(s) = self.store.db().get_session(&self.sid, None).await?
+            && self.auto_answer_on(&s).await?
+        {
+            let db = self.store.db();
+            let mut pend = db.list_pending_questions(Some(&self.sid)).await?;
+            if !pend.is_empty() {
+                let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                let cr = self.runs.coordinator_runs();
+                pend.retain(|q| {
+                    matches!(rmap.get(&q.id), Some(Agent { .. }))
+                        && !cr.auto_busy(&self.sid, Some(&q.invocation_id))
+                });
+                let why = "Auto-answer run was interrupted before finishing.";
+                crate::questions_db::record_default_fallback(&self.store, &s, &pend, why).await?;
+            }
+        }
+        if halt.is_none() {
+            let slots: Vec<_> = self.state.units.keys().cloned().collect();
+            for (tid, cid) in slots {
+                self.resume_after_questions(tid, cid).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_auto_answer(&mut self, inv: String) -> Result<bool, DaemonError> {
+        use crate::coordinator_runner::dispatch_auto_answer as run;
+        let Some(_guard) = self.may_start().await? else {
+            return Ok(false);
+        };
+        let s = self.session().await?;
+        if !self.auto_answer_on(&s).await? {
+            return Ok(false);
+        }
+        let asks = Arc::clone(&self.asks);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || asks.wake.notify_one());
+        run(&self.runs, &self.store, &s, inv, self.limit_held, wake).await
     }
 
     /// A person returns the card to the Backlog ([`check_move`] from its stored column, or out
@@ -2859,11 +3077,52 @@ impl Driver {
         &mut self,
         card_id: &CardId,
         comment: Option<String>,
-    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        from_chat: bool,
+    ) -> Result<Result<ReturnCardOutcome, DriverRefusal>, DaemonError> {
         let session = self.session().await?;
         let card = session.cards.iter().find(|c| &c.id == card_id);
         let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
         let run = (!is_ended(session.status)).then_some(&self.state);
+        if from_chat {
+            let kind = card.kind.unwrap_or_default();
+            let has_live_run = (self.run_ids.iter())
+                .any(|(k, r)| k.card_id.as_ref() == Some(card_id) && self.live.contains(r));
+            let has_running_work = !is_ended(session.status)
+                && (card.column == BoardColumn::InProgress
+                    || in_work(&self.state, card_id)
+                    || has_live_run
+                    || self.starts.iter().any(|st| &st.card_id == card_id));
+            if kind != CardKind::Integration && card.column != BoardColumn::Done && has_running_work
+            {
+                let staged = comment.unwrap_or_default();
+                let mut changed = false;
+                edit_session(self.store.db(), &self.sid, self.ended, |s| {
+                    let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id) else {
+                        return Ok(false);
+                    };
+                    if c.kind == Some(CardKind::Integration) || c.column == BoardColumn::Done {
+                        return Ok(false);
+                    }
+                    let next = Some(staged.clone());
+                    changed = c.pending_chat_return != next;
+                    c.pending_chat_return = next;
+                    c.updated_at_utc_ms = now_utc_ms();
+                    Ok(true)
+                })
+                .await?;
+                if changed {
+                    self.event(
+                        SessionEvent::CardUpdated {
+                            card_id: card_id.clone(),
+                            changed_fields: vec!["pending_chat_return".to_owned()],
+                        },
+                        None,
+                    )
+                    .await?;
+                }
+                return Ok(Ok(ReturnCardOutcome::StagedPendingConfirm));
+            }
+        }
         if check_edit(card, run) == Err(CardLocked::Chosen) {
             let card_id = card_id.clone();
             self.apply(EngineEvent::CardReturned {
@@ -2880,7 +3139,7 @@ impl Driver {
                 *entry = (self.state.round, BTreeSet::new());
             }
             entry.1.insert(card_id);
-            return Ok(Ok(()));
+            return Ok(Ok(ReturnCardOutcome::Returned));
         }
         let returned = CardMoveReason::Returned;
         let kind = card.kind.unwrap_or_default();
@@ -2896,7 +3155,7 @@ impl Driver {
         self.returned_runs.extend(cut);
         let card_id = card_id.clone();
         self.apply(EngineEvent::CardReturned { card_id })?;
-        Ok(Ok(()))
+        Ok(Ok(ReturnCardOutcome::Returned))
     }
 
     /// Cuts each run of the card going as a cancel cuts a run, its attempt recorded as stopped
@@ -4247,7 +4506,7 @@ impl Driver {
                         }
                     }
                 }
-                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
+                let (mut checkpoint, fresh) = match self.picks_up.remove(&slot) {
                     Some(from) => {
                         let db = self.store.db();
                         let (checkpoint, fresh) =
@@ -4256,6 +4515,24 @@ impl Driver {
                     }
                     None => (None, Vec::new()),
                 };
+                if let (Some(b), Some(cp)) = (&branch, checkpoint.as_mut()) {
+                    let ws_port =
+                        flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+                    for snap in cp.completed.values_mut() {
+                        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port)
+                            && !ws.commit_sha.is_empty()
+                            && ws.commit_sha != b.base
+                            && git_text(
+                                &b.repo,
+                                &["merge-base", "--is-ancestor", &ws.commit_sha, &b.base],
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            ws.commit_sha.clone_from(&b.base);
+                        }
+                    }
+                }
                 for node in fresh {
                     let text = format!(
                         "Step {node} was stopped before it finished and kept no work to carry \
@@ -4782,8 +5059,32 @@ impl Driver {
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
         let branch = self.branches.remove(&key);
-        if let Some(run_id) = self.run_ids.get(&key) {
+        let unit_run_id = self.run_ids.get(&key).cloned();
+        if let Some(run_id) = &unit_run_id {
             self.live.remove(run_id);
+        }
+        let asked_nodes = match &unit_run_id {
+            Some(run_id) => {
+                run_pending_question_nodes(
+                    self.store.db(),
+                    &self.sid,
+                    &key.turn_id,
+                    key.card_id.as_ref(),
+                    run_id,
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
+        if !asked_nodes.is_empty() {
+            return Box::pin(self.finish_asking_run(
+                key,
+                result,
+                branch,
+                unit_run_id,
+                &asked_nodes,
+            ))
+            .await;
         }
         self.apply(EngineEvent::RunFinished { key: key.clone() })?;
         let step = self.step(&key.turn_id)?;
@@ -4836,7 +5137,27 @@ impl Driver {
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
                 let moved = match moved.await {
                     Ok(note) if kind == OutputKind::Code => {
-                        let ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        if let Ok(g) = ev.as_mut()
+                            && key.attempt > NonZeroU32::MIN
+                            && unit_card_id.is_some()
+                            && g.commits_after_start == 0
+                        {
+                            let ses_branch = session_branch_name(&self.sid);
+                            let ses_ref = format!("refs/heads/{ses_branch}");
+                            let card_ref = format!("refs/heads/{}", branch.name);
+                            if git_text(&branch.repo, &["diff", "--quiet", &ses_ref, &card_ref])
+                                .await
+                                .is_err()
+                                && let Ok(cnt) = git_text(
+                                    &branch.repo,
+                                    &["rev-list", "--count", &format!("{ses_ref}..{card_ref}")],
+                                )
+                                .await
+                            {
+                                g.commits_after_start = cnt.parse().unwrap_or(0);
+                            }
+                        }
                         ev.map(|ev| git = Some(ev)).map(|()| note)
                     }
                     moved => moved,
@@ -5121,6 +5442,94 @@ impl Driver {
         }
         self.scoped((unit_run, None, unit_card_id.as_ref()), checked)
             .await
+    }
+
+    /// Records the end of an attempt whose node called `ask_user`: counts its tokens and active
+    /// interval, moves any pre-ask Git work onto the unit's branch and card checkout, transitions
+    /// the unit to `UnitPhase::Asked` (freeing its parallel card slot without failing or blocking
+    /// the card or spending its repair budget), and stages the next `Pending` checkpoint on disk.
+    async fn finish_asking_run(
+        &mut self,
+        key: UnitKey,
+        result: RunResult,
+        branch: Option<Option<UnitBranch>>,
+        unit_run_id: Option<RunId>,
+        asked_nodes: &[NodeId],
+    ) -> Result<(), DaemonError> {
+        let unit_card_id = self.unit_card_id(&key);
+        if let Ok(details) = &result {
+            let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
+            let event = SessionEvent::StepRunFinished {
+                turn_id: key.turn_id.clone(),
+                run_id: run_id.clone(),
+                status,
+            };
+            keep_outputs(&mut self.entry, details);
+            self.record_usage_and_assets(&key, details).await?;
+            if let Some(card_id) = &unit_card_id {
+                Box::pin(self.record_card_run(card_id, &run_id)).await;
+            }
+            self.scoped((Some(run_id.clone()), None, unit_card_id.as_ref()), event)
+                .await?;
+            if let Some(Some(branch)) = branch.as_ref() {
+                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph).await;
+                if !snaps.is_empty() {
+                    let mut ask_details = details.clone();
+                    ask_details.result_branches = Some(snaps);
+                    let delivery = self.runs.delivery_driver();
+                    let moved = move_unit_branch(
+                        &delivery,
+                        branch,
+                        &ask_details,
+                        asked_nodes.last(),
+                        &self.graph,
+                    )
+                    .await;
+                    match moved {
+                        Ok(Some(text)) => {
+                            self.edit_turn(&key.turn_id, |t, now| {
+                                t.activity.push(make_turn_activity_item(text.clone(), now))
+                            })
+                            .await?;
+                        }
+                        Ok(None) => {}
+                        Err(reason) => {
+                            tracing::warn!(
+                                session = %self.sid,
+                                run_id = %run_id,
+                                %reason,
+                                "pre-ask branch work was not moved onto unit branch"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.apply(EngineEvent::QuestionsAsked { key: key.clone() })?;
+        self.save_attempt(&key, Cp::Failed, None, None).await?;
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let round = self.state.units.get(&slot).map(|u| u.round);
+        self.store
+            .db()
+            .save_checkpoint(&SessionCheckpoint {
+                session_id: self.sid.clone(),
+                turn_id: key.turn_id.clone(),
+                card_id: key.card_id.clone(),
+                attempt: key.attempt.saturating_add(1),
+                state: Cp::Pending,
+                run_id: None,
+                output_validation: Vec::new(),
+                error: None,
+                verdict_approved: None,
+                ended_by: None,
+                round,
+                updated_at_utc_ms: now_utc_ms(),
+            })
+            .await?;
+        if let Some(run_id) = unit_run_id {
+            self.picks_up.insert(slot, run_id);
+        }
+        Ok(())
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -6121,6 +6530,18 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
+            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
+            // Every card may wait at once (a card that asked holds no place): name the first five.
+            HoldReason::Answers(codes) => {
+                const SHOWN: usize = 5;
+                let more = codes.len().saturating_sub(SHOWN);
+                let more = (more > 0).then(|| format!(" and {more} more"));
+                let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
+                format!(
+                    "waiting for your answer on {shown}{}",
+                    more.unwrap_or_default()
+                )
+            }
         }
     }
 
@@ -6233,9 +6654,21 @@ impl Driver {
             }
         }
         for card in &session.cards {
-            let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
-            if let Some(known) = known {
-                known.depends_on_codes.clone_from(&card.depends_on_codes);
+            let was_draft = self
+                .state
+                .cards
+                .iter()
+                .find(|c| c.id == card.id)
+                .map(|c| c.chat_draft);
+            if let Some(was_draft) = was_draft {
+                if let Some(known) = self.state.cards.iter_mut().find(|c| c.id == card.id) {
+                    known.depends_on_codes.clone_from(&card.depends_on_codes);
+                }
+                if was_draft && card.chat_draft != Some(true) {
+                    self.apply(EngineEvent::CardAccepted {
+                        card_id: card.id.clone(),
+                    })?;
+                }
                 self.align_card(&card.id, card.column)?;
             } else {
                 self.apply(EngineEvent::CardAdded {
@@ -6339,6 +6772,9 @@ impl Driver {
                 };
                 let now = now_utc_ms();
                 (card.column, card.column_entered_at_utc_ms) = (to, Some(now));
+                if matches!(to, BoardColumn::Backlog | BoardColumn::Done) {
+                    card.pending_chat_return = None;
+                }
                 card.updated_at_utc_ms = now;
                 also(s);
                 let event = SessionEvent::CardMoved {
@@ -6688,10 +7124,10 @@ impl Driver {
                 for draft in drafts {
                     if ensure_no_secret(&draft.title).is_err()
                         || ensure_no_secret(&draft.brief).is_err()
-                        || draft
-                            .folder_id
-                            .as_ref()
-                            .is_some_and(|f| ensure_no_secret(f).is_err())
+                        || draft.folder_id.as_ref().is_some_and(|f| {
+                            ensure_no_secret(f).is_err()
+                                || f.contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
+                        })
                     {
                         continue;
                     }
@@ -8123,6 +8559,13 @@ pub(crate) async fn commit_session_event(
     let stored = (store.db().event_store())
         .append(NewEvent::session(sid.clone(), run, event))
         .await?;
+    use SessionEvent::{SessionFinished as SF, SessionPaused as SPd, SessionPausing as SPg};
+    if matches!(
+        &stored.payload,
+        EventPayload::Session(SPg { .. } | SPd { .. } | SF { .. })
+    ) {
+        runs.coordinator_runs().cut_auto_answers(sid);
+    }
     if let EventPayload::Session(SessionEvent::SessionFinished { .. }) = &stored.payload {
         let earlier: Result<i64, _> = sqlx::query_scalar(
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind = ?2 AND seq < ?3",
@@ -8234,7 +8677,8 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::MoveCard { .. }
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -8250,7 +8694,8 @@ const fn settles(command: &EngineCommand) -> bool {
         | EngineCommand::OpenGate { .. }
         | EngineCommand::FinishSession
         | EngineCommand::EndSession { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -8643,6 +9088,8 @@ async fn add_fix_card(
             kind: Some(CardKind::ConflictFix),
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         });
         Ok(true)
     })
@@ -8691,6 +9138,7 @@ async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
 
 fn engine_card(card: &SessionCard) -> EngineCard {
     let kind = card.kind.unwrap_or_default();
+    let chat_draft = card.chat_draft == Some(true);
     let (id, code, depends_on_codes) = (
         card.id.clone(),
         card.code.clone(),
@@ -8701,8 +9149,9 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         code,
         depends_on_codes,
         column: card.column,
-        selected: !matches!(kind, CardKind::Integration | CardKind::FollowUp),
+        selected: !chat_draft && !matches!(kind, CardKind::Integration | CardKind::FollowUp),
         kind,
+        chat_draft,
     }
 }
 
@@ -9099,6 +9548,178 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
     }
+}
+
+struct SessionQuestionRuns {
+    pending_by_run: BTreeSet<(TurnId, Option<CardId>, RunId)>,
+    pending_orphans: Vec<(TurnId, Option<CardId>, i64)>,
+    run_starts: HashMap<RunId, i64>,
+    ever_asked_runs: BTreeSet<RunId>,
+}
+
+impl SessionQuestionRuns {
+    fn has_pending(&self, turn_id: &TurnId, card_id: Option<&CardId>, run_id: &RunId) -> bool {
+        if self
+            .pending_by_run
+            .contains(&(turn_id.clone(), card_id.cloned(), run_id.clone()))
+        {
+            return true;
+        }
+        let Some(&started_at) = self.run_starts.get(run_id) else {
+            return false;
+        };
+        self.pending_orphans.iter().any(|(t, c, asked_at)| {
+            t == turn_id && c.as_ref() == card_id && *asked_at >= started_at
+        })
+    }
+
+    fn ever_asked(&self, run_id: &RunId) -> bool {
+        self.ever_asked_runs.contains(run_id)
+    }
+}
+
+async fn session_question_runs(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+) -> Result<SessionQuestionRuns, DaemonError> {
+    type Row5 = (String, Option<String>, Option<String>, bool, i64);
+    let rows: Vec<Row5> = sqlx::query_as(
+        "SELECT uq.turn_id, uq.card_id, i.run_id, uq.answered_by IS NULL, uq.asked_at_utc_ms
+         FROM user_questions uq
+         LEFT JOIN invocations i ON i.id = uq.invocation_id
+         WHERE uq.session_id = ?1",
+    )
+    .bind(sid.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    let mut out = SessionQuestionRuns {
+        pending_by_run: BTreeSet::new(),
+        pending_orphans: Vec::new(),
+        run_starts: HashMap::new(),
+        ever_asked_runs: BTreeSet::new(),
+    };
+    for (turn_raw, card_raw, run_raw, is_pending, asked_at) in rows {
+        let (turn_id, card_id) = (TurnId(turn_raw), card_raw.map(CardId));
+        match run_raw.map(RunId::new) {
+            Some(run_id) => {
+                out.ever_asked_runs.insert(run_id.clone());
+                if is_pending {
+                    out.pending_by_run.insert((turn_id, card_id, run_id));
+                }
+            }
+            None if is_pending => {
+                out.pending_orphans.push((turn_id, card_id, asked_at));
+            }
+            None => {}
+        }
+    }
+    if !out.pending_orphans.is_empty() {
+        let starts: Vec<(String, i64)> = sqlx::query_as("SELECT id, started_at_ms FROM runs")
+            .fetch_all(db.pool())
+            .await?;
+        for (id, started) in starts {
+            out.run_starts.insert(RunId::new(id), started);
+        }
+    }
+    Ok(out)
+}
+
+async fn run_pending_question_nodes(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    card_id: Option<&CardId>,
+    run_id: &RunId,
+) -> Result<Vec<NodeId>, DaemonError> {
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT uq.node_id
+         FROM user_questions uq
+         LEFT JOIN invocations i ON i.id = uq.invocation_id
+         LEFT JOIN runs r ON r.id = ?2
+         WHERE uq.session_id = ?1
+           AND uq.turn_id = ?3
+           AND ((?4 IS NULL AND uq.card_id IS NULL) OR uq.card_id = ?4)
+           AND uq.answered_by IS NULL
+           AND (
+               i.run_id = ?2
+               OR (i.id IS NULL AND r.id IS NOT NULL AND uq.asked_at_utc_ms >= r.started_at_ms)
+           )
+         ORDER BY uq.seq ASC",
+    )
+    .bind(sid.as_str())
+    .bind(run_id.as_str())
+    .bind(turn_id.as_str())
+    .bind(card_id.map(CardId::as_str))
+    .fetch_all(db.pool())
+    .await?;
+    Ok(nodes.into_iter().map(NodeId).collect())
+}
+
+/// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)
+/// of each graph node produced during an asking run so [`move_unit_branch`] can preserve pre-ask
+/// files on the unit's branch and card worktree.
+async fn asking_run_snapshots(
+    repo: &Path,
+    run_id: &RunId,
+    graph: &FlowGraph,
+) -> Vec<RunResultBranch> {
+    let prefix = format!("refs/flows/{run_id}/");
+    let Ok(raw) = git_text(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            &prefix,
+        ],
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let mut best: BTreeMap<NodeId, ((u32, u8), String)> = BTreeMap::new();
+    for line in raw.lines() {
+        let Some((refname, sha)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(rest) = refname.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((node_raw, tag)) = rest.rsplit_once('/') else {
+            continue;
+        };
+        let rank = if let Some(n) = tag.strip_prefix("ask_").and_then(|s| s.parse::<u32>().ok()) {
+            Some((n, 3u8))
+        } else if let Some(n) = tag
+            .strip_prefix("iter_")
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            Some((n, 2u8))
+        } else {
+            tag.strip_prefix("submit_")
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|n| (n, 1u8))
+        };
+        let Some(rank) = rank else {
+            continue;
+        };
+        let node_id = NodeId::new(node_raw);
+        if !graph.nodes.iter().any(|n| n.id == node_id) {
+            continue;
+        }
+        let replace = best
+            .get(&node_id)
+            .is_none_or(|(prev_rank, _)| rank >= *prev_rank);
+        if replace {
+            best.insert(node_id, (rank, sha.trim().to_owned()));
+        }
+    }
+    best.into_iter()
+        .map(|(node_id, (_, commit))| RunResultBranch {
+            node_id,
+            branch: String::new(),
+            commit,
+        })
+        .collect()
 }
 
 /// Moves the unit's branch from the commit its run started at to the run's final snapshot with

@@ -10,6 +10,7 @@
 //! size of the logs (decision D-053 keeps it that way until the Replay view is built).
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{
         Arc, PoisonError,
@@ -20,8 +21,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent, NodeId,
-    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
+    LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent, RunId, SessionEvent,
+    SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -125,7 +127,12 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
+            SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
+            SessionEvent::ProposalMade { .. } => "session.proposal_made",
+            SessionEvent::ProposalSettled { .. } => "session.proposal_settled",
+            SessionEvent::ChatMessage { .. } => "session.chat_message",
+            SessionEvent::OldTextsCleaned { .. } => "session.old_texts_cleaned",
         },
     }
 }
@@ -198,18 +205,23 @@ pub struct InvocationDeltaSnapshot {
     template: EphemeralEvent,
     pub joined_text: String,
     pub joined_reasoning: String,
+    /// The last progress frame sent, the whole live picture (FTR-LIVE), with its `elapsed_ms`
+    /// counted on to the moment of the follow.
+    pub progress: Option<InvocationProgressEvent>,
 }
 
 impl InvocationDeltaSnapshot {
     #[must_use]
     pub fn catchup_events(&self, ts_utc_ms: i64) -> Vec<EphemeralEvent> {
-        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningDelta {
+        // Marked as the whole text so far: a client replaces what it holds, never adds to it.
+        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningSoFar {
             text: self.joined_reasoning.clone(),
         });
-        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextDelta {
+        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextSoFar {
             text: self.joined_text.clone(),
         });
-        [r, t]
+        let p = self.progress.clone().map(EphemeralPayload::Progress);
+        [r, t, p]
             .into_iter()
             .flatten()
             .map(|payload| EphemeralEvent {
@@ -230,12 +242,64 @@ pub struct CompletedInvocationStream {
     pub log_blob: Option<AssetHandle>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default)]
+struct StreamMask(flow_engine::MaskedStream);
+
+impl std::fmt::Debug for StreamMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamMask")
+            .field("holding", &self.0.is_holding())
+            .finish()
+    }
+}
+
+#[derive(Debug)]
 struct ActiveInvocationStream {
     template: EphemeralEvent,
+    text_mask: StreamMask,
+    reasoning_mask: StreamMask,
     joined_text: String,
     joined_reasoning: String,
     raw_log_bytes: Vec<u8>,
+    /// The last progress frame sent, and when: a catch-up counts its time on to now.
+    progress: Option<(InvocationProgressEvent, std::time::Instant)>,
+}
+
+fn mask_in_place(s: &mut String) {
+    if let Cow::Owned(masked) = flow_engine::mask_secrets(s) {
+        *s = masked;
+    }
+}
+
+fn mask_opt_id<T>(opt: &mut Option<T>, as_str: impl Fn(&T) -> &str, make: impl Fn(String) -> T) {
+    if let Some(val) = opt
+        && let Cow::Owned(masked) = flow_engine::mask_secrets(as_str(val))
+    {
+        *val = make(masked);
+    }
+}
+
+fn mask_progress(progress: &mut InvocationProgressEvent) {
+    if let Some(LiveWorkerState::ToolCall { tool_name }) = &mut progress.state {
+        mask_in_place(tool_name);
+    }
+    if let Some(action) = &mut progress.last_action {
+        mask_in_place(action);
+    }
+    mask_opt_id(&mut progress.active_card_id, CardId::as_str, CardId::new);
+    for call in &mut progress.recent_tool_calls {
+        mask_in_place(&mut call.name);
+        if let Some(summary) = &mut call.summary {
+            mask_in_place(summary);
+        }
+    }
+}
+
+fn into_nonempty_utf8(bytes: Vec<u8>) -> Option<String> {
+    (!bytes.is_empty()).then(|| {
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned())
+    })
 }
 
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
@@ -247,6 +311,8 @@ pub struct WorkspaceEventStore {
     latest_seq: Arc<AtomicU64>,
     ephemeral_tx: broadcast::Sender<EphemeralEvent>,
     active_streams: std::sync::Mutex<HashMap<String, ActiveInvocationStream>>,
+    /// The invocations that run now, by id, with their session: memory only (FTR-LIVE).
+    running: std::sync::Mutex<HashMap<String, (SessionId, LiveRunningInvocation)>>,
 }
 
 impl WorkspaceEventStore {
@@ -261,6 +327,7 @@ impl WorkspaceEventStore {
             latest_seq: Arc::new(AtomicU64::new(0)),
             ephemeral_tx,
             active_streams: std::sync::Mutex::new(HashMap::new()),
+            running: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -303,21 +370,56 @@ impl WorkspaceEventStore {
         self.ephemeral_tx.subscribe()
     }
 
-    pub fn publish_ephemeral(&self, mut event: EphemeralEvent) {
+    pub fn publish_ephemeral(&self, event: EphemeralEvent) {
+        self.publish(event, true);
+    }
+
+    /// [`Self::publish_ephemeral`] only while the invocation's stream is open: once
+    /// [`Self::finish_invocation_stream`] has run, the frame is dropped and `false` comes back.
+    /// For a frame sent late, which must never follow `invocation_finished`.
+    pub fn publish_ephemeral_if_open(&self, event: EphemeralEvent) -> bool {
+        self.publish(event, false)
+    }
+
+    fn publish(&self, mut event: EphemeralEvent, open: bool) -> bool {
         event.seq = 0;
+        mask_in_place(&mut event.invocation_id);
+        mask_opt_id(&mut event.session_id, SessionId::as_str, SessionId::new);
+        mask_opt_id(&mut event.run_id, RunId::as_str, RunId::new);
+        mask_opt_id(&mut event.turn_id, TurnId::as_str, TurnId::new);
+        mask_opt_id(&mut event.card_id, CardId::as_str, CardId::new);
+        mask_opt_id(&mut event.node_id, NodeId::as_str, NodeId::new);
+        mask_opt_id(&mut event.top_session_id, SessionId::as_str, SessionId::new);
+        if let Some(path) = &mut event.session_path {
+            for id in path {
+                if let Cow::Owned(masked) = flow_engine::mask_secrets(id.as_str()) {
+                    *id = SessionId::new(masked);
+                }
+            }
+        }
         let mut guard = self
             .active_streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let e =
-            guard
-                .entry(event.invocation_id.clone())
-                .or_insert_with(|| ActiveInvocationStream {
-                    template: event.clone(),
-                    joined_text: String::new(),
-                    joined_reasoning: String::new(),
-                    raw_log_bytes: Vec::new(),
-                });
+        let key = event.invocation_id.clone();
+        let e = if open {
+            guard.entry(key).or_insert_with(|| ActiveInvocationStream {
+                template: EphemeralEvent {
+                    payload: EphemeralPayload::ReplayDone,
+                    ..event.clone()
+                },
+                text_mask: StreamMask::default(),
+                reasoning_mask: StreamMask::default(),
+                joined_text: String::new(),
+                joined_reasoning: String::new(),
+                raw_log_bytes: Vec::new(),
+                progress: None,
+            })
+        } else if let Some(e) = guard.get_mut(&key) {
+            e
+        } else {
+            return false;
+        };
         sync_opt(&mut e.template.session_id, &mut event.session_id);
         sync_opt(&mut e.template.run_id, &mut event.run_id);
         sync_opt(&mut e.template.turn_id, &mut event.turn_id);
@@ -325,32 +427,45 @@ impl WorkspaceEventStore {
         sync_opt(&mut e.template.node_id, &mut event.node_id);
         sync_opt(&mut e.template.top_session_id, &mut event.top_session_id);
         sync_opt(&mut e.template.session_path, &mut event.session_path);
-        match &event.payload {
-            EphemeralPayload::TextDelta { text }
-                if e.joined_text.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
-            {
-                e.joined_text.push_str(text);
+        match &mut event.payload {
+            EphemeralPayload::TextDelta { text } => {
+                let Some(out) = into_nonempty_utf8(e.text_mask.0.push(text.as_bytes())) else {
+                    return true;
+                };
+                if e.joined_text.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
+                    e.joined_text.push_str(&out);
+                }
+                *text = out;
             }
-            EphemeralPayload::ReasoningDelta { text }
-                if e.joined_reasoning.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
-            {
-                e.joined_reasoning.push_str(text);
+            EphemeralPayload::ReasoningDelta { text } => {
+                let Some(out) = into_nonempty_utf8(e.reasoning_mask.0.push(text.as_bytes())) else {
+                    return true;
+                };
+                if e.joined_reasoning.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
+                    e.joined_reasoning.push_str(&out);
+                }
+                *text = out;
             }
-            EphemeralPayload::Log { stream: _, line }
-                if e.raw_log_bytes.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES =>
-            {
-                e.raw_log_bytes.extend_from_slice(line.as_bytes());
-                if !line.ends_with('\n') {
-                    e.raw_log_bytes.push(b'\n');
+            EphemeralPayload::Log { stream: _, line } => {
+                mask_in_place(line);
+                if e.raw_log_bytes.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
+                    e.raw_log_bytes.extend_from_slice(line.as_bytes());
+                    if !line.ends_with('\n') {
+                        e.raw_log_bytes.push(b'\n');
+                    }
                 }
             }
-            EphemeralPayload::TextDelta { .. }
-            | EphemeralPayload::ReasoningDelta { .. }
-            | EphemeralPayload::Log { .. }
-            | EphemeralPayload::Progress { .. }
-            | EphemeralPayload::InsideChanged { .. } => {}
+            EphemeralPayload::Progress(progress) => {
+                mask_progress(progress);
+                e.progress = Some((progress.clone(), std::time::Instant::now()));
+            }
+            EphemeralPayload::TextSoFar { text } | EphemeralPayload::ReasoningSoFar { text } => {
+                mask_in_place(text);
+            }
+            EphemeralPayload::InsideChanged { .. } | EphemeralPayload::ReplayDone => {}
         }
         let _ = self.ephemeral_tx.send(event);
+        true
     }
 
     #[must_use]
@@ -371,6 +486,14 @@ impl WorkspaceEventStore {
             template: e.template.clone(),
             joined_text: e.joined_text.clone(),
             joined_reasoning: e.joined_reasoning.clone(),
+            // The frame is as old as the time since it was made: a late follow reads the time now.
+            progress: e.progress.as_ref().map(|(frame, made)| {
+                let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
+                InvocationProgressEvent {
+                    elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                    ..frame.clone()
+                }
+            }),
         });
         (snap, rx)
     }
@@ -380,20 +503,53 @@ impl WorkspaceEventStore {
         invocation_id: &str,
         assets: Option<(&dyn AssetStore, &NodeId)>,
     ) -> ContractResult<Option<CompletedInvocationStream>> {
-        let Some(s) = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(invocation_id)
-        else {
-            return Ok(None);
+        self.forget_running(invocation_id);
+        let s = {
+            let mut guard = self
+                .active_streams
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(mut s) = guard.remove(invocation_id) else {
+                return Ok(None);
+            };
+            let ts_utc_ms = now_utc_ms();
+            if let Some(tail) = into_nonempty_utf8(s.reasoning_mask.0.finish()) {
+                if s.joined_reasoning.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
+                    s.joined_reasoning.push_str(&tail);
+                }
+                let _ = self.ephemeral_tx.send(EphemeralEvent {
+                    seq: 0,
+                    ts_utc_ms,
+                    payload: EphemeralPayload::ReasoningDelta { text: tail },
+                    ..s.template.clone()
+                });
+            }
+            if let Some(tail) = into_nonempty_utf8(s.text_mask.0.finish()) {
+                if s.joined_text.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
+                    s.joined_text.push_str(&tail);
+                }
+                let _ = self.ephemeral_tx.send(EphemeralEvent {
+                    seq: 0,
+                    ts_utc_ms,
+                    payload: EphemeralPayload::TextDelta { text: tail },
+                    ..s.template.clone()
+                });
+            }
+            s
         };
         let mut log_blob = None;
         if let Some((store, producer)) = assets.filter(|_| !s.raw_log_bytes.is_empty()) {
             let (name, mime) = (format!("{invocation_id}.log"), "text/plain; charset=utf-8");
+            let log_bytes: Cow<'_, [u8]> = match std::str::from_utf8(&s.raw_log_bytes) {
+                Ok(raw) => match flow_engine::mask_secrets(raw) {
+                    Cow::Borrowed(_) => Cow::Borrowed(&s.raw_log_bytes),
+                    Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+                },
+                Err(_) => Cow::Borrowed(&s.raw_log_bytes),
+            };
             log_blob = Some(
                 store
-                    .put_bytes(&s.raw_log_bytes, &name, AssetKind::Log, mime, producer)
+                    .put_bytes(&log_bytes, &name, AssetKind::Log, mime, producer)
                     .await?,
             );
         }
@@ -463,6 +619,27 @@ impl WorkspaceEventStore {
 }
 
 impl WorkspaceEventStore {
+    /// The newest `limit` events of `kind` in this workspace, newest first (`ORDER BY seq DESC`).
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn latest_of_kind(&self, kind: &str, limit: u32) -> ContractResult<Vec<StoredEvent>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE kind = ?1
+             ORDER BY seq DESC LIMIT ?2"
+        )))
+        .bind(kind)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
     /// The session's breakpoint holds and decisions, oldest first.
     ///
     /// # Errors
@@ -516,10 +693,10 @@ pub(crate) fn preview_240(s: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if crate::secret_scan::ensure_no_secret(&trimmed).is_err() {
-        return "Preview withheld because it looked like a secret.".to_owned();
-    }
-    trimmed.chars().take(240).collect()
+    flow_engine::mask_secrets(trimmed)
+        .chars()
+        .take(240)
+        .collect()
 }
 
 pub(crate) async fn append_ctx(
@@ -619,8 +796,41 @@ impl WorkspaceEventStore {
             session_path: event.session_path().map(<[SessionId]>::to_vec),
             payload: event.into_payload(),
         };
-        let payload_val = serde_json::to_value(&stored.payload)
+        let raw_val = serde_json::to_value(&stored.payload)
             .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
+        let raw_json = serde_json::to_string(&raw_val)
+            .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
+        let (payload_val, payload_json) = match flow_engine::mask_secrets(&raw_json) {
+            Cow::Borrowed(_) => (raw_val, raw_json),
+            Cow::Owned(masked_json) => {
+                stored.payload = serde_json::from_str(&masked_json).map_err(|e| {
+                    ContractError::Database(format!("deserialize masked event payload: {e}"))
+                })?;
+                let masked_val: serde_json::Value =
+                    serde_json::from_str(&masked_json).map_err(|e| {
+                        ContractError::Database(format!("deserialize masked event value: {e}"))
+                    })?;
+                (masked_val, masked_json)
+            }
+        };
+        mask_opt_id(&mut stored.session_id, SessionId::as_str, SessionId::new);
+        mask_opt_id(&mut stored.run_id, RunId::as_str, RunId::new);
+        mask_opt_id(&mut stored.turn_id, TurnId::as_str, TurnId::new);
+        mask_opt_id(&mut stored.card_id, CardId::as_str, CardId::new);
+        mask_opt_id(&mut stored.node_id, NodeId::as_str, NodeId::new);
+        mask_opt_id(&mut stored.invocation_id, String::as_str, |s| s);
+        mask_opt_id(
+            &mut stored.top_session_id,
+            SessionId::as_str,
+            SessionId::new,
+        );
+        if let Some(path) = &mut stored.session_path {
+            for id in path {
+                if let Cow::Owned(masked) = flow_engine::mask_secrets(id.as_str()) {
+                    *id = SessionId::new(masked);
+                }
+            }
+        }
         fill_stored_event_scope(&mut stored, &payload_val);
         let path_json = stored
             .session_path
@@ -628,8 +838,6 @@ impl WorkspaceEventStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
-        let payload_json = serde_json::to_string(&payload_val)
-            .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
         let res = sqlx::query(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
              invocation_id, top_session_id, session_path_json, kind, payload_json) \
@@ -658,8 +866,68 @@ impl WorkspaceEventStore {
 
     /// Broadcasts an event once its transaction committed.
     pub(crate) fn announce(&self, stored: &StoredEvent) {
+        self.note_running(stored);
         self.latest_seq.store(stored.seq, Ordering::Release);
         let _ = self.broadcast_tx.send(stored.clone());
+    }
+
+    /// Keeps the running list in step with the log, before the event goes out: a stored
+    /// `invocation_started` adds the invocation, `invocation_finished` takes it away (as does
+    /// [`Self::finish_invocation_stream`], which comes first).
+    fn note_running(&self, stored: &StoredEvent) {
+        let (EventPayload::Session(event), Some(session)) = (&stored.payload, &stored.session_id)
+        else {
+            return;
+        };
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let SessionEvent::InvocationStarted {
+            invocation_id,
+            kind,
+            node_id,
+            agent_id,
+            turn_id,
+            card_id,
+            ..
+        } = event
+        {
+            let entry = LiveRunningInvocation {
+                invocation_id: invocation_id.clone(),
+                node_id: node_id.clone(),
+                agent_id: agent_id.clone(),
+                turn_id: turn_id.clone(),
+                card_id: card_id.clone(),
+                started_at_utc_ms: stored.ts_utc_ms,
+                kind: Some(*kind),
+            };
+            running.insert(invocation_id.clone(), (session.clone(), entry));
+        } else if let SessionEvent::InvocationFinished { invocation_id, .. } = event {
+            running.remove(invocation_id);
+        }
+    }
+
+    /// Takes the invocation out of the running list. For an end that never reaches
+    /// [`Self::finish_invocation_stream`] (a panic, an early return): the list names no run that ended.
+    pub fn forget_running(&self, invocation_id: &str) {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(invocation_id);
+    }
+
+    /// The invocations of `session` that run now, the oldest first: started in this store and
+    /// not finished. Held in memory only, so a store opened after a restart names none.
+    #[must_use]
+    pub fn running_invocations(&self, session: &SessionId) -> Vec<LiveRunningInvocation> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out: Vec<LiveRunningInvocation> = (running.values())
+            .filter(|(sid, _)| sid == session)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        drop(running);
+        out.sort_by(|a, b| {
+            (a.started_at_utc_ms, &a.invocation_id).cmp(&(b.started_at_utc_ms, &b.invocation_id))
+        });
+        out
     }
 }
 
@@ -910,6 +1178,38 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_late_follow_reads_the_last_frame_with_its_time_counted_on_to_the_follow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        let frame = InvocationProgressEvent {
+            last_action: Some("Bash npm test".to_owned()),
+            ..InvocationProgressEvent::at(1_000)
+        };
+        store.publish_ephemeral(EphemeralEvent::new(
+            1,
+            "inv_late",
+            EphemeralPayload::Progress(frame),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let progress = store
+            .follow_invocation("inv_late")
+            .0
+            .and_then(|s| s.progress);
+        let (elapsed, action) = (
+            progress.as_ref().map(|p| p.elapsed_ms),
+            progress.and_then(|p| p.last_action),
+        );
+        assert!(
+            elapsed.is_some_and(|ms| (1_300..60_000).contains(&ms)),
+            "{elapsed:?}"
+        );
+        assert_eq!(action.as_deref(), Some("Bash npm test"));
+        Ok(())
+    }
+
     #[test]
     fn integration_card_event_kinds_have_stable_labels() {
         use flow_contracts::CardId;
@@ -942,5 +1242,83 @@ mod tests {
         for (event, want) in cases {
             assert_eq!(event_kind_label(&EventPayload::Session(event)), want);
         }
+    }
+
+    #[test]
+    fn preview_240_masks_before_truncating_to_240_chars() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../definitions/secret-patterns.json"))?;
+        let prefix = doc["key_shapes"][0]["prefix"]
+            .as_str()
+            .ok_or("missing prefix")?;
+        let min_len = usize::try_from(doc["key_shapes"][0]["min_length"].as_u64().ok_or("min")?)?;
+        let body = format!("7{}", "a1b2c3d4".repeat(min_len.div_ceil(8) + 1));
+        let key = format!("{prefix}{body}");
+
+        let short = preview_240(&format!("  used {key} in call  "));
+        assert_eq!(
+            short,
+            format!("used {} in call", flow_engine::SECRET_REMOVED_MARK)
+        );
+        assert!(flow_engine::collect_secret_pattern_hits(&short).is_empty());
+
+        // Key crosses char 240: masking first prevents a half-cut key from leaking.
+        let crossing = preview_240(&format!("{} {key}", "x".repeat(232)));
+        assert_eq!(crossing.chars().count(), 240);
+        assert!(!crossing.contains(&body[..8]));
+        assert!(flow_engine::collect_secret_pattern_hits(&crossing).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn latest_of_kind_reads_newest_first_over_kind_seq_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store();
+        let sid = SessionId::from("ses_kind");
+        for round in 1..=3 {
+            store
+                .append(NewEvent::session(
+                    sid.clone(),
+                    None,
+                    SessionEvent::RoundStarted { round },
+                ))
+                .await?;
+        }
+        store
+            .append(NewEvent::session(
+                sid,
+                None,
+                SessionEvent::SessionFinished {
+                    status: flow_contracts::SessionStatus::Completed,
+                },
+            ))
+            .await?;
+
+        let got = store.latest_of_kind("session.round_started", 2).await?;
+        let seqs: Vec<u64> = got.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [3, 2]);
+        assert!(
+            store
+                .latest_of_kind("session.round_started", 0)
+                .await?
+                .is_empty()
+        );
+
+        let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT seq FROM events \
+             WHERE kind = 'session.round_started' ORDER BY seq DESC LIMIT 2",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert!(
+            plan_rows
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("idx_events_kind_seq")),
+            "expected idx_events_kind_seq in query plan, got: {plan_rows:?}"
+        );
+        Ok(())
     }
 }

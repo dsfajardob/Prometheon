@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Session, SessionTurn } from '@prometheon/contracts';
-import { computeAttentionItems, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import type { AttentionKind, Session, SessionTurn } from '@prometheon/contracts';
+import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SummaryView } from './SummaryView';
 import { TurnView } from './TurnView';
@@ -30,14 +30,23 @@ const SESSION: Session = {
 };
 
 const posts: { url: string; body: string | undefined }[] = [];
+// The turn's row as the daemon lists it; Home words and counts nothing itself.
+const ROW_ID = 'att_turn_trn_spec';
+let rowKind: AttentionKind = 'FailedTurn';
+const attention = (): unknown => ({
+  items: [{ id: ROW_ID, kind: rowKind, session_id: 'ses_c', session_title: 'Checked', project_name: 'demo', turn_id: 'trn_spec',
+    sentence: "The check of turn 'Spec' failed 2 times", action_label: rowKind === 'FailedTurn' ? 'Decide' : 'Review', waiting_since_utc_ms: 2 }],
+  notices: [], activity: [],
+});
 
 beforeEach(() => {
   window.innerWidth = 1440;
   window.innerHeight = 900;
   posts.length = 0;
+  rowKind = 'FailedTurn';
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (init?.method === 'POST') posts.push({ url, body: typeof init.body === 'string' ? init.body : undefined });
-    const body = url.endsWith('/api/attention') ? [] : SESSION;
+    const body = url.endsWith('/api/attention') ? attention() : SESSION;
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }));
   useSessionStore.getState().reset();
@@ -73,10 +82,6 @@ describe('spec checks', () => {
 
   it.each([
     ['the turn', 'spec-check', (): void => { render(<TurnView {...VIEW_PROPS} />); }],
-    ['Home', `attention-check-${computeAttentionItems([SESSION])[0]?.id ?? ''}`, (): void => {
-      render(<HomeOverviewPage sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={vi.fn()}
-        onResolveAttention={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
-    }],
   ])('%s offers Retry with a comment and Go on anyway in its menu', async (_where, id, mount) => {
     mount();
     fireEvent.click(await screen.findByTestId(`${id}-menu`));
@@ -110,12 +115,13 @@ describe('spec checks', () => {
     ['Home', (session: Session): void => {
       render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()}
         onResolveAttention={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
-    }, 'Approve'],
-  ])('%s offers its normal approve to a turn that went on unchecked in an earlier round', async (_where, mount, label) => {
+    }, 'Review'],
+  ])('%s offers its normal action to a turn that went on unchecked in an earlier round', async (_where, mount, label) => {
     // Went on without a passing check in round 1; in round 2 it waits at its step gate.
     const gated: Session = { ...SESSION, current_round: 2, turns: [{ ...TURN, round: 2, human_gate: true,
       activity: [{ id: 'act_1', text: 'Went on without a passing check', timestamp_utc_ms: 3 }] }] };
     useSessionStore.setState({ sessions: [gated] });
+    rowKind = 'HumanReviewGate';
     mount(gated);
     expect(await screen.findByRole('button', { name: label })).toBeTruthy();
     expect(screen.queryByTestId('spec-check-retry')).toBeNull();
@@ -123,11 +129,22 @@ describe('spec checks', () => {
   });
 
   it.each([
+    ['failed', SESSION],
+    ['could not run', { ...SESSION, turns: [{ ...TURN, spec_checks: [], activity: [{ id: 'act_1', text: 'The check could not run: the checker crashed', timestamp_utc_ms: 3 }] }] }],
+  ])('Home answers a check that %s in the turn: its one button opens it', async (_name, session: Session) => {
+    useSessionStore.setState({ sessions: [session] });
+    const onOpenSession = vi.fn();
+    render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={onOpenSession}
+      onResolveAttention={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
+    const row = await screen.findByTestId(`attention-item-${ROW_ID}`);
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Decide']);
+    fireEvent.click(within(row).getByText('Decide'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'turn');
+    expect(posts).toEqual([]);
+  });
+
+  it.each([
     ['the turn', 'spec-check', (session: Session): void => { render(<TurnView {...VIEW_PROPS} session={session} />); }],
-    ['Home', `attention-check-${computeAttentionItems([SESSION])[0]?.id ?? ''}`, (session: Session): void => {
-      render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()}
-        onResolveAttention={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
-    }],
   ])('%s answers a check that could not run with the check actions, not Approve', async (_where, id, mount) => {
     const held: Session = { ...SESSION, turns: [{ ...TURN, spec_checks: [],
       activity: [{ id: 'act_1', text: 'The check could not run: the checker crashed', timestamp_utc_ms: 3 }] }] };

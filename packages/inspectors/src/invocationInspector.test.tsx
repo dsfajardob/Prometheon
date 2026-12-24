@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
+import { SECRET_REMOVED_MARK, createDefaultPortsForKind, holdsSecretMark } from '@prometheon/contracts';
 import type { FlowNode, InspectableBlobRef, InvocationDetailResponse, InvocationRecord, NodeKind } from '@prometheon/contracts';
 import { loadInvocationInspectorDrawer } from './index';
 import { InvocationInspectorDrawer } from './InvocationInspectorDrawer';
+import type { LiveActivityView } from './LiveActivitySection';
 import { NodeInspectorDrawer } from './NodeInspectorDrawer';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -83,6 +84,7 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
 
     const classes = [...drawer.querySelectorAll('[class]')].map((el) => el.getAttribute('class') ?? '').join(' ');
     expect(classes).not.toMatch(/(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/);
+    expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
   });
 
   it('jumps to a linked consult invocation when clicking a tool call and exposes the launcher on NodeInspectorDrawer', () => {
@@ -104,6 +106,21 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     render(<NodeInspectorDrawer node={node} runtime={undefined} logs={[]} apiBaseUrl={API_BASE} invocation={inv} onInspectInvocation={onInspectInvocation} onClose={vi.fn()} />);
     fireEvent.click(screen.getByTestId('node-inspector-open-invocation'));
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_42');
+  });
+
+  it('calls a run that asked "Asked a question" in a calm badge, never failed, cancelled or stopped', () => {
+    const cut = makeDetail({ succeeded: false, incomplete_metrics: true, error_class: 'cancelled', error_message: 'Cancelled', output_validation: [] });
+    render(<InvocationInspectorDrawer detail={cut} asked apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    const badge = screen.getByTestId('invocation-status-badge');
+    expect(badge.textContent).toBe('Asked a question');
+    expect(badge.className).not.toMatch(/status-error|destructive/);
+    expect(screen.queryByTestId('invocation-error-banner')).toBeNull();
+    expect(screen.getByTestId('invocation-inspector-drawer').textContent).not.toMatch(/Failed|Cancelled|Stopped/);
+    expect(screen.getByTestId('invocation-incomplete-badge').getAttribute('title')).not.toMatch(/Stopped/);
+    cleanup();
+    render(<InvocationInspectorDrawer detail={cut} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(screen.getByTestId('invocation-status-badge').textContent).toBe('Failed');
+    expect(screen.getByTestId('invocation-error-banner').textContent).toContain('Cancelled');
   });
 
   it('shows inline >64 KB truncation notices with byte sizes, one-click full preview expansion, and download links', async () => {
@@ -143,5 +160,162 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
       expect(screen.getByTestId('invocation-prompt-blob-preview').textContent).toBe('FULL CONTENT FOR h_prompt');
     });
     expect(onLoadBlobText).toHaveBeenCalledWith(oversized.prompt_blob);
+  });
+
+  it('exports SECRET_REMOVED_MARK and holdsSecretMark from @prometheon/contracts', () => {
+    expect(SECRET_REMOVED_MARK).toBe('[secret removed]');
+    expect(holdsSecretMark(null)).toBe(false);
+    expect(holdsSecretMark(undefined)).toBe(false);
+    expect(holdsSecretMark('Plain output without marker.')).toBe(false);
+    expect(holdsSecretMark(`Header held ${SECRET_REMOVED_MARK} in run log.`)).toBe(true);
+  });
+
+  it.each([
+    [
+      'prompt part',
+      (): Partial<InvocationDetailResponse> => ({
+        prompt_parts: [{ section: 'main', origin: 'HandoffBrief', source: 'agt_arch', content: `Brief with ${SECRET_REMOVED_MARK} inside.`, size_bytes: 38 }],
+      }),
+      `Brief with ${SECRET_REMOVED_MARK} inside.`,
+    ],
+    [
+      'composed prompt fallback',
+      (): Partial<InvocationDetailResponse> => ({
+        prompt_parts: [],
+        prompt: {
+          system_parts: [{ origin: 'AgentSystem', content: `System note ${SECRET_REMOVED_MARK}` }],
+          main_parts: [],
+        },
+      }),
+      `System note ${SECRET_REMOVED_MARK}`,
+    ],
+    [
+      'reasoning',
+      (): Partial<InvocationDetailResponse> => ({
+        reasoning_text: `Checked config value ${SECRET_REMOVED_MARK} and continued.`,
+      }),
+      `Checked config value ${SECRET_REMOVED_MARK} and continued.`,
+    ],
+    [
+      'answer / final text',
+      (): Partial<InvocationDetailResponse> => ({
+        output_text: `Final summary mentions ${SECRET_REMOVED_MARK}.`,
+      }),
+      `Final summary mentions ${SECRET_REMOVED_MARK}.`,
+    ],
+    [
+      'error message',
+      (): Partial<InvocationDetailResponse> => ({
+        succeeded: false,
+        error_message: `CLI failed after printing ${SECRET_REMOVED_MARK}.`,
+      }),
+      `CLI failed after printing ${SECRET_REMOVED_MARK}.`,
+    ],
+    [
+      'tool arguments',
+      (): Partial<InvocationDetailResponse> => ({
+        tool_calls: [{
+          id: 'tc_arg', invocation_id: 'inv_1', seq: 1, tool: 'ask_agent',
+          args_json: `{"question":"Why did ${SECRET_REMOVED_MARK} appear?"}`, result_preview: 'Clean reply.',
+          is_error: false, started_at_utc_ms: 1_700_000_000_100, duration_ms: 120,
+        }],
+      }),
+      SECRET_REMOVED_MARK,
+    ],
+    [
+      'tool result',
+      (): Partial<InvocationDetailResponse> => ({
+        tool_calls: [{
+          id: 'tc_res', invocation_id: 'inv_1', seq: 1, tool: 'state_get',
+          args_json: '{"key":"cfg"}', result_preview: `Found ${SECRET_REMOVED_MARK} in record.`,
+          is_error: false, started_at_utc_ms: 1_700_000_000_100, duration_ms: 80,
+        }],
+      }),
+      `Found ${SECRET_REMOVED_MARK} in record.`,
+    ],
+    [
+      'artifact / output validation',
+      (): Partial<InvocationDetailResponse> => ({
+        output_validation: [
+          { expected_kind: 'Code', delivered_kind: 'Code', passed: false, attempt: 1, errors: [{ severity: 'error', message: `Rejected line containing ${SECRET_REMOVED_MARK}` }] },
+        ],
+      }),
+      `Rejected line containing ${SECRET_REMOVED_MARK}`,
+    ],
+  ] as const)('shows the secret-removed sentence once with no reveal control when %s holds the mark', (_surface, buildOverrides, expectedSnippet) => {
+    const expectedSentence = 'A value that looked like a key was removed before this run was stored. Your files were not changed.';
+    render(<InvocationInspectorDrawer detail={makeDetail(buildOverrides())} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+
+    const drawer = screen.getByTestId('invocation-inspector-drawer');
+    const notices = screen.getAllByText(expectedSentence);
+    expect(notices).toHaveLength(1);
+
+    const notice = screen.getByTestId('invocation-secret-removed-notice');
+    expect(notice.textContent).toBe(expectedSentence);
+    expect(notice.className).toContain('text-muted-foreground');
+    expect(drawer.textContent).toContain(expectedSnippet);
+    expect(drawer.querySelectorAll('button, summary, a').length).toBeGreaterThan(0);
+    for (const control of drawer.querySelectorAll('button, summary, a')) {
+      expect(control.textContent ?? '').not.toMatch(/reveal|unmask|show value|show key|show secret/i);
+    }
+
+    const classes = [...drawer.querySelectorAll('[class]')].map((el) => el.getAttribute('class') ?? '').join(' ');
+    expect(classes).not.toMatch(/(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/);
+  });
+
+  it('shows the secret-removed sentence once across multiple marked fields, raw CAS log preview, and live stream text', async () => {
+    const expectedSentence = 'A value that looked like a key was removed before this run was stored. Your files were not changed.';
+
+    // 1. Multiple fields marked simultaneously -> still shown only once.
+    render(
+      <InvocationInspectorDrawer
+        detail={makeDetail({
+          prompt_parts: [{ section: 'system', origin: 'AgentSystem', content: `System ${SECRET_REMOVED_MARK}` }],
+          reasoning_text: `Reasoning ${SECRET_REMOVED_MARK}`,
+          output_text: `Answer ${SECRET_REMOVED_MARK}`,
+          error_message: `Error ${SECRET_REMOVED_MARK}`,
+        })}
+        apiBaseUrl={API_BASE}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
+    cleanup();
+
+    // 2. Raw CAS log blob preview: absent until the raw log text with the mark is shown, and gone when hidden.
+    const onLoadBlobText = vi.fn((): Promise<string> => Promise.resolve(`[stdout] token=${SECRET_REMOVED_MARK}`));
+    render(<InvocationInspectorDrawer detail={makeDetail()} apiBaseUrl={API_BASE} onLoadBlobText={onLoadBlobText} onClose={vi.fn()} />);
+    expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('invocation-log-blob-preview').textContent).toContain(SECRET_REMOVED_MARK);
+    });
+    expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
+    cleanup();
+
+    // 3. Live streamed log / activity holding the mark -> shown once with zero DESIGN.md violations.
+    const liveView: LiveActivityView = {
+      stateLabel: 'Writing',
+      elapsedLabel: '2.0 s',
+      tokens: null,
+      lastAction: 'Streaming output',
+      text: `Live stream line with ${SECRET_REMOVED_MARK}`,
+      reasoning: '',
+      toolCalls: [],
+      toolCallsTotal: null,
+      incomplete: false,
+      agentName: 'Frontend Dev',
+      cardCode: 'C-1',
+    };
+    render(<InvocationInspectorDrawer live={liveView} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    const drawer = screen.getByTestId('invocation-inspector-drawer');
+    expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
+    expect(screen.getByTestId('live-activity-text').textContent).toContain(SECRET_REMOVED_MARK);
+    const classes = [...drawer.querySelectorAll('[class]')].map((el) => el.getAttribute('class') ?? '').join(' ');
+    expect(classes).not.toMatch(/(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/);
   });
 });

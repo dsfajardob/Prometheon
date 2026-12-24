@@ -10,6 +10,7 @@
 use std::{collections::*, path::PathBuf, sync::Arc};
 
 use flow_contracts::{traits::ToolAccess, *};
+use flow_engine::mask_secrets;
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
@@ -33,7 +34,7 @@ impl BuilderStreamHub {
         if let Some(tx) = self.0.read().await.get(cid).cloned()
             && let Ok(s) = serde_json::to_string(frame)
         {
-            let _ = tx.send(s);
+            let _ = tx.send(mask_secrets(&s).into_owned());
         }
     }
     pub async fn subscribe(&self, cid: &BuilderChatId) -> broadcast::Receiver<String> {
@@ -153,7 +154,7 @@ async fn emit_log(es: &WorkspaceEventStore, rid: &RunId, stream: LogStream, text
         run_id: rid.clone(),
         node_id: nid,
         stream,
-        text,
+        text: mask_secrets(&text).into_owned(),
         timestamp_unix_ms: now_unix_ms(),
     };
     let _ = es.append(NewEvent::run(rid.clone(), None, ev)).await;
@@ -418,6 +419,7 @@ pub(crate) async fn run_builder_turn(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     cmd.program = program.to_string_lossy().into_owned();
     // Of the user's variables, only what the run environment filter passes: the default rules
@@ -491,15 +493,16 @@ pub(crate) async fn run_builder_turn(
     let out =
         exec_res.map_err(|e| Spec002ApiError::internal(format!("Builder harness failed: {e}")))?;
     if out.exit_code != 0 {
-        let msg = acc
+        let raw_msg = acc
             .err
             .unwrap_or_else(|| format!("Builder CLI exited with status {}", out.exit_code));
+        let msg = mask_secrets(&raw_msg).into_owned();
         st.builder_streams
             .publish(&chat.id, &json!({ "type": "error", "message": msg }))
             .await;
         return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
     }
-    let content = if !acc.text.trim().is_empty() {
+    let raw_content = if !acc.text.trim().is_empty() {
         acc.text
     } else if !acc.res.trim().is_empty() {
         st.builder_streams
@@ -509,7 +512,12 @@ pub(crate) async fn run_builder_turn(
     } else {
         out.stdout_text
     };
+    let content = mask_secrets(&raw_content).into_owned();
     tools.append(&mut acc.tools);
+    for t in &mut tools {
+        t.tool_name = mask_secrets(&t.tool_name).into_owned();
+        t.summary = mask_secrets(&t.summary).into_owned();
+    }
     let tokens = acc.tok.or_else(|| {
         (out.token_usage.input_tokens > 0 || out.token_usage.output_tokens > 0)
             .then_some(out.token_usage)

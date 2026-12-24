@@ -428,6 +428,8 @@ async fn setup_harness(mode: ScriptMode) -> TestResult<TestHarness> {
         environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(
             &root.join("data"),
         )),
+        attention: Arc::default(),
+        chat_dispatch: Arc::default(),
     };
     let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 
@@ -567,6 +569,7 @@ impl TestHarness {
                 fork_session: None,
                 stdin_prompt: None,
                 workspace_root: Some(ws.clone()),
+                sub_agents: None,
             },
             agent_snapshot: agent,
             prompt,
@@ -658,6 +661,7 @@ async fn loop_iterations_persist_distinct_rows_and_preserve_immutable_agent_snap
                     check_command: None,
                     publish_node_events: true,
                     cancel: CancellationToken::new(),
+                    coordinator: None,
                 },
             )
             .await;
@@ -842,6 +846,7 @@ async fn oversized_payloads_offload_to_cas_with_truncated_previews_and_asset_dow
                 check_command: None,
                 publish_node_events: true,
                 cancel: CancellationToken::new(),
+                coordinator: None,
             },
         )
         .await;
@@ -1154,6 +1159,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
             consult_system_parts: None,
             grants: ToolGrantSet::default(),
             mcp_servers: Vec::new(),
+            sub_agents: None,
         },
     );
     let cancel = CancellationToken::new();
@@ -1216,6 +1222,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
                 check_command: None,
                 publish_node_events: true,
                 cancel,
+                coordinator: None,
             },
         )
         .await;

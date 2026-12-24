@@ -210,6 +210,24 @@ pub struct HarnessCommandDef {
     pub output_parser: Option<String>,
 }
 
+/// How a CLI's own total for a run stands to the tokens of the sub-agents it started. Data of
+/// the CLI's definition file, set only once a recorded stream of that CLI shows it: a wrong
+/// `AddedSeparately` counts tokens twice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SubAgentTokenAccounting {
+    /// The run's total already has its sub-agents' tokens. Theirs are shown as a part of it
+    /// ("of which sub-agents") and added nowhere.
+    IncludedInParent,
+    /// The run's total leaves its sub-agents out. Each sub-agent's reported tokens are added to
+    /// the run once ("with its sub-agents").
+    AddedSeparately,
+    /// The CLI does not say, or nobody has checked. Nothing is added and the run says
+    /// "sub-agents not reported".
+    #[default]
+    NotReported,
+}
+
 /// `definitions/harnesses/<harness_id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessDefinitionFile {
@@ -258,6 +276,10 @@ pub struct HarnessDefinitionFile {
     /// variables that do hold something stay in the harness class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation_limits: Option<Vec<String>>,
+    /// How this CLI's total for a run stands to its sub-agents' tokens. Left out, it is
+    /// `NotReported`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agent_token_accounting: Option<SubAgentTokenAccounting>,
 }
 
 impl HarnessDefinitionFile {
@@ -476,6 +498,48 @@ mod tests {
                 "display_name":"Claude Code","binary_name":"claude","commands":[],"models":[]}"#,
         )?;
         assert_eq!(file.estimate_defaults, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_harness_file_declares_how_its_total_stands_to_its_sub_agents()
+    -> Result<(), serde_json::Error> {
+        use SubAgentTokenAccounting as A;
+        let cases = [
+            (
+                r#","sub_agent_token_accounting":"included_in_parent""#,
+                Some(A::IncludedInParent),
+            ),
+            (
+                r#","sub_agent_token_accounting":"added_separately""#,
+                Some(A::AddedSeparately),
+            ),
+            (
+                r#","sub_agent_token_accounting":"not_reported""#,
+                Some(A::NotReported),
+            ),
+            ("", None),
+        ];
+        for (key, want) in cases {
+            let json = format!(
+                r#"{{"schema_version":1,"harness_id":"x","harness_class":"X","display_name":"X",
+                    "binary_name":"x","commands":[],"models":[]{key}}}"#
+            );
+            let file: HarnessDefinitionFile = serde_json::from_str(&json)?;
+            assert_eq!(file.sub_agent_token_accounting, want, "{key}");
+            // A file that leaves it out is written back without it, and reads as not reported.
+            let back = serde_json::to_string(&file)?;
+            assert_eq!(
+                back.contains("sub_agent_token_accounting"),
+                want.is_some(),
+                "{back}"
+            );
+            let read = file.sub_agent_token_accounting.unwrap_or_default();
+            assert_eq!(read, want.unwrap_or(A::NotReported));
+        }
+        let unknown = r#"{"schema_version":1,"harness_id":"x","harness_class":"X","display_name":"X",
+            "binary_name":"x","commands":[],"models":[],"sub_agent_token_accounting":"doubled"}"#;
+        assert!(serde_json::from_str::<HarnessDefinitionFile>(unknown).is_err());
         Ok(())
     }
 }

@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentProfile,
-  AttentionItem,
-  AttentionKind,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
   CreateProjectRequest,
@@ -18,17 +16,13 @@ import type {
   SessionViewTab,
   TurnStatus,
 } from '@prometheon/contracts';
-import { gateGoOnLabel } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
-  computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   createBuilderApiClient,
   describeSessionStand,
   differingFolders,
-  specCheckWaits,
-  findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
@@ -36,11 +30,11 @@ import {
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
-  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
   AttentionResolutionDecision,
+  AttentionRow,
   BuilderApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -58,7 +52,6 @@ import {
   SectionHeading,
   StatTile,
 } from '@prometheon/ui';
-import { SpecCheckActions } from '../session/SpecChecksPanel';
 import {
   Folder,
   FolderOpen,
@@ -73,6 +66,8 @@ import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
+import { NeedsYouSection } from './NeedsYouSection';
+import { WhatHappenedSection } from './WhatHappenedSection';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -96,7 +91,7 @@ export interface HomeOverviewPageProps {
   ) => void;
   readonly onResolveAttention?:
     | ((
-        itemId: string,
+        item: AttentionRow,
         decision: AttentionResolutionDecision,
       ) => void | Promise<void>)
     | undefined;
@@ -136,23 +131,6 @@ export interface HomeOverviewPageProps {
     | undefined;
 }
 
-function formatRelativeTime(timestampMs: number): string {
-  const diffMs = Math.max(0, Date.now() - timestampMs);
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) {
-    return 'just now';
-  }
-  if (minutes < 60) {
-    return `${String(minutes)}m ago`;
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return `${String(hours)}h ago`;
-  }
-  const days = Math.floor(hours / 24);
-  return `${String(days)}d ago`;
-}
-
 function formatCompactTokens(tokens: number): string {
   if (tokens >= 1_000_000) {
     return `${(tokens / 1_000_000).toFixed(1)}M`;
@@ -161,50 +139,6 @@ function formatCompactTokens(tokens: number): string {
     return `${(tokens / 1_000).toFixed(1)}k`;
   }
   return String(tokens);
-}
-
-function getAttentionDecision(
-  kind: AttentionKind,
-): { readonly decision: AttentionResolutionDecision; readonly label: string } | null {
-  switch (kind) {
-    case 'HumanReviewGate':
-      return { decision: 'approve', label: 'Approve' };
-    case 'TurnWaitingForYou':
-    case 'AgentQuestion':
-      return { decision: 'continue', label: 'Continue' };
-    case 'FailedTurn':
-      return { decision: 'retry', label: 'Retry' };
-    case 'BlockedCard':
-    case 'QuotaWarning':
-    case 'ModelRemoved':
-    case 'BreakpointReached':
-    case 'BlockedTrigger':
-    case 'AppetiteExceeded':
-      return null;
-    default:
-      return kind satisfies never;
-  }
-}
-
-function getAttentionDotClass(kind: AttentionKind): string {
-  switch (kind) {
-    case 'HumanReviewGate':
-    case 'TurnWaitingForYou':
-      return 'bg-status-warning';
-    case 'AgentQuestion':
-      return 'bg-status-running';
-    case 'BlockedCard':
-    case 'FailedTurn':
-    case 'QuotaWarning':
-      return 'bg-status-error';
-    case 'ModelRemoved':
-    case 'BreakpointReached':
-    case 'BlockedTrigger':
-    case 'AppetiteExceeded':
-      return 'bg-status-warning';
-    default:
-      return kind satisfies never;
-  }
 }
 
 function getSessionStatusLightClass(status: SessionStatus): string {
@@ -320,9 +254,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const [deletingProjectId, setDeletingProjectId] = useState<ProjectId | null>(
     null,
   );
-  const [resolvingAttentionId, setResolvingAttentionId] = useState<
-    string | null
-  >(null);
   const [localErrorMessage, setLocalErrorMessage] = useState<string | null>(
     null,
   );
@@ -331,15 +262,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   >({});
 
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
-  const gates = useSessionStore((state) => state.gates);
-  const gateNotice = useSessionStore((state) => state.gateNotice);
-  // On a cold start the workbench hands the daemon client to the store after this page's own
-  // effects ran: the gates are read when the client is there, not only when the page mounts.
-  const sessionClient = useSessionStore((state) => state.client);
-  useEffect(() => {
-    if (sessionClient !== null) void useSessionStore.getState().loadGates(sessionClient);
-  }, [sessionClient]);
-  useEffect(() => (): void => { useSessionStore.getState().clearGateNotice(); }, []);
 
   const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
     () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
@@ -364,17 +286,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
       setPendingTemplateId(null);
     }
   };
-
-  // Triggers that fired but did not start their session are known only to the daemon.
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-
-  const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents, gates ?? []), ...daemonAttention],
-    [sessions, agents, gates, daemonAttention],
-  );
-  // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
-  const daemonNotices = useSessionStore((state) => state.daemonNotices);
-  const listedItems = useMemo(() => [...attentionItems, ...daemonNotices], [attentionItems, daemonNotices]);
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   const resumableSessions = useMemo<readonly Session[]>(
@@ -466,27 +377,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     setLocalErrorMessage(null);
     setLocalFieldErrors({});
     onClearProjectErrors?.();
-  }
-
-  async function handleResolveClick(
-    item: AttentionItem,
-    decision: AttentionResolutionDecision,
-  ): Promise<void> {
-    if (onResolveAttention === undefined) {
-      return;
-    }
-    setResolvingAttentionId(item.id);
-    try {
-      await onResolveAttention(item.id, decision);
-      // The read may have found a select-cards gate, which is never decided here: its cards are
-      // chosen on the Board.
-      const found = findGateForAttention(item, useSessionStore.getState().gates ?? [], sessions);
-      if (found?.kind === 'select_items') onOpenSession(item.session_id, 'board');
-    } finally {
-      setResolvingAttentionId((current) =>
-        current === item.id ? null : current,
-      );
-    }
   }
 
   async function submitCreateProject(): Promise<void> {
@@ -912,147 +802,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           </section>
         ) : null}
 
-        {/* 1. Needs you */}
-        <section
-          data-testid="home-section-needs-you"
-          aria-label="Needs you"
-          className="space-y-2"
-        >
-          <SectionHeading
-            title="Needs you"
-            count={attentionItems.length > 0 ? attentionItems.length : undefined}
-            countTestId="home-needs-you-count"
-          />
-          {gateNotice !== null && (gates ?? []).some((g) => g.gate_id === gateNotice.gateId) ? (
-            <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
-          ) : null}
-
-          {listedItems.length === 0 ? (
-            <p
-              data-testid="home-needs-you-empty"
-              className="text-[13px] text-muted-foreground"
-            >
-              Nothing is waiting on you.
-            </p>
-          ) : (
-            <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-              {listedItems.map((item) => {
-                const notice = item.kind === 'AppetiteExceeded';
-                const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
-                // A card is decided only at its open gate; without one its row only opens the board. So
-                // does the row of a turn that waits at a card's gate: the daemon refuses to go on with it.
-                const cardGateTurn = gate === null && (item.turn_id ?? null) !== null
-                  && (gates ?? []).some((g) => g.session_id === item.session_id && g.turn_id === item.turn_id && (g.card_id ?? null) !== null);
-                const boardOnly = (item.card_code ?? null) !== null || cardGateTurn;
-                const resolution =
-                  gate === null
-                    ? boardOnly ? null : getAttentionDecision(item.kind)
-                    : gate.kind === 'select_items'
-                      ? null
-                      : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
-                // A turn held by its spec check (failed, or could not run) is answered here, whichever list found it.
-                const checkTurn = sessions.find((x) => x.id === item.session_id)?.turns.find((t) => t.id === item.turn_id);
-                const checkFailed = !notice && specCheckWaits(checkTurn);
-                const isResolving = resolvingAttentionId === item.id;
-                const hasSessionTarget = item.session_id.trim().length > 0;
-                const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
-                const triggerId = item.trigger_id ?? null;
-                // A held breakpoint opens its own inspector in the Graph view, found by its id.
-                const breakpointId = item.kind === 'BreakpointReached' ? (item.breakpoint_id ?? null) : null;
-
-                return (
-                  <li
-                    key={item.id}
-                    data-testid={`attention-item-${item.id}`}
-                    className="flex items-center gap-3 px-4 py-3"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`size-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className={`truncate text-[13px] text-card-foreground ${notice ? '' : 'font-medium'}`}>
-                        {item.sentence}
-                      </p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {`${item.project_name} · ${item.session_title.length > 0 ? `${item.session_title} · ` : ''}`}
-                        <span className="tabular-nums">
-                          {formatRelativeTime(item.waiting_since_utc_ms)}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {hasSessionTarget && breakpointId !== null ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          testId={`attention-inspect-breakpoint-${item.id}`}
-                          onClick={(): void => {
-                            useSessionStore.getState().focusBreakpoint(breakpointId);
-                            onOpenSession(item.session_id, 'graph');
-                          }}
-                        >
-                          {item.action_label}
-                        </Button>
-                      ) : hasSessionTarget ? (
-                        <Button
-                          variant={notice ? 'link' : 'ghost'}
-                          size="sm"
-                          testId={`attention-open-session-${item.id}`}
-                          onClick={(): void => {
-                            if (gate?.kind === 'approve_card' && gate.card_id != null) {
-                              useSessionStore.getState().openCardDiff(item.session_id, gate.card_id);
-                            }
-                            onOpenSession(
-                              item.session_id,
-                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items' && gate?.kind !== 'approve_card' && !cardGateTurn
-                                ? 'turn'
-                                : 'board',
-                            );
-                          }}
-                        >
-                          {boardOnly ? 'Open the board' : 'Open session'}
-                        </Button>
-                      ) : null}
-
-                      {triggerProjectId !== null ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          testId={`attention-open-trigger-${item.id}`}
-                          onClick={(): void => {
-                            if (triggerId !== null) useProjectStore.getState().focusTrigger(triggerId);
-                            else useProjectStore.getState().setActiveTab('triggers');
-                            void onOpenProject(triggerProjectId);
-                          }}
-                        >
-                          {item.action_label}
-                        </Button>
-                      ) : null}
-
-                      {checkFailed && checkTurn !== undefined ? (
-                        <SpecCheckActions sessionId={item.session_id} turnId={checkTurn.id} testId={`attention-check-${item.id}`} variant="secondary" />
-                      ) : resolution !== null && onResolveAttention !== undefined ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isResolving}
-                          testId={`attention-resolve-${item.id}`}
-                          onClick={(): void => {
-                            void handleResolveClick(item, resolution.decision);
-                          }}
-                        >
-                          {isResolving ? 'Working…' : resolution.label}
-                        </Button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+        {/* 1. Needs you, then what happened */}
+        <NeedsYouSection
+          sessions={sessions}
+          onOpenSession={onOpenSession}
+          onOpenProject={onOpenProject}
+          onResolveAttention={onResolveAttention}
+        />
+        <WhatHappenedSection onOpenSession={onOpenSession} />
 
         {/* 2. Continue */}
         <section

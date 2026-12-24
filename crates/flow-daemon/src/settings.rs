@@ -5,14 +5,17 @@
 //! API router by `routes::build_router`.
 
 use std::{
+    collections::HashMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak},
 };
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, DaemonSettingsFile, DailyBackupSchedule, DisclaimerAcceptance,
-    FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
+    AppSettings, CoordinatorSettings, DaemonSettingsFile, DailyBackupSchedule,
+    DisclaimerAcceptance, FieldValidationError, HarnessId, ProcessWatchSettings,
+    SETTINGS_SCHEMA_VERSION, UnknownKeys,
 };
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
@@ -26,7 +29,7 @@ use crate::{
     stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
-pub(crate) const KNOWN_KEYS: [&str; 20] = [
+pub(crate) const KNOWN_KEYS: [&str; 21] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -47,7 +50,65 @@ pub(crate) const KNOWN_KEYS: [&str; 20] = [
     "notifications",
     "confirmations",
     "builder_billing_opt_in",
+    "process_watch",
 ];
+
+/// Upper bound on `ProcessWatchSettings::max_per_run` so one settings file cannot hold unbounded
+/// watched process rows in memory or per store write.
+pub const MAX_PROCESS_WATCH_PER_RUN: u32 = 1_000;
+
+/// Clamps `ProcessWatchSettings::max_per_run` to [`MAX_PROCESS_WATCH_PER_RUN`].
+#[must_use]
+pub fn clamp_process_watch(mut settings: ProcessWatchSettings) -> ProcessWatchSettings {
+    settings.max_per_run = settings.max_per_run.min(MAX_PROCESS_WATCH_PER_RUN);
+    settings
+}
+
+type ProcessWatchSlots = Mutex<HashMap<PathBuf, Weak<RwLock<ProcessWatchSettings>>>>;
+
+fn process_watch_slots() -> &'static ProcessWatchSlots {
+    static SLOTS: OnceLock<ProcessWatchSlots> = OnceLock::new();
+    SLOTS.get_or_init(ProcessWatchSlots::default)
+}
+
+fn canonical_data_dir_key(data_dir: &Path) -> PathBuf {
+    std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
+}
+
+/// Loads `AppSettings::process_watch` from `{data_dir}/settings.json` once at daemon boot and
+/// returns the shared in-memory handle updated whenever `/api/settings` writes `settings.json`.
+pub async fn load_live_process_watch_settings(
+    data_dir: &Path,
+) -> Arc<RwLock<ProcessWatchSettings>> {
+    let initial = read_user_settings(data_dir)
+        .await
+        .map(|s| clamp_process_watch(s.process_watch_or_default()))
+        .unwrap_or_default();
+    let key = canonical_data_dir_key(data_dir);
+    let mut slots = process_watch_slots()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    slots.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = slots.get(&key).and_then(Weak::upgrade) {
+        *existing.write().unwrap_or_else(PoisonError::into_inner) = initial;
+        return existing;
+    }
+    let handle = Arc::new(RwLock::new(initial));
+    slots.insert(key, Arc::downgrade(&handle));
+    handle
+}
+
+fn update_live_process_watch_settings(data_dir: &Path, settings: ProcessWatchSettings) {
+    let key = canonical_data_dir_key(data_dir);
+    let existing = process_watch_slots()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+        .and_then(Weak::upgrade);
+    if let Some(handle) = existing {
+        *handle.write().unwrap_or_else(PoisonError::into_inner) = clamp_process_watch(settings);
+    }
+}
 
 /// The settings key of the disclaimer acceptance. It is no setting a settings write names
 /// (not in [`KNOWN_KEYS`]): every write keeps the stored value, and only
@@ -64,6 +125,10 @@ const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
 /// (`DaemonSettingsFile::daily_backup`). Carried across every settings write and changed only by
 /// `/api/storage/settings` or the daily backup scheduler.
 const DAILY_BACKUP_KEY: &str = "daily_backup";
+
+/// The settings key of the app's coordinator settings (`DaemonSettingsFile::coordinator`).
+/// Carried across every settings write; only `/api/settings/orchestrator` changes it.
+const COORDINATOR_KEY: &str = "coordinator";
 
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
@@ -164,6 +229,8 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         notifications: parse_opt(obj, "notifications", &mut errors),
         confirmations: parse_opt(obj, "confirmations", &mut errors),
         builder_billing_opt_in: parse_opt(obj, "builder_billing_opt_in", &mut errors),
+        process_watch: parse_opt::<ProcessWatchSettings>(obj, "process_watch", &mut errors)
+            .map(clamp_process_watch),
         disclaimer_acceptance: None,
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
@@ -271,7 +338,9 @@ fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> 
             }
         }
     }
-    serde_json::from_value(Value::Object(kept))
+    let mut parsed: AppSettings = serde_json::from_value(Value::Object(kept))?;
+    parsed.process_watch = parsed.process_watch.map(clamp_process_watch);
+    Ok(parsed)
 }
 
 /// Takes out of `stored` every known key the patch does not name whose value does not parse on
@@ -396,6 +465,7 @@ async fn write_settings(
         // Carried over like the acceptance: only the emergency stop's hold changes it.
         triggers_held_since_utc_ms: held_in(stored),
         daily_backup: daily_backup_in(stored),
+        coordinator: coordinator_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
     })
@@ -425,6 +495,7 @@ async fn write_settings(
     state
         .concurrency
         .set_settings(settings.concurrency_or_default());
+    update_live_process_watch_settings(&state.data_dir, settings.process_watch_or_default());
     Ok(Json(settings))
 }
 
@@ -503,6 +574,11 @@ fn daily_backup_in(file: &Map<String, Value>) -> Option<DailyBackupSchedule> {
     serde_json::from_value(file.get(DAILY_BACKUP_KEY)?.clone()).ok()
 }
 
+/// The coordinator settings of a settings file, `None` when it has none (or they do not parse).
+pub(crate) fn coordinator_in(file: &Map<String, Value>) -> Option<CoordinatorSettings> {
+    serde_json::from_value(file.get(COORDINATOR_KEY)?.clone()).ok()
+}
+
 /// Reads the persisted opt-in daily backup schedule without writing anything (defaults to disabled).
 pub(crate) async fn read_daily_backup_schedule(
     data_dir: &Path,
@@ -536,6 +612,36 @@ where
     write_settings(state, &merged, kept, Some(&nothing), &stored)
         .await
         .map(|_| schedule)
+}
+
+/// The stored coordinator settings without writing anything (none stored: every key unset).
+pub(crate) async fn read_coordinator_settings(
+    data_dir: &Path,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let path = settings_file_path(data_dir);
+    let Some(text) = read_settings_raw(&path).await? else {
+        return Ok(CoordinatorSettings::default());
+    };
+    let file = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(&path, &err))?;
+    Ok(coordinator_in(&file).unwrap_or_default())
+}
+
+/// Stores `settings` whole (a key left out is unset) through the one settings writer, every
+/// other stored key kept as it is.
+pub(crate) async fn update_coordinator_settings(
+    state: &AppState,
+    settings: CoordinatorSettings,
+) -> Result<CoordinatorSettings, Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    let value = serde_json::to_value(&settings)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize: {err}")))?;
+    stored.insert(COORDINATOR_KEY.to_owned(), value);
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(|_| settings)
 }
 
 /// The disclaimer acceptance stored in the settings file, `None` when there is none (or it does
@@ -797,6 +903,7 @@ mod tests {
             notifications: Some(flow_contracts::NotificationPreferences::default()),
             confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
             builder_billing_opt_in: Some(vec!["ANTHROPIC_API_KEY".to_owned()]),
+            process_watch: Some(ProcessWatchSettings::default()),
             // Not a setting: only `POST /api/disclaimer/accept` writes it.
             disclaimer_acceptance: None,
         };
@@ -822,6 +929,7 @@ mod tests {
             "legacy_code_check_command",
             "default_orchestrator_harness",
             "builder_billing_opt_in",
+            "process_watch",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())
@@ -906,6 +1014,48 @@ mod tests {
         assert_eq!(settings.appearance, None);
         assert_eq!(settings.start_page, Some(flow_contracts::StartPage::Flows));
         assert_eq!(settings.keep_awake_while_running, Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn process_watch_parses_defaults_clamps_max_per_run_and_rejects_unknown_nested_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let empty = parse_settings_object(&serde_json::json!({}))
+            .map_err(|_| "empty settings object must parse")?;
+        assert_eq!(empty.process_watch, None);
+        assert_eq!(
+            empty.process_watch_or_default(),
+            ProcessWatchSettings::default()
+        );
+
+        let group_empty = parse_settings_object(&serde_json::json!({"process_watch": {}}))
+            .map_err(|_| "empty process_watch object must parse")?;
+        assert_eq!(
+            group_empty.process_watch,
+            Some(ProcessWatchSettings::default())
+        );
+
+        let clamped = parse_settings_object(&serde_json::json!({
+            "process_watch": { "poll_secs": 3, "min_duration_secs": 1, "max_per_run": 50_000 }
+        }))
+        .map_err(|_| "clamped process_watch must parse")?;
+        let pw = clamped.process_watch_or_default();
+        assert_eq!(
+            (pw.poll_secs.get(), pw.min_duration_secs, pw.max_per_run),
+            (3, 1, MAX_PROCESS_WATCH_PER_RUN)
+        );
+
+        assert!(
+            parse_settings_object(&serde_json::json!({"process_watch": {"poll_secs": 0}})).is_err()
+        );
+        let patch = serde_json::json!({"process_watch": {"bogus": 1}});
+        let parsed = parse_settings_object(&patch).map_err(|_| "patch must parse")?;
+        let typed = serde_json::to_value(parsed)?;
+        let obj = patch.as_object().ok_or("patch is an object")?;
+        assert_eq!(
+            dropped_patch_key("", obj, &typed).as_deref(),
+            Some("process_watch.bogus")
+        );
         Ok(())
     }
 }

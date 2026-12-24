@@ -295,7 +295,7 @@ async fn a_gate_wait_between_two_runs_of_a_card_is_not_active_work() -> TestResu
     let mut gate = None;
     for _ in 0..300 {
         let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
-        gate = items
+        gate = items["items"]
             .as_array()
             .into_iter()
             .flatten()
@@ -537,7 +537,7 @@ async fn launch_held(dirs: &Dirs) -> TestResult<(RunningDaemon, String, String)>
     let (d, sid) = launch(dirs, (cards, 0), held).await?;
     for _ in 0..300 {
         let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
-        let gate = (items.as_array().into_iter().flatten())
+        let gate = (items["items"].as_array().into_iter().flatten())
             .any(|i| i["session_id"] == json!(sid) && i["gate"].is_object());
         let s = ok(
             &d,

@@ -747,6 +747,7 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
@@ -828,6 +829,7 @@ async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a
             owned_paths: None,
             check_command: check,
             publish_node_events: true,
+            coordinator: None,
             cancel: CancellationToken::new(),
         };
         runner.run(&store, req).await;
