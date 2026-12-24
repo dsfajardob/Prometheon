@@ -22,6 +22,7 @@ import type {
   InspectableBlobRef,
   InvocationRecord,
   LinkedFolder,
+  PictureRequestId,
   PluginRegistry,
   PluginSurfaceScope,
   Project,
@@ -41,8 +42,8 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { computeAttentionItems, createPictureRequestApiClient, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, usePictureRequestStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, PictureRequestApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
@@ -55,6 +56,7 @@ import {
   Copy,
   FileText,
   GitBranch,
+  ImageIcon,
   Pause,
   Pencil,
   Plus,
@@ -76,6 +78,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
+import { PictureRequestDialog } from './PictureRequestDialog';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -148,6 +151,8 @@ export interface SessionWorkspaceProps {
   readonly documentsClient?: GitDeliveryApiClient | undefined;
   /** Reads what the cards took for the Plan and the Summary; without one no actuals are shown. */
   readonly estimateClient?: EstimateApiClient | undefined;
+  /** Reads and fulfils the session's picture requests; by default the daemon's, when there is one. */
+  readonly pictureClient?: PictureRequestApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -263,6 +268,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onCopyToProject,
     documentsClient,
     estimateClient,
+    pictureClient: pictureClientProp,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -403,6 +409,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [controlError, setControlError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
+  const pictureClient = useMemo<PictureRequestApiClient | null>(
+    () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
+    [pictureClientProp, effectiveClient, resolvedApiBaseUrl],
+  );
+  useEffect(() => {
+    if (pictureClient !== null) void usePictureRequestStore.getState().load(pictureClient, session.id);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again each time the session changes
+  }, [pictureClient, session.id, session.updated_at_utc_ms]);
+  const eventStreamClient = useSessionStore((s) => s.eventStreamClient);
+  useEffect(() => eventStreamClient?.subscribeGlobal({ onEvent: usePictureRequestStore.getState().applyFrame }), [eventStreamClient]);
+  const pictureRequests = usePictureRequestStore((s) => s.bySession[session.id]?.requests);
+  const waitingPicture = pictureRequests?.find((r) => r.state.state === 'pending');
+  const [openPictureId, setOpenPictureId] = useState<PictureRequestId | null>(null);
+  const openPicture = pictureRequests?.find((r) => r.id === openPictureId && r.state.state === 'pending');
+  const pictureAssetUrl = useCallback((hash: string): string => `${resolvedApiBaseUrl.replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`, [resolvedApiBaseUrl]);
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
@@ -900,6 +922,25 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </p>
       ) : null}
       <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
+      {waitingPicture !== undefined && !sessionEnded ? (
+        <div role="status" data-testid="session-picture-waiting" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
+          <span className="flex min-w-0 items-center gap-2">
+            <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium">Waiting for your picture</span>
+            <span className="truncate text-muted-foreground">{waitingPicture.name}</span>
+          </span>
+          <Button type="button" variant="ghost" size="sm" testId="session-picture-open" onClick={() => { setOpenPictureId(waitingPicture.id); }} className="h-6 shrink-0 text-xs text-status-warning hover:bg-status-warning/15 hover:text-status-warning">Hand in</Button>
+        </div>
+      ) : null}
+      {openPicture !== undefined && pictureClient !== null ? (
+        <PictureRequestDialog
+          request={openPicture}
+          client={pictureClient}
+          assetUrl={pictureAssetUrl}
+          onFulfilled={(done) => { usePictureRequestStore.getState().receive(done); setOpenPictureId(null); }}
+          onClose={() => { setOpenPictureId(null); }}
+        />
+      ) : null}
 
       <IdentityChangedNotice sessionId={session.id} folders={writableFolders} />
 
