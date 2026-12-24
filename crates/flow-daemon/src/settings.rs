@@ -764,8 +764,6 @@ mod tests {
             "local_model_server_url",
             "legacy_code_check_command",
             "default_orchestrator_harness",
-            // Its default, `DEFAULT_KEPT_ROUNDS`, is applied where rounds are compacted.
-            "kept_rounds",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())

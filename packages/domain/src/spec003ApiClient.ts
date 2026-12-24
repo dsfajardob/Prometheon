@@ -72,6 +72,8 @@ import type {
   ReviewCommentSide,
   ReviewCommentState,
   ReviseSessionSpecRequest,
+  RoundEnding,
+  RoundSummary,
   RoundTeamSummary,
   RoundTeamRole,
   RouteTarget,
@@ -91,10 +93,13 @@ import type {
   SessionPreflightCheck,
   SessionPreflightResponse,
   SessionRepeatState,
+  SessionRoundRecord,
+  SessionRoundsResponse,
   SessionStatus,
   SessionStop,
   SessionPlanResponse,
   StopCause,
+  StopRoundsRequest,
   StopWhen,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -357,6 +362,12 @@ export interface Spec003ApiClient {
   selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
   /** Pauses, stops now, resumes, cancels or finishes the session; the daemon answers with it. */
   controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
+  /** The session's rounds, oldest first, and how many keep their details (`GET /api/sessions/{id}/rounds`). */
+  getSessionRounds?: (sessionId: SessionId) => Promise<SessionRoundsResponse>;
+  /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
+  startRoundNow?: (sessionId: SessionId) => Promise<Session>;
+  /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
+  stopRounds?: (sessionId: SessionId, req: StopRoundsRequest) => Promise<Session>;
   /** Streams the session's events; after a dropped connection it asks only for what it missed. */
   connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
   /** The sessions a restart stopped and that still wait (`GET /api/recovery/banner`). */
@@ -2075,6 +2086,39 @@ export function parseSessionDashboardResponse(value: unknown, field: string = 'S
   };
 }
 
+const ROUND_ENDINGS: readonly RoundEnding[] = ['completed', 'ended_by_rule', 'failed', 'stopped'];
+
+function parseRoundSummary(value: unknown, field: string): RoundSummary {
+  const rec = expectRecord(value, field);
+  return { outputs: expectNumber(rec['outputs'], `${field}.outputs`), output_bytes: expectNumber(rec['output_bytes'], `${field}.output_bytes`) };
+}
+
+function parseSessionRoundRecord(value: unknown, field: string): SessionRoundRecord {
+  const rec = expectRecord(value, field);
+  const ending = rec['ending'];
+  const matched = ROUND_ENDINGS.find((e) => e === ending);
+  if (ending !== undefined && ending !== null && matched === undefined) throw new Error(`Invalid RoundEnding for ${field}.ending`);
+  const summary = rec['summary'];
+  return {
+    number: expectNumber(rec['number'], `${field}.number`),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(rec['ended_at_utc_ms'] !== undefined ? { ended_at_utc_ms: expectNullableNumber(rec['ended_at_utc_ms'], `${field}.ended_at_utc_ms`) } : {}),
+    ...(ending !== undefined ? { ending: matched ?? null } : {}),
+    ...(rec['reason'] !== undefined ? { reason: expectNullableString(rec['reason'], `${field}.reason`) } : {}),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    ...(summary !== undefined ? { summary: summary === null ? null : parseRoundSummary(summary, `${field}.summary`) } : {}),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/rounds`. */
+export function parseSessionRoundsResponse(value: unknown, field: string = 'SessionRoundsResponse'): SessionRoundsResponse {
+  const rec = expectRecord(value, field);
+  return {
+    rounds: expectArray(rec['rounds'], `${field}.rounds`).map((item, i) => parseSessionRoundRecord(item, `${field}.rounds[${String(i)}]`)),
+    kept_rounds: expectNumber(rec['kept_rounds'], `${field}.kept_rounds`),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2522,6 +2566,22 @@ export function createSpec003ApiClient(
       return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/${action}`,
         { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    getSessionRounds(sessionId: SessionId): Promise<SessionRoundsResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds`, { method: 'GET' }, (raw) => parseSessionRoundsResponse(raw));
+    },
+
+    startRoundNow(sessionId: SessionId): Promise<Session> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds/start-now`, { method: 'POST' }, (raw) => parseSession(raw, 'Session'));
+    },
+
+    stopRounds(sessionId: SessionId, req: StopRoundsRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds/stop`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSession(raw, 'Session'),
       );
     },

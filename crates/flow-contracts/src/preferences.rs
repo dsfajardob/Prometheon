@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AppSettings, EffortId, FieldValidationError, HarnessId, YoloConfig,
+    AppSettings, DEFAULT_KEPT_ROUNDS, EffortId, FieldValidationError, HarnessId, YoloConfig,
     session_runtime::{AfterRestartPolicy, ConcurrencySettings},
     settings::{
         DEFAULT_MAX_PARALLEL_CARDS, DEFAULT_STALL_STOP_MINUTES, DEFAULT_STALL_WARN_MINUTES,
@@ -193,6 +193,7 @@ pub fn preference_app_defaults() -> AppSettings {
         confirmations: Some(ConfirmationPreferences {
             skip: Some(Vec::new()),
         }),
+        kept_rounds: NonZeroU32::new(DEFAULT_KEPT_ROUNDS),
         ..AppSettings::default()
     }
 }
@@ -348,6 +349,7 @@ mod tests {
             "default_yolo.auto_answer_questions",
             "default_yolo.auto_resolve_gates",
             "keep_awake_while_running",
+            "kept_rounds",
             "locale.date_style",
             "locale.hour_cycle",
             "notifications.enabled",
