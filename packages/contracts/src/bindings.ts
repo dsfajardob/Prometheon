@@ -1015,7 +1015,12 @@ export type AttentionKind =
 /**  A custom agent's program was never read and approved by the person, or changed since. */
 "UnreadProgram" | 
 /**  A flow holds code nodes whose script the person has not read and approved. */
-"UnreadCodeNode";
+"UnreadCodeNode" | 
+/**
+ *  An agent asked the person to make a picture and hand it in: one item per request, and
+ *  the card or turn it stands for gives no item of its own.
+ */
+"PictureWanted";
 
 /**
  *  What `GET /api/attention` answers: everything that waits for the person and what happened

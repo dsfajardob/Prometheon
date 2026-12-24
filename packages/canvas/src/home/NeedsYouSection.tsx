@@ -67,6 +67,7 @@ function dotClass(kind: AttentionRow['kind']): string {
     case 'SessionPaused':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
+    case 'PictureWanted':
     case null:
       return 'bg-status-warning';
     default:
@@ -135,6 +136,7 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
     case 'AgentQuestion':
     case 'DeliveryWaiting':
     case 'AppetiteExceeded':
+    case 'PictureWanted':
     case null:
       return open();
     default:

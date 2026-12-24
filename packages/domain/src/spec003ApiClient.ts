@@ -948,6 +948,7 @@ function parseAttentionKind(value: unknown): AttentionKind | null {
     case 'QuotaExhausted':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
+    case 'PictureWanted':
       return value;
     default:
       return null;
