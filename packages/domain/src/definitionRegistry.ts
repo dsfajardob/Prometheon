@@ -36,7 +36,7 @@ import {
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
 import { isFlowCardProducing } from './kanbanRules';
-import { findSecretPatternMatches } from './secretScan';
+import { findSecretPatternMatches, hasBearerToken } from './secretScan';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
   expectArray,
@@ -106,11 +106,9 @@ export interface DefinitionRegistry {
 
 export { findSecretPatternMatches };
 
-const BEARER_TOKEN_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/;
-
 function scanDefinitionSecrets(rawText: string): readonly string[] {
   const hits = [...findSecretPatternMatches(rawText)];
-  if (BEARER_TOKEN_REGEX.test(rawText) && !hits.includes('bearer-token')) {
+  if (hasBearerToken(rawText) && !hits.includes('bearer-token')) {
     hits.push('bearer-token');
   }
   return hits;

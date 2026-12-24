@@ -14,45 +14,45 @@ use crate::custom_program::is_valid_env_var_name;
 
 const EMBEDDED_SECRET_PATTERNS_JSON: &str =
     include_str!("../../../definitions/secret-patterns.json");
-const MIN_VARIABLE_VALUE_LEN: usize = 16;
-const MIN_BEARER_TOKEN_LEN: usize = 12;
+pub(crate) const MIN_VARIABLE_VALUE_LEN: usize = 16;
+pub(crate) const MIN_BEARER_TOKEN_LEN: usize = 12;
 const PATTERNS_UNAVAILABLE_ID: &str = "secret-patterns-unavailable";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SecretCharset {
+pub(crate) enum SecretCharset {
     Key,
     UpperAlnum,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct KeyShape {
+pub(crate) struct KeyShape {
     id: String,
-    prefix: String,
-    charset: SecretCharset,
-    min_length: usize,
+    pub(crate) prefix: String,
+    pub(crate) charset: SecretCharset,
+    pub(crate) min_length: usize,
     #[serde(default)]
-    requires_digit: bool,
+    pub(crate) requires_digit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct LineMarker {
+pub(crate) struct LineMarker {
     id: String,
-    starts: String,
-    ends: String,
+    pub(crate) starts: String,
+    pub(crate) ends: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct SecretPatterns {
+pub(crate) struct SecretPatterns {
     schema_version: u32,
-    key_shapes: Vec<KeyShape>,
-    line_markers: Vec<LineMarker>,
-    key_variables: Vec<String>,
+    pub(crate) key_shapes: Vec<KeyShape>,
+    pub(crate) line_markers: Vec<LineMarker>,
+    pub(crate) key_variables: Vec<String>,
 }
 
 static SECRET_PATTERNS: OnceLock<Result<SecretPatterns, String>> = OnceLock::new();
 
-fn patterns() -> Result<&'static SecretPatterns, &'static str> {
+pub(crate) fn patterns() -> Result<&'static SecretPatterns, &'static str> {
     SECRET_PATTERNS
         .get_or_init(|| {
             let parsed: SecretPatterns = serde_json::from_str(EMBEDDED_SECRET_PATTERNS_JSON)
@@ -69,19 +69,19 @@ fn patterns() -> Result<&'static SecretPatterns, &'static str> {
         .map_err(String::as_str)
 }
 
-const fn is_key_byte(byte: u8) -> bool {
+pub(crate) const fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
 }
 
-const fn is_value_byte(byte: u8) -> bool {
+pub(crate) const fn is_value_byte(byte: u8) -> bool {
     is_key_byte(byte) || matches!(byte, b'/' | b'+' | b'=')
 }
 
-const fn is_bearer_byte(byte: u8) -> bool {
+pub(crate) const fn is_bearer_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'-' | b'/')
 }
 
-const fn matches_charset(byte: u8, charset: SecretCharset) -> bool {
+pub(crate) const fn matches_charset(byte: u8, charset: SecretCharset) -> bool {
     match charset {
         SecretCharset::Key => is_key_byte(byte),
         SecretCharset::UpperAlnum => byte.is_ascii_uppercase() || byte.is_ascii_digit(),
@@ -253,14 +253,27 @@ fn has_bearer_token(text: &str) -> bool {
             .iter()
             .take_while(|&&b| is_bearer_byte(b))
             .count();
-        if token_len >= MIN_BEARER_TOKEN_LEN {
+        let token = &bytes[token_start..token_start + token_len];
+        if token_len >= MIN_BEARER_TOKEN_LEN
+            && (bytes.get(token_start + token_len) == Some(&b'=') || has_token_sign(token))
+        {
             return true;
         }
     }
     false
 }
 
-fn is_secret_var_suffix(name: &str) -> bool {
+/// Whether the word after `Bearer` looks like a token, not English ("Bearer authentication"):
+/// a digit, or one of `-._~+/` with a letter or digit after it (a sentence's last `.` is no
+/// sign). An `=` right after the word is one too (`has_bearer_token`). The mask reads the same.
+fn has_token_sign(token: &[u8]) -> bool {
+    token.iter().any(u8::is_ascii_digit)
+        || token
+            .windows(2)
+            .any(|w| !w[0].is_ascii_alphanumeric() && w[1].is_ascii_alphanumeric())
+}
+
+pub(crate) fn is_secret_var_suffix(name: &str) -> bool {
     matches!(name, "API_KEY" | "SECRET" | "TOKEN" | "PASSWORD")
         || [
             "_KEY",

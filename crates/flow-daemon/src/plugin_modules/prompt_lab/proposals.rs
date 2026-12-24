@@ -7,8 +7,9 @@
 //! failed the reviews a stopped daemon left running (every running one not in `live`, the reviews
 //! this daemon runs), as a workspace store's write open fails the runs a stopped daemon left; a
 //! read opens the file read-only, takes no lock and creates nothing. Record text is bound, never
-//! formatted into SQL, a log line or an error: an error names the record's id. Nothing here emits
-//! an event: each write answers what its caller logs.
+//! formatted into SQL, a log line or an error: an error names the record's id, and it is stored
+//! with every key-shaped value replaced by `[secret removed]` (as the lab's other records are).
+//! Nothing here emits an event: each write answers what its caller logs.
 
 use std::collections::HashSet;
 
@@ -16,7 +17,8 @@ use flow_contracts::{
     LabProposalId, LabReview, LabReviewId, LabReviewSource, LabReviewStatus, Proposal,
     ProposalStatus, now_utc_ms,
 };
-use serde::de::DeserializeOwned;
+use flow_engine::mask_json_text;
+use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{Connection, SqliteConnection};
 
 use super::{routes::safe_id, store::LabStore};
@@ -27,6 +29,11 @@ type ApiResult<T> = Result<T, Spec002ApiError>;
 /// The `detail` of a review that a stopped daemon or turning off the plugin left running.
 pub const LEFT_RUNNING: &str =
     "This review did not finish: the daemon stopped, or the plugin was turned off, while it ran.";
+
+/// A record's JSON as it is stored: key-shaped values masked so that it still parses.
+fn stored_json(record: &impl Serialize) -> serde_json::Result<String> {
+    Ok(mask_json_text(&serde_json::to_string(record)?).into_owned())
+}
 
 /// What a record rests on, as its first column.
 fn source_key(source: &LabReviewSource) -> ApiResult<String> {
@@ -128,7 +135,7 @@ pub async fn save_review(
         sqlx::query("INSERT INTO reviews (experiment_id, k, json) VALUES (?1, ?2, ?3)")
             .bind(key)
             .bind(id.as_str())
-            .bind(serde_json::to_string(review)?)
+            .bind(stored_json(review)?)
             .execute(&mut *tx)
             .await?;
         Ok::<_, DaemonError>(tx.commit().await?)
@@ -171,7 +178,7 @@ pub async fn finish_review(
              OR (json_extract(json, '$.status') = 'failed' \
              AND json_extract(json, '$.detail') = ?4))",
         )
-        .bind(serde_json::to_string(&done)?)
+        .bind(stored_json(&done)?)
         .bind(&key)
         .bind(id.as_str())
         .bind(LEFT_RUNNING)
@@ -184,7 +191,7 @@ pub async fn finish_review(
             sqlx::query("INSERT INTO proposals (experiment_id, k, json) VALUES (?1, ?2, ?3)")
                 .bind(&key)
                 .bind(p.proposal_id.as_str())
-                .bind(serde_json::to_string(p)?)
+                .bind(stored_json(p)?)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -216,7 +223,7 @@ pub async fn settle_proposal(
         let sql = "UPDATE proposals SET json = ?1 WHERE k = ?2 \
                    AND json_extract(json, '$.status') = ?3";
         let done = sqlx::query(sql)
-            .bind(serde_json::to_string(settled)?)
+            .bind(stored_json(settled)?)
             .bind(id.as_str())
             .bind(serde_json::to_value(from)?.as_str().map(str::to_owned))
             .execute(&mut conn)

@@ -5950,9 +5950,9 @@ impl Driver {
             let text = match &value {
                 FlowValue::Text(text) => text.clone(),
                 FlowValue::Asset(file) => file.filename.clone(),
-                FlowValue::Json(_) | FlowValue::Skip | FlowValue::Workspace(_) => {
-                    format!("{value:?}")
-                }
+                // A Data or Verdict answer reads as its JSON, not as Rust's debug text.
+                FlowValue::Json(json) => json.to_string(),
+                FlowValue::Skip | FlowValue::Workspace(_) => format!("{value:?}"),
             };
             let summary = if is_integration && ensure_no_secret(&text).is_err() {
                 SECRET_FINDING_REPLACEMENT.to_owned()
@@ -7693,10 +7693,10 @@ impl Driver {
                 for draft in drafts {
                     if ensure_no_secret(&draft.title).is_err()
                         || ensure_no_secret(&draft.brief).is_err()
-                        || draft
-                            .folder_id
-                            .as_ref()
-                            .is_some_and(|f| ensure_no_secret(f).is_err())
+                        || draft.folder_id.as_ref().is_some_and(|f| {
+                            ensure_no_secret(f).is_err()
+                                || f.contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
+                        })
                     {
                         continue;
                     }

@@ -14,6 +14,7 @@ use flow_contracts::{
     ConversationRecord, ConversationsResponse, NodeId, RunId, SessionId, StepId, TurnId,
     projects_agents::SubmitOutputPayload,
 };
+use flow_engine::{mask_json_text, mask_secrets};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 
@@ -113,6 +114,7 @@ impl WorkspaceDb {
         card_id: Option<&CardId>,
     ) -> Result<(), DaemonError> {
         let kind = serde_json::to_value(m.kind)?;
+        let content = mask_secrets(&m.content);
         sqlx::query(
             "INSERT INTO agent_messages (id, conversation_id, thread_id, sender, recipient, kind,
                 content, invocation_id, created_at_utc_ms, turn_id, card_id)
@@ -124,7 +126,7 @@ impl WorkspaceDb {
         .bind(m.sender.as_str())
         .bind(m.recipient.as_str())
         .bind(kind.as_str())
-        .bind(&m.content)
+        .bind(content.as_ref())
         .bind(m.invocation_id.as_deref())
         .bind(m.created_at_utc_ms)
         .bind(turn_id.map(|t| t.0.as_str()))
@@ -282,7 +284,7 @@ impl WorkspaceDb {
             .bind(sender)
             .bind(recipient)
             .bind(kind)
-            .bind(content)
+            .bind(mask_secrets(content).as_ref())
             .bind(inv_id)
             .bind(pair.created_at_utc_ms)
             .bind(pair.card_id.map(CardId::as_str))
@@ -346,9 +348,10 @@ impl WorkspaceDb {
         let mut payload = payload.clone();
         payload.decisions = payload.decisions.filter(|d| !d.is_empty());
         let json = serde_json::to_string(&payload)?;
+        let masked = mask_json_text(&json);
         sqlx::query("UPDATE invocations SET output_json = ?2 WHERE id = ?1")
             .bind(invocation_id)
-            .bind(json)
+            .bind(masked.as_ref())
             .execute(self.pool())
             .await?;
         Ok(())

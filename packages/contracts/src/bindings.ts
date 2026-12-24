@@ -8168,7 +8168,19 @@ revision?: number | null } |
  *  an agent or the app. Carries the message as the API gives it and is stored in the same
  *  transaction as the message's row. The session engine does not act on it.
  */
-{ type: "chat_message"; message: ChatMessage };
+{ type: "chat_message"; message: ChatMessage } | 
+/**
+ *  The texts a workspace stored before masking were cleaned at its store's upgrade
+ *  (FTR-MASKING): key-shaped values replaced by the mark in its records and run logs, and the
+ *  raw logs and stored blobs that held one removed. Logged once, in the workspace's system
+ *  session; it gives numbers only, never a value, a path or a pattern.
+ */
+{ type: "old_texts_cleaned"; records_changed: number; logs_changed: number; logs_removed: number; blobs_removed: number; 
+/**
+ *  `false` while the cleaning is not finished (a file could not be written): the next
+ *  write open goes on with it and the copies of the store taken before the upgrade stay.
+ */
+finished: boolean };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in

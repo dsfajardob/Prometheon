@@ -383,6 +383,8 @@ async fn agent_data_field_repairs_once_keeps_extra_fields_and_records_dashboard_
         let recorded = &quote_turn.outputs.first().ok_or("missing Quote output")?.summary;
         assert!(recorded.contains("currency") && recorded.contains("EUR"), "{recorded}");
         assert!(recorded.contains("vendor") && recorded.contains("Acme"), "{recorded}");
+        // The Turn view reads the answer as JSON, not as Rust's debug text (EPC-018 gate A3).
+        assert!(recorded.contains(r#""currency":"EUR""#), "{recorded}");
 
         assert_eq!(call_count(&root, "SUMMARY_AGENT_MARKER"), 1);
         let sum_prompt = call_prompt(&root, "SUMMARY_AGENT_MARKER", 1)?;

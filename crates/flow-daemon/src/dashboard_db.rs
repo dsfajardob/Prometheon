@@ -6,7 +6,8 @@
 )]
 
 //! Workspace-scoped SQLite persistence for Round Dashboard pins, points, and the 20-round
-//! unpinned KPI retention window (`<workspace>/.prometheon/store.db`, HC8).
+//! unpinned KPI retention window (`<workspace>/.prometheon/store.db`, HC8). A point's value is
+//! stored with key-shaped values masked (MASKING).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -197,7 +198,7 @@ async fn upsert_point_tx(
         .bind(point.session_id.as_str())
         .bind(i64::from(point.round))
         .bind(point.pin_name.trim())
-        .bind(&point.value_json)
+        .bind(flow_engine::mask_json_text(&point.value_json).as_ref())
         .bind(dashboard_value_kind_to_str(point.value_kind))
         .bind(trim_opt(point.unit.as_deref()))
         .bind(trim_opt(point.flow_version_id.as_deref()))

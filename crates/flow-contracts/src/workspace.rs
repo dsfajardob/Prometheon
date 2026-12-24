@@ -162,12 +162,17 @@ impl WorkspacePaths {
         )
     }
 
+    /// `runs/<run_id>/scratch`: the folder of a run's [`Self::run_scratch_dir`]s.
+    #[must_use]
+    pub fn run_scratch_root(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("scratch"))
+    }
+
     /// `runs/<run_id>/scratch/<node_id>`: the throwaway folder of one node of a run.
     #[must_use]
     pub fn run_scratch_dir(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
         Some(
-            self.run_dir(run_id)?
-                .join("scratch")
+            self.run_scratch_root(run_id)?
                 .join(segment(node_id.as_str())?),
         )
     }
@@ -224,13 +229,16 @@ impl WorkspacePaths {
         )
     }
 
+    /// `sessions`: one folder per session.
+    #[must_use]
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
+    }
+
     /// `sessions/<session_id>/docs`: a session's private documents (DOCUMENTS-04).
     #[must_use]
     pub fn session_docs_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        let session = self
-            .root
-            .join("sessions")
-            .join(segment(session_id.as_str())?);
+        let session = self.sessions_dir().join(segment(session_id.as_str())?);
         Some(session.join("docs"))
     }
 
@@ -257,11 +265,16 @@ impl WorkspacePaths {
         Some(self.session_changes_dir(session_id)?.join(file_name))
     }
 
+    /// `sessions/<session_id>/rounds`: the folder of a session's [`Self::session_round_dir`]s.
+    #[must_use]
+    pub fn session_rounds_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("rounds"))
+    }
+
     /// `sessions/<session_id>/rounds/<round>`: what a session's nodes returned in one round.
     #[must_use]
     pub fn session_round_dir(&self, session_id: &SessionId, round: NonZeroU32) -> Option<PathBuf> {
-        let rounds = self.session_docs_dir(session_id)?.with_file_name("rounds");
-        Some(rounds.join(round.to_string()))
+        Some(self.session_rounds_dir(session_id)?.join(round.to_string()))
     }
 
     /// One node's file in that folder: `<node_id>.json` for data, a verdict or cards,
