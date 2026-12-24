@@ -15,6 +15,7 @@ import type {
   DeliveryPolicy,
   DisabledImpactSeverity,
   DisabledNodeEffect,
+  FieldValidationError,
   FlowGraph,
   FlowId,
   FlowNode,
@@ -49,6 +50,7 @@ import {
   isDisclaimerRequired,
   isYoloOn,
   parseAndValidateSessionTemplateJson,
+  Spec002ApiError,
   useAppSettingsStore,
   useDisclaimerStore,
   usePluginsStore,
@@ -81,7 +83,8 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
-import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
+import { extractInputFields, formatLaunchSummary, isRepeatField, setNodeEnabled } from './launchFormHelpers';
+import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -402,6 +405,8 @@ function NewSessionModalBody(
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  // The fields a refused start named; the repeat part says its own at its field.
+  const [launchFields, setLaunchFields] = useState<readonly FieldValidationError[]>([]);
   const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
   // Opening the form reads whether the disclaimer is accepted; unaccepted, it shows inline.
   const disclaimerView = useDisclaimerStore((s) => s.view);
@@ -846,7 +851,7 @@ function NewSessionModalBody(
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
-  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title]))) : [];
+  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title])), selectedFlow?.ui_meta?.repeat ?? null) : [];
   const impactEffects: DisabledNodeEffect[] = offNodes.map((node) => {
     const found = preflight?.report.checks.find((c) => c.node_id === node.id && c.id.startsWith('node_turned_off'));
     return {
@@ -872,6 +877,7 @@ function NewSessionModalBody(
     setSubmitting(true);
     setLaunchError(null);
     setLaunchIdentityBlockers([]);
+    setLaunchFields([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
@@ -882,7 +888,11 @@ function NewSessionModalBody(
       const refused = isDisclaimerRequired(err);
       if (refused) await useDisclaimerStore.getState().load();
       const latest = useDisclaimerStore.getState().view;
-      if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      const fields = err instanceof Spec002ApiError ? err.fields : [];
+      const atRepeat = fields.length > 0 && fields.every((f) => isRepeatField(f.field));
+      setLaunchFields(fields);
+      if (atRepeat) setShowChange(true);
+      else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
@@ -1162,21 +1172,7 @@ function NewSessionModalBody(
                 </div>
                 {showChange ? (
                   <div data-testid="new-session-change-panel" className="space-y-2 border-t border-border pt-3">
-                    <label className="flex items-center gap-2">
-                      <span className={LABEL_CLASS}>Stop after rounds</span>
-                      <input
-                        type="number"
-                        min={1}
-                        data-testid="new-session-max-rounds"
-                        value={choices.max_rounds ?? ''}
-                        placeholder="Flow limit"
-                        onChange={(e) => {
-                          const n = Number.parseInt(e.target.value, 10);
-                          setChoices((c) => ({ ...c, max_rounds: Number.isFinite(n) && n > 0 ? n : null }));
-                        }}
-                        className={`${FIELD_CLASS} w-24 tabular-nums`}
-                      />
-                    </label>
+                    <RepeatLaunchSection key={selectedFlowId ?? ''} flow={selectedFlow} choices={choices} errors={launchFields} onChange={(update) => { setLaunchFields([]); setChoices(update); }} />
                     {agentNodes.map((node) => {
                       const sessionOv = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes;
                       const flowOv = ('Agent' in node.kind ? node.kind.Agent.overrides : null) ?? node.ui_meta?.override_patch ?? null;
