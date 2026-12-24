@@ -4,7 +4,7 @@
 //! version and unfinished-card deletion guard, step checks with their document lock, card and
 //! session estimates, the plan's card waves, owner routing along the flow's router edges, what a
 //! step takes of the values in its reach, the graph a session runs, and the rounds a session
-//! repeats (HC7, zero I/O).
+//! repeats, and the rules of a session tree (HC7, zero I/O).
 
 pub mod advice;
 pub mod appetite;
@@ -32,5 +32,6 @@ pub mod slice_compiler;
 pub mod spec_check;
 pub mod state;
 pub mod take_back;
+pub mod tree;
 pub mod waves;
 pub mod yolo;
