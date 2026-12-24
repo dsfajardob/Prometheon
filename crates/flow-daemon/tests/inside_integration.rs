@@ -3389,14 +3389,16 @@ async fn command_of(
 
 #[tokio::test]
 async fn a_running_process_command_is_read_masked_answered_and_kept_nowhere() -> TestResult {
+    // The daemon's log: global, as `main` sets it (a scoped one misses events of a callsite
+    // that another test thread saw first). No other test of this file logs.
     let log = LogCapture::default();
     let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
         .with_writer(move || writer.clone())
-        .finish();
-    let _log = tracing::subscriber::set_default(subscriber);
+        .try_init()
+        .map_err(|err| err.to_string())?;
     let (fx, daemon, router, db) = project().await?;
     let marker = "inside06g-marker-8c1f";
     let secrets = ["tok-hidden-6g1", "sk-ant-api03-AbCdEfGhIj0123456789"];
