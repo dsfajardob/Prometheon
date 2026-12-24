@@ -224,6 +224,26 @@ async fn usage(d: &RunningDaemon, store: &WorkspaceStore, sid: &SessionId) -> Te
     Ok(json!({"turns": turns, "agents": agents, "invoked": [invoked.0, invoked.1], "pins": pins}))
 }
 
+/// The session once its driver is gone, as the driver left it (polled at most 60 s). Its status
+/// alone does not say that it ended: between two steps, and while a round starts, its turns give
+/// a `Paused` with no reason (one done, the next pending) while the driver goes on to the next
+/// step (`edit_session_logged`), and a poll that lands there must not stop.
+async fn driven_out(d: &RunningDaemon, sid: &SessionId) -> TestResult<Value> {
+    let mut s = Value::Null;
+    for _ in 0..3000 {
+        // Read before the session: with no driver left, the read holds the driver's last write.
+        let driving = d.state().session_drivers.driving(sid);
+        s = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null)
+            .await?
+            .1;
+        if !driving {
+            return Ok(s);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err(format!("the session was still driven after 60 s: {s}").into())
+}
+
 fn assert_one_line(round: &Value) {
     let summary = &round["row"]["summary"];
     assert!(
@@ -278,24 +298,7 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let sid = SessionId::new(body["id"].as_str().ok_or("no id")?);
-    let mut s = Value::Null;
-    for _ in 0..600 {
-        s = send(
-            &d,
-            Method::GET,
-            &format!("/api/sessions/{sid}"),
-            Value::Null,
-        )
-        .await?
-        .1;
-        if !matches!(
-            s["status"].as_str(),
-            Some("Running" | "BetweenRounds" | "Pausing")
-        ) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let s = driven_out(&d, &sid).await?;
     assert_eq!(
         serde_json::from_value::<SessionStatus>(s["status"].clone())?,
         SessionStatus::Completed,
