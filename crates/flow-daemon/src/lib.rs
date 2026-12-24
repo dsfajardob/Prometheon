@@ -31,6 +31,7 @@ pub mod card_reviews_routes;
 pub mod catalog_routes;
 pub(crate) mod change_sets;
 pub mod change_sets_db;
+pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
 pub mod code_executor;
