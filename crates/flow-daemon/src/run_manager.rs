@@ -14,8 +14,8 @@ use flow_contracts::{
     AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
     ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
     FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
-    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef,
-    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
+    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabReviewId,
+    LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
     LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
     NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
     Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
@@ -32,7 +32,7 @@ use flow_engine::{
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
     ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_for_output,
+    compose_system_prompt_with_runtime_parts,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -61,8 +61,9 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
-        apply_session_context_with_peers, apply_talk_roster, grant_talk_lines,
-        plan_answer_only_peers, plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
+        apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
+        grant_step_app_tools, grant_talk_lines, plan_answer_only_peers, plan_nodes,
+        refresh_main_parts, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -476,6 +477,30 @@ impl DaemonEventSink {
 
     async fn total_tokens(&self) -> TokenUsage {
         self.projection.lock().await.total_tokens
+    }
+
+    /// Records token usage spent by a node invocation that ended cleanly as `Cancelled` (such as an
+    /// `ask_user` round) before the coordinator skipped normal `NodeExecutionResult` telemetry.
+    pub async fn record_cancelled_node_tokens(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        iteration: u32,
+        token_usage: TokenUsage,
+    ) {
+        if token_usage.total() == 0 {
+            return;
+        }
+        let run_tokens = self.total_tokens().await.saturating_add(&token_usage);
+        self.emit(RunEvent::NodeTelemetry {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            iteration,
+            token_usage,
+            run_tokens,
+            quota_status: QuotaStatus::Healthy,
+        })
+        .await;
     }
 
     /// Flushes any buffered log chunks immediately.
@@ -896,6 +921,9 @@ pub enum RunLaunch {
         agent: Option<Box<AgentProfile>>,
         /// The Prompt Lab cell it runs for: it takes a place from the pool like any run.
         lab: Option<LabRunRef>,
+        /// The Prompt Lab review it runs for: it takes a place from the pool as a lab run does.
+        /// Never set together with `lab`.
+        review: Option<LabReviewId>,
     },
 }
 
@@ -980,6 +1008,8 @@ pub struct RunManager {
     stopping: Arc<AtomicBool>,
     /// One place per workspace that is not a Git repository: its runs share the folder.
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
+    /// The session chat replies in flight, cut by Stop now and Cancel of their session.
+    coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1208,7 +1238,18 @@ impl RunManager {
             registry: Arc::new(RwLock::new(RunRegistry::default())),
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
+            coordinator_runs: crate::coordinator_runner::CoordinatorRuns::default(),
         }
+    }
+
+    /// The runner every invocation goes through: a session chat reply runs on it too.
+    pub(crate) const fn invocation_runner(&self) -> &InvocationRunner {
+        &self.invocation_runner
+    }
+
+    /// The session chat replies in flight.
+    pub const fn coordinator_runs(&self) -> &crate::coordinator_runner::CoordinatorRuns {
+        &self.coordinator_runs
     }
 
     /// The one Git configuration of every identity read and commit of the daemon's Git drivers
@@ -1456,6 +1497,8 @@ impl RunManager {
             RunLaunch::Trial {
                 workspace_root,
                 brief,
+                lab,
+                review,
                 ..
             } => {
                 if brief.trim().is_empty() {
@@ -1463,6 +1506,13 @@ impl RunManager {
                         "brief",
                         "required",
                         "Provide a non-empty trial brief",
+                    )));
+                }
+                if lab.is_some() && review.is_some() {
+                    return Err(StartRunError::Spec002(field_err(
+                        "review",
+                        "lab_and_review",
+                        "A trial runs for a lab cell or for a review, never both",
                     )));
                 }
                 validate_run_workspace(workspace_root, data_dir).await?
@@ -1517,9 +1567,9 @@ impl RunManager {
         };
 
         let is_trial = matches!(&launch, RunLaunch::Trial { .. });
-        let lab = match &launch {
-            RunLaunch::Trial { lab, .. } => lab.clone(),
-            RunLaunch::Graph { .. } | RunLaunch::Config { .. } => None,
+        let (lab, review) = match &launch {
+            RunLaunch::Trial { lab, review, .. } => (lab.clone(), review.clone()),
+            RunLaunch::Graph { .. } | RunLaunch::Config { .. } => (None, None),
         };
         let git_workspace = if is_trial {
             None
@@ -1556,11 +1606,27 @@ impl RunManager {
                     Some((n.id.clone(), ov.clone()))
                 })
                 .collect(),
-            RunLaunch::Config { .. } | RunLaunch::Trial { .. } => BTreeMap::new(),
+            // The binder runs a flow file's agent with its node's overrides: the planned agent,
+            // and so the environment chosen for it, follows them.
+            RunLaunch::Config { config, .. } => (config.agents.iter())
+                .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
+                .collect(),
+            // A Prompt Lab run (a cell or the judge) starts no sub-agents: the person confirmed
+            // its cost from an estimate of its prompt alone, and the judge only reads. The same
+            // switch is set on the trial flow's own node below, which the binder reads.
+            RunLaunch::Trial { lab: Some(_), .. } => BTreeMap::from([(
+                NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
+                AgentOverride {
+                    sub_agents: Some(false),
+                    ..AgentOverride::default()
+                },
+            )]),
+            RunLaunch::Trial { .. } => BTreeMap::new(),
         };
 
         let mut trial_meta = None;
         let mut session = None;
+        let mut authored_session_flow = None;
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1669,6 +1735,9 @@ impl RunManager {
                         fields,
                     });
                 }
+                if session.is_some() {
+                    authored_session_flow = Some(Box::new(flow.clone()));
+                }
                 bind_flow_graph(
                     flow,
                     &workspace.workspace_root,
@@ -1686,12 +1755,23 @@ impl RunManager {
                 workspace_root: _,
                 brief,
                 agent,
-                lab: _,
+                lab,
+                review,
             } => {
                 if let Some(agent) = agent {
                     agents_btree.insert(agent_id.clone(), *agent);
                 }
-                let authored = trial_flow(&agent_id, &brief);
+                let mut authored = trial_flow(&agent_id, &brief);
+                // A lab trial and a Coach review both run with sub-agents off: a review keeps to
+                // its tool limits, and a sub-agent would bring its own tools.
+                let no_sub_agents = lab.is_some() || review.is_some();
+                for node in &mut authored.nodes {
+                    if let (true, NodeKind::Agent { overrides, .. }) =
+                        (no_sub_agents, &mut node.kind)
+                    {
+                        overrides.get_or_insert_default().sub_agents = Some(false);
+                    }
+                }
                 validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
                 let bound = bind_flow_graph(
                     authored,
@@ -1786,7 +1866,7 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
-        let answer_only_peers = if is_trial {
+        let mut answer_only_peers = if is_trial {
             BTreeMap::new()
         } else {
             plan_answer_only_peers(
@@ -1803,11 +1883,32 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
+        grant_step_app_tools(&flow, &mut planned);
+        let question_parts = Box::new(match authored_session_flow.take() {
+            Some(authored) => {
+                let flow_policy = authored.ui_meta.as_ref().and_then(|m| m.question_policy);
+                let peer_part = flow_engine::question_instructions(
+                    flow_engine::effective_question_policy(flow_policy, None),
+                    false,
+                );
+                for peer in answer_only_peers.values_mut() {
+                    peer.prompt.system_parts.push(peer_part.clone());
+                    if peer.snapshot.system_prompt.trim().is_empty() {
+                        peer.snapshot.system_prompt.clone_from(&peer_part.content);
+                    } else {
+                        peer.snapshot.system_prompt =
+                            format!("{}\n\n{}", peer.snapshot.system_prompt, peer_part.content);
+                    }
+                }
+                grant_question_asking(&authored, &mut planned)
+            }
+            None => BTreeMap::new(),
+        });
         let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds, mcp) =
             if is_trial {
                 Default::default()
             } else {
-                apply_workspace_library_injection(
+                Box::pin(apply_workspace_library_injection(
                     &mut flow,
                     &workspace,
                     data_dir,
@@ -1818,6 +1919,7 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     NodeToolWiring {
                         planned: &planned,
+                        question_parts: &question_parts,
                         endpoint: &self.invocation_runner.endpoint,
                         helper: &self.invocation_runner.helper,
                         modules: &self.invocation_runner.tools.host_modules,
@@ -1829,9 +1931,10 @@ impl RunManager {
                         session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
                         is_git_workspace,
                     },
-                )
+                ))
                 .await
             };
+        drop(question_parts);
         // The host modules offered to its nodes end with the run, or here on an early return.
         let svc = &self.invocation_runner.tools;
         let offers = (
@@ -2020,15 +2123,32 @@ impl RunManager {
             None => BTreeMap::new(),
         };
         let session = match session.zip(project) {
-            Some((ctx, project)) => Some(apply_session_context_with_peers(
-                &mut flow,
-                &mut planned,
-                &answer_only_peers,
-                &ctx,
-                project,
-                &talk,
-                &pinned,
-            )),
+            Some((ctx, project)) => {
+                let scope = match ctx.card.as_ref() {
+                    Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
+                    None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
+                };
+                let mut answered = BTreeMap::new();
+                for node_id in planned.keys() {
+                    let rows = db
+                        .questions_of_scope(&ctx.session_id, &scope, node_id)
+                        .await
+                        .unwrap_or_default();
+                    if rows.iter().any(|q| q.answered_by.is_some()) {
+                        answered.insert(node_id.clone(), rows);
+                    }
+                }
+                Some(apply_session_context_with_answers(
+                    &mut flow,
+                    &mut planned,
+                    &answer_only_peers,
+                    &ctx,
+                    project,
+                    &talk,
+                    &pinned,
+                    &answered,
+                ))
+            }
             None => {
                 apply_talk_roster(&mut flow, &mut planned, &answer_only_peers, &talk);
                 None
@@ -2064,7 +2184,8 @@ impl RunManager {
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
                 .with_submit_commits(is_git_workspace)
-                .with_plugin_servers(plugin_servers),
+                .with_plugin_servers(plugin_servers)
+                .with_event_sink(Arc::clone(&sink)),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
@@ -2072,7 +2193,8 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
-            bypass: (is_trial && lab.is_none()).then_some(PermitBypassReason::Trial),
+            bypass: (is_trial && lab.is_none() && review.is_none())
+                .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
@@ -2199,6 +2321,9 @@ impl RunManager {
                 let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
                 if let Some(lab) = &lab {
                     db.set_trial_lab(&run_id, lab).await?;
+                }
+                if let Some(review) = &review {
+                    db.set_trial_review(&run_id, review).await?;
                 }
                 (ws, Some(ctx))
             }
@@ -2849,6 +2974,7 @@ fn compose_agent_and_skills_without_project(
     agent_system_prompt: &str,
     agent_name: &str,
     skills_and_rules: &[(&str, &str)],
+    runtime_parts: &[ComposedPromptPart],
 ) -> Option<ComposedSystemPrompt> {
     let mut parts = Vec::new();
     let trimmed_agent = agent_system_prompt.trim();
@@ -2871,6 +2997,7 @@ fn compose_agent_and_skills_without_project(
             });
         }
     }
+    parts.extend(runtime_parts.iter().cloned());
     if parts.is_empty() {
         return None;
     }
@@ -2996,6 +3123,7 @@ async fn apply_local_model_server(
 /// daemon's endpoint and helper program.
 struct NodeToolWiring<'a> {
     planned: &'a BTreeMap<NodeId, PlannedNode>,
+    question_parts: &'a BTreeMap<NodeId, (ComposedPromptPart, ComposedPromptPart)>,
     endpoint: &'a ToolEndpoint,
     helper: &'a Path,
     /// Offered the host modules each node's plugins name.
@@ -3427,7 +3555,12 @@ async fn apply_workspace_library_injection(
         .filter(|(id, _)| used.contains(id))
         .map(|(_, hold)| hold)
         .collect();
-    if !has_refs && run_plugins.is_empty() && project.is_none() && !any_granted {
+    if !has_refs
+        && run_plugins.is_empty()
+        && project.is_none()
+        && !any_granted
+        && tools.question_parts.is_empty()
+    {
         return (
             BTreeMap::new(),
             BTreeMap::new(),
@@ -3576,25 +3709,37 @@ async fn apply_workspace_library_injection(
         {
             *root = tree.to_string_lossy().into_owned();
         }
+        let node_questions = tools.question_parts.get(&node.id);
+        let work_runtime: &[ComposedPromptPart] = match node_questions {
+            Some((work_part, _)) => std::slice::from_ref(work_part),
+            None => &[],
+        };
+        let consult_runtime: &[ComposedPromptPart] = match node_questions {
+            Some((_, consult_part)) => std::slice::from_ref(consult_part),
+            None => &[],
+        };
         let skills_and_rules = node_skills_and_rules(&attached, &asm.plugin_skills);
-        let compose = |skills: &[(&str, &str)]| match project {
-            Some(proj) => Some(compose_system_prompt_for_output(
+        let compose = |skills: &[(&str, &str)], runtime: &[ComposedPromptPart]| match project {
+            Some(proj) => Some(compose_system_prompt_with_runtime_parts(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 skills,
                 resolved.output_contract.kind(),
+                runtime,
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
                 &resolved.name,
                 skills,
+                runtime,
             ),
         };
-        if let Some(composed) = compose(&skills_and_rules) {
+        if let Some(composed) = compose(&skills_and_rules, work_runtime) {
             composed_prompts_out.insert(node.id.clone(), composed);
         }
-        // A consult of this node gets the plugins resolved for a consult, never the work ones.
+        // A consult of this node gets the plugins and question rules resolved for a consult,
+        // never the work ones.
         if let Some(consult) = consult_plugins.get(&node.id) {
             let consult_asm = assemble(
                 PluginRunKind::Consult,
@@ -3602,12 +3747,23 @@ async fn apply_workspace_library_injection(
                 node_consult_grants.get(&node.id),
             );
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
-            let parts = compose(&skills).map(|c| c.parts).unwrap_or_default();
+            let parts = compose(&skills, consult_runtime)
+                .map(|c| c.parts)
+                .unwrap_or_default();
+            consult_prompts_out.insert(node.id.clone(), parts);
+        } else if !consult_runtime.is_empty() {
+            let parts = compose(&skills_and_rules, consult_runtime)
+                .map(|c| c.parts)
+                .unwrap_or_default();
             consult_prompts_out.insert(node.id.clone(), parts);
         }
 
         let granted = tools.granted(run_id, &node.id);
-        if attached.is_empty() && run_project.is_none() && granted.is_none() {
+        if attached.is_empty()
+            && run_project.is_none()
+            && granted.is_none()
+            && work_runtime.is_empty()
+        {
             continue;
         }
 
@@ -3617,12 +3773,13 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_for_output(
+            compose_system_prompt_with_runtime_parts(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
                 resolved.output_contract.kind(),
+                work_runtime,
             )
             .rendered
         } else {
@@ -3632,6 +3789,12 @@ async fn apply_workspace_library_injection(
                     s.push_str("\n\n");
                 }
                 s.push_str(&asm.system_prompt_append);
+            }
+            for part in work_runtime {
+                if !s.trim().is_empty() {
+                    s.push_str("\n\n");
+                }
+                s.push_str(&part.content);
             }
             s
         };
@@ -3653,6 +3816,10 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            sub_agents: flow_engine::invocation_sub_agents(
+                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                caps.sub_agents,
+            ),
         };
         // A granted node reaches the tool service the way every invocation does: the tool MCP
         // server beside its library ones when its CLI takes MCP (else the runner's PATH helper).
@@ -3792,7 +3959,7 @@ mod tests {
             };
             let asm = assemble_library_injection(&perms, attached, &caps, &ws, &run_id, &ctx);
             let skills = node_skills_and_rules(attached, &asm.plugin_skills);
-            let composed = compose_agent_and_skills_without_project("Be brief.", "a", &skills);
+            let composed = compose_agent_and_skills_without_project("Be brief.", "a", &skills, &[]);
             (composed, asm)
         };
         let (with, without) = (compose(&with_plugin), compose(&[rule]));
@@ -3873,6 +4040,7 @@ mod tests {
             &registry,
             NodeToolWiring {
                 planned: &BTreeMap::new(),
+                question_parts: &BTreeMap::new(),
                 endpoint: &endpoint,
                 helper: Path::new(""),
                 modules: &crate::plugin_modules::HostModuleRegistry::default(),

@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::{WorkspaceDb, error::DaemonError};
 
 /// The snake_case wire name of a unit enum value (`work`, `invalid_output`).
-fn wire_name(value: &impl Serialize) -> Option<String> {
+pub(crate) fn wire_name(value: &impl Serialize) -> Option<String> {
     serde_json::to_value(value)
         .ok()?
         .as_str()
@@ -43,7 +43,7 @@ fn int(value: u64) -> i64 {
 
 type OffloadOut = (Option<String>, Option<Blake3Hash>, Option<u64>);
 
-async fn offload_opt(
+pub(crate) async fn offload_opt(
     db: &WorkspaceDb,
     assets: Option<&Path>,
     node: &NodeId,

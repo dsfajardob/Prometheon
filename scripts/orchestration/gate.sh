@@ -87,6 +87,9 @@ cd "$dir" || exit 2
 # (library_db.rs, resolve_plugins_dir), and the target folders live under the main checkout: a
 # worktree's tests would read the main checkout's plugins. Name the worktree's own.
 if [ -d "$PWD/plugins" ]; then export FLOW_PLUGINS_DIR="$PWD/plugins"; fi
+# A gate never looks into the developer's own CLI session folders: a harness class that follows
+# its CLI's session record (FTR-LIVE) is pointed at an empty folder for the whole gate.
+CODEX_HOME="$(mktemp -d "${TMPDIR:-/tmp}/gate-codex-home.XXXXXX")"; export CODEX_HOME
 BIN="$ROOT/node_modules/.bin"
 O="$ROOT/scripts/orchestration"
 tmp="$ROOT/.worktrees/_orchestration/logs/gate-$$"
@@ -365,6 +368,9 @@ c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|acces
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
+if grep -q -- '--self-test' scripts/sync-definitions.mjs; then
+  node scripts/sync-definitions.mjs --self-test > "$tmp.synct" 2>&1 && echo "== definitions self-test ok" || { fail=1; echo "== definitions self-test FAILED"; tail -10 "$tmp.synct"; }
+fi
 
 # 4. Rust verification: full workspace (--rust) vs targeted crate fast path (--fast).
 if [ "$mode" = "rust" ]; then

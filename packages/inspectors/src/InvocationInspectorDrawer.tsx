@@ -4,11 +4,15 @@ import { holdsSecretMark } from '@prometheon/contracts';
 import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, PromptPartOrigin, PromptPartRecord, PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
 import { LiveActivitySection } from './LiveActivitySection';
 import type { LiveActivityView } from './LiveActivitySection';
+import { InsideTabPanel } from './InsideTabPanel';
+import type { InsideTabSource } from './InsideTabPanel';
+
+export type InspectorTab = 'run' | 'inside';
 
 export interface InvocationInspectorDrawerProps {
   readonly invocationId?: string | null | undefined;
@@ -19,6 +23,12 @@ export interface InvocationInspectorDrawerProps {
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   /** The live picture while the invocation runs: it has no record yet, so the detail loads when it ends. */
   readonly live?: LiveActivityView | null | undefined;
+  /** Whether this run asked the person something: it ends as a cancelled run and is shown as "Asked a question", never as failed or stopped. */
+  readonly asked?: boolean | undefined;
+  /** What the Inside tab reads and its two loaders; without it the drawer shows the run alone, with no tabs. */
+  readonly inside?: InsideTabSource | undefined;
+  /** The tab it opens on (a link's `?tab=inside`); another run always opens on "Run". */
+  readonly initialTab?: InspectorTab | undefined;
   readonly onClose: () => void;
 }
 
@@ -176,7 +186,7 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, onClose } = props;
   const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
@@ -196,6 +206,10 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   // A run that just ended has a record now: forget the answer read while it ran and read it again.
   const [wasRunning, setWasRunning] = useState<boolean>(running);
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
+  // The tab is kept while the drawer stays on the same run; another run opens on "Run".
+  const [tabOf, setTabOf] = useState<{ readonly forId: string | null; readonly tab: InspectorTab }>({ forId: targetId, tab: initialTab ?? 'run' });
+  const showInside = inside !== undefined && targetId !== null;
+  const tab: InspectorTab = showInside && tabOf.forId === targetId ? tabOf.tab : 'run';
 
   useEffect(() => {
     if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
@@ -212,6 +226,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const isLoading = !hasMatchingProp && detail === null && loadError === null && targetId !== null && loadInvocationDetail !== undefined;
   // Mirror of `TelemetryReportingState::at_end`: a count is shown only when usage was reported, and it is incomplete when the run was cut.
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
+  const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
   const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
   const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
@@ -254,11 +269,28 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         <>
           {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">Consult</Badge> : null}
           {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
-          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title="Stopped before the end: the counts are what was collected until then" testId="invocation-incomplete-badge">Incomplete</Badge> : null}
-          <Badge tone={detail.succeeded ? 'success' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : 'Failed'}</Badge>
+          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={`${askedRun ? 'Asked a question' : 'Stopped'} before the end: the counts are what was collected until then`} testId="invocation-incomplete-badge">Incomplete</Badge> : null}
+          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : askedRun ? 'Asked a question' : 'Failed'}</Badge>
         </>
       ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
+      <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
+      {showInside ? (
+        <TabsList ariaLabel="Inspector views" className="self-start" testId="invocation-inspector-tabs">
+          <TabsTrigger value="run" testId="invocation-tab-run">Run</TabsTrigger>
+          <TabsTrigger value="inside" testId="invocation-tab-inside">Inside</TabsTrigger>
+        </TabsList>
+      ) : null}
+      {showInside ? (
+        <TabsContent value="inside">
+          <InsideTabPanel
+            key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
+            runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
+            runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
+          />
+        </TabsContent>
+      ) : null}
+      <TabsContent value="run">
       {liveActivity != null ? (
         liveHoldsSecretMark(liveActivity) ? (
           <div className="space-y-4">
@@ -287,7 +319,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   </div>
                   {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
                   {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">Inspect parent invocation</Button> : null}
-                  {detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
+                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
                 </div>
               </Panel>
               <Panel title="Prompt parts" testId="invocation-prompt-parts-panel">
@@ -373,6 +405,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
             </div>
           )}
+      </TabsContent>
+      </Tabs>
     </DrawerShell>
   );
 }

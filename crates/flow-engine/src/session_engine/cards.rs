@@ -455,6 +455,7 @@ mod tests {
                 column: Backlog,
                 selected: true,
                 kind: CardKind::Work,
+                chat_draft: false,
             });
         }
         run.units.extend([unit("runs", 2), unit("returned", 0)]);

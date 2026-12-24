@@ -16,7 +16,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AttentionItem, AttentionKind, HarnessId, HarnessOverview, LoginState,
+    AgentProfile, AttentionKind, AttentionSnapshot, HarnessId, HarnessOverview, LoginState,
     catalog::{CatalogRefreshDiff, ModelCatalogOverridesFile},
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
@@ -235,19 +235,25 @@ async fn catalog_overrides_persist_refresh_is_a_dry_run_and_removed_models_need_
     let agent: AgentProfile = serde_json::from_value(agent)?;
     let (status, items) = send(&daemon, Method::GET, "/api/attention", None).await?;
     assert_eq!(status, StatusCode::OK);
-    let items: Vec<AttentionItem> = serde_json::from_value(items)?;
+    let items = serde_json::from_value::<AttentionSnapshot>(items)?.items;
     let item = items
         .iter()
         .find(|item| item.id == format!("att_model_removed_{}", agent.id))
         .ok_or("missing removed-model attention item")?;
     assert_eq!(item.kind, AttentionKind::ModelRemoved);
     assert!(item.sentence.contains("claude-sonnet-4-6"));
+    // The CLI is named as people read it, and the row waits since the catalog's refresh.
+    let claude = (daemon.state().harness_registry).descriptor(&HarnessId::new("ClaudeCode"));
+    let name = claude.ok_or("no ClaudeCode descriptor")?.display_name;
+    let named = format!("which {name} no longer lists");
+    assert!(item.sentence.contains(&named), "{}", item.sentence);
+    assert_eq!(item.waiting_since_utc_ms, 5);
 
     // A hand-broken catalog.json skips only the removed-model items.
     std::fs::write(data_dir.join("catalog.json"), "{ not json")?;
     let (status, items) = send(&daemon, Method::GET, "/api/attention", None).await?;
     assert_eq!(status, StatusCode::OK, "{items}");
-    let items: Vec<AttentionItem> = serde_json::from_value(items)?;
+    let items = serde_json::from_value::<AttentionSnapshot>(items)?.items;
     assert!(items.iter().all(|i| i.kind != AttentionKind::ModelRemoved));
     daemon.shutdown().await;
     Ok(())

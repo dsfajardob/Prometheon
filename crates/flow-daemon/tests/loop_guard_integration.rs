@@ -251,6 +251,7 @@ impl Fx {
             check_command: None,
             publish_node_events: true,
             cancel: CancellationToken::new(),
+            coordinator: None,
         };
         self.runner.run(&self.store, req).await
     }
@@ -346,6 +347,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
@@ -359,6 +361,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         check_command: None,
         publish_node_events: true,
         cancel: CancellationToken::new(),
+        coordinator: None,
     };
     let result = runner.run(&store, req).await;
     let fx = Fx {
@@ -515,6 +518,7 @@ async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
+        sub_agents: None,
     };
     let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

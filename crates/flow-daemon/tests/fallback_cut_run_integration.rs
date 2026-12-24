@@ -266,6 +266,7 @@ fn plan(fx: &Fx, kind: InvocationKind, dir: &Path, judge: bool) -> TestResult<In
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
@@ -282,6 +283,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, publish: bool) -> InvocationResult {
         check_command: None,
         publish_node_events: publish,
         cancel: CancellationToken::new(),
+        coordinator: None,
     };
     fx.runner.run(&fx.store, req).await
 }
@@ -464,6 +466,7 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
+        sub_agents: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

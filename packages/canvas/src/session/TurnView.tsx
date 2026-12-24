@@ -21,7 +21,9 @@ import {
   specCheckWaits,
   parseStructuredCardsPayload,
   runningInvocationOf,
+  selectSessionQuestions,
   useAppSettingsStore,
+  useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
@@ -30,6 +32,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { resolveApiBaseUrl } from '../origin';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
@@ -272,6 +275,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [selectedReviewIndex, setSelectedReviewIndex] = useState<number>(0);
   const activeReviewIndex = reviewQueue.length === 0 ? -1 : Math.min(selectedReviewIndex, reviewQueue.length - 1);
   const gateNotice = useSessionStore((state) => state.gateNotice);
+  const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -563,6 +567,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+        <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
             <SectionHeading title={`Waiting for your review (${String(reviewQueue.length)})`} hint="↑/↓ or j/k, Enter to review" />
@@ -921,6 +926,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <SectionHeading title="Invocations" count={invocations.length} />
           <ul>{invocations.map((inv) => {
             const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
+            // A run that asked ends as a cancelled run: it is never called failed or stopped.
+            const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
                 <button type="button" data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
@@ -932,7 +939,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <span>{`${formatTokensCompact(inv.input_tokens + inv.output_tokens)} tok`}</span>
-                    <span className={inv.succeeded ? 'text-status-success' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : 'Failed'}</span>
+                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : asked ? 'Asked a question' : 'Failed'}</span>
                   </span>
                 </button>
               </li>

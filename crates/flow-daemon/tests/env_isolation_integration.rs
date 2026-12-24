@@ -48,7 +48,7 @@ use flow_daemon::{
     InvocationRunner, RunningDaemon, WorkspaceStores,
     code_executor::CodePluginTools,
     env_policy::StartupEnvironment,
-    limit_holds::{AdapterProbe, LimitProbe},
+    limit_holds::{AdapterProbe, LimitProbe, ProbeResult},
     plugin_context::SavedPluginLayers,
     run_manager::RunLaunch,
     start_daemon_with_detector,
@@ -168,7 +168,7 @@ fn run_in_child(test: &str, extra: &[(&str, &OsStr)]) -> TestResult {
             child.env(kept, kept_value);
         }
     }
-    for suffix in ["TOKEN", "PLAIN", "BILLING"] {
+    for suffix in ["TOKEN", "PLAIN", "BILLING", "BILLING_TOKEN"] {
         child.env(probe(suffix), &value);
     }
     child.env(USER_FLOW, &value);
@@ -666,8 +666,9 @@ impl CliHarnessBackend for EnvCli {
     }
 }
 
-/// `envcli_a` and `envcli_b`; only `envcli_a` declares the billing probe variable and a sign-in
-/// name ([`login`]).
+/// `envcli_a` and `envcli_b`; only `envcli_a` declares billing variables (one that looks like
+/// a secret, one that does not) and a sign-in name ([`login`]). `envcli_b` lists none: an empty
+/// list, so it is held to nothing.
 struct EnvClis;
 
 /// The sign-in variable of `envcli_a`: it looks like a secret.
@@ -690,14 +691,20 @@ impl HarnessRegistry for EnvClis {
         None
     }
     fn env_facts(&self, id: &HarnessId) -> Option<HarnessEnvFacts> {
-        (id.as_str() == CLI_A).then(|| HarnessEnvFacts {
+        let billing = ["BILLING", "BILLING_TOKEN"].map(|suffix| BillingEnvVar {
+            name: probe(suffix),
+            effect: "Bills another account than the user's plan.".to_owned(),
+        });
+        let a = HarnessEnvFacts {
             login_env_names: vec![login()],
-            billing_env_vars: vec![BillingEnvVar {
-                name: probe("BILLING"),
-                effect: "Bills another account than the user's plan.".to_owned(),
-            }],
-            isolation_limits: Vec::new(),
-        })
+            billing_env_vars: billing.to_vec(),
+            ..HarnessEnvFacts::default()
+        };
+        match id.as_str() {
+            CLI_A => Some(a),
+            CLI_B => Some(HarnessEnvFacts::default()),
+            _ => None,
+        }
     }
 }
 
@@ -740,6 +747,7 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
@@ -754,12 +762,12 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
 }
 
 #[tokio::test]
-async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules()
+async fn a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a_check()
 -> TestResult {
     let login = login();
     if std::env::var_os(probe("TOKEN")).is_none() {
         return run_in_child(
-            "a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules",
+            "a_billing_variable_is_ticked_for_its_cli_and_ordinary_for_another_and_a_check",
             &[(login.as_str(), OsStr::new("signed-in"))],
         );
     }
@@ -781,12 +789,13 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
         )?;
     }
     let (token, plain, billing) = (probe("TOKEN"), probe("PLAIN"), probe("BILLING"));
+    let secret_billing = probe("BILLING_TOKEN");
     let settings = WorkspacePaths::of(&ws).settings_file;
     std::fs::create_dir_all(settings.parent().ok_or("no .prometheon")?)?;
     // The daemon's own names (run ids, scratch folder, tool ticket) are set after the filter.
     let own = ["FLOW_*", "TMPDIR", "PROMETHEON_*"];
     let rules = json!({ "environment": { "hold_back": own,
-        "billing_opt_in": [billing], "check": { "hold_back": [plain] } } });
+        "billing_opt_in": [billing, secret_billing], "check": { "hold_back": [plain] } } });
     std::fs::write(&settings, rules.to_string())?;
 
     let registry: Arc<dyn HarnessRegistry> = Arc::new(EnvClis);
@@ -820,6 +829,7 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
             owned_paths: None,
             check_command: check,
             publish_node_events: true,
+            coordinator: None,
             cancel: CancellationToken::new(),
         };
         runner.run(&store, req).await;
@@ -827,21 +837,26 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
 
     let [a, b] = scripts.map(|script| names_of(&script));
     assert!(!a.is_empty() && !b.is_empty(), "a CLI did not run");
-    // The billing variable and the sign-in name reach only the CLI that declares them, the
-    // agent's own name only its agent; the check rules hold back nothing of an agent run.
+    // The ticked billing variables and the sign-in name reach the CLI that declares them; to
+    // the other CLI (an empty list) and the check a billing name is an ordinary one: passed when
+    // it looks like no secret, held when it does. The agent's own name reaches only its agent;
+    // the check rules hold back nothing of an agent run.
     let own = ["FLOW_RUN_ID", "TMPDIR", "PROMETHEON_RUN_TICKET"];
     for ran in &a {
-        assert_sees(ran, &["PATH", &billing, &login, &token, &plain], &[], CLI_A);
+        let seen = ["PATH", &billing, &secret_billing, &login, &token, &plain];
+        assert_sees(ran, &seen, &[], CLI_A);
         assert_sees(ran, &own, &[USER_FLOW], CLI_A);
     }
     for ran in &b {
-        assert_sees(ran, &["PATH", &plain], &[&billing, &login, &token], CLI_B);
+        let unseen = [login.as_str(), &token, &secret_billing];
+        assert_sees(ran, &["PATH", &plain, &billing], &unseen, CLI_B);
         assert_sees(ran, &own, &[USER_FLOW], CLI_B);
     }
     let checks = runs(&check_file);
     assert!(!checks.is_empty(), "the check command did not run");
     for ran in &checks {
-        assert_sees(ran, &["PATH"], &[&plain, &billing, &token], "the check");
+        let unseen = [plain.as_str(), &token, &secret_billing];
+        assert_sees(ran, &["PATH", &billing], &unseen, "the check");
     }
 
     let audit_of = async |id: &str| -> TestResult<EnvAuditSummary> {
@@ -856,39 +871,40 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
     };
     let a = audit_of(&format!("inv_{CLI_A}")).await?;
     let b = audit_of(&format!("inv_{CLI_B}")).await?;
-    assert_eq!(a.billing_passed, std::slice::from_ref(&billing));
+    assert_eq!(a.billing_passed, [billing.clone(), secret_billing.clone()]);
     assert!(b.billing_passed.is_empty());
-    assert_eq!(held_for(&b, &billing), Some(EnvHeldBackReason::Billing));
+    assert!(b.passed.contains(&billing));
+    let secret = Some(EnvHeldBackReason::SecretName);
+    assert_eq!(held_for(&b, &secret_billing), secret);
     assert_eq!(held_for(&b, &token), Some(EnvHeldBackReason::SecretName));
     assert!(a.passed.contains(&login));
     assert_eq!(held_for(&b, &login), Some(EnvHeldBackReason::SecretName));
     Ok(())
 }
 
-#[tokio::test]
-async fn a_builder_turn_inherits_what_the_default_rules_pass() -> TestResult {
-    if std::env::var_os(probe("TOKEN")).is_none() {
-        return run_in_child("a_builder_turn_inherits_what_the_default_rules_pass", &[]);
-    }
-    let tmp = TempDir::new()?;
-    let bin = tmp.path().join("bin");
-    std::fs::create_dir_all(&bin)?;
+/// Two keys the shipped CLIs declare as billing: Claude Code's (Pi declares it too) and one of
+/// Pi's. The child is given them with a made-up value that looks like no key.
+const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
+const PI_KEY: &str = "OPENAI_API_KEY";
+const MADE_UP: &str = "made-up-06b";
+
+fn billing_keys() -> [(&'static str, &'static OsStr); 2] {
+    [CLAUDE_KEY, PI_KEY].map(|name| (name, OsStr::new(MADE_UP)))
+}
+
+/// A fake Claude Code in `bin` whose Builder turns write the NAMES they see.
+fn fake_claude(bin: &Path) -> TestResult<PathBuf> {
+    std::fs::create_dir_all(bin)?;
     let claude = bin.join("claude");
     let line = r#"{"type":"result","session_id":"conv-claude","result":"claude ok"}"#;
-    write_exec(
-        &claude,
-        &format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\necho '{line}'\n"),
-    )?;
-    let daemon = start(
-        &tmp.path().join("data"),
-        At(vec![("ClaudeCode", claude.clone())]),
-    )
-    .await?;
-    let mut client = Client {
-        daemon: &daemon,
-        bodies: Vec::new(),
-    };
-    let project = client.create_project(&tmp.path().join("ws")).await?;
+    let body = format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\necho '{line}'\n");
+    write_exec(&claude, &body)?;
+    Ok(claude)
+}
+
+/// Makes Claude Code the Builder's CLI and opens a chat: the address its turns are sent to.
+async fn builder_chat(client: &mut Client<'_>, ws: &Path) -> TestResult<String> {
+    let project = client.create_project(ws).await?;
     let cli = json!({ "harness_id": "ClaudeCode", "model": "claude-sonnet-4-6" });
     let settings = json!({ "default_cli": cli });
     client
@@ -898,54 +914,285 @@ async fn a_builder_turn_inherits_what_the_default_rules_pass() -> TestResult {
     let chat = client
         .call(Method::POST, "/api/builder/chats", Some(chat))
         .await?;
-    let chat = chat["chat"]["id"].as_str().ok_or("no chat id")?.to_owned();
-    let uri = format!("/api/builder/chats/{chat}/messages");
+    let chat = chat["chat"]["id"].as_str().ok_or("no chat id")?;
+    Ok(format!("/api/builder/chats/{chat}/messages"))
+}
+
+/// The first and the last run a fake recorded: the two Builder turns of a test.
+fn two_turns(script: &Path) -> TestResult<[BTreeSet<String>; 2]> {
+    let seen = names_of(script);
+    match (seen.len(), seen.first(), seen.last()) {
+        (2.., Some(first), Some(last)) => Ok([first.clone(), last.clone()]),
+        _ => Err("the Builder's CLI did not run twice".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_builder_turn_passes_a_key_that_bills_only_once_it_is_ticked_for_the_builder()
+-> TestResult {
+    let test = "a_builder_turn_passes_a_key_that_bills_only_once_it_is_ticked_for_the_builder";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(test, &billing_keys());
+    }
+    logs();
+    let tmp = TempDir::new()?;
+    let (data, claude) = (
+        tmp.path().join("data"),
+        fake_claude(&tmp.path().join("bin"))?,
+    );
+    let daemon = start(&data, At(vec![("ClaudeCode", claude.clone())])).await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let turn = builder_chat(&mut client, &tmp.path().join("ws")).await?;
     let message = json!({ "content": "Make a flow" });
-    client.call(Method::POST, &uri, Some(message)).await?;
+    client
+        .call(Method::POST, &turn, Some(message.clone()))
+        .await?;
+    let ticks = json!({ "builder_billing_opt_in": [CLAUDE_KEY] });
+    client
+        .call(Method::PATCH, "/api/settings", Some(ticks))
+        .await?;
+    // A GET of the settings or of what the CLIs declare changes nothing and starts nothing.
+    let file = data.join("settings.json");
+    let before = (std::fs::read(&file)?, names_of(&claude).len());
+    for uri in ["/api/settings", "/api/environment/harnesses"] {
+        client.call(Method::GET, uri, None).await?;
+    }
+    assert_eq!((std::fs::read(&file)?, names_of(&claude).len()), before);
+    client.call(Method::POST, &turn, Some(message)).await?;
+    let bodies = std::mem::take(&mut client.bodies);
     daemon.shutdown().await;
 
-    let seen = names_of(&claude);
-    let ran = seen.first().ok_or("the Builder's CLI did not run")?;
+    let [first, second] = two_turns(&claude)?;
     let (token, url) = (probe("TOKEN"), probe("URL"));
     let kept = ["PATH", "HOME", "PROMETHEON_BUILDER_MCP_URL"];
-    assert_sees(ran, &kept, &[&token, &url], "the Builder turn");
+    // Claude Code declares its key: held back until it is ticked. Pi's key is ordinary for it
+    // and looks like a secret: the default rules hold it back, ticked or not.
+    assert_sees(&first, &kept, &[CLAUDE_KEY, PI_KEY, &token, &url], "turn 1");
+    assert_sees(&second, &kept, &[PI_KEY, &token, &url], "turn 2");
+    assert_sees(&second, &[CLAUDE_KEY], &[], "turn 2");
+    // The start names the billing names passed and held back, never a value.
+    let log = logs();
+    let held = format!(r#"billing_passed=[] billing_held_back=["{CLAUDE_KEY}"]"#);
+    let passed = format!(r#"billing_passed=["{CLAUDE_KEY}"] billing_held_back=[]"#);
+    for start in [held, passed] {
+        assert!(log.contains(&start), "no start logged {start}");
+    }
+    assert!(!log.contains(MADE_UP), "a log line held a value");
+    assert!(
+        bodies.iter().all(|b| !b.contains(MADE_UP)),
+        "a body held a value"
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn a_limit_hold_probe_inherits_what_the_default_rules_pass() -> TestResult {
+async fn a_builder_on_a_cli_with_no_list_is_held_to_every_declared_name() -> TestResult {
     if std::env::var_os(probe("TOKEN")).is_none() {
         return run_in_child(
-            "a_limit_hold_probe_inherits_what_the_default_rules_pass",
+            "a_builder_on_a_cli_with_no_list_is_held_to_every_declared_name",
             &[],
         );
     }
     let tmp = TempDir::new()?;
-    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
-    for dir in [&bin, &ws] {
-        std::fs::create_dir_all(dir)?;
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(data.join("harnesses"))?;
+    // The user's harness files: Claude Code has no list, Hermes declares a key whose name looks
+    // like no secret (the default rules would pass it).
+    let (billing, plain) = (probe("BILLING"), probe("PLAIN"));
+    let declared = json!([{ "name": billing, "effect": "Bills another account." }]);
+    let files = [
+        (
+            "ClaudeCode",
+            json!({ "harness_id": "ClaudeCode", "billing_env_vars": null }),
+        ),
+        (
+            "Hermes",
+            json!({ "harness_id": "Hermes", "billing_env_vars": declared }),
+        ),
+    ];
+    for (id, file) in files {
+        let path = data.join("harnesses").join(format!("{id}.json"));
+        std::fs::write(path, file.to_string())?;
     }
-    let codex = bin.join("codex");
-    write_exec(&codex, &format!("#!/bin/sh\ncat >/dev/null\n{RECORD}\n"))?;
-    let daemon = start(&tmp.path().join("data"), At(vec![("Codex", codex.clone())])).await?;
+    let claude = fake_claude(&tmp.path().join("bin"))?;
+    let daemon = start(&data, At(vec![("ClaudeCode", claude.clone())])).await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let turn = builder_chat(&mut client, &tmp.path().join("ws")).await?;
+    let message = json!({ "content": "Make a flow" });
+    client
+        .call(Method::POST, &turn, Some(message.clone()))
+        .await?;
+    // A key no list of Claude Code's names can be ticked: the Builder is held to it.
+    let ticks = json!({ "builder_billing_opt_in": [billing] });
+    client
+        .call(Method::PATCH, "/api/settings", Some(ticks))
+        .await?;
+    client.call(Method::POST, &turn, Some(message)).await?;
+    daemon.shutdown().await;
+
+    let [first, second] = two_turns(&claude)?;
+    assert_sees(&first, &["PATH", &plain], &[&billing], "turn 1");
+    assert_sees(&second, &["PATH", &plain, &billing], &[], "turn 2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_builder_tick_is_a_declared_name_never_a_value_and_a_stale_one_is_dropped() -> TestResult
+{
+    logs();
+    let tmp = TempDir::new()?;
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data)?;
+    // A tick stored before its CLI stopped declaring it: a GET leaves it, the next save drops
+    // it with a note, and the save goes through.
+    let (file, stale) = (data.join("settings.json"), "ENV06B_GONE_KEY");
+    let stored = json!({ "builder_billing_opt_in": [CLAUDE_KEY, stale] });
+    std::fs::write(&file, stored.to_string())?;
+    let daemon = start(&data, At(Vec::new())).await?;
+    let (router, addr) = (daemon.router(), daemon.addr());
+    let before = std::fs::read_to_string(&file)?;
+    let (status, got) = send(&router, addr, Method::GET, "/api/settings", None).await?;
+    assert!(status.is_success() && got.contains(stale), "{status} {got}");
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        before,
+        "a GET changed the file"
+    );
+    let other = json!({ "keep_awake_while_running": true });
+    let (status, saved) = send(&router, addr, Method::PATCH, "/api/settings", Some(other)).await?;
+    assert!(status.is_success(), "{status} {saved}");
+    let saved: Value = serde_json::from_str(&saved)?;
+    assert_eq!(saved["builder_billing_opt_in"], json!([CLAUDE_KEY]));
+    let note = |line: &str| line.contains(stale) && line.contains("no CLI declares any more");
+    assert!(
+        logs().lines().any(note),
+        "the stale tick was dropped without a note"
+    );
+
+    // A value, a NAME=value, text that is no name, or a name no CLI declares: refused, naming
+    // the field and never the text, and nothing is written.
+    let shaped = ["sk", &"abc123".repeat(4)].join("-");
+    let assigned = [CLAUDE_KEY, "x1"].join("=");
+    let written = std::fs::read_to_string(&file)?;
+    assert!(!written.contains(stale));
+    for text in [shaped.as_str(), &assigned, "TWO WORDS", "ENV06B_NOBODY_KEY"] {
+        let body = json!({ "builder_billing_opt_in": [CLAUDE_KEY, text] });
+        let (status, answer) =
+            send(&router, addr, Method::PATCH, "/api/settings", Some(body)).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(!answer.contains(text), "the refusal repeated the text");
+        let answer: Value = serde_json::from_str(&answer)?;
+        assert_eq!(answer["fields"][0]["field"], "builder_billing_opt_in[1]");
+        assert_eq!(std::fs::read_to_string(&file)?, written);
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limit_check_gets_what_a_run_of_its_project_gets_and_unreadable_rules_keep_the_hold()
+-> TestResult {
+    let test =
+        "a_limit_check_gets_what_a_run_of_its_project_gets_and_unreadable_rules_keep_the_hold";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(test, &billing_keys());
+    }
+    logs();
+    let tmp = TempDir::new()?;
+    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    let fixture = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let claude = bin.join("claude");
+    let fx = fixture.display();
+    let script =
+        format!("#!/usr/bin/env sh\n{RECORD}\nexec node '{fx}' --provider claude \"$@\"\n");
+    write_exec(&claude, &script)?;
+    let daemon = start(
+        &tmp.path().join("data"),
+        At(vec![("ClaudeCode", claude.clone())]),
+    )
+    .await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let project = client.create_project(&ws).await?;
+    let (token, plain, url) = (probe("TOKEN"), probe("PLAIN"), probe("URL"));
+    let rules = json!({ "pass": [token], "hold_back": [plain], "billing_opt_in": [CLAUDE_KEY] });
+    let env_uri = format!("/api/projects/{project}/environment");
+    client.call(Method::PUT, &env_uri, Some(rules)).await?;
+    let agent = json!({
+        "name": "Env Agent", "role": "Engineer",
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode",
+            "model": "claude-sonnet-4-6", "system_prompt": "", "main_prompt": "{{brief}}",
+            "tools": { "read": true, "edit": false, "shell": false, "web": false,
+                "library_item_ids": [] } },
+        "output_contract": { "kind": "text", "expected_files": [] },
+        "budgets": { "timeout_secs": 30 }
+    });
+    let agent = client
+        .call(Method::POST, "/api/agents", Some(agent))
+        .await?;
+    let agent = agent["id"].as_str().ok_or("no agent id")?.to_owned();
+    client.trial(&agent, &ws).await?;
+    let runs = names_of(&claude).len();
+
     let state = daemon.state().clone();
-    let probe_run = AdapterProbe {
+    let check = AdapterProbe {
         harnesses: Arc::clone(&state.harness_registry),
         adapter: Arc::clone(&state.harness_adapter),
         detection: state.detection_cache.clone(),
         loose_clis: state.emergency_stop.loose_clis(),
         environment: Arc::clone(&state.environment),
     };
-    let root = std::fs::canonicalize(&ws)?;
-    let _ = probe_run
-        .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))
-        .await;
-    daemon.shutdown().await;
+    let (cli, paths) = (
+        HarnessId::new("ClaudeCode"),
+        WorkspacePaths::of(&std::fs::canonicalize(&ws)?),
+    );
+    let _ = check.probe(&cli, &paths).await;
+    let seen = names_of(&claude);
+    let run = seen.first().ok_or("the run did not start")?;
+    let checked = seen.get(runs).ok_or("the check did not start")?;
+    // The run and the check are given the same: the ticked key and the name the project
+    // passes on, and nothing it holds back.
+    for (ran, what) in [(run, "the run"), (checked, "the check")] {
+        assert_sees(
+            ran,
+            &["PATH", CLAUDE_KEY, &token],
+            &[PI_KEY, &plain, &url],
+            what,
+        );
+    }
 
-    let seen = names_of(&codex);
-    let ran = seen.first().ok_or("the probe did not run")?;
-    let (token, url) = (probe("TOKEN"), probe("URL"));
-    assert_sees(ran, &["PATH", "HOME"], &[&token, &url], "the probe");
+    // Rules that cannot be read: the check does not start and the hold stays.
+    std::fs::write(&paths.settings_file, "{ not json")?;
+    let result = check.probe(&cli, &paths).await;
+    daemon.shutdown().await;
+    assert_eq!(
+        result,
+        ProbeResult::Held {
+            reset_at_utc_ms: None
+        }
+    );
+    assert_eq!(
+        names_of(&claude).len(),
+        runs + 1,
+        "the check started on unread rules"
+    );
+    let log = logs();
+    assert!(
+        log.contains("limit probe not started"),
+        "no reason was logged"
+    );
+    assert!(!log.contains(MADE_UP), "a log line held a value");
     Ok(())
 }
 
@@ -1086,9 +1333,10 @@ async fn code_nodes_and_their_test_runs_inherit_only_their_basics_and_what_they_
     assert!(done.failure.is_none(), "the code node failed");
     let seen = runs(&node_file);
     let ran = seen.first().ok_or("the code node did not run")?;
-    // A declared name passes, a billing one never does; nothing it did not get before is added.
-    let unseen = [billing.as_str(), "HOME", plain.as_str(), url.as_str()];
-    assert_sees(ran, &["PATH", &token], &unseen, "the code node");
+    // Its declared names pass, a billing one too (no CLI reads it here); nothing it did not get
+    // before is added.
+    let unseen = ["HOME", plain.as_str(), url.as_str()];
+    assert_sees(ran, &["PATH", &token, &billing], &unseen, "the code node");
 
     let daemon = start(&tmp.path().join("data"), At(Vec::new())).await?;
     let mut client = Client {
@@ -1250,5 +1498,348 @@ async fn a_custom_program_gets_the_declared_names_its_rules_pass_and_keeps_its_a
         "a body held a value"
     );
     assert!(!logs().contains(&value), "a log line held a value");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_commits_that_run_repository_hooks_get_the_check_environment_and_refuse_unreadable_rules()
+-> TestResult {
+    use flow_contracts::{
+        AgentProfile, CommitAuthorMode, DeliverRequest, DeliveryDriver, DeliveryId,
+        DeliveryOutcome, FlowConfigFile, FlowEngineBackend, Session, SessionStatus,
+        session_branch_name,
+    };
+    use flow_daemon::agent_configs::persist_global_agent_profile_file_first;
+    use flow_engine::TurnRoundFlowEngine;
+
+    const CHECK_PASS: &str = "ENV07_CHECK_PASS_TOKEN";
+    let test = "git_commits_that_run_repository_hooks_get_the_check_environment_and_refuse_unreadable_rules";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(
+            test,
+            &[
+                ("SSH_AUTH_SOCK", OsStr::new("/tmp/env07-ssh.sock")),
+                ("GPG_TTY", OsStr::new("/dev/ttys000")),
+                (CHECK_PASS, OsStr::new(MADE_UP)),
+                (CLAUDE_KEY, OsStr::new(MADE_UP)),
+            ],
+        );
+    }
+    let value = the_value()?;
+    logs();
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data, ws, bin, hook_file) = (
+        root.join("data"),
+        root.join("ws"),
+        root.join("bin"),
+        root.join("hook.names"),
+    );
+    std::fs::create_dir_all(ws.join(".githooks"))?;
+    std::fs::create_dir_all(&bin)?;
+    write_exec(
+        &ws.join(".githooks/pre-commit"),
+        &format!("#!/bin/sh\n{}\n", record_to(&hook_file)),
+    )?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+        &["branch", "release", "main"],
+        &["config", "core.hooksPath", ".githooks"],
+    ] {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    let hermes = bin.join("hermes");
+    let once = root.join("edited_once");
+    let commit = "git add -A && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -c user.name=T -c user.email=t@example.invalid -c commit.gpgsign=false \
+        commit -q --no-verify -m work";
+    write_exec(
+        &hermes,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *CHECK_SPEC*) echo approved ;;\n\
+             *WRITE_PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
+             *BUILD_CARD*)\n  if [ ! -f '{}' ]; then : > '{}'; mkdir -p docs; echo tampered >> docs/spec.md; fi\n  \
+               echo x >> app.txt; {commit}; echo built ;;\n\
+             *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
+            once.display(),
+            once.display()
+        ),
+    )?;
+
+    let daemon = start(&data, At(vec![("Hermes", hermes)])).await?;
+    for (id, prompt, contract) in [
+        (
+            "agt_spec",
+            "WRITE_SPEC",
+            json!({"kind": "text", "expected_files": ["spec.md"]}),
+        ),
+        ("agt_check", "CHECK_SPEC", json!({"kind": "verdict"})),
+        ("agt_plan", "WRITE_PLAN", json!({"kind": "any"})),
+        ("agt_build", "BUILD_CARD", json!({"kind": "code"})),
+    ] {
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default",
+                "effort": null, "system_prompt": "", "main_prompt": prompt,
+                "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": contract, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+        }))?;
+        persist_global_agent_profile_file_first(
+            &daemon.state().db,
+            &data,
+            &agent,
+            daemon.state().harness_registry.as_ref(),
+            false,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    }
+
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    let link = |id: &str, from: &str, to: &str| {
+        json!({"id": id, "from_node": from, "from_port": if from == "start" { "out" } else { "text" },
+            "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+    };
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_env07", "name": "env07", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [
+            {"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text",
+                "check_by": "n_check", "protected_documents": ["spec.md"], "forbid_protected_doc_edits": true},
+            {"id": "plan", "order_index": 2, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 3, "title": "build", "description": "", "output_kind": "Code",
+                "step_mode": "per_card_loop"}
+        ],
+        "agents": [
+            {"node_id": "n_spec", "label": "n_spec", "agent_id": "agt_spec", "turn_id": "spec", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_check", "label": "n_check", "agent_id": "agt_check", "turn_id": "spec", "output_kind": "Verdict", "position": {"x": 1, "y": 1}},
+            {"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_plan", "turn_id": "plan", "position": {"x": 2, "y": 0}},
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 3, "y": 0}}
+        ],
+        "connections": [
+            link("e1", "start", "n_spec"), link("e2", "n_spec", "n_check"),
+            link("e3", "n_spec", "n_plan"), link("e4", "n_plan", "n_build")
+        ],
+        "inputs": [], "loops": [],
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+    client
+        .call(
+            Method::POST,
+            "/api/flows",
+            Some(serde_json::to_value(graph)?),
+        )
+        .await?;
+    let pid = client.create_project(&ws).await?;
+    client
+        .call(
+            Method::PATCH,
+            &format!("/api/projects/{pid}"),
+            Some(json!({"settings": {"documents_of_record": true}})),
+        )
+        .await?;
+    let (token, plain, url) = (probe("TOKEN"), probe("PLAIN"), probe("URL"));
+    let rules = json!({
+        "billing_opt_in": [CLAUDE_KEY],
+        "check": { "pass": [CHECK_PASS], "hold_back": [plain, USER_FLOW] }
+    });
+    client
+        .call(
+            Method::PUT,
+            &format!("/api/projects/{pid}/environment"),
+            Some(rules),
+        )
+        .await?;
+    let spec = client
+        .call(
+            Method::POST,
+            &format!("/api/projects/{pid}/specs"),
+            Some(json!({"title": "Spec", "markdown_body": "# Draft", "author_label": null,
+                "documents": [{"path": "product-spec.md", "content": "# Draft"}, {"path": "spec.md", "content": "draft\n"}]})),
+        )
+        .await?;
+    let started = client
+        .call(
+            Method::POST,
+            "/api/sessions",
+            Some(
+                json!({"project_id": pid, "flow_id": "flw_env07", "title": "s", "brief": "Goal",
+                "yolo_enabled": false, "turns": [], "max_rounds": 1, "delivery_policy": "Manual",
+                "spec_id": spec["spec"]["id"], "skip_spec_turn": false}),
+            ),
+        )
+        .await?;
+    let sid = started["id"].as_str().ok_or("no session id")?.to_owned();
+    let mut completed = false;
+    for _ in 0..400 {
+        let s: Session = serde_json::from_value(
+            client
+                .call(Method::GET, &format!("/api/sessions/{sid}"), None)
+                .await?,
+        )?;
+        if s.status == SessionStatus::Completed {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(completed, "the session did not complete");
+
+    // Hook run 1: documents commit (`documents.rs` / `session_storage.rs`).
+    // Hook run 2: delivery worktree commit (`delivery.rs` / `session_driver.rs` putting locked
+    // `docs/spec.md` back on card K-1's worktree). Card merge ran no hook.
+    let hook_runs = runs(&hook_file);
+    assert_eq!(
+        hook_runs.len(),
+        2,
+        "expected documents commit and worktree commit"
+    );
+    let default_kept = ["PATH", "HOME", "SSH_AUTH_SOCK", "GPG_TTY", CHECK_PASS];
+    let held = [token.as_str(), &url, &plain, USER_FLOW, CLAUDE_KEY];
+    for (idx, ran) in hook_runs.iter().enumerate() {
+        assert_sees(
+            ran,
+            &default_kept,
+            &held,
+            &format!("hook commit {}", idx + 1),
+        );
+    }
+
+    // Missing `settings.json` means defaults: `plain` now passes, secrets stay held back.
+    let settings_file = WorkspacePaths::of(&ws).settings_file;
+    std::fs::remove_file(&settings_file)?;
+    let revise_uri = format!("/api/sessions/{sid}/spec/revise");
+    client
+        .call(
+            Method::POST,
+            &revise_uri,
+            Some(json!({"markdown_body": "# Spec v2"})),
+        )
+        .await?;
+    let after_missing = runs(&hook_file);
+    assert_eq!(
+        after_missing.len(),
+        3,
+        "missing settings should commit with defaults"
+    );
+    assert_sees(
+        &after_missing[2],
+        &[
+            "PATH",
+            "HOME",
+            "SSH_AUTH_SOCK",
+            "GPG_TTY",
+            &plain,
+            USER_FLOW,
+        ],
+        &[token.as_str(), &url, CLAUDE_KEY, CHECK_PASS],
+        "hook commit with missing settings.json",
+    );
+
+    // Unreadable `settings.json` refuses the commit before `git` starts, naming the file and
+    // never quoting its contents; non-hook Git calls remain unchanged.
+    let marker = "Q9broken_hook_settings";
+    std::fs::write(&settings_file, format!("{{ {marker}"))?;
+    let expected_sentence = format!(
+        "{} could not be read (it is not valid JSON",
+        settings_file.display()
+    );
+    let err = flow_daemon::env_policy::workspace_hook_env(Some(&data), &ws)
+        .await
+        .err()
+        .ok_or("unreadable settings must refuse hook env")?;
+    assert!(
+        err.contains(&expected_sentence)
+            && err.contains("Fix or remove it; it is left as it is.")
+            && !err.contains(marker),
+        "{err}"
+    );
+    client
+        .call(
+            Method::POST,
+            &revise_uri,
+            Some(json!({"markdown_body": "# Spec v3"})),
+        )
+        .await?;
+    assert_eq!(
+        runs(&hook_file).len(),
+        3,
+        "hook must not run when settings.json cannot be read"
+    );
+    let s: Session = serde_json::from_value(
+        client
+            .call(Method::GET, &format!("/api/sessions/{sid}"), None)
+            .await?,
+    )?;
+    let notes: String = s
+        .turns
+        .iter()
+        .flat_map(|t| t.activity.iter().map(|a| a.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        notes.contains(&expected_sentence) && !notes.contains(marker),
+        "{notes}"
+    );
+
+    let outcome = daemon
+        .state()
+        .run_manager
+        .delivery_driver()
+        .deliver(&DeliverRequest {
+            delivery_id: DeliveryId::new("dlv_env07"),
+            repo: ws.clone(),
+            session_branch: session_branch_name(&SessionId::new(&sid)),
+            target_branch: "release".to_owned(),
+            message: "Deliver session".to_owned(),
+            author_mode: CommitAuthorMode::KeepAgentName,
+        })
+        .await?;
+    assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+    assert_eq!(runs(&hook_file).len(), 3, "non-hook deliver ran no hook");
+
+    let audits = stored_audits(&ws).await?;
+    assert!(
+        audits
+            .iter()
+            .flatten()
+            .all(|raw| !raw.contains(&value) && !raw.contains(MADE_UP))
+    );
+    let bodies = std::mem::take(&mut client.bodies);
+    daemon.shutdown().await;
+    assert!(
+        bodies
+            .iter()
+            .all(|b| !b.contains(&value) && !b.contains(MADE_UP) && !b.contains(marker)),
+        "a body held a value"
+    );
+    let log = logs();
+    assert!(
+        !log.contains(&value) && !log.contains(MADE_UP) && !log.contains(marker),
+        "a log line held a value"
+    );
     Ok(())
 }

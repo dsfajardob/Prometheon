@@ -267,7 +267,7 @@ async fn carry_over_needs_you_invalid_skip_edit_and_step() -> TestResult {
     let attention = call(&d, Method::GET, "/api/attention", Value::Null)
         .await?
         .1;
-    let reached = attention
+    let reached = attention["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -353,7 +353,7 @@ async fn a_pause_completes_while_held_and_the_hold_waits_through_resume() -> Tes
     let attention = call(&d, Method::GET, "/api/attention", Value::Null)
         .await?
         .1;
-    let items = attention.as_array().into_iter().flatten();
+    let items = attention["items"].as_array().into_iter().flatten();
     assert!(
         items
             .into_iter()
@@ -469,7 +469,7 @@ async fn a_restart_keeps_the_hold_id_and_a_stop_releases_a_paused_hold() -> Test
     let attention = call(&d, Method::GET, "/api/attention", Value::Null)
         .await?
         .1;
-    let items = attention.as_array().into_iter().flatten();
+    let items = attention["items"].as_array().into_iter().flatten();
     assert!(
         !items
             .into_iter()

@@ -59,8 +59,8 @@ pub struct CodeExecutor {
     /// The Git configuration of its hidden-ref commits.
     identity_env: IdentityEnv,
     plugin_tools: Option<CodePluginTools>,
-    /// The run environment catalog and the harnesses whose billing variables are held back;
-    /// `None`: no catalog (the project's own rules still apply).
+    /// The run environment catalog and the harness registry; a code node runs no CLI, so no
+    /// billing rule applies to it. `None`: no catalog (the project's own rules still apply).
     environment: Option<(Arc<StartupEnvironment>, Arc<dyn HarnessRegistry>)>,
 }
 
@@ -112,8 +112,8 @@ impl CodeExecutor {
         }
     }
 
-    /// Filters the variables each node inherits with `environment`'s catalog and the billing
-    /// variables `harnesses` declare.
+    /// Filters the variables each node inherits with `environment`'s catalog and the project's
+    /// rules; a billing variable is an ordinary name to a code node (it runs no CLI).
     #[must_use]
     pub fn with_environment(
         mut self,
@@ -257,7 +257,7 @@ impl NodeExecutor for CodeExecutor {
             return Err(ContractError::Cancelled);
         }
         // Still only what it got before (the runtime basics and what it declares), now through
-        // the run environment filter: the project's rules and the billing rule apply.
+        // the run environment filter: the project's rules apply, and no billing rule (no CLI).
         let inherits: Vec<String> = (RUNTIME_ENV.iter().map(|n| (*n).to_owned()))
             .chain(env_names.iter().cloned())
             .collect();

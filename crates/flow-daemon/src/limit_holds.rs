@@ -31,8 +31,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores,
+    attention_watch::AttentionWatch,
     emergency_stop::{EmergencyStopCoordinator, LooseClis},
-    env_policy::{EnvFor, StartupEnvironment, process_env},
+    env_policy::{EnvFor, StartupEnvironment, log_billing_names, workspace_process_env},
 };
 
 /// How long one probe may run.
@@ -60,7 +61,8 @@ pub struct AdapterProbe {
     /// Where the probe registers its CLI, so the emergency stop ends it; no probe starts while a
     /// stop is under way.
     pub loose_clis: Arc<LooseClis>,
-    /// The run environment catalog in effect: the probe inherits what the default rules pass.
+    /// The run environment catalog in effect: the probe inherits what the rules of the held
+    /// project pass to a run of its CLI.
     pub environment: Arc<StartupEnvironment>,
 }
 
@@ -78,6 +80,26 @@ impl LimitProbe for AdapterProbe {
             tracing::debug!(harness = %harness_id, "limit probe skipped: the CLI is not detected");
             return held;
         };
+        // The same variables as the runs it gates: the project's rules and ticks, read now. Rules
+        // that cannot be read keep the hold, and nothing starts.
+        let probe = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: None,
+            keep_names: &[],
+            own_names: &[],
+            harness: Some(harness_id),
+            only: None,
+        };
+        let (catalog, registry) = (&self.environment.catalog, self.harnesses.as_ref());
+        let root = &paths.workspace_root;
+        let audit = match workspace_process_env(catalog, Some(registry), root, &probe).await {
+            Ok(audit) => audit,
+            Err(reason) => {
+                tracing::warn!(harness = %harness_id, reason, "limit probe not started");
+                return held;
+            }
+        };
+        log_billing_names("limit check", harness_id, &audit);
         // Registered before the CLI starts: a stop under way refuses it, and a later stop ends it.
         let Some(cli) = self.loose_clis.start() else {
             tracing::debug!(harness = %harness_id, "limit probe refused: an emergency stop is under way");
@@ -109,23 +131,13 @@ impl LimitProbe for AdapterProbe {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(paths.workspace_root.clone()),
+            // A probe starts no sub-agent.
+            sub_agents: Some(false),
         };
         let mut command_line = HarnessCommandLine {
             program: program.to_string_lossy().into_owned(),
             ..backend.build_invocation(&invocation)
         };
-        // Of the user's variables, only what the default rules pass to a run of this CLI.
-        let probe = EnvFor {
-            scope: EnvScope::Agent,
-            agent_id: None,
-            keep_names: &[],
-            own_names: &[],
-            harness: Some(harness_id),
-            only: None,
-        };
-        let (catalog, registry) = (&self.environment.catalog, self.harnesses.as_ref());
-        let policy = ProjectEnvPolicy::default();
-        let audit = process_env(catalog, Some(registry), &policy, &probe);
         command_line.env.inherit_only = Some(audit.passed);
         let req = HarnessRequest {
             run_id,
@@ -195,6 +207,7 @@ struct HoldRow {
     id: String,
     root: PathBuf,
     hold: LimitHold,
+    created_at_utc_ms: i64,
 }
 
 const WHYS: [(LimitWhy, &str, LimitHoldReason); 3] = [
@@ -211,7 +224,7 @@ fn why_row(why: LimitWhy) -> (LimitWhy, &'static str, LimitHoldReason) {
     WHYS.into_iter().find(|w| w.0 == why).unwrap_or(WHYS[0])
 }
 
-type RawRow = (String, String, String, Option<i64>, i64, i64, i64);
+type RawRow = (String, String, String, Option<i64>, i64, i64, i64, i64);
 
 async fn read_rows(
     pool: &SqlitePool,
@@ -220,15 +233,15 @@ async fn read_rows(
 ) -> Result<Vec<HoldRow>, sqlx::Error> {
     let rows: Vec<RawRow> = sqlx::query_as(
         "SELECT id, harness_id, why, reset_at_utc_ms, next_try_at_utc_ms, tries,
-            updated_at_utc_ms FROM limit_events
-         WHERE active = 1 AND (?1 IS NULL OR harness_id = ?1) ORDER BY next_try_at_utc_ms",
+            created_at_utc_ms, updated_at_utc_ms FROM limit_events
+         WHERE active = 1 AND (?1 IS NULL OR harness_id = ?1) ORDER BY next_try_at_utc_ms, id",
     )
     .bind(harness.map(HarnessId::as_str))
     .fetch_all(pool)
     .await?;
     let rows = rows
         .into_iter()
-        .map(|(id, h, why, reset, next, tries, at)| {
+        .map(|(id, h, why, reset, next, tries, created, at)| {
             let hold = LimitHold {
                 harness_id: HarnessId::new(h),
                 why: WHYS.into_iter().find(|w| w.1 == why).unwrap_or(WHYS[0]).0,
@@ -241,6 +254,7 @@ async fn read_rows(
                 id,
                 root: root.to_path_buf(),
                 hold,
+                created_at_utc_ms: created,
             }
         });
     Ok(rows.collect())
@@ -290,6 +304,8 @@ pub struct LimitHoldScheduler {
     cleared: Arc<tokio::sync::watch::Sender<u64>>,
     /// While it holds triggers back, no automatic probe starts a CLI (Try now still does).
     emergency_stop: Option<Arc<EmergencyStopCoordinator>>,
+    /// Woken when a hold is recorded, cleared, or its waiting runs change.
+    attention: Option<Arc<AttentionWatch>>,
 }
 
 impl LimitHoldScheduler {
@@ -304,6 +320,7 @@ impl LimitHoldScheduler {
             write_gate,
             cleared,
             emergency_stop: None,
+            attention: None,
         }
     }
 
@@ -313,6 +330,21 @@ impl LimitHoldScheduler {
         Self {
             emergency_stop: Some(stop),
             ..self
+        }
+    }
+
+    /// Wakes `attention` whenever a hold or its waiting runs change.
+    #[must_use]
+    pub fn with_attention(self, attention: Arc<AttentionWatch>) -> Self {
+        Self {
+            attention: Some(attention),
+            ..self
+        }
+    }
+
+    fn poke_attention(&self) {
+        if let Some(attention) = &self.attention {
+            attention.poke();
         }
     }
 
@@ -433,7 +465,10 @@ impl LimitHoldScheduler {
             .map(|()| merged.next_try_at_utc_ms);
         drop(gate);
         match saved {
-            Ok(at) => self.schedule(&hit.harness_id, at),
+            Ok(at) => {
+                self.schedule(&hit.harness_id, at);
+                self.poke_attention();
+            }
             Err(err) => tracing::warn!(error = %err, "limit hold not recorded"),
         }
     }
@@ -538,6 +573,7 @@ impl LimitHoldScheduler {
         }
         drop(state);
         self.cleared.send_modify(|n| *n = n.wrapping_add(1));
+        self.poke_attention();
     }
 
     /// Waits until `harness` is clear or the user moves the invocation; `None` once cancelled.
@@ -563,10 +599,12 @@ impl LimitHoldScheduler {
             self.lock().waiters.remove(invocation_id);
             return Some(Resume::Primary);
         }
+        self.poke_attention();
         tokio::select! {
             resume = rx => resume.ok(),
             () = cancel.cancelled() => {
                 self.lock().waiters.remove(invocation_id);
+                self.poke_attention();
                 None
             }
         }
@@ -578,12 +616,11 @@ impl LimitHoldScheduler {
             return false;
         };
         self.note_moved(&w.harness_id, &w.agent_id);
+        self.poke_attention();
         w.tx.send(Resume::Switch(entry)).is_ok()
     }
 
-    /// Every active hold of every known workspace with what it stopped, read-only.
-    pub async fn list(&self) -> Vec<LimitHoldSummary> {
-        let rows = self.rows(None).await;
+    fn summarize_rows(&self, rows: Vec<HoldRow>) -> Vec<(LimitHoldSummary, i64)> {
         let (state, now) = (self.lock(), now_utc_ms());
         let summary = |row: HoldRow| {
             let (h, hold) = (&row.hold.harness_id, &row.hold);
@@ -594,7 +631,7 @@ impl LimitHoldScheduler {
                     agent_id: w.agent_id.clone(),
                 })
                 .collect();
-            LimitHoldSummary {
+            let item = LimitHoldSummary {
                 harness_id: h.clone(),
                 workspace_root: row.root.to_string_lossy().into_owned(),
                 why: why_row(hold.why).2,
@@ -605,9 +642,34 @@ impl LimitHoldScheduler {
                 affected_agents: state.affected.get(h).cloned().unwrap_or_default(),
                 moved_agents: state.moved.get(h).cloned().unwrap_or_default(),
                 waiting,
-            }
+            };
+            (item, row.created_at_utc_ms)
         };
         rows.into_iter().map(summary).collect()
+    }
+
+    /// Active holds of one open workspace store, with when each was first recorded, read-only.
+    pub(crate) async fn list_store_with_since(
+        &self,
+        store: &WorkspaceStore,
+    ) -> Result<Vec<(LimitHoldSummary, i64)>, crate::error::DaemonError> {
+        let rows = read_rows(store.db().pool(), &store.paths().workspace_root, None).await?;
+        Ok(self.summarize_rows(rows))
+    }
+
+    /// Every active hold of every known workspace with what it stopped and when it was first
+    /// recorded, read-only.
+    pub async fn list_with_since(&self) -> Vec<(LimitHoldSummary, i64)> {
+        self.summarize_rows(self.rows(None).await)
+    }
+
+    /// Every active hold of every known workspace with what it stopped, read-only.
+    pub async fn list(&self) -> Vec<LimitHoldSummary> {
+        self.list_with_since()
+            .await
+            .into_iter()
+            .map(|(summary, _)| summary)
+            .collect()
     }
 }
 

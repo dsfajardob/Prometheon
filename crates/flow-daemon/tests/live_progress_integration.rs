@@ -260,10 +260,10 @@ fn runner(
             base_url: "http://127.0.0.1:9".into(),
         },
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
+        environment: Default::default(),
         data_dir: None,
         holds: None,
         detection: Some(detection),
-        environment: Default::default(),
     }
 }
 
@@ -306,6 +306,7 @@ fn plan(ws: &Path, id: &str, tools: Vec<AgentToolName>) -> TestResult<Invocation
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
@@ -332,6 +333,7 @@ fn spawn_run(
         check_command: None,
         publish_node_events: true,
         cancel: cancel.clone(),
+        coordinator: None,
     };
     (
         tokio::spawn(async move { runner.run(&store, req).await }),

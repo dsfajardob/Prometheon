@@ -1011,6 +1011,8 @@ mod e2e_session_events {
             git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(id_probe)).await,
             plugin_clone_dir: std::env::temp_dir(),
             environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(&data)),
+            attention: Arc::default(),
+            chat_dispatch: Arc::default(),
         };
         let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 
@@ -1250,6 +1252,7 @@ mod e2e_session_events {
             check_command: None,
             publish_node_events: true,
             cancel: CancellationToken::new(),
+            coordinator: None,
         };
         let q_store = Arc::clone(&ws_store);
         let q_task = tokio::spawn(async move { quota_runner.run(&q_store, q_req).await });

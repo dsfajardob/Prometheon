@@ -67,7 +67,7 @@ impl StartupEnvironment {
     #[must_use]
     pub fn load(data_dir: &Path) -> Self {
         Self {
-            catalog: load_catalog(resolve_definitions_root().as_deref(), data_dir),
+            catalog: load_catalog(resolve_definitions_root().as_deref(), Some(data_dir), true),
             warnings: data_dir_in_git_repo(data_dir).into_iter().collect(),
         }
     }
@@ -124,33 +124,46 @@ fn skip_catalog_file(path: &Path, reason: &str) {
 
 /// The shipped catalog (else the built-in copy) with `{data_dir}/environment.json` laid over
 /// it, then the key variable names added to `secret_names`.
-fn load_catalog(definitions_root: Option<&Path>, data_dir: &Path) -> EnvCatalogFile {
+fn load_catalog(
+    definitions_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    warn: bool,
+) -> EnvCatalogFile {
+    let skip = |path: &Path, reason: &str| {
+        if warn {
+            skip_catalog_file(path, reason);
+        }
+    };
     let empty = Map::new();
     let shipped = definitions_root.and_then(|root| {
         let path = root.join(CATALOG_FILE);
         let raw = std::fs::read_to_string(&path).ok()?;
-        (overlay_catalog(&empty, &raw).map_err(|reason| skip_catalog_file(&path, &reason))).ok()
+        (overlay_catalog(&empty, &raw).map_err(|reason| skip(&path, &reason))).ok()
     });
     let Some((base, mut catalog)) =
         shipped.or_else(|| overlay_catalog(&empty, EMBEDDED_CATALOG_JSON).ok())
     else {
         // Unreachable while the built-in copy passes its unit test; holds every variable back
         // rather than none.
-        tracing::error!("the built-in run environment catalog does not load");
+        if warn {
+            tracing::error!("the built-in run environment catalog does not load");
+        }
         return EnvCatalogFile {
             schema_version: ENV_CATALOG_SCHEMA_VERSION,
             secret_name_patterns: vec!["*".to_owned()],
             ..EnvCatalogFile::default()
         };
     };
-    let user = data_dir.join(CATALOG_FILE);
-    match std::fs::read_to_string(&user) {
-        Ok(raw) => match overlay_catalog(&base, &raw) {
-            Ok((_, merged)) => catalog = merged,
-            Err(reason) => skip_catalog_file(&user, &reason),
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => skip_catalog_file(&user, &format!("it could not be read ({})", err.kind())),
+    if let Some(data_dir) = data_dir {
+        let user = data_dir.join(CATALOG_FILE);
+        match std::fs::read_to_string(&user) {
+            Ok(raw) => match overlay_catalog(&base, &raw) {
+                Ok((_, merged)) => catalog = merged,
+                Err(reason) => skip(&user, &reason),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => skip(&user, &format!("it could not be read ({})", err.kind())),
+        }
     }
     for name in key_variable_names() {
         if !catalog
@@ -207,7 +220,13 @@ async fn read_settings_keys(path: &Path) -> Result<Map<String, Value>, DaemonErr
     let raw = match tokio::fs::read_to_string(path).await {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(err.into()),
+        Err(err) => {
+            return Err(DaemonError::Unprocessable(format!(
+                "{} could not be read ({}). Fix or remove it; it is left as it is.",
+                path.display(),
+                err.kind()
+            )));
+        }
     };
     serde_json::from_str(&raw).map_err(|err| unreadable_settings(path, &err))
 }
@@ -233,7 +252,9 @@ fn unreadable_settings(path: &Path, err: &serde_json::Error) -> DaemonError {
 }
 
 /// The environment facts of every registered harness that declares any.
-fn harness_facts(registry: &dyn HarnessRegistry) -> BTreeMap<HarnessId, HarnessEnvFacts> {
+pub(crate) fn harness_facts(
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<HarnessId, HarnessEnvFacts> {
     (registry.all().iter())
         .filter_map(|harness| {
             let id = harness.harness_id();
@@ -248,8 +269,21 @@ fn billing_names(facts: &HarnessEnvFacts) -> Vec<String> {
         .collect()
 }
 
-fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) -> Vec<String> {
+/// The billing names every registered harness declares: what a tick is checked against when
+/// the policy is saved, and what a CLI with no list of its own is held to.
+pub(crate) fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) -> Vec<String> {
     facts.values().flat_map(billing_names).collect()
+}
+
+/// The sign-in names of the CLI `id` and the billing names its runs are held to: its own, or
+/// every declared one when its file has no list (an empty list is one: it reads none).
+fn cli_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>, id: &HarnessId) -> [Vec<String>; 2] {
+    let own = facts.get(id);
+    let login = own.map(|f| f.login_env_names.clone()).unwrap_or_default();
+    match own {
+        Some(f) if !f.billing_undeclared => [login, billing_names(f)],
+        Some(_) | None => [login, all_billing_names(facts)],
+    }
 }
 
 fn environment_response(
@@ -363,7 +397,8 @@ pub(crate) struct EnvFor<'a> {
     /// The agent's own names (its definition, or a node's override), also kept unless a
     /// project `agent_overrides` entry sets names: those stand in their place.
     pub own_names: &'a [String],
-    /// The CLI about to run: its sign-in names pass, and its billing names when ticked.
+    /// The CLI about to run: its sign-in names pass, and its billing names only when ticked.
+    /// `None` (no CLI): no name is a billing one, the later levels decide.
     pub harness: Option<&'a HarnessId>,
     /// The only names the process could inherit (a code node or a custom program starts from an
     /// empty environment); `None`: the daemon's whole environment.
@@ -392,17 +427,31 @@ pub(crate) fn process_env(
     if let Some(only) = target.only {
         host.retain(|(name, _)| only.iter().any(|n| same_name(n, name)));
     }
-    let facts = registry.map(harness_facts).unwrap_or_default();
-    let own = target.harness.and_then(|id| facts.get(id));
+    // Only the CLI about to run: a key changes who pays only for the CLI that declares it, and
+    // a process of no CLI (a code node, a custom program, a check) gets no billing rule.
+    let [login, billing] = match (target.harness, registry) {
+        (Some(id), Some(registry)) => cli_names(&harness_facts(registry), id),
+        (Some(_) | None, _) => Default::default(),
+    };
     let request = EnvFilterRequest {
         scope: target.scope,
         agent_id: target.agent_id.cloned(),
         keep_names: target.keep_names.to_vec(),
-        login_env_names: own.map(|f| f.login_env_names.clone()).unwrap_or_default(),
-        harness_billing_names: own.map(billing_names).unwrap_or_default(),
-        all_billing_names: all_billing_names(&facts),
+        login_env_names: login,
+        harness_billing_names: billing,
     };
     filter_process_env(&host, catalog, policy, &request)
+}
+
+/// Logs which billing names a start whose audit is not stored (a Builder turn, a limit check)
+/// passed to `harness` and which it held back as billing: names only, as the audit has them.
+pub(crate) fn log_billing_names(start: &str, harness: &HarnessId, audit: &EnvAuditSummary) {
+    let held: Vec<&str> = (audit.held_back.iter())
+        .filter(|held| held.reason == flow_contracts::EnvHeldBackReason::Billing)
+        .map(|held| held.name.as_str())
+        .collect();
+    let passed = &audit.billing_passed;
+    tracing::info!(start, harness = %harness, billing_passed = ?passed, billing_held_back = ?held, "billing names of a start");
 }
 
 /// [`process_env`] under the rules of the workspace at `root`, read now: an edit counts from
@@ -446,6 +495,27 @@ pub(crate) async fn workspace_process_env(
     Ok(process_env(catalog, registry, &policy, &target))
 }
 
+/// The variable names a Git commit that runs the repository's hooks in the project at `root`
+/// may inherit: what the project's `check` rules pass (`EnvScope::Check`), with no CLI and no
+/// agent. Nothing is stored and nothing is logged; an unreadable project settings file refuses
+/// the commit with the sentence naming the file before `git` starts.
+pub async fn workspace_hook_env(
+    data_dir: Option<&Path>,
+    root: &Path,
+) -> Result<Vec<String>, String> {
+    let catalog = load_catalog(resolve_definitions_root().as_deref(), data_dir, false);
+    let target = EnvFor {
+        scope: EnvScope::Check,
+        agent_id: None,
+        keep_names: &[],
+        own_names: &[],
+        harness: None,
+        only: None,
+    };
+    let audit = workspace_process_env(&catalog, None, root, &target).await?;
+    Ok(audit.passed)
+}
+
 /// The daemon's own environment as text, and how many variables were left out (held back): a
 /// name or a value that is not UTF-8 (the filter cannot read it), or a name the adapter refuses
 /// to pass, such as the hidden `=C:` of a Windows shell.
@@ -486,23 +556,22 @@ fn start_preview(
     unreadable: u32,
     catalog: &EnvCatalogFile,
     policy: &ProjectEnvPolicy,
-    asked: &[(HarnessId, HarnessEnvFacts)],
-    all_billing: &[String],
+    facts: &BTreeMap<HarnessId, HarnessEnvFacts>,
+    asked: &[HarnessId],
 ) -> EnvStartPreview {
     let mut held = BTreeSet::new();
     let mut cli_read = Vec::new();
-    for (harness_id, facts) in asked {
-        let billing = billing_names(facts);
+    for harness_id in asked {
+        let [login, billing] = cli_names(facts, harness_id);
         let request = EnvFilterRequest {
             scope: EnvScope::Agent,
-            login_env_names: facts.login_env_names.clone(),
+            login_env_names: login.clone(),
             harness_billing_names: billing.clone(),
-            all_billing_names: all_billing.to_vec(),
             ..EnvFilterRequest::default()
         };
         for entry in filter_process_env(host, catalog, policy, &request).held_back {
-            let read_by_cli = (facts.login_env_names.iter().chain(&billing))
-                .any(|name| name.eq_ignore_ascii_case(&entry.name));
+            let read_by_cli =
+                (login.iter().chain(&billing)).any(|name| name.eq_ignore_ascii_case(&entry.name));
             if read_by_cli {
                 cli_read.push(EnvCliReadName {
                     harness_id: harness_id.clone(),
@@ -532,7 +601,7 @@ pub(crate) async fn get_environment_preview(
     let policy = read_project_policy(&project_root(&state, id).await?).await?;
     let registry = state.harness_registry.as_ref();
     let (facts, registered) = (harness_facts(registry), registry.all());
-    let mut asked: Vec<(HarnessId, HarnessEnvFacts)> = Vec::new();
+    let mut asked: Vec<HarnessId> = Vec::new();
     let wanted = (query.harnesses.as_deref().unwrap_or_default().split(','))
         .map(str::trim)
         .filter(|id| !id.is_empty());
@@ -544,21 +613,16 @@ pub(crate) async fn get_environment_preview(
                 code: "unknown_harness".to_owned(),
                 message: "No CLI with this id is registered.".to_owned(),
             })?;
-        if !asked.iter().any(|(seen, _)| *seen == id) {
-            asked.push((id, HarnessEnvFacts::default()));
+        if !asked.contains(&id) {
+            asked.push(id);
         }
     }
     if asked.is_empty() {
-        asked = (registered.iter())
-            .map(|h| (h.harness_id(), HarnessEnvFacts::default()))
-            .collect();
-    }
-    for (id, declared) in &mut asked {
-        *declared = facts.get(id).cloned().unwrap_or_default();
+        asked = registered.iter().map(|h| h.harness_id()).collect();
     }
     let (host, unreadable) = host_environment();
-    let (catalog, all_billing) = (&state.environment.catalog, all_billing_names(&facts));
-    let preview = start_preview(&host, unreadable, catalog, &policy, &asked, &all_billing);
+    let catalog = &state.environment.catalog;
+    let preview = start_preview(&host, unreadable, catalog, &policy, &facts, &asked);
     Ok(Json(preview))
 }
 
@@ -616,14 +680,16 @@ mod tests {
                 name: "CLI_BILLING".to_owned(),
                 effect: "Bills another account.".to_owned(),
             }],
-            isolation_limits: Vec::new(),
+            ..HarnessEnvFacts::default()
         };
         let host: Vec<(String, String)> = ["PATH", "GH_TOKEN", "CLI_LOGIN_TOKEN", "CLI_BILLING"]
             .iter()
             .map(|name| ((*name).to_owned(), "v".to_owned()))
             .collect();
-        let asked = [(HarnessId::new("h1"), facts)];
-        let all = vec!["CLI_BILLING".to_owned()];
+        let (facts, asked) = (
+            BTreeMap::from([(HarnessId::new("h1"), facts)]),
+            [HarnessId::new("h1")],
+        );
         let read = |preview: &EnvStartPreview| -> Vec<(String, EnvHeldBackReason)> {
             (preview.cli_read.iter())
                 .map(|r| (r.name.clone(), r.reason))
@@ -635,8 +701,8 @@ mod tests {
             1,
             &catalog,
             &ProjectEnvPolicy::default(),
+            &facts,
             &asked,
-            &all,
         );
         assert_eq!(
             plain.held_back_count, 3,
@@ -652,11 +718,39 @@ mod tests {
             billing_opt_in: vec!["CLI_BILLING".to_owned()],
             ..ProjectEnvPolicy::default()
         };
-        let ticked = start_preview(&host, 0, &catalog, &policy, &asked, &all);
+        let ticked = start_preview(&host, 0, &catalog, &policy, &facts, &asked);
         assert_eq!(ticked.held_back_count, 2, "GH_TOKEN, CLI_LOGIN_TOKEN");
         assert_eq!(
             read(&ticked),
             [("CLI_LOGIN_TOKEN".to_owned(), EnvHeldBackReason::ProjectRule)]
         );
+    }
+
+    /// A run is told its own CLI's billing names only, but a tick is checked against every
+    /// CLI's when the policy is saved.
+    #[test]
+    fn a_tick_is_refused_only_for_a_name_no_cli_declares() {
+        let declares = |name: &str| HarnessEnvFacts {
+            billing_env_vars: vec![BillingEnvVar {
+                name: name.to_owned(),
+                effect: "Bills another account.".to_owned(),
+            }],
+            ..HarnessEnvFacts::default()
+        };
+        let facts = BTreeMap::from([
+            (HarnessId::new("a"), declares("A_KEY")),
+            (HarnessId::new("b"), declares("B_KEY")),
+        ]);
+        let ticks = ["b_key", "NOBODY_KEY", "A_KEY"].map(str::to_owned).to_vec();
+        let policy = ProjectEnvPolicy {
+            billing_opt_in: ticks,
+            ..ProjectEnvPolicy::default()
+        };
+        let refused: Vec<(String, String)> = policy_errors(&policy, &all_billing_names(&facts))
+            .into_iter()
+            .map(|e| (e.field, e.code))
+            .collect();
+        let expected = [("billing_opt_in[1]", "unknown_billing_name")];
+        assert_eq!(refused, expected.map(|(f, c)| (f.to_owned(), c.to_owned())));
     }
 }

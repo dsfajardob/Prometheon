@@ -24,6 +24,7 @@ import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocatio
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
+import { InsideNodeMark } from './InsideNodeFrame';
 import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -214,6 +215,8 @@ export interface ActiveConsult {
 export interface AgentConsultInfo {
   readonly asked: number; readonly answered: number; readonly active: boolean;
   readonly activeTargets: readonly string[]; readonly invocationId?: string | undefined;
+  /** The sub-agents its last finished run's record counts. */
+  readonly subAgentCount?: number | undefined;
 }
 
 export interface SessionGraphViewProps {
@@ -821,6 +824,8 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const liveInvocationId = data.live?.invocations[agentKey];
       // The run that runs now comes from the store's one list: the graph may have opened after its start.
       const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
+      // Its sub-agents: of the run that runs now, else of its last run in this turn.
+      const insideInvocationId = agentInvocationId;
       return (
         <div
           key={agentKey}
@@ -866,11 +871,14 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               renderAgentStatusIndicator(exec.status)
             )}
           </div>
-          <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[9px] text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">
             {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
+            </span>
+            {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={`${exec.agent_name} in ${turn.title}`} testId={`graph-inside-${turn.id}-${agentKey}`} recordedCount={liveInvocationId === undefined ? consultInfo?.subAgentCount : null} /> : null}
           </div>
           {offRound ? (
             <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-[9px] text-muted-foreground">No card this round</span>
@@ -1486,7 +1494,7 @@ export function buildSessionGraphTopology(params: {
 
   const conversations = selectedTurnConversations ?? [];
   const aliasesByTurn = buildTurnAgentAliases(session, conversations);
-  const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string }>>();
+  const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string; subAgentCount?: number }>>();
   const ensureInfo = (turnId: TurnId, agentKey: string) => {
     const perTurn = consultInfoByTurn.get(turnId) ?? {};
     const entry = perTurn[agentKey] ?? { asked: 0, answered: 0, active: false, activeTargets: [] };
@@ -1528,7 +1536,10 @@ export function buildSessionGraphTopology(params: {
     // A stored record wins over the run a consult event named: it may be newer.
     for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
     for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
-    if (invId !== undefined) ensureInfo(turn.id, agentKey).invocationId = invId;
+    if (invId === undefined) continue;
+    const info = ensureInfo(turn.id, agentKey), counted = sortedInvocations.find((inv) => inv.id === invId)?.sub_agent_count;
+    info.invocationId = invId;
+    if (counted != null) info.subAgentCount = counted;
   }
 
   const agentProfileIndex = buildAgentProfileIndex(agents ?? []);

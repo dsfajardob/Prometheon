@@ -108,6 +108,21 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_42');
   });
 
+  it('calls a run that asked "Asked a question" in a calm badge, never failed, cancelled or stopped', () => {
+    const cut = makeDetail({ succeeded: false, incomplete_metrics: true, error_class: 'cancelled', error_message: 'Cancelled', output_validation: [] });
+    render(<InvocationInspectorDrawer detail={cut} asked apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    const badge = screen.getByTestId('invocation-status-badge');
+    expect(badge.textContent).toBe('Asked a question');
+    expect(badge.className).not.toMatch(/status-error|destructive/);
+    expect(screen.queryByTestId('invocation-error-banner')).toBeNull();
+    expect(screen.getByTestId('invocation-inspector-drawer').textContent).not.toMatch(/Failed|Cancelled|Stopped/);
+    expect(screen.getByTestId('invocation-incomplete-badge').getAttribute('title')).not.toMatch(/Stopped/);
+    cleanup();
+    render(<InvocationInspectorDrawer detail={cut} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(screen.getByTestId('invocation-status-badge').textContent).toBe('Failed');
+    expect(screen.getByTestId('invocation-error-banner').textContent).toContain('Cancelled');
+  });
+
   it('shows inline >64 KB truncation notices with byte sizes, one-click full preview expansion, and download links', async () => {
     const onLoadBlobText = vi.fn((blob: InspectableBlobRef): Promise<string> => Promise.resolve(`FULL CONTENT FOR ${blob.blake3_hash}`));
     const oversized = makeDetail({

@@ -29,6 +29,7 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
+    SubRunChange,
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
         FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
@@ -43,7 +44,10 @@ use flow_engine::{
     secret_mask::MaskedStream,
 };
 use flow_git_cas::GitWorktreeDriver;
-use flow_harnesses::{runner::StreamSummary, tool_transport::plan_tool_run};
+use flow_harnesses::{
+    runner::StreamSummary,
+    tool_transport::{ToolRunPlan, plan_coordinator_run, plan_tool_run},
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior},
@@ -52,8 +56,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
     env_policy::{EnvFor, StartupEnvironment, workspace_process_env},
     event_store::WorkspaceEventStore,
+    inside_db::InvocationInsideColumns,
+    inside_fold::{InsidePersistContext, InsideTracker, inside_note, new_sub_run_id},
     limit_holds::{LimitHoldScheduler, Resume},
     live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
@@ -66,10 +73,13 @@ const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 /// How long the linked folder's check command may run in the final output check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
+/// How long the ticket outlives the time budget, so a late tool call is refused, not lost.
 const TICKET_GRACE: Duration = Duration::from_secs(30);
 /// How often the guard looks at a silent attempt.
 const GUARD_TICK: Duration = Duration::from_secs(10);
+/// How long a CLI that accepted `ask_user` is given to emit its final stream lines and exit on its
+/// own before its attempt is stopped cleanly.
+const ASK_STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// What the caller knows about the node besides the plan.
 #[derive(Clone, Debug)]
@@ -83,6 +93,18 @@ pub struct InvocationRequest {
     /// consults). A flow run's coordinator owns its nodes' events, so its bridge passes `false`.
     pub publish_node_events: bool,
     pub cancel: CancellationToken,
+    /// A session chat reply: its CLI is given the coordinator's tool server when it declares
+    /// commands. `None` for every other run.
+    pub coordinator: Option<CoordinatorReply>,
+}
+
+/// A coordinator run's session, the served commands its agent declares and, for a chat reply,
+/// the message it answers (`None`: its commands' notes go to no chat).
+#[derive(Clone, Debug)]
+pub struct CoordinatorReply {
+    pub session_id: SessionId,
+    pub commands: Vec<CoordinatorCommandKind>,
+    pub chat: Option<CoordinatorChatRef>,
 }
 
 /// Runs invocations. Harness classes come from a swappable [`HarnessRegistry`] and processes
@@ -129,8 +151,27 @@ struct Trace {
     reset_at: Option<i64>,
     /// Which of the user's variables the last started CLI was given and which were held back.
     env_audit: Option<EnvAuditSummary>,
+    /// The changes a chat reply's commands made so far, across its attempts.
+    coordinator_changes: u32,
+    /// Whether the chat was told that the reply runs without its commands.
+    commands_unreached: bool,
+    /// Whether the CLI exited cleanly on its own after recording an `ask_user` asking.
+    asked_clean_exit: bool,
     /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
     live: Box<LiveProgress>,
+    /// The sub-agents of the invocation across attempts (FTR-INSIDE).
+    inside: Box<InsideTracker>,
+}
+
+/// How an incoming usage entry replaces earlier entries of the current attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageReplace {
+    /// Append as a delta (`UsageScope::Delta` and reconciled sub-agent deltas).
+    None,
+    /// Replace current-attempt entries of `entry.model` (`UsageScope::Total` naming a model).
+    Model,
+    /// Replace all current-attempt entries (`UsageScope::Total` with no model name).
+    Attempt,
 }
 
 /// The monotonic clock (ms) of the live picture's 500 ms rule; the wall clock only stamps frames.
@@ -141,7 +182,7 @@ fn live_now() -> u64 {
 }
 
 /// What the guard makes of one stream event.
-fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
+pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
     use HarnessStreamEvent as E;
     match event {
         E::ToolCall {
@@ -184,6 +225,9 @@ fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
 /// The live loop and stall guard of one attempt, and where its warnings go.
 struct Watch {
     tracker: LoopGuardTracker,
+    guard_settings: LoopGuardSettings,
+    db: crate::WorkspaceDb,
+    assets_dir: PathBuf,
     events: Arc<WorkspaceEventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
     scope: (Option<TurnId>, Option<CardId>),
@@ -294,6 +338,78 @@ impl Watch {
         }
     }
 
+    /// Sends `inside.changed` when the live sub-agent picture differs and 500 ms have passed.
+    fn inside_progress(&self, trace: &mut Trace) {
+        let now = live_now();
+        if trace.inside.due(now) {
+            let frame = EphemeralPayload::InsideChanged(trace.inside.frame(now));
+            self.publish_ephemeral(frame);
+        }
+    }
+
+    async fn persist_inside(&self, inside: &InsideTracker, changes: &[SubRunChange]) {
+        if changes.is_empty() {
+            return;
+        }
+        let (run_id, node_id, inv_id, sid) = &self.plan;
+        let ctx = InsidePersistContext {
+            run_id,
+            node_id,
+            invocation_id: inv_id,
+            session_id: sid.as_ref(),
+            turn_id: self.scope.0.as_ref(),
+            card_id: self.scope.1.as_ref(),
+        };
+        inside
+            .persist_changes(
+                &self.db,
+                &self.assets_dir,
+                self.events.as_ref(),
+                &ctx,
+                changes,
+            )
+            .await;
+    }
+
+    async fn observe_sub_events(&mut self, trace: &mut Trace, events: Vec<SubAgentStreamEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let (now_utc, guard_now) = (now_utc_ms(), self.now());
+        let mut changes = Vec::new();
+        for event in events {
+            changes.extend(trace.inside.observe(
+                event,
+                now_utc,
+                guard_now,
+                &mut self.tracker,
+                &mut new_sub_run_id,
+            ));
+        }
+        self.persist_inside(&trace.inside, &changes).await;
+        self.inside_progress(trace);
+    }
+
+    /// One input of the attempt's ticket: a sub-agent its agent named goes to the inside fold,
+    /// as a line of its CLI would; the rest to the live picture.
+    async fn input(&mut self, trace: &mut Trace, input: LiveInput) {
+        if let LiveInput::SubAgent(event) = input {
+            self.observe_sub_events(trace, vec![*event]).await;
+        } else {
+            trace.live.input(input);
+        }
+    }
+
+    async fn observe_inside_note(&mut self, trace: &mut Trace, note: HarnessInsideNote) {
+        self.observe_sub_events(trace, note.sub_agents).await;
+        trace
+            .inside
+            .observe_processes(&self.db, &self.plan.2, note.processes, note.processes_more)
+            .await;
+        // A newly kept process changes the live picture's count: a page of processes reads again.
+        self.inside_progress(trace);
+    }
+
     fn publish_stream(&self, event: &HarnessStreamEvent) {
         use HarnessStreamEvent as E;
         if let E::Text { text } | E::TextDelta { text } = event
@@ -309,14 +425,18 @@ impl Watch {
 }
 
 impl Trace {
-    /// A Total report replaces what the current attempt said for that model, never what an
-    /// earlier attempt (repair, hinted retry, retry after a wait) used.
-    fn record_usage(&mut self, entry: InvocationModelUsage, total: bool) {
-        if total {
-            let from = self.attempt_usage_from.min(self.usage.len());
-            let mut current = self.usage.split_off(from);
-            current.retain(|u| u.model != entry.model);
-            self.usage.extend(current);
+    /// A Total report replaces what the current attempt said (for that model when named, or for
+    /// the whole attempt when unnamed), never what an earlier attempt used.
+    fn record_usage(&mut self, entry: InvocationModelUsage, replace: UsageReplace) {
+        let from = self.attempt_usage_from.min(self.usage.len());
+        match replace {
+            UsageReplace::None => {}
+            UsageReplace::Model => {
+                let mut current = self.usage.split_off(from);
+                current.retain(|u| u.model != entry.model);
+                self.usage.extend(current);
+            }
+            UsageReplace::Attempt => self.usage.truncate(from),
         }
         self.usage.push(entry);
     }
@@ -363,7 +483,12 @@ impl Trace {
                     reasoning_tokens: reasoning_tokens.unwrap_or(0),
                     cost_usd: *cost_usd,
                 };
-                self.record_usage(entry, matches!(scope, UsageScope::Total));
+                let replace = match (scope, reported.is_some()) {
+                    (UsageScope::Delta, _) => UsageReplace::None,
+                    (UsageScope::Total, true) => UsageReplace::Model,
+                    (UsageScope::Total, false) => UsageReplace::Attempt,
+                };
+                self.record_usage(entry, replace);
             } else if let E::SessionStarted { session_id: id, .. } = event {
                 self.session_id = Some(id.clone());
             } else if let E::Conversation { conversation_id } = event {
@@ -385,16 +510,26 @@ async fn consume(
     backend: Arc<dyn CliHarnessBackend>,
     max_turns: Option<NonZeroU32>,
     cancel: CancellationToken,
-    model: String,
+    (model, declared_accounting): (String, SubAgentTokenAccounting),
     (mut trace, mut watch): (Trace, Watch),
 ) -> Trace {
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut events_rx = watch.events.subscribe();
+    let mut events_closed = false;
+    let mut asked_stop: Option<Instant> = None;
     trace.live.begin(live_now(), backend.live_usage_reporting());
+    trace
+        .inside
+        .begin_attempt(&watch.plan.2, watch.guard_settings.clone());
     watch.progress(&mut trace);
     loop {
-        let wait = trace.live.wait_ms(live_now());
+        let now = live_now();
+        let wait = match (trace.live.wait_ms(now), trace.inside.wait_ms(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let chunk = tokio::select! {
             chunk = rx.recv() => match chunk {
                 Some(chunk) => chunk,
@@ -402,22 +537,54 @@ async fn consume(
             },
             _ = tick.tick() => {
                 watch.check(&mut trace, &cancel).await;
+                watch.inside_progress(&mut trace);
                 watch.progress(&mut trace);
                 continue;
             }
             Some(input) = watch.live.recv() => {
-                trace.live.input(input);
+                watch.input(&mut trace, input).await;
                 watch.progress(&mut trace);
                 continue;
             }
+            ev = events_rx.recv(), if !events_closed && asked_stop.is_none() => {
+                match ev {
+                    Ok(stored) => {
+                        if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
+                            && matches!(
+                                stored.payload,
+                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                            )
+                        {
+                            asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        events_closed = true;
+                    }
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(asked_stop.unwrap_or_else(Instant::now)), if asked_stop.is_some() => {
+                asked_stop = None;
+                cancel.cancel();
+                continue;
+            }
             () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
+                watch.inside_progress(&mut trace);
                 watch.progress(&mut trace);
                 continue;
             }
         };
-        // A note feeds the live picture only, never the sealed log.
+        // Telemetry and inside notes feed live state only, never the sealed log.
         if let Some(note) = telemetry_note(&chunk) {
             trace.live.observe_note(&note);
+            watch.progress(&mut trace);
+            continue;
+        }
+        if let Some(note) = inside_note(&chunk) {
+            watch.observe_inside_note(&mut trace, note).await;
+            watch.check(&mut trace, &cancel).await;
             watch.progress(&mut trace);
             continue;
         }
@@ -433,6 +600,8 @@ async fn consume(
         while let Some(pos) = pending.find('\n') {
             let line: String = pending.drain(..=pos).collect();
             trace.line(backend.as_ref(), &line, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(line.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
         watch.check(&mut trace, &cancel).await;
         if max_turns.is_some_and(|cap| trace.turns > cap.get()) && !trace.turns_exceeded {
@@ -441,18 +610,51 @@ async fn consume(
         }
         watch.progress(&mut trace);
     }
+    // A sub-agent named in a call answered before the CLI ended is in the channel by now.
+    while let Ok(input) = watch.live.try_recv() {
+        if let LiveInput::SubAgent(event) = input {
+            watch.observe_sub_events(&mut trace, vec![*event]).await;
+        }
+    }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
             trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(rest.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
     }
     if watch.checks && !cancel.is_cancelled() {
         trace.live.checking();
     }
     if let Some(interim) = trace.live.take_interim(&model) {
-        trace.record_usage(interim, true);
+        trace.record_usage(interim, UsageReplace::Model);
     }
+    let run_was_cut = cancel.is_cancelled()
+        || trace.turns_exceeded
+        || trace.stuck.is_some()
+        || matches!(trace.summary.quota_status, QuotaStatus::Exhausted { .. });
+    let (ended, sub_deltas) =
+        trace
+            .inside
+            .finish_attempt(run_was_cut, now_utc_ms(), declared_accounting, &model);
+    watch.persist_inside(&trace.inside, &ended).await;
+    for delta in sub_deltas {
+        trace.record_usage(delta, UsageReplace::None);
+    }
+    watch.inside_progress(&mut trace);
     watch.progress(&mut trace);
+    if let Some(wait) = trace.inside.wait_ms(live_now()) {
+        let inside = trace.inside.frame(live_now().saturating_add(wait));
+        let (mut frame, events) = (
+            watch.ephemeral(EphemeralPayload::InsideChanged(inside)),
+            Arc::clone(&watch.events),
+        );
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
+    }
     // The newest picture still goes out when it is due, unless the invocation has ended first.
     if let Some(wait) = trace.live.wait_ms(live_now()) {
         let frame = watch.live_frame(&mut trace, wait);
@@ -464,6 +666,21 @@ async fn consume(
         });
     }
     trace
+}
+
+/// The sub-agents setting a run's CLI is sent, and so the one its record keeps: a consult (a
+/// question or a chat reply) asks for none, a work run what its layers say; either only when the
+/// CLI offers the switch, else nothing is asked (`None`).
+const fn sent_sub_agents(
+    kind: InvocationKind,
+    layers_say: Option<bool>,
+    cli_offers_switch: bool,
+) -> Option<bool> {
+    let desired = match kind {
+        InvocationKind::Consult => Some(false),
+        InvocationKind::Work => layers_say,
+    };
+    flow_engine::invocation_sub_agents(desired, cli_offers_switch)
 }
 
 /// The agent's own contract when it is of the expected kind, else the plain one of that kind.
@@ -707,10 +924,12 @@ impl InvocationRunner {
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
         // A cut run's usage, and a failed run's that holds an interim count, may fall short.
-        let incomplete = matches!(
-            outcome.error_class(),
-            Some(Class::Timeout | Class::Cancelled | Class::Stuck)
-        ) || (outcome.error_class().is_some() && trace.live.interim_kept());
+        let incomplete = (!trace.asked_clean_exit
+            && matches!(
+                outcome.error_class(),
+                Some(Class::Timeout | Class::Cancelled | Class::Stuck)
+            ))
+            || (outcome.error_class().is_some() && trace.live.interim_kept());
         let stuck = (outcome.error_class() == Some(Class::Stuck))
             .then(|| trace.stuck.clone())
             .flatten()
@@ -755,8 +974,44 @@ impl InvocationRunner {
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
+        let inside_ctx = InsidePersistContext {
+            run_id: &plan.run_id,
+            node_id: &plan.node_id,
+            invocation_id: &plan.invocation_id,
+            session_id: plan.session_id.as_ref(),
+            turn_id: plan.turn_id.as_ref(),
+            card_id: plan.card_id.as_ref(),
+        };
+        trace
+            .inside
+            .emit_left_running_events(events, &inside_ctx)
+            .await;
+        let inside_usage = trace
+            .inside
+            .usage_or_default(self.harnesses.sub_agent_token_accounting(harness_id));
+        let inside_columns = InvocationInsideColumns {
+            sub_agent_count: Some(inside_usage.sub_agents),
+            accounting: Some(inside_usage.accounting),
+            // What the CLI was asked, not the raw plan: a CLI with no switch was asked nothing.
+            sub_agents_setting: sent_sub_agents(
+                plan.kind,
+                plan.invocation.sub_agents,
+                (self.harnesses.get(harness_id))
+                    .is_some_and(|b| b.harness_capabilities().sub_agents),
+            ),
+            processes_more: trace.inside.processes_more(),
+        };
         let traced = (trace.raw.as_slice(), trace.env_audit.as_ref());
-        let mut stored = persist(store, events, &req, contract.as_ref(), &result, traced).await;
+        let mut stored = persist(
+            store,
+            events,
+            &req,
+            contract.as_ref(),
+            &result,
+            traced,
+            &inside_columns,
+        )
+        .await;
         if let Some(payload) = &output
             && let Err(err) = store
                 .db()
@@ -810,9 +1065,16 @@ impl InvocationRunner {
         };
         for attempt in [1, 2].into_iter().filter_map(NonZeroU32::new) {
             let fix = repair.take();
-            let submitted = self
-                .attempt(store, req, contract, fix, trace, clock)
-                .await?;
+            let submitted = match self.attempt(store, req, contract, fix, trace, clock).await {
+                Ok(submitted) => submitted,
+                Err(err) => {
+                    if invocation_asked(store.db(), &req.plan.invocation_id).await {
+                        *output = None;
+                        trace.records.clear();
+                    }
+                    return Err(err);
+                }
+            };
             *output = submitted.clone().or(output.take());
             let Some(contract) = contract else { break };
             let checked = (submitted.as_ref(), check_env.as_slice());
@@ -1012,6 +1274,11 @@ impl InvocationRunner {
         }
         let mut invocation = plan.invocation.clone();
         invocation.permissions = effective_tool_permissions(plan.kind, &invocation.permissions);
+        invocation.sub_agents = sent_sub_agents(
+            plan.kind,
+            invocation.sub_agents,
+            backend.harness_capabilities().sub_agents,
+        );
         if let Some(message) = repair {
             invocation.prompt = match trace.session_id.clone() {
                 Some(conversation_id) => {
@@ -1025,7 +1292,6 @@ impl InvocationRunner {
             invocation.stdin_prompt = invocation.stdin_prompt.as_ref().map(|_| prompt.clone());
         }
         let (b, ep) = (&*backend, &self.endpoint);
-        let mut run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
         // The CLI runs from where detection found it, never by its bare name from `PATH`; with
         // no detection at all, nothing runs.
         let detected = match &self.detection {
@@ -1038,6 +1304,44 @@ impl InvocationRunner {
                 b.display_name()
             );
             return Err((Class::ProviderNotSupported, msg));
+        };
+        let ctx = ToolContext {
+            invocation_id: plan.invocation_id.clone(),
+            run_id: plan.run_id.clone(),
+            node_id: plan.node_id.clone(),
+            kind: plan.kind,
+            session_id: plan.session_id.clone(),
+            turn_id: plan.turn_id.clone(),
+            card_id: plan.card_id.clone(),
+            workspace_root: store.paths().workspace_root.clone(),
+            grants: grants.clone(),
+            output_contract: contract.cloned().unwrap_or(OutputContract::Any),
+        };
+        let ttl = remaining.saturating_add(TICKET_GRACE);
+        // A chat reply declaring commands gets the coordinator's tool server and ticket; when
+        // neither can be had it runs without commands, its prompt says so and so does the chat.
+        let reply = req.coordinator.as_ref().filter(|r| !r.commands.is_empty());
+        let coordinated = reply.and_then(|reply| {
+            let at = trace.coordinator_changes;
+            self.coordinated(b, &invocation, reply, ctx.clone(), ttl, at)
+        });
+        if let (Some(reply), None) = (reply, &coordinated) {
+            let note = crate::coordinator_runner::NO_COMMANDS_THIS_REPLY;
+            invocation.system_prompt = format!("{}\n\n{note}", invocation.system_prompt);
+            if !std::mem::replace(&mut trace.commands_unreached, true) {
+                let id = &plan.invocation_id;
+                Box::pin(crate::coordinator_runner::note_no_commands(
+                    store, reply, id,
+                ))
+                .await;
+            }
+        }
+        let (mut run, chat_ticket, scope) = match coordinated {
+            Some((run, ticket, scope)) => (run, Some(ticket), Some(scope)),
+            None => {
+                let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+                (run, None, None)
+            }
         };
         run.command_line.program = program.to_string_lossy().into_owned();
         // Only the names the run environment filter passes reach the CLI; the run's own
@@ -1063,28 +1367,17 @@ impl InvocationRunner {
         };
         let env_audit = Box::pin(self.process_env(store, agent)).await?;
         run.command_line.env.inherit_only = Some(env_audit.passed.clone());
-        let ctx = ToolContext {
-            invocation_id: plan.invocation_id.clone(),
-            run_id: plan.run_id.clone(),
-            node_id: plan.node_id.clone(),
-            kind: plan.kind,
-            session_id: plan.session_id.clone(),
-            turn_id: plan.turn_id.clone(),
-            card_id: plan.card_id.clone(),
-            workspace_root: store.paths().workspace_root.clone(),
-            grants: run.grants.clone(),
-            output_contract: contract.cloned().unwrap_or(OutputContract::Any),
-        };
         // A ticket only when the run has a tool it could call with it: a granted one, a host
-        // module's offered to this node for this kind of invocation, or a plugin's.
-        let ttl = remaining.saturating_add(TICKET_GRACE);
+        // module's offered to this node for this kind of invocation, or a plugin's. A chat
+        // reply has the coordinator's ticket or none.
         let kind = crate::plugin_modules::run_kind(plan.kind);
         let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
         // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
         let plugins = !b.harness_capabilities().mcp
             && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
         let has_tools = !run.grants.tools.is_empty() || offered || plugins;
-        let ticket = has_tools.then(|| self.tools.issue(ctx, ttl));
+        let worker = has_tools && req.coordinator.is_none();
+        let ticket = chat_ticket.or_else(|| worker.then(|| self.tools.issue(ctx, ttl)));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
@@ -1095,12 +1388,13 @@ impl InvocationRunner {
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
         let model = model.unwrap_or_else(|| plan.agent_snapshot.model.clone());
+        let declared_accounting = self.harnesses.sub_agent_token_accounting(provider);
         let consumer = tokio::spawn(consume(
             log_rx,
             Arc::clone(&backend),
             budgets.max_turns,
             cancel.clone(),
-            model,
+            (model, declared_accounting),
             (std::mem::take(trace), watch),
         ));
         let harness_req = HarnessRequest {
@@ -1135,6 +1429,9 @@ impl InvocationRunner {
         let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
         trace.env_audit = Some(*env_audit);
+        if let Some(scope) = scope {
+            trace.coordinator_changes = scope.changes_made();
+        }
         trace.reset_at = match &executed {
             Ok(HarnessOutcome {
                 quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
@@ -1142,6 +1439,14 @@ impl InvocationRunner {
             }) => reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
             Ok(_) | Err(_) => None,
         };
+        if invocation_asked(store.db(), &plan.invocation_id).await {
+            trace.asked_clean_exit = matches!(&executed, Ok(HarnessOutcome { exit_code: 0, .. }))
+                && !cancel.is_cancelled();
+            return Err((
+                Class::Cancelled,
+                "Asked the person and stopped for the answers.".to_owned(),
+            ));
+        }
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
@@ -1174,6 +1479,34 @@ impl InvocationRunner {
         }
     }
 
+    /// A chat reply's tool server and ticket, its scope starting at `changes` made; `None`
+    /// when the CLI takes no MCP server or no ticket is issued (the session is not the run's).
+    fn coordinated(
+        &self,
+        backend: &dyn CliHarnessBackend,
+        invocation: &AgentInvocation,
+        reply: &CoordinatorReply,
+        ctx: ToolContext,
+        ttl: Duration,
+        changes: u32,
+    ) -> Option<(ToolRunPlan, RunTicket, Arc<CoordinatorScope>)> {
+        let base = self.endpoint.base_url.trim_end_matches('/');
+        let url = format!("{base}{}", crate::coordinator_tools::COORDINATOR_MCP_PATH);
+        let run = plan_coordinator_run(backend, invocation, &url, &self.helper)?;
+        let scope = CoordinatorScope::new(
+            reply.session_id.clone(),
+            reply.chat.clone(),
+            reply.commands.clone(),
+            changes,
+        );
+        let ticket = self.tools.issue_coordinator(ctx, scope, ttl)?;
+        let Some((_, scope)) = self.tools.coordinator_context(ticket.expose()) else {
+            self.tools.revoke(&ticket);
+            return None;
+        };
+        Some((run, ticket, scope))
+    }
+
     /// The guard of one attempt, from the agent's loop guard and the app's stall settings.
     async fn watch(
         &self,
@@ -1192,7 +1525,10 @@ impl InvocationRunner {
         let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
         self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
-            tracker: LoopGuardTracker::new(settings, 0),
+            tracker: LoopGuardTracker::new(settings.clone(), 0),
+            guard_settings: settings,
+            db: store.db().clone(),
+            assets_dir: store.paths().assets.clone(),
             events: Arc::clone(store.db().event_store()),
             plan: (
                 plan.run_id.clone(),
@@ -1448,6 +1784,7 @@ async fn persist(
     contract: Option<&OutputContract>,
     result: &InvocationResult,
     (raw_log, env_audit): (&[u8], Option<&EnvAuditSummary>),
+    inside_columns: &InvocationInsideColumns,
 ) -> Result<(), String> {
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
@@ -1484,6 +1821,17 @@ async fn persist(
         .await
     {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
+    }
+    if let Err(err) = store
+        .db()
+        .record_invocation_inside(&plan.invocation_id, inside_columns)
+        .await
+    {
+        tracing::warn!(
+            invocation_id = %plan.invocation_id,
+            error = %err,
+            "invocation inside columns not recorded"
+        );
     }
     let a_store = (sealed_log.is_none() && (session.is_some() || req.publish_node_events))
         .then(|| (store.asset_store().as_ref() as &dyn AssetStore, node_id));
@@ -1598,6 +1946,18 @@ fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEv
         .with_invocation(&p.invocation_id)
 }
 
+/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+    )
+    .bind(invocation_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap_or(0)
+        != 0
+}
+
 #[cfg(test)]
 mod tests {
     use flow_contracts::TokenUsage;
@@ -1653,8 +2013,8 @@ mod tests {
 
     #[test]
     fn a_total_usage_report_keeps_earlier_attempts_usage() {
-        let total = |input_tokens| InvocationModelUsage {
-            model: "m".to_owned(),
+        let entry = |model: &str, input_tokens| InvocationModelUsage {
+            model: model.to_owned(),
             usage: TokenUsage {
                 input_tokens,
                 output_tokens: 1,
@@ -1665,12 +2025,13 @@ mod tests {
             cost_usd: None,
         };
         let mut trace = Trace::default();
-        trace.record_usage(total(5), true);
-        trace.record_usage(total(10), true);
-        // The second attempt starts here.
+        trace.record_usage(entry("m", 5), UsageReplace::Model);
+        trace.record_usage(entry("m", 10), UsageReplace::Model);
+        // The second attempt starts here: an unnamed whole-attempt Total replaces all models
+        // of the second attempt without touching the first attempt.
         trace.attempt_usage_from = trace.usage.len();
-        trace.record_usage(total(20), true);
-        trace.record_usage(total(30), true);
+        trace.record_usage(entry("m-sub", 20), UsageReplace::None);
+        trace.record_usage(entry("m", 30), UsageReplace::Attempt);
         let sum: u64 = trace.usage.iter().map(|u| u.usage.input_tokens).sum();
         assert_eq!(sum, 40);
     }

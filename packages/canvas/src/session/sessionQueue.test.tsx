@@ -95,7 +95,7 @@ describe('live queue places', () => {
     const client = {
       ...createSpec003ApiClient('http://127.0.0.1:1'),
       getSession: vi.fn(async () => session),
-      listAttention: vi.fn(async () => []),
+      listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })),
       connectSessionEvents: (_id: string, h: SessionEventHandlers): (() => void) => { handlers = h; return (): void => {}; },
     };
     useSessionStore.setState({ client, sessions: [session] });

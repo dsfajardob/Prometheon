@@ -80,7 +80,8 @@ pub struct HarnessCapabilities {
     pub reasoning_stream: bool,
     /// Accepts per-run MCP servers (the transport for agent tools).
     pub mcp: bool,
-    /// Can start its own sub-agents.
+    /// Offers the switch for its CLI's own sub-agents: a run with the switch off cannot start
+    /// them. Whether they can be read is `CliHarnessBackend::reports_sub_agents`.
     pub sub_agents: bool,
     /// Has a command that reports subscription plan windows.
     pub plan_windows: bool,
@@ -105,6 +106,11 @@ pub struct HarnessCapabilities {
     /// Its stream reports a tool call when the call starts, before it finishes, so a silent
     /// stretch outside any call means the CLI is idle. Without it, silence only warns.
     pub live_tool_events: bool,
+    /// Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+    /// off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+    /// read-only run can still read every file the person can (it runs as the person):
+    /// read-only means it changes nothing.
+    pub holds_tool_limits: bool,
 }
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
@@ -184,6 +190,10 @@ pub struct AgentInvocation {
     /// nowhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    /// The agent's switch for its CLI's own sub-agents as its layers resolve it. `None`: no
+    /// layer set it, and the CLI class's default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<bool>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts

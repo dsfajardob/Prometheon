@@ -1,6 +1,9 @@
 import type {
+  AgentAttribution,
+  AgentDecisionRecord,
   AssetKind,
   BoardColumn,
+  HarnessOverview,
   RouteTarget,
   Session,
   SessionCard,
@@ -8,7 +11,18 @@ import type {
   SessionTurn,
   TurnOutputSpec,
   TurnStatus,
+  UserQuestion,
 } from '@prometheon/contracts';
+import { getModelsForProvider } from '@prometheon/domain';
+
+const SUMMARY_STRINGS = {
+  decidedForYou: 'Decided for you',
+  agentDecisions: 'Agent decisions & assumptions',
+  orchestrator: 'Orchestrator',
+  defaultTaken: 'Default taken',
+  defaultModel: 'default model',
+  leftToAgent: 'Left to the agent',
+} as const;
 
 /** An owner route as a picker shows it: the agent, and the tag that leads there. */
 export function ownerLabel(route: RouteTarget): string {
@@ -395,7 +409,54 @@ export function formatAssetKindLabel(kind: AssetKind): string {
   }
 }
 
-export function buildSessionSummaryMarkdown(session: Session): string {
+export interface SessionSummaryExtra {
+  readonly questions?: readonly UserQuestion[] | undefined;
+  readonly decisions?: readonly AgentDecisionRecord[] | undefined;
+  readonly harnesses?: readonly HarnessOverview[] | undefined;
+}
+
+export function isDecidedForYouQuestion(question: UserQuestion): boolean {
+  return question.answered_by === 'orchestrator' || question.answered_by === 'default_fallback';
+}
+
+export function formatQuestionAnswerText(question: UserQuestion): string {
+  if (question.answer != null && question.answer.length > 0) {
+    return question.answer;
+  }
+  if (question.answer_mode === 'you_decide') {
+    return SUMMARY_STRINGS.leftToAgent;
+  }
+  return question.default_answer;
+}
+
+export function formatAgentAttribution(
+  attribution: AgentAttribution,
+  harnesses: readonly HarnessOverview[] = [],
+): string {
+  const modelId = attribution.model_id ?? null;
+  const modelLabel =
+    modelId !== null && modelId.length > 0
+      ? (getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === modelId)?.label ?? modelId)
+      : SUMMARY_STRINGS.defaultModel;
+  return `${attribution.agent_name} · ${attribution.harness_display_name} · ${modelLabel}`;
+}
+
+export function formatDecidedByLabel(
+  question: UserQuestion,
+  harnesses: readonly HarnessOverview[] = [],
+): string {
+  if (question.answered_by === 'orchestrator') {
+    return question.attribution != null
+      ? formatAgentAttribution(question.attribution, harnesses)
+      : SUMMARY_STRINGS.orchestrator;
+  }
+  return SUMMARY_STRINGS.defaultTaken;
+}
+
+export function buildSessionSummaryMarkdown(
+  session: Session,
+  extra?: SessionSummaryExtra,
+): string {
   const unfinishedCards: readonly SessionCard[] = session.cards.filter(
     (card) => card.column !== 'Done',
   );
@@ -405,6 +466,11 @@ export function buildSessionSummaryMarkdown(session: Session): string {
   const doneTurns: readonly SessionTurn[] = session.turns.filter(
     (turn) => turn.status === 'Done',
   );
+  const decidedQuestions: readonly UserQuestion[] = (extra?.questions ?? []).filter(
+    isDecidedForYouQuestion,
+  );
+  const decisions: readonly AgentDecisionRecord[] = extra?.decisions ?? [];
+  const harnesses: readonly HarnessOverview[] = extra?.harnesses ?? [];
 
   const lines: string[] = [
     `# ${session.title}`,
@@ -442,12 +508,37 @@ export function buildSessionSummaryMarkdown(session: Session): string {
     lines.push('- Nothing completed yet.');
   }
 
+  if (decidedQuestions.length > 0) {
+    lines.push('', `## ${SUMMARY_STRINGS.decidedForYou}`, '');
+    for (const question of decidedQuestions) {
+      const answer = formatQuestionAnswerText(question);
+      const attribution = formatDecidedByLabel(question, harnesses);
+      const reason = question.answer_reason?.trim() ?? '';
+      const tail = reason.length > 0 ? ` — ${reason}` : '';
+      lines.push(`- **${question.prompt_text}** → ${answer} (${attribution})${tail}`);
+    }
+  }
+
+  if (decisions.length > 0) {
+    lines.push('', `## ${SUMMARY_STRINGS.agentDecisions}`, '');
+    for (const decision of decisions) {
+      const rationale = decision.rationale?.trim() ?? '';
+      lines.push(rationale.length > 0 ? `- ${decision.summary} — ${rationale}` : `- ${decision.summary}`);
+    }
+  }
+
   return lines.join('\n');
 }
 
-export function buildSessionSummaryText(session: Session): string {
+export function buildSessionSummaryText(
+  session: Session,
+  extra?: SessionSummaryExtra,
+): string {
   const doneCards = session.cards.filter((card) => card.column === 'Done');
   const doneTurns = session.turns.filter((turn) => turn.status === 'Done');
+  const decidedQuestions = (extra?.questions ?? []).filter(isDecidedForYouQuestion);
+  const decisions = extra?.decisions ?? [];
+  const harnesses = extra?.harnesses ?? [];
 
   const lines: string[] = [
     session.title,
@@ -465,6 +556,25 @@ export function buildSessionSummaryText(session: Session): string {
         : `* ${turn.title}: Completed (no output required)`,
     ),
   ];
+
+  if (decidedQuestions.length > 0) {
+    lines.push('', `${SUMMARY_STRINGS.decidedForYou}:`);
+    for (const question of decidedQuestions) {
+      const answer = formatQuestionAnswerText(question);
+      const attribution = formatDecidedByLabel(question, harnesses);
+      const reason = question.answer_reason?.trim() ?? '';
+      const tail = reason.length > 0 ? ` — ${reason}` : '';
+      lines.push(`* ${question.prompt_text} -> ${answer} (${attribution})${tail}`);
+    }
+  }
+
+  if (decisions.length > 0) {
+    lines.push('', `${SUMMARY_STRINGS.agentDecisions}:`);
+    for (const decision of decisions) {
+      const rationale = decision.rationale?.trim() ?? '';
+      lines.push(rationale.length > 0 ? `* ${decision.summary} — ${rationale}` : `* ${decision.summary}`);
+    }
+  }
 
   return lines.join('\n');
 }

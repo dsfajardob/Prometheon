@@ -20,6 +20,8 @@ export interface EnvironmentApiClient {
   readonly getStartPreview: (projectId: string, harnessIds: readonly string[]) => Promise<EnvStartPreview>;
   /** `GET /api/health`: the daemon's start warnings. */
   readonly getHealth: () => Promise<DaemonHealth>;
+  /** `GET /api/environment/harnesses`: what each CLI declares, app-wide (the Builder's ticks). */
+  readonly getHarnessFacts: () => Promise<Record<string, HarnessEnvFacts>>;
 }
 
 /** Every reason, checked complete by the compiler. */
@@ -81,6 +83,7 @@ function parseFacts(value: unknown, field: string): HarnessEnvFacts {
       return { name: expectString(b['name'], `${at}.name`), effect: expectString(b['effect'], `${at}.effect`) };
     }),
     isolation_limits: names(rec['isolation_limits'], `${field}.isolation_limits`),
+    ...(rec['billing_undeclared'] === true ? { billing_undeclared: true } : {}),
   };
 }
 
@@ -144,5 +147,6 @@ export function createEnvironmentApiClient(baseUrl: string): EnvironmentApiClien
     putEnvironment: (projectId, policy) => fetchJson(route(projectId), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(policy) }, parseProjectEnvironmentResponse),
     getStartPreview: (projectId, harnessIds) => fetchJson(`${route(projectId)}/preview?harnesses=${harnessIds.map((id) => encodeURIComponent(id)).join(',')}`, { method: 'GET' }, parseStartPreview),
     getHealth: () => fetchJson(`${base}/api/health`, { method: 'GET' }, parseHealth),
+    getHarnessFacts: () => fetchJson(`${base}/api/environment/harnesses`, { method: 'GET' }, (raw) => parseMap(raw, 'harnesses', parseFacts)),
   };
 }

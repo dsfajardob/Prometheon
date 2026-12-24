@@ -6,6 +6,7 @@ import {
   type DurableEventFrame,
   type EventWebSocketLike,
 } from './eventStreamClient';
+import { useAttentionStore } from './attentionStore';
 import { useSessionStore } from './sessionStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import { makeSession, makeTurn } from './testing';
@@ -294,15 +295,19 @@ describe('createEventStreamClient', () => {
     });
     const refreshed = makeSession({ ...base, status: 'Completed', turns: [makeTurn({ id: 'trn_g1', session_id: 'ses_global', status: 'Done' })] });
     const listSessions = vi.fn(() => Promise.resolve([refreshed]));
+    const listAttention = vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] }));
     useSessionStore.getState().setSessions([base]);
-    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessions });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessions, listAttention });
     useSessionStore.getState().setEventStreamClient(client);
 
     const stopA = useSessionStore.getState().watchGlobalSessions();
     const stopB = useSessionStore.getState().watchGlobalSessions();
+    // One socket for the sessions and what waits for the person; the list is read when it opens.
     expect(sockets).toHaveLength(1);
-    expect(sockets[0]?.url).toBe('ws://127.0.0.1:4321/ws/global');
+    expect(sockets[0]?.url).toBe('ws://127.0.0.1:4321/ws/global?attention=1');
+    expect(listAttention).not.toHaveBeenCalled();
     sockets[0]?.emitOpen();
+    expect(listAttention).toHaveBeenCalledTimes(1);
 
     sockets[0]?.emitMessage(makeDurable(1, 'ses_global', { type: 'turn_started', turn_id: 'trn_g1', step_id: 's1', round: 1 }, 'trn_g1'));
     expect(useSessionStore.getState().sessions[0]?.turns[0]?.status).toBe('Running');
@@ -319,7 +324,9 @@ describe('createEventStreamClient', () => {
 
     sockets[0]?.emitClose(1006);
     vi.advanceTimersByTime(50);
-    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/global?since_seq=3');
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/global?attention=1&since_seq=3');
+    sockets[1]?.emitOpen();
+    expect(listAttention).toHaveBeenCalledTimes(2);
     stopA();
     expect(sockets[1]?.closeCalls).toHaveLength(0);
     stopB();
@@ -336,5 +343,30 @@ describe('createEventStreamClient', () => {
     vi.advanceTimersByTime(500);
     expect(sockets).toHaveLength(3);
     stopInv();
+  });
+});
+
+describe('attention frames of /ws/global (ATTENTION-03)', () => {
+  it('reach the attention store on the shared socket, never move a cursor, and the open gates follow them', async () => {
+    vi.useFakeTimers();
+    const { sockets, client } = createHarness();
+    const gate = { gate_id: 'gat_1', session_id: 'ses_a', kind: 'approve_output', version: 1, prompt: 'Approve', opened_at_utc_ms: 1 };
+    const item = { id: 'att_gate_gat_1', kind: 'HumanReviewGate', session_id: 'ses_a', session_title: 'Calc', project_name: 'P', sentence: 'Approve', action_label: 'Approve', waiting_since_utc_ms: 1, gate };
+    useSessionStore.getState().setClient({
+      ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessions: vi.fn(() => Promise.resolve([])), listAttention: vi.fn(() => new Promise<never>(() => {})),
+    });
+    useSessionStore.getState().setEventStreamClient(client);
+    const stop = useSessionStore.getState().watchGlobalSessions();
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitMessage(makeDurable(4, 'ses_a', { type: 'round_started', round: 1 }));
+    sockets[0]?.emitMessage({ seq: 0, ts_utc_ms: 9, attention: { items: [item], notices: [], activity: [] } });
+    expect(useAttentionStore.getState().items.map((i) => i.id)).toEqual(['att_gate_gat_1']);
+    expect(useSessionStore.getState().gates?.map((g) => g.gate_id)).toEqual(['gat_1']);
+    expect(client.getGlobalLastSeq()).toBe(4);
+    sockets[0]?.emitClose(1006);
+    vi.advanceTimersByTime(50);
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/global?attention=1&since_seq=4');
+    stop();
+    expect(useAttentionStore.getState().loaded).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
+    SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubRunMode, SubRunTokens,
     TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value, json};
@@ -59,7 +60,9 @@ impl_cli_harness_backend! {
 
         fn harness_capabilities(&self) -> HarnessCapabilities {
             // `system_prompt` stays false: `opencode run` has no `--system-prompt` flag, so
-            // `build_invocation` folds it into the task prompt.
+            // `build_invocation` folds it into the task prompt. `holds_tool_limits` stays false:
+            // `opencode run` 2.6.5 has no `--tools` flag, and the scratch config alone denies
+            // edit, bash and task but not web fetch, merged with the user's own config.
             HarnessCapabilities {
                 structured_stream: true,
                 cost_reporting: true,
@@ -198,6 +201,43 @@ impl_cli_harness_backend! {
             TelemetryReportingState::Reported
         }
 
+        fn reports_sub_agents(&self) -> bool {
+            true
+        }
+
+        fn parse_sub_agent_line(&self, line: &str, _: StreamSource) -> Vec<SubAgentStreamEvent> {
+            serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|v| match v {
+                    Value::Object(m) => Some(opencode_sub_agent_stream_events(&m)),
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => None,
+                })
+                .unwrap_or_default()
+        }
+
+        fn sub_agent_export_command(&self, sub_agent_ref: &str) -> Option<HarnessCommandLine> {
+            let sid = validate_opencode_session_id(sub_agent_ref)?;
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: ["session", "export", sid].map(str::to_owned).to_vec(),
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        fn parse_sub_agent_export(
+            &self,
+            sub_agent_ref: &str,
+            parent_session_id: Option<&str>,
+            output: &HarnessCommandOutput,
+        ) -> Vec<SubAgentStreamEvent> {
+            if output.timed_out || output.exit_code != Some(0) {
+                return Vec::new();
+            }
+            validate_opencode_session_id(sub_agent_ref).map_or_else(Vec::new, |id| {
+                parse_opencode_export_for_session(&output.stdout, Some(id), parent_session_id)
+            })
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             let args = ["auth", "list", "--standalone", "--format", "json"];
             Some(HarnessCommandLine {
@@ -232,6 +272,342 @@ impl_cli_harness_backend! {
 }
 
 const OPENCODE_CONFIG_FILE: &str = "opencode.json";
+const SUBAGENT_PROMPT_PREAMBLE: &str = "You are a subagent spawned by another session.\n";
+
+/// Validates an OpenCode `<session>` id for `opencode session export <session>` (D-058).
+#[must_use]
+pub fn validate_opencode_session_id(raw: &str) -> Option<&str> {
+    (!raw.is_empty() && !raw.starts_with('-') && raw.bytes().all(|b| (0x21..=0x7E).contains(&b)))
+        .then_some(raw)
+}
+
+fn valid_session_field<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| map.get(*k)?.as_str().and_then(validate_opencode_session_id))
+}
+
+/// Pure. Reads an OpenCode `tokens` object into [`SubRunTokens`]; omitted counts stay `None`.
+#[must_use]
+pub fn opencode_sub_run_tokens(t: &Map<String, Value>, cost: Option<f64>) -> Option<SubRunTokens> {
+    let cache = t.get("cache").and_then(Value::as_object);
+    let cached = cache.and_then(|c| c.get("read")).and_then(Value::as_u64);
+    let cache_write = cache.and_then(|c| c.get("write")).and_then(Value::as_u64);
+    let input_tokens = (t.get("input").and_then(Value::as_u64))
+        .map(|fresh| fresh.saturating_add(cache_write.unwrap_or(0)));
+    let output_tokens = t.get("output").and_then(Value::as_u64);
+    let reasoning_tokens = t.get("reasoning").and_then(Value::as_u64);
+    let total_tokens = (input_tokens.is_none() && output_tokens.is_none())
+        .then(|| t.get("total").and_then(Value::as_u64))
+        .flatten();
+    let any = input_tokens
+        .or(output_tokens)
+        .or(cached)
+        .or(cache_write)
+        .or(reasoning_tokens)
+        .or(total_tokens);
+    any.map(|_| SubRunTokens {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens: cached,
+        cache_write_tokens: cache_write,
+        reasoning_tokens,
+        total_tokens,
+        cost_usd: cost,
+    })
+}
+
+fn extract_tool_state_output(state: &Map<String, Value>) -> Option<String> {
+    first_non_empty_str(state, &["output", "error"])
+        .map(str::to_owned)
+        .or_else(|| {
+            state
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_object)
+                .find_map(|i| first_non_empty_str(i, &["text"]))
+                .map(str::to_owned)
+        })
+}
+
+fn opencode_tool_events(part: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
+    let name = first_non_empty_str(part, &["tool", "name"])
+        .unwrap_or("tool")
+        .to_owned();
+    let call_id = first_non_empty_str(part, &["callID", "call_id", "id"]).map(str::to_owned);
+    let state = part.get("state").and_then(Value::as_object);
+    let status = state.and_then(|s| s.get("status")).and_then(Value::as_str);
+    let summary = state
+        .and_then(|s| {
+            first_non_empty_str(s, &["title"])
+                .map(str::to_owned)
+                .or_else(|| s.get("input").map(|v| value_summary(Some(v))))
+        })
+        .unwrap_or_else(|| value_summary(part.get("input")));
+    let mut events = vec![HarnessStreamEvent::ToolCall {
+        name: name.clone(),
+        summary: summary.clone(),
+        call_id: call_id.clone(),
+    }];
+    if matches!(status, Some("completed" | "error" | "failed")) {
+        let out = state
+            .and_then(|s| {
+                extract_tool_state_output(s)
+                    .or_else(|| first_non_empty_str(s, &["title"]).map(str::to_owned))
+            })
+            .unwrap_or(summary);
+        events.push(HarnessStreamEvent::ToolResult {
+            name,
+            ok: status == Some("completed"),
+            summary: out,
+            call_id,
+        });
+    }
+    events
+}
+
+fn parse_opencode_subagent_tool(
+    tool_obj: &Map<String, Value>,
+    parent_cli_ref: Option<&str>,
+) -> Vec<SubAgentStreamEvent> {
+    if first_non_empty_str(tool_obj, &["tool", "name"]) != Some("subagent") {
+        return Vec::new();
+    }
+    let Some(state) = tool_obj.get("state").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let input = state.get("input").and_then(Value::as_object);
+    let outer = state.get("metadata").and_then(Value::as_object);
+    let meta = outer
+        .and_then(|m| m.get("metadata").and_then(Value::as_object))
+        .or(outer);
+    let input_sid = input.and_then(|i| valid_session_field(i, &["sessionID", "session_id"]));
+    let meta_sid =
+        meta.and_then(|m| valid_session_field(m, &["sessionID", "session_id", "childID"]));
+    let Some(cli_ref) = meta_sid
+        .or(input_sid)
+        .filter(|id| parent_cli_ref != Some(*id))
+    else {
+        return Vec::new();
+    };
+    let (state_status, meta_status) = (
+        first_non_empty_str(state, &["status"]),
+        meta.and_then(|m| first_non_empty_str(m, &["status", "state"])),
+    );
+    let str_in = |k| {
+        input
+            .and_then(|i| first_non_empty_str(i, &[k]))
+            .map(str::to_owned)
+    };
+    let mut events = Vec::new();
+    if input_sid.is_some() {
+        if let Some(text) = str_in("prompt") {
+            events.push(SubAgentStreamEvent::Activity {
+                cli_ref: cli_ref.to_owned(),
+                event: HarnessStreamEvent::Reasoning { text },
+            });
+        }
+    } else {
+        let mode = match meta_status {
+            Some("running") => Some(SubRunMode::Background),
+            Some("completed" | "succeeded") => Some(SubRunMode::Sync),
+            Some(_) | None => None,
+        };
+        events.push(SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref: cli_ref.to_owned(),
+            parent_cli_ref: parent_cli_ref.map(str::to_owned),
+            kind: str_in("agent"),
+            task: str_in("description"),
+            prompt: str_in("prompt"),
+            mode,
+            ..SubAgentStart::default()
+        }));
+    }
+    let failed = matches!(state_status, Some("error" | "failed"))
+        || matches!(
+            meta_status,
+            Some("failed" | "error" | "errored" | "cancelled" | "aborted")
+        );
+    let sync_ok =
+        state_status == Some("completed") && matches!(meta_status, Some("completed" | "succeeded"));
+    if failed || sync_ok {
+        events.push(SubAgentStreamEvent::Ended(SubAgentEnd {
+            cli_ref: cli_ref.to_owned(),
+            ok: Some(!failed),
+            result: extract_tool_state_output(state),
+            ..SubAgentEnd::default()
+        }));
+    }
+    events
+}
+
+fn opencode_sub_agent_stream_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
+    if map.get("type").and_then(Value::as_str) != Some("tool_use") {
+        return Vec::new();
+    }
+    map.get("part")
+        .and_then(Value::as_object)
+        .map_or_else(Vec::new, |p| parse_opencode_subagent_tool(p, None))
+}
+
+/// Pure. Reads an OpenCode child session export JSON for its [`SubRunTokens`] (`None` when absent).
+#[must_use]
+pub fn parse_opencode_child_session_tokens(export_json: &str) -> Option<SubRunTokens> {
+    parse_opencode_child_session_export(export_json, None)
+        .into_iter()
+        .find_map(|ev| match ev {
+            SubAgentStreamEvent::Ended(e) => e.tokens,
+            SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+        })
+}
+
+/// Pure. Reads an OpenCode child session export JSON into [`SubAgentStreamEvent`]s.
+#[must_use]
+pub fn parse_opencode_child_session_export(
+    export_json: &str,
+    parent_session_id: Option<&str>,
+) -> Vec<SubAgentStreamEvent> {
+    parse_opencode_export_for_session(export_json, None, parent_session_id)
+}
+
+fn parse_export_assistant_block(
+    cli_ref: &str,
+    block: &Map<String, Value>,
+    last_answer: &mut Option<String>,
+) -> Vec<SubAgentStreamEvent> {
+    let act = |event| SubAgentStreamEvent::Activity {
+        cli_ref: cli_ref.to_owned(),
+        event,
+    };
+    match block.get("type").and_then(Value::as_str) {
+        Some("reasoning") => first_non_empty_str(block, &["text"])
+            .map(|t| act(HarnessStreamEvent::Reasoning { text: t.to_owned() }))
+            .into_iter()
+            .collect(),
+        Some("text") => first_non_empty_str(block, &["text"])
+            .map(|t| {
+                *last_answer = Some(t.trim().to_owned()).filter(|s| !s.is_empty());
+                act(HarnessStreamEvent::Text { text: t.to_owned() })
+            })
+            .into_iter()
+            .collect(),
+        Some("tool") => opencode_tool_events(block)
+            .into_iter()
+            .map(act)
+            .chain(parse_opencode_subagent_tool(block, Some(cli_ref)))
+            .collect(),
+        Some(_) | None => Vec::new(),
+    }
+}
+
+fn parse_opencode_export_for_session(
+    export_json: &str,
+    expected_session_id: Option<&str>,
+    run_session_id: Option<&str>,
+) -> Vec<SubAgentStreamEvent> {
+    let Ok(root) = serde_json::from_str::<Map<String, Value>>(export_json.trim()) else {
+        return Vec::new();
+    };
+    let Some(info) = root.get("info").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let (Some(cli_ref), Some(parent_id)) = (
+        valid_session_field(info, &["id"]).map(str::to_owned),
+        valid_session_field(info, &["parentID", "parent_id"]).map(str::to_owned),
+    ) else {
+        return Vec::new();
+    };
+    if expected_session_id.is_some_and(|exp| exp != cli_ref) {
+        return Vec::new();
+    }
+    let parent_cli_ref = run_session_id
+        .filter(|root_id| *root_id != parent_id && parent_id != cli_ref)
+        .map(|_| parent_id);
+
+    let (mut user_prompt, mut model, mut last_answer, mut idle_outcome) = (None, None, None, None);
+    let mut activities = Vec::new();
+    for msg in root
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+    {
+        match msg.get("type").and_then(Value::as_str) {
+            Some("user") if user_prompt.is_none() => {
+                user_prompt = first_non_empty_str(msg, &["text"]).map(|raw| {
+                    raw.strip_prefix(SUBAGENT_PROMPT_PREAMBLE)
+                        .unwrap_or(raw)
+                        .to_owned()
+                });
+            }
+            Some("assistant") => {
+                if model.is_none() {
+                    let m_val = msg.get("model");
+                    model = m_val
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            m_val
+                                .and_then(Value::as_object)
+                                .and_then(|m| first_non_empty_str(m, &["id", "modelID", "name"]))
+                        })
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                for block in msg
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object)
+                {
+                    activities.extend(parse_export_assistant_block(
+                        &cli_ref,
+                        block,
+                        &mut last_answer,
+                    ));
+                }
+            }
+            Some("idle") => {
+                idle_outcome = first_non_empty_str(msg, &["outcome"]).map(str::to_owned);
+            }
+            Some(_) | None => {}
+        }
+    }
+
+    let mut events = Vec::with_capacity(activities.len() + 2);
+    events.push(SubAgentStreamEvent::Started(SubAgentStart {
+        cli_ref: cli_ref.clone(),
+        parent_cli_ref,
+        kind: first_non_empty_str(info, &["agent"]).map(str::to_owned),
+        task: first_non_empty_str(info, &["title"]).map(str::to_owned),
+        prompt: user_prompt,
+        model: model.clone(),
+        ..SubAgentStart::default()
+    }));
+    events.extend(activities);
+
+    let terminal_ok = match first_non_empty_str(info, &["outcome"]).or(idle_outcome.as_deref()) {
+        Some("succeeded" | "completed") => Some(Some(true)),
+        Some("failed" | "error" | "errored" | "cancelled" | "aborted") => Some(Some(false)),
+        Some(_) | None => None,
+    };
+    if let Some(ok) = terminal_ok {
+        let tokens = info
+            .get("tokens")
+            .and_then(Value::as_object)
+            .and_then(|t| opencode_sub_run_tokens(t, info.get("cost").and_then(Value::as_f64)));
+        events.push(SubAgentStreamEvent::Ended(SubAgentEnd {
+            cli_ref,
+            ok,
+            result: last_answer,
+            tokens,
+            model,
+        }));
+    }
+    events
+}
 
 fn opencode_usage_from_tokens(
     t: &Map<String, Value>,
@@ -271,40 +647,7 @@ fn parse_opencode_json(
             first_non_empty_str(part, &["text"])
                 .or_else(|| first_non_empty_str(map, &["text", "thinking"])),
         ),
-        Some("tool_use") => {
-            let name = first_non_empty_str(part, &["tool", "name"])
-                .unwrap_or("tool")
-                .to_owned();
-            let call_id =
-                first_non_empty_str(part, &["callID", "call_id", "id"]).map(str::to_owned);
-            let state = part.get("state").and_then(Value::as_object);
-            let status = state.and_then(|s| s.get("status")).and_then(Value::as_str);
-            let call_summary = state
-                .and_then(|s| {
-                    first_non_empty_str(s, &["title"])
-                        .map(str::to_owned)
-                        .or_else(|| s.get("input").map(|v| value_summary(Some(v))))
-                })
-                .unwrap_or_else(|| value_summary(part.get("input")));
-            let mut events = vec![HarnessStreamEvent::ToolCall {
-                name: name.clone(),
-                summary: call_summary.clone(),
-                call_id: call_id.clone(),
-            }];
-            if matches!(status, Some("completed" | "error")) {
-                let result_summary = state
-                    .and_then(|s| first_non_empty_str(s, &["output", "error", "title"]))
-                    .map(str::to_owned)
-                    .unwrap_or(call_summary);
-                events.push(HarnessStreamEvent::ToolResult {
-                    name,
-                    ok: status == Some("completed"),
-                    summary: result_summary,
-                    call_id,
-                });
-            }
-            events
-        }
+        Some("tool_use") => opencode_tool_events(part),
         Some("step_finish") => {
             let model = first_non_empty_str(part, &["model"])
                 .or_else(|| first_non_empty_str(map, &["model"]))

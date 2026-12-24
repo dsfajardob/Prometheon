@@ -2245,9 +2245,15 @@ async fn update_agent(
         .ui_meta
         .as_ref()
         .and_then(|meta| meta.avatar_file.clone());
+    let existing_commands =
+        (existing.ui_meta.as_ref()).and_then(|m| m.coordinator_commands.clone());
     let ui_meta = match req.ui_meta {
         Some(mut next) => {
             next.avatar_file = existing_avatar_file;
+            // The agent form sends no commands: left out keeps them, a list replaces them.
+            if next.coordinator_commands.is_none() {
+                next.coordinator_commands = existing_commands;
+            }
             Some(next)
         }
         None => existing.ui_meta,

@@ -1394,7 +1394,7 @@ async fn a_failed_rework_after_a_send_back_holds_its_step_for_a_retry() -> TestR
     let mut gate = Value::Null;
     for _ in 0..300 {
         let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
-        let item = (items.as_array().into_iter().flatten())
+        let item = (items["items"].as_array().into_iter().flatten())
             .find(|i| i["session_id"] == json!(s.id) && i["gate"].is_object());
         if let Some(item) = item {
             gate = item["gate"].clone();
@@ -1474,7 +1474,7 @@ async fn a_failed_rework_after_a_send_back_holds_its_step_for_a_retry() -> TestR
 async fn next_gate(d: &RunningDaemon, s: &Session, seen: &[String]) -> TestResult<String> {
     for _ in 0..300 {
         let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
-        let new = (items.as_array().into_iter().flatten())
+        let new = (items["items"].as_array().into_iter().flatten())
             .filter(|i| i["session_id"] == json!(s.id))
             .filter_map(|i| i["gate"]["gate_id"].as_str())
             .find(|id| !seen.iter().any(|s| s == id));

@@ -685,6 +685,8 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(id_probe)).await,
         plugin_clone_dir: std::env::temp_dir(),
         environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(&data)),
+        attention: Arc::default(),
+        chat_dispatch: Arc::default(),
     };
     let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 
@@ -811,6 +813,7 @@ fn make_plan(
         conversation_id: None,
         budgets: agent.budgets.clone(),
         invocation: AgentInvocation {
+            sub_agents: None,
             read_only_dirs: None,
             model: Some(agent.model.clone()),
             effort: agent.effort.clone(),
@@ -1142,6 +1145,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
     peers.insert(
         NodeId::new("arch"),
         PlannedNode {
+            sub_agents: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle {
                 system_parts: vec![ComposedPromptPart {
@@ -1218,6 +1222,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
         .run(
             &env.store,
             InvocationRequest {
+                coordinator: None,
                 plan: plan.clone(),
                 owned_paths: None,
                 check_command: None,
@@ -1273,6 +1278,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
         .run(
             &env.store,
             InvocationRequest {
+                coordinator: None,
                 plan: err_plan,
                 owned_paths: None,
                 check_command: None,
@@ -1484,6 +1490,7 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
     peers.insert(
         NodeId::new("arch"),
         PlannedNode {
+            sub_agents: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle::default(),
             consult_system_parts: None,
@@ -1535,6 +1542,7 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
         .run(
             &env.store,
             InvocationRequest {
+                coordinator: None,
                 plan,
                 owned_paths: None,
                 check_command: None,
@@ -2415,6 +2423,7 @@ async fn get_invocation_tool_calls_artifacts_and_log_return_mark_and_leave_store
     peers.insert(
         NodeId::new("arch"),
         PlannedNode {
+            sub_agents: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle::default(),
             consult_system_parts: None,
@@ -2505,6 +2514,7 @@ async fn get_invocation_tool_calls_artifacts_and_log_return_mark_and_leave_store
         .run(
             &env.store,
             InvocationRequest {
+                coordinator: None,
                 plan,
                 owned_paths: None,
                 check_command: None,

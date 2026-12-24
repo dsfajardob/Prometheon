@@ -1447,7 +1447,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     const session = makeSession({ id: 'ses_wb', status: 'Running', turns: [makeTurn({ id: 'trn_wb', session_id: 'ses_wb', status: 'Running', agents: [makeExec({ agent_id: 'agt_wb', agent_name: 'Builder', status: 'Running' })] })] });
     const spec003Client: Spec003ApiClient = {
       ...createSpec003ApiClient('http://127.0.0.1:4310'),
-      listSessions: vi.fn(async () => [session]), listAttention: vi.fn(async () => []), listSessionInvocations: vi.fn(async () => []),
+      listSessions: vi.fn(async () => [session]), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), listSessionInvocations: vi.fn(async () => []),
     };
     const view = render(
       <FlowWorkbench

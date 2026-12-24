@@ -23,6 +23,11 @@ type SaveOutcome = 'saved' | { readonly fields: Readonly<Record<string, string>>
 const defaultClient = (): EnvironmentApiClient => createEnvironmentApiClient(resolveApiBaseUrl());
 const cliName = (harnesses: readonly HarnessOverview[], id: string): string =>
   harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
+const billingRows = (env: ProjectEnvironmentResponse): readonly { readonly harnessId: string; readonly name: string; readonly effect: string }[] =>
+  Object.entries(env.harnesses ?? {}).flatMap(([harnessId, facts]) => (facts.billing_env_vars ?? []).map((v) => ({ harnessId, ...v })));
+const rowKey = (harnessId: string, name: string): string => `${harnessId}:${name.toUpperCase()}`;
+const andList = (names: readonly string[]): string => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`;
+const isTicked = (policy: ProjectEnvPolicy, name: string): boolean => (policy.billing_opt_in ?? []).some((n) => n.toUpperCase() === name.toUpperCase());
 
 /** Where the daemon's 422 names this group's lists: `hold_back`, `check.pass`, `agents.<id>.hold_back`. */
 function fieldPrefix(at: RulesAt): string {
@@ -121,8 +126,9 @@ export interface ProjectEnvironmentPanelProps { readonly projectId: string; read
 
 /**
  * Which of the user's environment variables this project's processes are given, by name: the
- * strict switch, the names passed on and held back, the variables that change who pays (only when
- * a CLI declares one) and, behind one closed disclosure, names for one agent, checks and previews.
+ * strict switch, the names passed on and held back, the variables that change who pays (only one a
+ * CLI declares that is set on this machine or already ticked) and, behind one closed disclosure,
+ * names for one agent, checks and previews.
  * Save replaces the whole policy; an error keeps every edit. Mount it keyed by project.
  */
 export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): ReactElement | null {
@@ -136,10 +142,24 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
   const [more, setMore] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [outcome, setOutcome] = useState<SaveOutcome | null>(null);
+  // The keys that bill offered a tick: those ticked when the panel opened, and those set on this
+  // machine now (the start preview holds them back from their own CLI for that reason).
+  const [offered, setOffered] = useState<{ readonly projectId: string; readonly rows: readonly string[] } | null>(null);
 
   useEffect(() => {
     let live = true;
-    client.getEnvironment(projectId).then((env) => { if (live) setLoaded({ projectId, env }); }, () => { if (live) setLoaded({ projectId, env: null }); });
+    client.getEnvironment(projectId).then((env) => {
+      if (!live) return;
+      setLoaded({ projectId, env });
+      const rows = billingRows(env);
+      const ticked = rows.filter((b) => isTicked(env.policy, b.name)).map((b) => rowKey(b.harnessId, b.name));
+      setOffered({ projectId, rows: ticked });
+      if (rows.length === 0) return;
+      client.getStartPreview(projectId, [...new Set(rows.map((b) => b.harnessId))]).then((preview) => {
+        const setHere = (preview.cli_read ?? []).filter((c) => c.reason === 'billing').map((c) => rowKey(c.harness_id, c.name));
+        if (live) setOffered({ projectId, rows: [...ticked, ...setHere] });
+      }, () => undefined);
+    }, () => { if (live) setLoaded({ projectId, env: null }); });
     return (): void => { live = false; };
   }, [client, projectId]);
 
@@ -174,8 +194,19 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
     );
   });
 
-  const billing = Object.entries(env.harnesses ?? {}).flatMap(([harnessId, facts]) => (facts.billing_env_vars ?? []).map((v) => ({ harnessId, ...v })));
+  const offeredRows = offered?.projectId === projectId ? offered.rows : [];
+  const billing = billingRows(env).filter((b) => isTicked(policy, b.name) || offeredRows.includes(rowKey(b.harnessId, b.name)));
+  const billingClis = [...new Set(billing.map((b) => cliName(harnesses, b.harnessId)))];
+  const onlyCli = billingClis.length === 1 ? billingClis[0] : undefined;
+  // A CLI whose file has no list of keys that bill (none at all, not an empty one) is held to all.
+  const noList = harnesses.map((h) => h.descriptor).filter((d) => {
+    const facts = env.harnesses?.[d.harness_id];
+    return facts === undefined || facts.billing_undeclared === true;
+  }).map((d) => d.display_name);
+  const one = noList.length === 1;
   const ticked = policy.billing_opt_in ?? [];
+  // A tick for a name no CLI declares any more: shown, so it can be unticked (the daemon refuses it).
+  const stale = ticked.filter((n) => !billingRows(env).some((b) => b.name.toUpperCase() === n.toUpperCase()));
   const agentIds = [...new Set([...Object.keys(policy.agents ?? {}), ...opened])];
   const addable: readonly AgentProfile[] = roster.filter((a) => !agentIds.includes(a.id));
   const innerCount = [policy.check, policy.preview, ...Object.values(policy.agents ?? {})]
@@ -209,11 +240,16 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
           </span>
         </label>
         <div>{lists({ kind: 'project' }, '')}</div>
-        {billing.length > 0 ? (
+        {billing.length + stale.length > 0 ? (
           <fieldset data-testid="env-billing" className="space-y-1.5">
             <legend className="text-xs font-medium text-foreground">Changes who pays</legend>
+            <p data-testid="env-billing-rule" className="text-xs text-muted-foreground">
+              {`Held back from ${onlyCli ?? 'the CLI named beside it'} unless you tick it here; agents on another CLI, code steps and checks get it only if their own settings or a tool server name it, or you pass it on above.`}
+              {noList.length > 0 ? ` With no list of ${one ? 'its' : 'their'} own, ${andList(noList)} ${one ? 'is' : 'are'} held to every key here unless ticked.` : null}
+              {' One tick gives the key to every CLI that is held to it, named here or not. A CLI that an agent starts by itself gets whatever that agent was given.'}
+            </p>
             {billing.map((b) => {
-              const on = ticked.some((n) => n.toUpperCase() === b.name.toUpperCase());
+              const on = isTicked(policy, b.name);
               const alsoHeld = on && (policy.hold_back ?? []).some((p) => nameMatches(p, b.name));
               return (
                 <label key={`${b.harnessId}:${b.name}`} className="flex cursor-pointer items-start gap-2 text-xs">
@@ -230,6 +266,18 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
                 </label>
               );
             })}
+            {stale.map((name) => (
+              <label key={`stale:${name}`} className="flex cursor-pointer items-start gap-2 text-xs">
+                <input
+                  type="checkbox" checked disabled={saving} data-testid={`env-billing-stale-${name}`} className="mt-0.5 size-3.5 accent-primary"
+                  onChange={(): void => { edit({ ...policy, billing_opt_in: ticked.filter((n) => n !== name) }); }}
+                />
+                <span>
+                  <span className="font-mono text-foreground">{name}</span>
+                  <span className="block text-status-warning">No CLI declares this name any more: untick it to save.</span>
+                </span>
+              </label>
+            ))}
             <FieldErrorText testId="env-billing-error" message={fields['billing_opt_in']} />
           </fieldset>
         ) : null}
@@ -272,7 +320,7 @@ export function sessionHarnessIds(agents: readonly AgentProfile[], nodes: readon
 
 /**
  * One quiet line of the start dialog: how many of the user's variables a session of these CLIs
- * would not be given, and which of them a CLI is known to read. Read without holding the dialog;
+ * would not be given, and which of them are a sign-in or billing name of one of those CLIs. Read without holding the dialog;
  * nothing while it is out, when it fails, or when there is nothing to say.
  */
 export function EnvironmentStartLine(props: {
@@ -301,7 +349,7 @@ export function EnvironmentStartLine(props: {
       <span className="tabular-nums">{preview.held_back_count}</span>
       {' of your variables held back'}
       {byCli.map(({ id, names }) => (
-        <span key={id}>{', including '}<span className="font-mono">{names.join(', ')}</span>{` that ${cliName(harnesses, id)} reads`}</span>
+        <span key={id}>{', including '}<span className="font-mono">{names.join(', ')}</span>{` held back from ${cliName(harnesses, id)}`}</span>
       ))}
     </p>
   );

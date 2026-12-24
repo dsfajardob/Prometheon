@@ -21,10 +21,12 @@ import {
   parseSession,
   parseSessionEventFrame,
   useAgentRosterStore,
+  useAttentionStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
+  AttentionRow,
   ConversationsApiClient,
   ConversationsListing,
   DurableEventFrame,
@@ -1167,20 +1169,21 @@ describe('where each card is (WORK-04)', () => {
     stop();
   });
 
-  it("counts in the header's Needs you the rows Home lists for the session", () => {
-    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
-    const session = makeSession({
-      id: 'ses_n', status: 'NeedsYou',
-      turns: [makeTurn({ id: 'trn_f', session_id: 'ses_n', status: 'Failed' })],
-      cards: ['Blocked', 'Blocked', 'HumanReview', 'HumanReview'].map((column, i) => makeCard({ code: `N-${String(i)}`, session_id: 'ses_n', column: column === 'Blocked' ? 'Blocked' : 'HumanReview' })),
+  it("counts in the header's Needs you the rows Home lists for the session, never its notices", () => {
+    // The daemon's lists: five rows of this session, one of another, and a notice that is not counted.
+    const row = (id: string, sessionId: string): AttentionRow => ({
+      id, kind: 'BlockedCard', session_id: sessionId, session_title: 'N', project_name: 'P', sentence: `Card ${id} is blocked`, action_label: 'Look', waiting_since_utc_ms: 1,
     });
+    const attention = { items: [...['a', 'b', 'c', 'd', 'e'].map((id) => row(id, 'ses_n')), row('f', 'ses_o')], notices: [{ ...row('g', 'ses_n'), kind: 'AppetiteExceeded' as const }], activity: [] };
+    vi.stubGlobal('fetch', vi.fn(async (url: string): Promise<Response> => new Response(JSON.stringify(url.endsWith('/api/attention') ? attention : []), { status: 200 })));
+    const session = makeSession({ id: 'ses_n', status: 'NeedsYou' });
     useSessionStore.setState({ sessions: [session] });
+    useAttentionStore.setState({ ...attention, loaded: true });
     render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
-    const rows = document.querySelectorAll('[data-testid^="attention-item-"]').length;
-    expect(rows).toBe(5);
+    expect(document.querySelectorAll('[data-testid^="attention-item-"]').length).toBe(7);
     cleanup();
     render(<SessionWorkspace session={session} activeTab="summary" agents={[]} flows={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
-    expect(screen.getByTestId('session-needs-you').textContent).toBe(`Needs you: ${String(rows)}`);
+    expect(screen.getByTestId('session-needs-you').textContent).toBe('Needs you: 5');
   });
 });
 
@@ -1337,7 +1340,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       if (found === undefined) throw new Error(`Missing ${id}`);
       return found;
     });
-    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail };
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
     const { rerender } = render(
       <SessionWorkspace
         session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
@@ -1380,7 +1383,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [
       { ...makeInvocation('inv_r1_be', 'agt_starter_backend', 'agt_starter_backend', 1), session_id: session.id, turn_id: 'trn_calc_r1' },
     ]);
-    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), listSessionInvocations };
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), listSessionInvocations };
 
     render(
       <SessionWorkspace
@@ -1539,7 +1542,7 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
       id, run_id: 'run_live', node_id: 'agt_arch', agent_id: 'agt_arch', iteration: 1, is_demo: false, succeeded: false,
       started_at_utc_ms: 1, duration_ms: 1_800, input_tokens: 900, output_tokens: 40, incomplete_metrics: true, error_class: 'cancelled',
     }));
-    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail };
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
     render(
       <SessionWorkspace
         session={makeLiveSession()} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
@@ -1611,7 +1614,7 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
   });
 
   it('Inspect on a running node opens its running invocation when the graph opened after the start', async () => {
-    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail: vi.fn() };
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail: vi.fn() };
     const session = makeLiveSession();
     const Workspace = (p: { readonly graph: boolean }): ReactElement => (
       <SessionWorkspace

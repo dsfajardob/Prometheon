@@ -1,7 +1,16 @@
-import { useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import { Spec002ApiError, cardDeletable, useSessionStore } from '@prometheon/domain';
+import type { AgentDecisionRecord, Session, SessionCard, SessionViewProps, UserQuestion } from '@prometheon/contracts';
+import {
+  Spec002ApiError,
+  cardDeletable,
+  selectQuestionSession,
+  selectSessionQuestions,
+  useAgentRosterStore,
+  useQuestionStore,
+  useSessionStore,
+} from '@prometheon/domain';
+import type { QuestionApiClient } from '@prometheon/domain';
 import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
@@ -15,17 +24,28 @@ import {
   DropdownMenuItem,
   SectionHeading,
 } from '@prometheon/ui';
+import { AnswerContext } from './AnswerGatePanel';
 import {
   buildSessionSummaryMarkdown,
   buildSessionSummaryText,
   formatCardDeleteRefusal,
   formatDateTimeStamp,
+  formatDecidedByLabel,
   formatFirstVersionMilestone,
+  formatQuestionAnswerText,
+  isDecidedForYouQuestion,
   isSessionEnded,
 } from './sessionFormatters';
+import type { SessionSummaryExtra } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
+
+const STRINGS = {
+  decidedForYou: 'Decided for you',
+  agentDecisions: 'Agent decisions & assumptions',
+  answerPrefix: 'Answer: ',
+} as const;
 
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
@@ -184,11 +204,82 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
   );
 }
 
-export function SummaryView(props: SessionViewProps): ReactElement {
-  const { session } = props;
+export interface SummaryViewProps extends SessionViewProps {
+  readonly questionClient?: QuestionApiClient | undefined;
+}
+
+export function SummaryView(props: SummaryViewProps): ReactElement {
+  const { session, questionClient } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
+  const [showPlainText, setShowPlainText] = useState<boolean>(false);
+  const [loadedDecisions, setLoadedDecisions] = useState<{
+    readonly sessionId: string;
+    readonly updatedAt: number;
+    readonly items: readonly AgentDecisionRecord[];
+  } | null>(null);
+  const [loadedQuestions, setLoadedQuestions] = useState<{
+    readonly sessionId: string;
+    readonly updatedAt: number;
+    readonly items: readonly UserQuestion[];
+  } | null>(null);
   const actuals = useSessionActuals(session);
+  const answerContext = useContext(AnswerContext);
+  const storeQuestionSession = useQuestionStore(selectQuestionSession(session.id));
+  const storeQuestions = useQuestionStore(selectSessionQuestions(session.id));
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const updatedAt = session.updated_at_utc_ms;
+
+  const activeQuestionClient =
+    questionClient ?? (storeQuestionSession !== undefined ? (answerContext?.client ?? null) : null);
+
+  useEffect(() => {
+    if (activeQuestionClient === null) return undefined;
+    let cancelled = false;
+    activeQuestionClient.listDecisions(session.id).then(
+      (res) => {
+        if (!cancelled) setLoadedDecisions({ sessionId: session.id, updatedAt, items: res.decisions });
+      },
+      () => {
+        if (!cancelled) setLoadedDecisions({ sessionId: session.id, updatedAt, items: [] });
+      },
+    );
+    return (): void => {
+      cancelled = true;
+    };
+  }, [activeQuestionClient, session.id, updatedAt]);
+
+  useEffect(() => {
+    if (questionClient === undefined || storeQuestionSession !== undefined) return undefined;
+    let cancelled = false;
+    questionClient.listQuestions(session.id).then(
+      (res) => {
+        if (!cancelled) setLoadedQuestions({ sessionId: session.id, updatedAt, items: res.questions });
+      },
+      () => {
+        if (!cancelled) setLoadedQuestions({ sessionId: session.id, updatedAt, items: [] });
+      },
+    );
+    return (): void => {
+      cancelled = true;
+    };
+  }, [questionClient, storeQuestionSession, session.id, updatedAt]);
+
+  const sessionQuestions: readonly UserQuestion[] =
+    storeQuestionSession !== undefined
+      ? storeQuestions
+      : loadedQuestions?.sessionId === session.id
+        ? loadedQuestions.items
+        : [];
+  const decisions: readonly AgentDecisionRecord[] =
+    activeQuestionClient !== null && loadedDecisions?.sessionId === session.id
+      ? loadedDecisions.items
+      : [];
+  const decidedQuestions = sessionQuestions.filter(isDecidedForYouQuestion);
+  const summaryExtra: SessionSummaryExtra = {
+    questions: sessionQuestions,
+    decisions,
+    harnesses,
+  };
 
   const ended = isSessionEnded(session.status);
   const milestone = formatFirstVersionMilestone(session);
@@ -211,7 +302,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   };
 
   const handleSaveAsFile = (): void => {
-    const markdown = buildSessionSummaryMarkdown(session);
+    const markdown = buildSessionSummaryMarkdown(session, summaryExtra);
     try {
       if (typeof URL.createObjectURL === 'function') {
         const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -229,13 +320,12 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   };
 
   const handleWriteAsText = (): void => {
-    const text = buildSessionSummaryText(session);
-    setPlainTextPreview((prev) => (prev === null ? text : null));
+    setShowPlainText((prev) => !prev);
     setFeedback('Generated deterministic plain-text summary.');
   };
 
   const handleShareableReport = (): void => {
-    const markdown = buildSessionSummaryMarkdown(session);
+    const markdown = buildSessionSummaryMarkdown(session, summaryExtra);
     void copyTextSafe(
       markdown,
       'Shareable report snapshot prepared and copied to clipboard.',
@@ -276,7 +366,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
             testId="summary-copy-markdown"
             onClick={() => {
               void copyTextSafe(
-                buildSessionSummaryMarkdown(session),
+                buildSessionSummaryMarkdown(session, summaryExtra),
                 'Copied Markdown summary to clipboard.',
               );
             }}
@@ -337,9 +427,12 @@ export function SummaryView(props: SessionViewProps): ReactElement {
         </div>
       ) : null}
 
-      {plainTextPreview !== null ? (
-        <pre className="whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-xs text-foreground">
-          {plainTextPreview}
+      {showPlainText ? (
+        <pre
+          data-testid="summary-plain-text"
+          className="whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-xs text-foreground"
+        >
+          {buildSessionSummaryText(session, summaryExtra)}
         </pre>
       ) : null}
 
@@ -407,6 +500,83 @@ export function SummaryView(props: SessionViewProps): ReactElement {
           </ul>
         )}
       </section>
+
+      {decidedQuestions.length > 0 ? (
+        <section data-testid="summary-decided-for-you" className="space-y-1">
+          <SectionHeading
+            title={STRINGS.decidedForYou}
+            count={decidedQuestions.length}
+            countTestId="summary-decided-for-you-count"
+          />
+          <ul>
+            {decidedQuestions.map((question) => {
+              const answer = formatQuestionAnswerText(question);
+              const attribution = formatDecidedByLabel(question, harnesses);
+              const reason = question.answer_reason?.trim() ?? '';
+              return (
+                <li
+                  key={question.id}
+                  data-testid={`summary-decided-${question.id}`}
+                  className="space-y-1 border-t border-border py-2.5 text-xs first:border-t-0"
+                >
+                  <p className="whitespace-pre-wrap break-words font-medium text-foreground">
+                    {question.prompt_text}
+                  </p>
+                  <p className="whitespace-pre-wrap break-words text-secondary-foreground">
+                    <span className="text-muted-foreground">{STRINGS.answerPrefix}</span>
+                    {answer}
+                  </p>
+                  <p
+                    data-testid={`summary-decided-by-${question.id}`}
+                    className="text-[11px] text-muted-foreground"
+                  >
+                    {attribution}
+                  </p>
+                  {reason.length > 0 ? (
+                    <p
+                      data-testid={`summary-decided-reason-${question.id}`}
+                      className="whitespace-pre-wrap break-words text-muted-foreground"
+                    >
+                      {reason}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      {decisions.length > 0 ? (
+        <section data-testid="summary-agent-decisions" className="space-y-1">
+          <SectionHeading
+            title={STRINGS.agentDecisions}
+            count={decisions.length}
+            countTestId="summary-agent-decisions-count"
+          />
+          <ul>
+            {decisions.map((decision, index) => {
+              const rationale = decision.rationale?.trim() ?? '';
+              return (
+                <li
+                  key={`${decision.invocation_id}-${String(index)}`}
+                  data-testid={`summary-decision-${String(index)}`}
+                  className="space-y-1 border-t border-border py-2.5 text-xs first:border-t-0"
+                >
+                  <p className="whitespace-pre-wrap break-words font-medium text-foreground">
+                    {decision.summary}
+                  </p>
+                  {rationale.length > 0 ? (
+                    <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                      {rationale}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }

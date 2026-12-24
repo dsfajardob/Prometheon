@@ -62,6 +62,10 @@ pub enum PiBillingMode {
 /// its own, all read in `pi --help` 1.8.0. Not held: the user's own extensions, which stay on,
 /// and Pi's own folder of settings and sign-in, which every run reads. See
 /// `docs/cli-isolation-limits.md`.
+///
+/// Sub-agents: Pi 1.8.0 has none. Asked to start two, it said it has no sub-agent tool and ran
+/// the work with its own `bash` (`tests/fixtures/subagents/pi-first.stdout.jsonl`), so the class
+/// reads none (`reports_sub_agents` stays false).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PiHarness;
 
@@ -106,6 +110,8 @@ impl_cli_harness_backend! {
                 session_fork: true,
                 cost_reporting: true,
                 mcp: true,
+                // `--tools`, `--exclude-tools` and `--no-mcp` hold the limits (confirmed for 1.8.0).
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -140,13 +146,17 @@ impl_cli_harness_backend! {
                 .map(|tool| (*tool).to_owned())
                 .chain(invocation.mcp_servers.iter().map(|s| pi_mcp_tool_pattern(&s.name)))
                 .collect();
-            if !tools.is_empty() {
+            if tools.is_empty() {
+                // Nothing allowed: `--no-tools` turns the person's extension tools off too,
+                // where a denylist of the built-ins would leave them on (confirmed for 1.8.0).
+                args.push("--no-tools".to_owned());
+            } else {
                 args.push("--tools".to_owned());
                 args.push(tools.join(","));
-            }
-            if !denied.is_empty() {
-                args.push("--exclude-tools".to_owned());
-                args.push(denied.join(","));
+                if !denied.is_empty() {
+                    args.push("--exclude-tools".to_owned());
+                    args.push(denied.join(","));
+                }
             }
             let mut scratch_files = Vec::new();
             if invocation.mcp_servers.is_empty() {

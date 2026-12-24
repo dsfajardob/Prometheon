@@ -39,7 +39,7 @@ pub fn invocations_router() -> Router<AppState> {
 
 /// Which invocations [`read_invocations`] returns.
 #[derive(Clone, Copy)]
-enum InvocationScope {
+pub(crate) enum InvocationScope {
     One,
     Run,
     Session,
@@ -51,7 +51,7 @@ fn parse_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>) -> 
 }
 
 /// Invocation records of one workspace store, each with its tokens per model.
-async fn read_invocations(
+pub(crate) async fn read_invocations(
     db: &crate::WorkspaceDb,
     scope: InvocationScope,
     key: &str,
@@ -67,7 +67,7 @@ async fn read_invocations(
             duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
             reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
             error_class, error_message, stuck_json, meant_harness_id, meant_model, moved_reason,
-            agent_snapshot_json, kind, session_id, turn_id, card_id
+            agent_snapshot_json, kind, session_id, turn_id, card_id, sub_agent_count
          FROM invocations
          WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1) OR (?2 = 2 AND session_id = ?1)
          ORDER BY started_at_utc_ms, id";
@@ -144,6 +144,8 @@ async fn read_invocations(
             session_id: opt_str("session_id")?.map(SessionId::new),
             turn_id: opt_str("turn_id")?.map(TurnId::new),
             card_id: opt_str("card_id")?.map(CardId::new),
+            sub_agent_count: (row.try_get::<Option<i64>, _>("sub_agent_count")?)
+                .and_then(|n| u32::try_from(n).ok()),
         });
     }
     Ok(out)
@@ -207,7 +209,7 @@ async fn invocations_everywhere(
     Ok(known.then_some(out))
 }
 
-fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
+pub(crate) fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
     InspectableBlobRef {
         download_url: format!("/api/assets/{hash}"),
         blake3_hash: Blake3Hash::new(hash),
