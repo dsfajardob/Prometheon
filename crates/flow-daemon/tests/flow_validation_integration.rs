@@ -243,6 +243,7 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
     FlowGraphUiMeta {
         turns: vec![FlowTurnDef {
             allow_off_round_consults: None,
+            question_policy: None,
             id: sid.clone(),
             order_index: 1,
             title: "Step 1".to_owned(),

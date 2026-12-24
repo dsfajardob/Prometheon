@@ -516,7 +516,7 @@ const GENERAL_CRITERION: &str = "quality";
 
 /// Returns a backtick fence strictly longer than any consecutive backtick run in `text`
 /// (minimum length 3), so candidate outputs cannot break out of their fenced block.
-fn backtick_fence(text: &str) -> String {
+pub(crate) fn backtick_fence(text: &str) -> String {
     let mut max_run = 0_usize;
     let mut cur = 0_usize;
     for ch in text.chars() {

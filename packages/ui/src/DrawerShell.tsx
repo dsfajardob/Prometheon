@@ -41,6 +41,12 @@ function readWidth(storageKey: string | undefined, fallback: number, min: number
   return Math.max(min, Math.min(max, Number.isFinite(stored) ? stored : fallback));
 }
 
+/**
+ * The drawers mounted now, oldest first. Escape closes only the newest (DESIGN §5.5): a drawer
+ * opened over another one is dismissed before it, whichever registered its listener first.
+ */
+const openDrawers: object[] = [];
+
 export function DrawerShell(props: DrawerShellProps): ReactElement {
   const {
     title,
@@ -63,12 +69,20 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     null,
   );
 
+  const onCloseRef = useRef(onClose);
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Registered once per mount, so a new `onClose` on each render never makes a drawer newer.
+  useEffect(() => {
+    const self = {};
+    openDrawers.push(self);
     function handleKeyDown(event: globalThis.KeyboardEvent): void {
       if (event.key !== 'Escape' || event.defaultPrevented) {
         return;
       }
-      if (isEditableElementFocused(event.target)) {
+      if (openDrawers.at(-1) !== self || isEditableElementFocused(event.target)) {
         return;
       }
       if (
@@ -78,14 +92,16 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         return;
       }
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     }
 
     window.addEventListener('keydown', handleKeyDown);
     return (): void => {
       window.removeEventListener('keydown', handleKeyDown);
+      const at = openDrawers.indexOf(self);
+      if (at >= 0) openDrawers.splice(at, 1);
     };
-  }, [onClose]);
+  }, []);
 
   const handleResizeStart = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>): void => {

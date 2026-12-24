@@ -151,7 +151,7 @@ async fn launch(
 async fn at_select_gate(d: &RunningDaemon, sid: &str) -> TestResult<Session> {
     for _ in 0..600 {
         let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
-        let open = (items.as_array().into_iter().flatten())
+        let open = (items["items"].as_array().into_iter().flatten())
             .any(|i| i["session_id"] == json!(sid) && i["gate"]["kind"] == "select_items");
         let (_, body) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
         if open {

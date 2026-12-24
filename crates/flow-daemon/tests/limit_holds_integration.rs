@@ -326,6 +326,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
         check_command: None,
         publish_node_events: true,
         cancel: CancellationToken::new(),
+        coordinator: None,
     };
     let (run_store, run_runner) = (Arc::clone(&store), runner.clone());
     let run = tokio::spawn(async move { run_runner.run(&run_store, req).await });
@@ -503,6 +504,7 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
         check_command: None,
         publish_node_events: true,
         cancel: cancel.clone(),
+        coordinator: None,
     };
     let run_store = Arc::clone(&store);
     let run = tokio::spawn(async move { runner.run(&run_store, req).await });

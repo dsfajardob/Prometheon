@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 2,
+  "definition_version": 3,
   "flow_id": "tpl_code_qa_loop",
   "sort_index": 30,
   "name": "Code Verification Loop",
@@ -8,6 +8,7 @@
   "is_template": true,
   "template_badge": "3-Step DAG · Verify Rounds",
   "engine_class": "TurnRoundFlowEngine",
+  "question_policy": "when_unclear",
   "start_node": {
     "node_id": "node-start",
     "label": "Start",

@@ -262,6 +262,21 @@ async fn collect_invocation_table_samples(
         return Ok(());
     }
 
+    let has_questions_table: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_questions'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let asking_invocations: HashSet<String> = if has_questions_table.is_some() {
+        sqlx::query_scalar::<_, String>("SELECT DISTINCT invocation_id FROM user_questions")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
     let rows = sqlx::query("SELECT * FROM invocations")
         .fetch_all(pool)
         .await?;
@@ -288,6 +303,23 @@ async fn collect_invocation_table_samples(
             && !node_id.is_empty()
         {
             seen_node_runs.insert((run_id, node_id, iteration));
+        }
+
+        if cols.contains("id")
+            && let Ok(inv_id) = row.try_get::<String, _>("id")
+            && asking_invocations.contains(&inv_id)
+        {
+            continue;
+        }
+        if cols.contains("error_class")
+            && row
+                .try_get::<Option<String>, _>("error_class")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("cancelled")
+        {
+            continue;
         }
 
         if filter_agent.is_some_and(|target| target != &agent_id) {

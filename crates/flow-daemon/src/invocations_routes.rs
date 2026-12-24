@@ -6,7 +6,8 @@
 )]
 
 //! `GET /api/invocations/{id}` and `GET /api/runs/{id}/invocations`: the invocation records of
-//! every known workspace store, read-only.
+//! every known workspace store, read-only. `GET /api/sessions/{id}/invocations/running`: the
+//! invocations of a session that run now, from the daemon's memory.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +18,8 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentDefinitionSnapshot, AgentId, ArtifactFilter, Blake3Hash, CardId,
-    ComposedPromptBundle, InvocationDetailResponse, PromptPartRecord, RunId, SessionId, TurnId,
+    ComposedPromptBundle, InvocationDetailResponse, LiveRunningInvocation, PromptPartRecord, RunId,
+    SessionId, TurnId,
     session_runtime::{InspectableBlobRef, InvocationKind},
 };
 use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config};
@@ -28,6 +30,10 @@ pub fn invocations_router() -> Router<AppState> {
     Router::new()
         .route("/runs/{id}/invocations", get(list_run_invocations))
         .route("/sessions/{id}/invocations", get(list_session_invocations))
+        .route(
+            "/sessions/{id}/invocations/running",
+            get(list_running_invocations),
+        )
         .route("/invocations/{id}", get(get_invocation))
 }
 
@@ -462,4 +468,24 @@ async fn list_session_invocations(
     found
         .map(Json)
         .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))
+}
+
+/// The invocations of a session that run now, the oldest first, as each workspace store holds
+/// them in memory (`WorkspaceEventStore::running_invocations`). An invocation row is written
+/// only when the invocation ends, so the rows cannot tell this. Reads no row, writes nothing,
+/// and answers an empty list after a restart or for a session where nothing runs.
+async fn list_running_invocations(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<LiveRunningInvocation>>, DaemonError> {
+    let sid = SessionId::new(id);
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    let mut out = Vec::new();
+    for entry in workspaces {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            out.extend(store.db().event_store().running_invocations(&sid));
+        }
+    }
+    Ok(Json(out))
 }

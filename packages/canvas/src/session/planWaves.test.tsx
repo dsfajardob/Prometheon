@@ -263,4 +263,29 @@ describe('Plan view', () => {
     expect(await older).toBeNull();
     expect(useSessionStore.getState().plans[S]?.critical_path_codes).toEqual(['C-3']);
   });
+
+  it('explains chat_draft cards in the Later lane, disables selecting them, and guards empty waitsOn reasons', async () => {
+    const sessionWithDrafts = makeSession({
+      id: S,
+      cards: [
+        ...SESSION.cards,
+        card('C-10', 'Backlog', [], { chat_draft: true }),
+        card('C-11', 'Backlog', ['C-10']),
+        card('C-12', 'Backlog'),
+      ],
+    });
+    const planWithDrafts: SessionPlanResponse = {
+      ...PLAN,
+      edges: [...PLAN.edges, { prerequisite_code: 'C-10', card_code: 'C-11' }],
+      later_codes: [...PLAN.later_codes, 'C-10', 'C-11', 'C-12'],
+    };
+    client.getSessionPlan.mockImplementationOnce(async () => planWithDrafts);
+    useSessionStore.setState({ sessions: [sessionWithDrafts], gates: [GATE] });
+    render(<Live />);
+    await screen.findByTestId('plan-lane-later');
+    expect(screen.getByTestId('plan-card-later-C-10').textContent).toBe('Draft from chat — accept it on the Board to run.');
+    expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-10').disabled).toBe(true);
+    expect(screen.getByTestId('plan-card-later-C-11').textContent).toContain('because it waits for C-10');
+    expect(screen.getByTestId('plan-card-later-C-12').textContent).toBe('Put off for later.');
+  });
 });

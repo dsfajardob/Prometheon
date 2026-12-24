@@ -1078,6 +1078,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: step_id.clone(),
                 order_index: 1,
                 title: "Step 1".to_owned(),
@@ -1117,6 +1118,9 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
         }),
     };
 
@@ -1297,6 +1301,9 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
     let import_config = FlowConfigFile {
         appetite: None,
         default_pins: None,
+        default_responder_agent_id: None,
+        question_policy: None,
+        max_questions_per_asking: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,
@@ -1326,6 +1333,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         }],
         turns: vec![FlowTurnDef {
             allow_off_round_consults: None,
+            question_policy: None,
             id: step_id.clone(),
             order_index: 1,
             title: "Step 1".to_owned(),

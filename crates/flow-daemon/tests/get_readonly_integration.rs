@@ -24,11 +24,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowTemplateId,
-    FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState,
-    NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
-    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, Session, StartRunResponse,
-    WorkspacePaths, default_ports_for_kind,
+    CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX, FlowGraph, FlowId,
+    FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection,
+    HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding,
+    ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus,
+    Session, StartRunResponse, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -830,6 +830,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/settings/concurrency".to_owned(),
             StatusCode::OK,
         ),
+        (
+            "/api/settings/orchestrator",
+            "/api/settings/orchestrator".to_owned(),
+            StatusCode::OK,
+        ),
         ("/api/catalog", "/api/catalog".to_owned(), StatusCode::OK),
         (
             "/api/fs/browse",
@@ -965,6 +970,32 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/artifacts/art_missing/content".to_owned(),
             StatusCode::NOT_FOUND,
         ),
+        // The default thread is listed, and its messages read, before it is stored.
+        (
+            "/api/sessions/{id}/chats",
+            format!("/api/sessions/{}/chats", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/chats/{id}/messages",
+            format!("/api/chats/{DEFAULT_CHAT_ID_PREFIX}{}/messages", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/questions",
+            format!("/api/sessions/{}/questions", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/questions",
+            format!("/api/sessions/{}/cards/{}/questions", session.id, card_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/decisions",
+            format!("/api/sessions/{}/decisions", session.id),
+            StatusCode::OK,
+        ),
         (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
@@ -978,6 +1009,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/invocations",
             format!("/api/sessions/{}/invocations", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/invocations/running",
+            format!("/api/sessions/{}/invocations/running", session.id),
             StatusCode::OK,
         ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),

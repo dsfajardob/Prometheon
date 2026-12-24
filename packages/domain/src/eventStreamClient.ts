@@ -1,10 +1,14 @@
 import type {
-  CardId, EphemeralEvent, EphemeralPayload, LogStream, NodeId, RunId, SessionId, TurnId, WsClientCommand,
+  CardId, EphemeralEvent, EphemeralPayload, LiveLimitKind, LiveToolCall, LiveWorkerState, LogStream, NodeId, RunId,
+  SessionId, TelemetryReportingState, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
+import { parseAttentionChangedFrame } from './attentionApiClient';
+import type { AttentionFrame } from './attentionApiClient';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
-  expectNullableString, expectNumber, expectRecord, expectString, expectStringArray, isRecord, normalizeBaseUrl,
+  expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
+  expectStringArray, isRecord, normalizeBaseUrl,
 } from './wireHelpers';
 
 /** WebSocket close code sent by the daemon when a live subscriber lagged past the broadcast buffer. */
@@ -39,11 +43,14 @@ export interface DurableEventFrame {
 
 export type ParsedEventStreamFrame =
   | { readonly kind: 'durable'; readonly frame: DurableEventFrame }
-  | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent };
+  | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent }
+  /** The whole new "what waits for you", sent only to `/ws/global?attention=1`; it is no stored event. */
+  | { readonly kind: 'attention'; readonly frame: AttentionFrame };
 
 export interface EventStreamListener {
   readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
   readonly onEphemeral?: ((event: EphemeralEvent) => void) | undefined;
+  readonly onAttention?: ((frame: AttentionFrame) => void) | undefined;
   readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
@@ -89,31 +96,91 @@ export function serializeWsClientCommand(command: WsClientCommand): string {
   return JSON.stringify(command);
 }
 
-export function parseEphemeralPayload(value: unknown, field: string = 'EphemeralPayload'): EphemeralPayload {
+// A state, telemetry or limit word a newer daemon added is read as not known (`null`), like a missing field.
+const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null => {
+  if (value === undefined || value === null) return null;
+  const rec = expectRecord(value, field), kind = rec['kind'];
+  switch (kind) {
+    case 'starting': case 'thinking': case 'writing': case 'waiting_answer': case 'waiting_plan': case 'checking_output': case 'stuck':
+      return { kind };
+    case 'tool_call': return { kind, tool_name: expectString(rec['tool_name'], `${field}.tool_name`) };
+    default: return null;
+  }
+};
+
+// Every word of the union, so the compiler says when the contract gains one.
+const TELEMETRY_STATES: Readonly<Record<TelemetryReportingState, true>> = { reported: true, not_reported_until_end: true, unreported: true, incomplete: true };
+const LIMIT_KINDS: Readonly<Record<LiveLimitKind, true>> = { time: true, turns: true, questions: true, plan_window: true };
+const oneOf = <T extends string>(words: Readonly<Record<T, true>>, value: unknown): T | null =>
+  Object.keys(words).find((word): word is T => word === value) ?? null;
+
+const parseToolCall = (value: unknown, field: string): LiveToolCall => {
+  const rec = expectRecord(value, field);
+  const ok = rec['ok'];
+  return {
+    seq: expectNumber(rec['seq'], `${field}.seq`),
+    name: expectString(rec['name'], `${field}.name`),
+    summary: expectNullableString(rec['summary'], `${field}.summary`),
+    ok: ok === undefined || ok === null ? null : expectBoolean(ok, `${field}.ok`),
+  };
+};
+
+/** The `progress` frame, every optional field read; a missing one is `null` (not known), never 0. */
+const parseProgressPayload = (rec: Record<string, unknown>, field: string): EphemeralPayload => {
+  const tokens = rec['reported_tokens'], calls = rec['recent_tool_calls'];
+  const usage = tokens === undefined || tokens === null ? null : expectRecord(tokens, `${field}.reported_tokens`);
+  return {
+    type: 'progress',
+    elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`),
+    state: parseWorkerState(rec['state'], `${field}.state`),
+    telemetry: oneOf(TELEMETRY_STATES, rec['telemetry']),
+    reported_tokens: usage === null ? null : {
+      input_tokens: expectNumber(usage['input_tokens'], `${field}.reported_tokens.input_tokens`),
+      output_tokens: expectNumber(usage['output_tokens'], `${field}.reported_tokens.output_tokens`),
+    },
+    last_action: expectNullableString(rec['last_action'], `${field}.last_action`),
+    model_turns: expectNullableNumber(rec['model_turns'], `${field}.model_turns`),
+    tightest_limit_ratio: expectNullableNumber(rec['tightest_limit_ratio'], `${field}.tightest_limit_ratio`),
+    tightest_limit: oneOf(LIMIT_KINDS, rec['tightest_limit']),
+    active_card_id: expectNullableString(rec['active_card_id'], `${field}.active_card_id`),
+    recent_tool_calls: calls === undefined || calls === null ? []
+      : expectArray(calls, `${field}.recent_tool_calls`).map((call, i) => parseToolCall(call, `${field}.recent_tool_calls[${String(i)}]`)),
+    tool_calls_total: expectNullableNumber(rec['tool_calls_total'], `${field}.tool_calls_total`),
+  };
+};
+
+/**
+ * `null`: a frame type this client does not know, which a newer daemon may send; it is dropped.
+ * A known type with a malformed body still throws.
+ */
+export function parseEphemeralPayload(value: unknown, field: string = 'EphemeralPayload'): EphemeralPayload | null {
   const rec = expectRecord(value, field);
   const kind = expectString(rec['type'], `${field}.type`);
   switch (kind) {
     case 'text_delta': return { type: 'text_delta', text: expectString(rec['text'], `${field}.text`) };
     case 'reasoning_delta': return { type: 'reasoning_delta', text: expectString(rec['text'], `${field}.text`) };
     case 'log': return { type: 'log', stream: parseLogStream(rec['stream'], `${field}.stream`), line: expectString(rec['line'], `${field}.line`) };
-    case 'progress': {
-      const lastAction = optStr(rec, 'last_action', field);
-      return { type: 'progress', elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`), ...(lastAction !== undefined ? { last_action: lastAction } : {}) };
-    }
+    case 'progress': return parseProgressPayload(rec, field);
     case 'inside_changed': return { type: 'inside_changed', active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`) };
-    default: throw new Error(`Invalid EphemeralPayload.type for ${field}: ${kind}`);
+    case 'replay_done': return { type: 'replay_done' };
+    case 'text_so_far': return { type: 'text_so_far', text: expectString(rec['text'], `${field}.text`) };
+    case 'reasoning_so_far': return { type: 'reasoning_so_far', text: expectString(rec['text'], `${field}.text`) };
+    default: return null;
   }
 }
 
-export function parseEphemeralEvent(value: unknown, field: string = 'EphemeralEvent'): EphemeralEvent {
+/** `null`: its payload is of a type this client does not know (see `parseEphemeralPayload`). */
+export function parseEphemeralEvent(value: unknown, field: string = 'EphemeralEvent'): EphemeralEvent | null {
   const rec = expectRecord(value, field);
   if (expectNumber(rec['seq'], `${field}.seq`) !== 0) throw new Error(`Expected seq === 0 for ${field}.seq`);
   const rawPath = rec['session_path'];
+  const payload = parseEphemeralPayload(rec['payload'], `${field}.payload`);
+  if (payload === null) return null;
   const event: EphemeralEvent = {
     seq: 0,
     ts_utc_ms: expectNumber(rec['ts_utc_ms'], `${field}.ts_utc_ms`),
     invocation_id: expectString(rec['invocation_id'], `${field}.invocation_id`),
-    payload: parseEphemeralPayload(rec['payload'], `${field}.payload`),
+    payload,
   };
   const sessionId = optStr(rec, 'session_id', field); if (sessionId !== undefined) event.session_id = sessionId;
   const runId = optStr(rec, 'run_id', field); if (runId !== undefined) event.run_id = runId;
@@ -151,11 +218,14 @@ export function parseDurableEventFrame(value: unknown, field: string = 'StoredEv
   };
 }
 
-export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame {
+/** `null`: an ephemeral frame of a type this client does not know, to be dropped. */
+export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame | null {
   const rec = expectRecord(value, 'EventStreamFrame');
-  return expectNumber(rec['seq'], 'EventStreamFrame.seq') === 0
-    ? { kind: 'ephemeral', event: parseEphemeralEvent(rec) }
-    : { kind: 'durable', frame: parseDurableEventFrame(rec) };
+  // Told by its field before the `seq` test: its `seq` is 0 as on a live delta's.
+  if ('attention' in rec) return { kind: 'attention', frame: parseAttentionChangedFrame(rec) };
+  if (expectNumber(rec['seq'], 'EventStreamFrame.seq') !== 0) return { kind: 'durable', frame: parseDurableEventFrame(rec) };
+  const event = parseEphemeralEvent(rec);
+  return event === null ? null : { kind: 'ephemeral', event };
 }
 
 interface SharedSocket {
@@ -189,6 +259,8 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     let timer: ReturnType<typeof setTimeout> | null = null;
     let state: WebSocketConnectionState = 'connecting';
     let lastSeq = 0, attempts = 0, started = false, disposed = false, tailNextOpen = false;
+    // The current socket said its replay is over; a listener that joins later is told at once.
+    let replayDone: EphemeralEvent | null = null;
 
     const reconnectCursor = (): number => {
       if (!isGlobal || lastSeqBySession.size === 0) return lastSeq;
@@ -210,9 +282,12 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     const open = (): void => {
       if (disposed) return;
       setState('connecting');
+      replayDone = null;
       const since = reconnectCursor();
-      const query = tailNextOpen ? '?tail=true' : (since > 0 ? `?since_seq=${String(since)}` : '');
-      const current = factory(`${basePath}${query}`);
+      const cursor = tailNextOpen ? 'tail=true' : (since > 0 ? `since_seq=${String(since)}` : '');
+      // The global stream always asks for the attention frames; they carry no cursor.
+      const query = [isGlobal ? 'attention=1' : '', cursor].filter((part) => part !== '').join('&');
+      const current = factory(query === '' ? basePath : `${basePath}?${query}`);
       socket = current;
       current.addEventListener('open', (): void => {
         if (disposed || socket !== current) return;
@@ -227,7 +302,13 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         if (disposed || socket !== current || !isRecord(event) || typeof event['data'] !== 'string') return;
         try {
           const frame = parseEventStreamFrame(JSON.parse(event['data']));
-          if (frame.kind === 'ephemeral') { for (const l of [...listeners]) l.onEphemeral?.(frame.event); return; }
+          if (frame === null) return;
+          if (frame.kind === 'ephemeral') {
+            if (frame.event.payload.type === 'replay_done') replayDone = frame.event;
+            for (const l of [...listeners]) l.onEphemeral?.(frame.event);
+            return;
+          }
+          if (frame.kind === 'attention') { for (const l of [...listeners]) l.onAttention?.(frame.frame); return; }
           if (isGlobal) {
             const scopeKey = frame.frame.session_id ?? '';
             const prev = lastSeqBySession.get(scopeKey) ?? 0;
@@ -267,7 +348,8 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
           schedule(laggedDelayMs);
           return;
         }
-        if (attempts >= maxAttempts) { setState('error'); return; }
+        // Past its attempts the socket says it cannot reach the daemon and keeps trying at its longest delay.
+        if (attempts >= maxAttempts) { setState('error'); schedule(maxDelayMs); return; }
         const delay = Math.min(baseDelayMs * 2 ** attempts, maxDelayMs);
         attempts += 1;
         setState('disconnected');
@@ -293,6 +375,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         const active = started;
         listeners.add(listener);
         if (active) listener.onStateChange?.(state);
+        if (active && state === 'connected' && replayDone !== null) listener.onEphemeral?.(replayDone);
         let removed = false;
         return (): void => {
           if (removed) return;

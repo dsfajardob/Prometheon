@@ -625,6 +625,8 @@ mod tests {
                     "model-c",
                     "-c",
                     "model_reasoning_effort=\"xhigh\"",
+                    "--sandbox",
+                    "read-only",
                     "--",
                     "Keep functions pure.\n\nRefactor scheduler.",
                 ],
@@ -637,6 +639,8 @@ mod tests {
                     "--disable",
                     "plugins",
                     "--json",
+                    "--sandbox",
+                    "read-only",
                     "--",
                     "Refactor scheduler.",
                 ],
@@ -665,8 +669,7 @@ mod tests {
                     "--thinking",
                     "low",
                     "--no-session",
-                    "--exclude-tools",
-                    "read,grep,find,ls,edit,write,bash",
+                    "--no-tools",
                     "--no-mcp",
                     "--no-skills",
                     "--no-prompt-templates",
@@ -677,8 +680,7 @@ mod tests {
                     "--mode",
                     "json",
                     "--no-session",
-                    "--exclude-tools",
-                    "read,grep,find,ls,edit,write,bash",
+                    "--no-tools",
                     "--no-mcp",
                     "--no-skills",
                     "--no-prompt-templates",
@@ -1185,6 +1187,10 @@ mod tests {
             ..preview_invocation(None, None, String::new(), "task".to_owned())
         };
         let cmd = h.build_invocation(&base);
+        let mut all = base.clone();
+        (all.permissions.read, all.permissions.edit) = (true, true);
+        (all.permissions.shell, all.permissions.web) = (true, true);
+        let limits_passed = h.build_invocation(&all) != cmd;
         let sys = h.build_invocation(&preview_invocation(
             None,
             None,
@@ -1293,6 +1299,9 @@ mod tests {
                         .iter()
                         .any(|e| matches!(e, HarnessStreamEvent::ToolResult { .. }))
             }),
+            // Confirmed per checked version, not derived; a class that claims it must at least
+            // pass a run with every tool off differently from one with every tool on.
+            holds_tool_limits: actual.holds_tool_limits && limits_passed,
         };
         assert_eq!(actual, expected, "{}", h.class_name());
     }

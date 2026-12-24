@@ -8,6 +8,7 @@ import type {
   AgentUiMetadata,
   CommitAuthorMode,
   ContextMode,
+  CoordinatorCommandKind,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
@@ -813,6 +814,25 @@ export function parseContextMode(value: unknown, field: string): ContextMode | n
   throw new Error(`Invalid ContextMode for ${field}`);
 }
 
+// Keyed by the generated type, so a command added to the contract fails to compile until it is listed.
+const COORDINATOR_COMMAND_KINDS: Readonly<Record<CoordinatorCommandKind, true>> = {
+  session_state: true, read_artifact: true, pause_session: true, resume_session: true,
+  create_card: true, return_card_to_backlog: true, request_cards_step: true,
+};
+
+function isCoordinatorCommandKind(value: unknown): value is CoordinatorCommandKind {
+  return typeof value === 'string' && Object.hasOwn(COORDINATOR_COMMAND_KINDS, value);
+}
+
+/** An agent definition's `coordinator_commands`: `null` when missing, and a name that is no command is refused. */
+export function parseCoordinatorCommands(value: unknown, field: string): CoordinatorCommandKind[] | null {
+  if (value === undefined || value === null) return null;
+  return expectArray(value, field).map((item, idx) => {
+    if (isCoordinatorCommandKind(item)) return item;
+    throw new Error(`Invalid CoordinatorCommandKind for ${field}[${String(idx)}]`);
+  });
+}
+
 export function parseDataFieldType(value: unknown, field: string): DataFieldType {
   const matched = ALL_DATA_FIELD_TYPES.find((item) => item === value);
   if (matched !== undefined) return matched;
@@ -1004,6 +1024,7 @@ function parseAgentUiMetadata(
     ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
     ...(rec['fallbacks'] !== undefined ? { fallbacks: rec['fallbacks'] === null ? null : expectArray(rec['fallbacks'], `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`)) } : {}),
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
+    ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
     ...(rec['avatar_file'] !== undefined ? { avatar_file: expectNullableString(rec['avatar_file'], `${field}.avatar_file`) } : {}),
   };
 }

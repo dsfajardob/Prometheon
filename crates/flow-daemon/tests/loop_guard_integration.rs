@@ -251,6 +251,7 @@ impl Fx {
             check_command: None,
             publish_node_events: true,
             cancel: CancellationToken::new(),
+            coordinator: None,
         };
         self.runner.run(&self.store, req).await
     }
@@ -359,6 +360,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         check_command: None,
         publish_node_events: true,
         cancel: CancellationToken::new(),
+        coordinator: None,
     };
     let result = runner.run(&store, req).await;
     let fx = Fx {
