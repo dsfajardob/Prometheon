@@ -788,6 +788,8 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::InsideChangedEvent>()
         .register::<crate::inside::InvocationInsideResponse>()
         .register::<crate::inside::SubRunDetailResponse>()
+        .register::<crate::inside::ProcessCommandLineRequest>()
+        .register::<crate::inside::ProcessCommandLineResponse>()
         // LIVE-07: the invocations that run now
         .register::<crate::live::LiveRunningInvocation>()
 }

@@ -5044,6 +5044,29 @@ export type PreviewLibrarySourceRequest = {
 	location: string,
 };
 
+/**
+ *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
+ *  named by its row (`pid` with `first_seen_utc_ms`). The start token is the stored row's.
+ */
+export type ProcessCommandLineRequest = {
+	pid: number,
+	first_seen_utc_ms: number,
+};
+
+/**
+ *  The full command line of a running process, read from the system when it was asked for and
+ *  masked by the daemon. It is kept nowhere (no store, event, log or cache), so it derives no
+ *  `Debug` and no `Clone`: show it, never copy it into a store.
+ */
+export type ProcessCommandLineResponse = {
+	/**  `argv[0]` first, each argument on its own (an argument can hold spaces). */
+	arguments: string[],
+	/**  The last argument was cut at the size bound; its end is hidden. */
+	cut: boolean,
+	/**  The arguments past the bounds: counted, not given. */
+	more: number,
+};
+
 /**  What ended a watched process that did not end by itself. */
 export type ProcessEndedBy = 
 /**  The cleanup of its own run, which ends the run's whole process group. */

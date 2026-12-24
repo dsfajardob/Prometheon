@@ -3323,3 +3323,186 @@ print({usage_line:?}, flush=True)
         Ok(())
     }
 }
+
+/// Bytes of every file below `dir` that hold `needle`, by path.
+fn files_holding(dir: &Path, needle: &[u8]) -> TestResult<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(files_holding(&path, needle)?);
+        } else if std::fs::read(&path)?
+            .windows(needle.len())
+            .any(|w| w == needle)
+        {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut log = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        log.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `POST /api/invocations/{id}/processes/command`: status, `Cache-Control`, `detail` or body.
+async fn command_of(
+    router: &Router,
+    daemon: &RunningDaemon,
+    id: &str,
+    pid: u32,
+    first_seen: i64,
+) -> TestResult<(StatusCode, Option<String>, Value)> {
+    let body = json!({ "pid": pid, "first_seen_utc_ms": first_seen });
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/invocations/{id}/processes/command"))
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, format!("http://{}", daemon.addr()))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = router.clone().oneshot(req).await?;
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let cache = headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok());
+    let raw = to_bytes(resp.into_body(), 1 << 20).await?;
+    Ok((
+        status,
+        cache.map(str::to_owned),
+        serde_json::from_slice(&raw)?,
+    ))
+}
+
+#[tokio::test]
+async fn a_running_process_command_is_read_masked_answered_and_kept_nowhere() -> TestResult {
+    let log = LogCapture::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _log = tracing::subscriber::set_default(subscriber);
+    let (fx, daemon, router, db) = project().await?;
+    let marker = "inside06g-marker-8c1f";
+    let secrets = ["tok-hidden-6g1", "sk-ant-api03-AbCdEfGhIj0123456789"];
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "sleep 30; :",
+            marker,
+            "--token",
+            secrets[0],
+            secrets[1],
+            "end",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    let token = flow_harnesses::inspect_process_identity(pid).and_then(|id| id.start_token);
+    let row = |first_seen: i64, start_token: Option<&str>| RunProcessRecord {
+        start_token: start_token.map(str::to_owned),
+        command: "sh".to_owned(),
+        ..process(pid, first_seen)
+    };
+    let ended = RunProcessRecord {
+        ended_by: Some(flow_contracts::ProcessEndedBy::Run),
+        ..row(200, token.as_deref())
+    };
+    let rows = [
+        row(100, token.as_deref()),
+        ended,
+        row(300, None),
+        row(400, Some("tok_another_process")),
+        process(std::process::id(), 600),
+        process(1, 700),
+    ];
+    db.upsert_run_processes("inv_cmd", &rows).await?;
+    db.upsert_run_processes("inv_other", &[process(77_001, 1)])
+        .await?;
+
+    let (status, cache, body) = command_of(&router, &daemon, "inv_cmd", pid, 100).await?;
+    assert_eq!(cache.as_deref(), Some("no-store"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let shown = [
+            "/bin/sh",
+            "-c",
+            "sleep 30; :",
+            marker,
+            "--token",
+            "…",
+            "…",
+            "end",
+        ];
+        assert_eq!(body, json!({ "arguments": shown, "cut": false, "more": 0 }));
+    } else {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    for (id, first_seen, pid, want) in [
+        ("inv_cmd", 200, pid, StatusCode::NOT_FOUND),
+        ("inv_cmd", 300, pid, StatusCode::NOT_FOUND),
+        ("inv_cmd", 400, pid, StatusCode::NOT_FOUND),
+        ("inv_other", 100, pid, StatusCode::NOT_FOUND),
+        ("inv_unknown", 100, pid, StatusCode::NOT_FOUND),
+        ("inv_cmd", 600, std::process::id(), StatusCode::FORBIDDEN),
+        ("inv_cmd", 700, 1, StatusCode::FORBIDDEN),
+    ] {
+        let (status, cache, body) = command_of(&router, &daemon, id, pid, first_seen).await?;
+        assert_eq!(
+            (status, cache.as_deref()),
+            (want, Some("no-store")),
+            "{id} {first_seen}"
+        );
+        let detail = body["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.ends_with('.') && detail.matches(". ").count() == 0,
+            "{detail}"
+        );
+    }
+    let uri = "/api/invocations/inv_cmd/processes/command";
+    let (status, _) = get(&router, &daemon, uri).await?;
+    assert_eq!(
+        status,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "no GET reads a process"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let logged = log.0.lock().map(|l| l.clone()).unwrap_or_default();
+    assert!(
+        String::from_utf8_lossy(&logged).contains("processes/command"),
+        "the log was read"
+    );
+    for needle in [marker, secrets[0], secrets[1]] {
+        assert!(
+            !String::from_utf8_lossy(&logged).contains(needle),
+            "{needle} in the log"
+        );
+        let stored = files_holding(&WorkspacePaths::of(&fx.ws).root, needle.as_bytes())?;
+        assert!(stored.is_empty(), "{needle} in {stored:?}");
+        assert!(
+            files_holding(&fx.cfg.data_dir, needle.as_bytes())?.is_empty(),
+            "{needle}"
+        );
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
