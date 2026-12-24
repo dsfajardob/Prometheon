@@ -11,7 +11,8 @@
 //! and an asset worker on a talk line, the worker again in a step whose `app_tools` keep only
 //! `list_templates`, and in one whose `app_tools` keep none. ASSET-03E: in the same run a worker
 //! hands in the PNG its CLI wrote, and one whose CLI makes no pictures asks for one; then the
-//! tools are called directly for the candidates, the tries and every refusal. Fake CLIs only.
+//! tools are called directly for the candidates, the tries and every refusal. ASSETPATH-04G: the
+//! path rules, by direct calls. Fake CLIs only.
 
 mod support;
 
@@ -22,15 +23,16 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    AgentId, ArtifactFilter, AssetSource, AssetStore as _, EdgeKind, FlowEdge, FlowGraph, FlowId,
-    FlowNode, NodeId, NodeKind, NodePosition, OutputKind, PortId, RunDetailsResponse, RunId,
-    RunStatus, SessionId, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
-    session_runtime::InvocationKind,
+    AgentId, ArtifactFilter, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _,
+    EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, NodeId, NodeKind, NodePosition, OutputKind,
+    PortId, RunDetailsResponse, RunId, RunStatus, SessionId, ToolGrantSet, TurnId, WorkspacePaths,
+    default_ports_for_kind, ports, session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceStores,
     agent_executor::SessionRunContext,
-    asset_tools::{AssetWorkerTools, make_picture, save_asset},
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+    asset_tools::{AssetWorkerTools, fill_template, make_picture, save_asset},
     run_manager::RunLaunch,
     start_daemon_with_detector,
     tool_service::{ToolContext, ToolReply},
@@ -777,14 +779,35 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
     let link = format!("{} is a symbolic link", ws.join("art/link.png").display());
     let inside = |rel: &str| format!("'{rel}' must be a relative path inside the folder");
     for (name, rel, sentence) in [
-        ("bad", "art/photo.png", "The file's content is image/jpeg but its name ends in '.png'.".to_owned()),
+        (
+            "bad",
+            "art/photo.png",
+            "The file's content is image/jpeg but its name ends in '.png'.".to_owned(),
+        ),
         ("bad", "art/link.png", link),
-        ("bad", "ref.png", "The file must be inside 'art'.".to_owned()),
+        (
+            "bad",
+            "ref.png",
+            "The file must be inside 'art'.".to_owned(),
+        ),
         ("bad", "art/../ref.png", inside("art/../ref.png")),
         ("bad", ".prometheon/x.png", inside(".prometheon/x.png")),
-        ("bad", "art/big.png", "The file is larger than 50 MB.".to_owned()),
-        ("crest", "art/photo.jpg", "'crest' was made as image/png. A save that changes its type is refused.".to_owned()),
-        ("mine", "art/new.png", "A file is already at 'art/mine.png' and this agent did not make it. Save under another name.".to_owned()),
+        (
+            "bad",
+            "art/big.png",
+            "The file is larger than 50 MB.".to_owned(),
+        ),
+        (
+            "crest",
+            "art/photo.jpg",
+            "'crest' was made as image/png. A save that changes its type is refused.".to_owned(),
+        ),
+        (
+            "mine",
+            "art/new.png",
+            "'art/mine.png' already holds a file this app did not put there. Choose another name."
+                .to_owned(),
+        ),
     ] {
         let out = s(json!({ "name": name, "files": [rel], "way": "code" })).await;
         assert_eq!(said(&out), sentence, "{rel}");
@@ -793,5 +816,189 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
     assert_eq!(db.list_session_asset_tries(&sid).await?.len(), tries.len());
     assert!(!ws.join("art/bad.png").exists() && ws.join("art/new.png").exists());
     assert!(std::fs::read(ws.join("art/mine.png"))?.ends_with(b"the person's"));
+    Ok(())
+}
+
+/// An asset worker making templates and code-made files into `art/{way}`, working in `dir`.
+fn rules_ctx(dir: &Path, ws: &Path, session: Option<&str>, run: &str) -> TestResult<ToolContext> {
+    let config =
+        json!({ "ways": ["template", "code"], "output_path": "art/{way}", "candidate_count": 2 });
+    Ok(ToolContext {
+        invocation_id: format!("inv_{run}"),
+        run_id: RunId::new(run),
+        node_id: NodeId::new("node_rules"),
+        kind: InvocationKind::Work,
+        session_id: session.map(SessionId::new),
+        turn_id: session.map(|_| TurnId::new("trn_rules")),
+        card_id: None,
+        workspace_root: ws.to_path_buf(),
+        working_dir: dir.to_path_buf(),
+        asset_worker: Some(AssetWorkerTools {
+            agent_id: AgentId::new("agt_rules"),
+            config: serde_json::from_value(config)?,
+            makes_pictures: false,
+        }),
+        grants: ToolGrantSet {
+            tools: Vec::new(),
+            ask_agents: Vec::new(),
+            writable_paths: Vec::new(),
+        },
+        output_contract: serde_json::from_value(json!({ "kind": "asset", "accepted_mimes": [] }))?,
+    })
+}
+
+/// ASSETPATH-04G by direct calls: a folder below the output path, the way's own folder, the
+/// agent's line on the try and on the record, names refused, and when a file at the target may
+/// be replaced: in a checkout of the app, and in the person's folder only when the app kept it.
+#[tokio::test]
+async fn the_asset_tools_follow_the_path_rules() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let (ws, data) = (tmp.path().join("ws"), tmp.path().join("data"));
+    std::fs::create_dir_all(data.join("asset-templates"))?;
+    std::fs::create_dir_all(&ws)?;
+    let ws = std::fs::canonicalize(ws)?;
+    std::fs::write(data.join("asset-templates/badge.json"), BADGE)?;
+    let stores = WorkspaceStores::new();
+    let store = stores.open(&ws).await?;
+    let checkout = store.paths().worktrees.join("wt_rules");
+    let own = rules_ctx(&ws, &ws, Some("ses_rules"), "run_rules")?;
+    let outside = rules_ctx(&ws, &ws, None, "run_kept")?;
+    let app = rules_ctx(&checkout, &ws, Some("ses_rules"), "run_app")?;
+    let write = |at: &Path, mark: &str| -> TestResult {
+        std::fs::create_dir_all(at.parent().ok_or("no folder")?)?;
+        Ok(std::fs::write(at, [PNG, mark.as_bytes()].concat())?)
+    };
+    let said = |r: &ToolReply| r.payload["reason"].as_str().unwrap_or("").to_owned();
+    let (st, db) = (&*store, store.db());
+    let badge =
+        |name: &str| json!({ "template_id": "badge", "name": name, "values": { "caption": "x" } });
+    let fill = |args: Value| fill_template(st, &own, Some(data.as_path()), args);
+
+    // (1, 2) Below the way's own folder, in the folder named; (7) the line is kept on the try.
+    let mut star = badge("star");
+    star["folder"] = json!("icons");
+    star["description"] = json!("A gold star.");
+    let out = fill(star).await.payload;
+    assert_eq!(out["path"], json!("art/template/icons/star.svg"), "{out}");
+    assert!(ws.join("art/template/icons/star.svg").exists());
+    write(&ws.join("art/code/x.png"), "x")?;
+    let args = json!({ "name": "hero", "files": ["art/code/x.png"], "way": "code", "folder": "icons", "description": "  The\nhero.  " });
+    let out = save_asset(st, &own, args).await.payload;
+    assert_eq!(out["path"], json!("art/code/icons/hero.png"), "{out}");
+    assert!(std::fs::read(ws.join("art/code/icons/hero.png"))?.ends_with(b"x"));
+    let tries = db
+        .list_session_asset_tries(&SessionId::new("ses_rules"))
+        .await?;
+    let line = |t: &flow_contracts::AssetTry| t.taken.as_ref().and_then(|k| k.description.clone());
+    let lines: Vec<_> = tries.iter().map(|t| (t.name.as_str(), line(t))).collect();
+    let said_line = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        lines,
+        [
+            ("star", said_line("A gold star.")),
+            ("hero", said_line("The hero."))
+        ]
+    );
+    // (7) ... and reaches the record kept for the try's file.
+    let run = |run: &str| CollectedNodeRun {
+        session_id: None,
+        turn_id: None,
+        card_id: None,
+        run_id: RunId::new(run),
+        node_id: NodeId::new("node_rules"),
+        iteration: 0,
+        invocation_id: None,
+        agent_id: None,
+        folder_id: None,
+    };
+    let file = |rel: &str, file: AssetHandle, description: Option<String>, made_by| CollectedFile {
+        relative_path: rel.to_owned(),
+        file,
+        measures: None,
+        scene: None,
+        description,
+        made_by,
+        in_lfs: false,
+    };
+    let hero = tries.iter().find(|t| t.name == "hero").ok_or("no hero")?;
+    let taken = hero.taken.clone().ok_or("not taken")?;
+    let made_by = AssetMadeBy::Try {
+        try_id: hero.id.clone(),
+    };
+    let hero_file = file(
+        &taken.relative_path,
+        taken.candidates[0].clone(),
+        taken.description,
+        made_by,
+    );
+    let kept = db
+        .keep_collected_assets(&run("run_rules"), vec![hero_file])
+        .await?;
+    assert_eq!(kept[0].description.as_deref(), Some("The hero."));
+
+    // (5, 6) A name that differs only by case from one in the target's folder, a reserved name
+    // and a key in the line: refused, nothing written.
+    write(&ws.join("art/template/Moon.svg"), "the person's")?;
+    let mut keyed = badge("keyed");
+    keyed["description"] = json!("ghp_123456789012345678901234567890123456");
+    for (args, sentence) in [
+        (
+            badge("moon"),
+            "'art/template/moon.svg' differs from 'art/template/Moon.svg' only by upper and lower case. Choose another name.",
+        ),
+        (
+            badge("CON"),
+            "'art/template/CON.svg' has a name that does not work on every system: 'CON.svg' is a reserved name on Windows. Choose another name.",
+        ),
+        (
+            keyed,
+            "The description holds what looks like a key or a token. Take it out.",
+        ),
+    ] {
+        assert_eq!(said(&fill(args).await), sentence);
+    }
+    assert!(std::fs::read(ws.join("art/template/Moon.svg"))?.ends_with(b"the person's"));
+    assert!(!ws.join("art/template/keyed.svg").exists());
+
+    // (3) In the person's folder a file the app did not keep is refused and stays; once the app
+    // has kept those bytes at that path, it is replaced.
+    let kept_at = ws.join("art/code/kept.png");
+    write(&kept_at, "cli")?;
+    write(&ws.join("art/code/k2.png"), "new")?;
+    let save_kept = || {
+        save_asset(
+            st,
+            &outside,
+            json!({ "name": "kept", "files": ["art/code/k2.png"], "way": "code" }),
+        )
+    };
+    assert_eq!(
+        said(&save_kept().await),
+        "'art/code/kept.png' already holds a file this app did not put there. Choose another name."
+    );
+    assert!(std::fs::read(&kept_at)?.ends_with(b"cli"));
+    let bytes = std::fs::read(&kept_at)?;
+    let node = NodeId::new("node_rules");
+    let blob =
+        (st.asset_store()).put_bytes(&bytes, "kept.png", AssetKind::Image, "image/png", &node);
+    let kept_file = file(
+        "art/code/kept.png",
+        blob.await?,
+        None,
+        AssetMadeBy::NotReported,
+    );
+    db.keep_collected_assets(&run("run_kept"), vec![kept_file])
+        .await?;
+    let out = save_kept().await.payload;
+    assert_eq!(out["path"], json!("art/code/kept.png"), "{out}");
+    assert!(std::fs::read(&kept_at)?.ends_with(b"new"));
+
+    // (4) In a checkout of the app the file is replaced: Git holds what was there.
+    write(&checkout.join("art/code/theirs.png"), "old")?;
+    write(&checkout.join("art/code/t2.png"), "t2")?;
+    let args = json!({ "name": "theirs", "files": ["art/code/t2.png"], "way": "code" });
+    let out = save_asset(st, &app, args).await.payload;
+    assert_eq!(out["path"], json!("art/code/theirs.png"), "{out}");
+    assert!(std::fs::read(checkout.join("art/code/theirs.png"))?.ends_with(b"t2"));
     Ok(())
 }

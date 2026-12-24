@@ -10,25 +10,32 @@
 //! agent's own CLI makes; `save_asset` takes the files the agent made; `ask_for_picture` asks
 //! the person to make one and ends the run, whose node runs again with the picture in place.
 //! Every file handed in is kept in the workspace's store of files, the taken one is written at
-//! `<output_path>/<name>.<ending>` in the agent's own folder, the other candidates leave the
-//! folder, and the try is recorded (`asset_tries`, HC8). Nothing here starts a process.
+//! `<output path of its way>[/<folder>]/<name>.<ending>` in the agent's own folder (never over a
+//! file the app cannot give back), the other candidates leave the folder, and the try is
+//! recorded with the agent's line about it (`asset_tries`, HC8). Nothing here starts a process.
 
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, AskForPictureToolArgs, AssetHandle, AssetKind,
-    AssetSource, AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay,
-    AssetWorkerConfig, FillTemplateToolArgs, MakePictureToolArgs, OutputContract,
-    PICTURE_PROMPT_MAX_CHARS, PICTURE_REFERENCES_MAX, PICTURE_REQUESTS_PER_RUN_MAX,
-    PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX, PictureRequest, PictureRequestState, PictureSize,
-    SaveAssetToolArgs, now_utc_ms, session_runtime::InvocationKind,
+    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult,
+    AskForPictureToolArgs, AssetFileProblem, AssetFolder, AssetHandle, AssetKind, AssetSource,
+    AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay, AssetWorkerConfig,
+    FillTemplateToolArgs, MakePictureToolArgs, OutputContract, PICTURE_PROMPT_MAX_CHARS,
+    PICTURE_REFERENCES_MAX, PICTURE_REQUESTS_PER_RUN_MAX, PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX,
+    PictureRequest, PictureRequestState, PictureSize, SaveAssetToolArgs, now_utc_ms,
+    session_runtime::InvocationKind,
 };
 use flow_engine::{
+    asset_collection::asset_problem_sentence,
+    asset_paths::{
+        FoundAtTarget, WritePlace, asset_target_path_in, case_clashes, decide_asset_write,
+        output_path_for_way, portable_path_problem,
+    },
     asset_probe::{ProbedFile, probe_file_type, usual_extension},
     asset_templates::{render_asset_template, template_summary},
     asset_worker::{
-        AssetRefusal, TryDecision, asset_target_path, check_asset_file, choose_candidate,
-        evaluate_try, safe_asset_name,
+        AssetRefusal, TryDecision, check_asset_file, choose_candidate, evaluate_try,
+        safe_asset_name,
     },
     session_engine::lifecycle::is_ended,
 };
@@ -37,6 +44,7 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt as _;
 
 use crate::{
+    asset_catalog_db::asset_place_key,
     asset_templates::load_asset_templates,
     asset_tries_db::NewAssetTry,
     definitions::atomic_write_bytes,
@@ -149,47 +157,141 @@ fn new_try(
     }
 }
 
-/// Until ASSETPATH-04G: in a folder the app did not check out for the run, a file already at
-/// `target` is replaced only when it is the file being saved or still the one an earlier try of
-/// the session took there. Anything else is the person's and stays.
-async fn spare_persons_file(
+/// The agent's line about a file as its try keeps it: control characters become spaces, it is
+/// trimmed, at most [`ASSET_DESCRIPTION_MAX_CHARS`] long and never holds a key-shaped value.
+fn description_of(raw: Option<&str>) -> Result<Option<String>, String> {
+    let spaced: String = (raw.unwrap_or_default().chars())
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text = spaced.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if detect_secret_pattern(text).is_some() {
+        return Err(
+            "The description holds what looks like a key or a token. Take it out.".to_owned(),
+        );
+    }
+    if text.chars().count() > ASSET_DESCRIPTION_MAX_CHARS as usize {
+        return Err(format!(
+            "A description has at most {ASSET_DESCRIPTION_MAX_CHARS} characters."
+        ));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// Where a file of `way` goes, relative to the agent's folder: below that way's output path, in
+/// `folder` when one is given, under a name that works on every system.
+fn target_path(
+    config: &AssetWorkerConfig,
+    way: AssetWay,
+    folder: Option<&AssetFolder>,
+    name: &str,
+    ending: &str,
+) -> Result<String, String> {
+    let output_path = output_path_for_way(&config.output_path, way).map_err(|e| e.to_string())?;
+    let path = asset_target_path_in(&output_path, folder, name, ending);
+    let Some(reason) = portable_path_problem(&path) else {
+        return Ok(path);
+    };
+    let problem = AssetFileProblem::UnsafeName { path, reason };
+    Err(format!(
+        "{} Choose another name.",
+        asset_problem_sentence(&problem)
+    ))
+}
+
+/// Refused when the target's folder holds a name that differs from the target's only by upper
+/// and lower case: where the file system folds case, that is the same file.
+async fn refuse_case_clash(target: &Path, path: &str) -> Result<(), String> {
+    let (Some(dir), Some((folder, name))) = (target.parent(), path.rsplit_once('/')) else {
+        return Ok(());
+    };
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return Ok(());
+    };
+    let mut found = vec![name.to_owned()];
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        found.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    let names: Vec<&str> = found.iter().map(String::as_str).collect();
+    match case_clashes(&names)
+        .into_iter()
+        .find(|(first, _)| first == name)
+    {
+        Some((_, other)) => Err(AssetRefusal::CaseClash {
+            path: path.to_owned(),
+            other: format!("{folder}/{other}"),
+        }
+        .to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Whether the app can give back the file at `target`: it holds the bytes being written, the
+/// newest bytes kept at `path` (in the line of the folder the node works in, else of its session
+/// or run), or the file an earlier try of the session took there.
+async fn kept_here(
     store: &WorkspaceStore,
     ctx: &ToolContext,
     path: &str,
     target: &Path,
     bytes: &[u8],
-) -> Result<(), String> {
-    if ctx.working_dir.starts_with(&store.paths().worktrees) {
-        return Ok(());
-    }
-    let Ok(meta) = tokio::fs::symlink_metadata(target).await else {
-        return Ok(());
+) -> Result<bool, String> {
+    let Ok(there) = read_plain(target, path).await else {
+        return Ok(false);
     };
-    let there = if meta.is_file() && meta.len() <= ASSET_FILE_MAX_BYTES {
-        tokio::fs::read(target).await.ok()
-    } else {
-        None
+    if there.as_slice() == bytes {
+        return Ok(true);
+    }
+    let hash = blake3::hash(&there).to_hex().to_string();
+    let db = store.db();
+    let folders = db.list_linked_folders().await.map_err(|e| e.to_string())?;
+    let folder = (folders.iter()).find(|f| f.path == ctx.working_dir);
+    let mut places = vec![asset_place_key(None, ctx.session_id.as_ref(), &ctx.run_id)];
+    places.extend(folder.map(|f| asset_place_key(Some(f.id.as_str()), None, &ctx.run_id)));
+    for place in &places {
+        let newest = db.latest_kept_at(place, path).await.map_err(fail)?;
+        if newest.is_some_and(|kept| kept.file.hash.as_str() == hash) {
+            return Ok(true);
+        }
+    }
+    let Some(sid) = &ctx.session_id else {
+        return Ok(false);
     };
-    let hash = there.map(|there| blake3::hash(&there).to_hex().to_string());
-    let mut ours = hash.as_deref() == Some(blake3::hash(bytes).to_hex().as_str());
-    if let (Some(sid), Some(hash), false) = (&ctx.session_id, &hash, ours) {
-        let tries = store
-            .db()
-            .list_session_asset_tries(sid)
-            .await
-            .map_err(fail)?;
-        ours = (tries.iter())
-            .filter_map(|t| t.taken.as_ref().filter(|taken| taken.relative_path == path))
-            .filter_map(|t| t.candidates.get(usize::try_from(t.taken_index).ok()?))
-            .any(|file| file.hash.as_str() == hash);
-    }
-    if ours {
-        Ok(())
+    let tries = db.list_session_asset_tries(sid).await.map_err(fail)?;
+    Ok((tries.iter())
+        .filter_map(|t| t.taken.as_ref().filter(|taken| taken.relative_path == path))
+        .filter_map(|t| t.candidates.get(usize::try_from(t.taken_index).ok()?))
+        .any(|file| file.hash.as_str() == hash))
+}
+
+/// The place `path` is written at, once it may be: no name in its folder differs from it only by
+/// case, and a file already there is replaced only where the app can give it back (a checkout
+/// the app made, where Git holds it, or a file the app kept there).
+async fn write_target(
+    store: &WorkspaceStore,
+    ctx: &ToolContext,
+    path: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let target = checked(&ctx.working_dir, path).await?;
+    refuse_case_clash(&target, path).await?;
+    let place = if ctx.working_dir.starts_with(&store.paths().worktrees) {
+        WritePlace::AppCheckout
     } else {
-        Err(format!(
-            "A file is already at '{path}' and this agent did not make it. Save under another name."
-        ))
-    }
+        WritePlace::PersonsFolder
+    };
+    let found = match tokio::fs::symlink_metadata(&target).await {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => FoundAtTarget::Nothing,
+        Ok(meta) if meta.is_file() => FoundAtTarget::PlainFile {
+            kept_here: place == WritePlace::AppCheckout
+                || kept_here(store, ctx, path, &target, bytes).await?,
+        },
+        Ok(_) | Err(_) => FoundAtTarget::SomethingElse,
+    };
+    decide_asset_write(place, found, path).map_err(|e| e.to_string())?;
+    Ok(target)
 }
 
 /// Opens `at` once without following a link and reads it from that one handle: a regular file
@@ -291,7 +393,7 @@ pub(crate) async fn list_templates(data_dir: Option<&Path>) -> ToolReply {
 
 /// `fill_template`: renders a template with the values given, writes the file in the agent's
 /// folder and records the try with the template's id and every value it was filled with.
-pub(crate) async fn fill_template(
+pub async fn fill_template(
     store: &WorkspaceStore,
     ctx: &ToolContext,
     data_dir: Option<&Path>,
@@ -312,6 +414,7 @@ async fn fill(
     let config = &worker.config;
     let args: FillTemplateToolArgs = parse(args)?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
+    let description = description_of(args.description.as_deref())?;
     let all = templates(data_dir).await;
     let Some(template) = all.iter().find(|t| t.id == args.template_id) else {
         return Err(format!(
@@ -328,9 +431,9 @@ async fn fill(
     let (probe, first) = (probed.as_ref(), first.as_deref());
     let mime = check_asset_file(&name, "svg", probe, first, size, accepted(ctx))
         .map_err(|e| e.to_string())?;
-    let path = asset_target_path(config, &name, "svg");
-    let target = checked(&ctx.working_dir, &path).await?;
-    spare_persons_file(store, ctx, &path, &target, &bytes).await?;
+    let folder = args.folder.as_ref();
+    let path = target_path(config, AssetWay::Template, folder, &name, "svg")?;
+    let target = write_target(store, ctx, &path, &bytes).await?;
     let kind = probed.map_or(AssetKind::Image, |p| p.kind);
     let file_name = format!("{name}.svg");
     let asset = (store.asset_store())
@@ -351,7 +454,7 @@ async fn fill(
         taken_index: 0,
         notice: None,
         at_utc_ms: now_utc_ms(),
-        description: None,
+        description,
     };
     let made = db.finish_asset_try(&opened.id, taken).await.map_err(fail)?;
     Ok(AgentToolResult::AssetSaved {
@@ -384,6 +487,14 @@ async fn picture(
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
     let texts = (args.prompt.as_str(), args.seed.as_deref());
     check_picture(texts, args.size, args.references.len())?;
+    // The files come with save_asset; a name no system can hold is refused before a try is spent.
+    target_path(
+        config,
+        AssetWay::Picture,
+        args.folder.as_ref(),
+        &name,
+        "png",
+    )?;
     try_left(store, ctx, config, &name).await?;
     let references = kept_references(store, ctx, &args.references).await?;
     let source = AssetSource::Picture {
@@ -484,6 +595,9 @@ async fn ask(
     let args: AskForPictureToolArgs = parse(args)?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
     check_picture((&args.prompt, None), args.size, args.references.len())?;
+    // The ending comes with the picture handed in; the checks of the name do not depend on it.
+    let path = target_path(config, AssetWay::ByHand, args.folder.as_ref(), &name, "png")?;
+    let target_stem = path.strip_suffix(".png").unwrap_or(&path).to_owned();
     let db = store.db();
     let session = db.get_session(session_id, None).await.map_err(fail)?;
     if session.is_none_or(|s| is_ended(s.status)) {
@@ -504,7 +618,7 @@ async fn ask(
         node_id: ctx.node_id.clone(),
         invocation_id: ctx.invocation_id.clone(),
         agent_id: worker.agent_id.clone(),
-        target_stem: format!("{}/{name}", config.output_path.as_str()),
+        target_stem,
         name,
         prompt: args.prompt.trim().to_owned(),
         size: args.size,
@@ -643,6 +757,7 @@ async fn save(
         return Err(AssetRefusal::WayNotAllowed { way }.to_string());
     };
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
+    let description = description_of(args.description.as_deref())?;
     let open = match args.way {
         None | Some(AssetWay::Picture) => open_picture_try(store, ctx, &name).await?,
         Some(AssetWay::Template | AssetWay::Code | AssetWay::Tool | AssetWay::ByHand) => None,
@@ -670,10 +785,10 @@ async fn save(
         try_left(store, ctx, config, &name).await?;
     }
     let first = first_type(store, ctx, &name).await?;
-    let folder = config.output_path.as_str();
+    let output_path = output_path_for_way(&config.output_path, way).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     for rel in &args.files {
-        let file = handed_in(ctx, rel, Some(folder)).await?;
+        let file = handed_in(ctx, rel, Some(output_path.as_str())).await?;
         if file.extension.is_empty() {
             return Err(format!(
                 "'{rel}' needs an ending that says its type, like .png."
@@ -690,9 +805,8 @@ async fn save(
         return Err(AssetRefusal::NoSuchCandidate { count }.to_string());
     };
     let extension = usual_extension(mime).map_or_else(|| taken.extension.clone(), str::to_owned);
-    let path = asset_target_path(config, &name, &extension);
-    let target = checked(&ctx.working_dir, &path).await?;
-    spare_persons_file(store, ctx, &path, &target, &taken.bytes).await?;
+    let path = target_path(config, way, args.folder.as_ref(), &name, &extension)?;
+    let target = write_target(store, ctx, &path, &taken.bytes).await?;
 
     let mut candidates = Vec::new();
     for (file, mime) in &files {
@@ -721,7 +835,7 @@ async fn save(
         taken_index: pick.index,
         notice: note.clone(),
         at_utc_ms: now_utc_ms(),
-        description: None,
+        description,
     };
     let made = store
         .db()

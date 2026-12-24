@@ -19,9 +19,9 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_TEXT_MAX_CHARS,
-    QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME, TASK_SUB_ENDED_TOOL_NAME,
-    TASK_SUB_STARTED_TOOL_NAME, ToolCallRecord,
+    ASSET_DESCRIPTION_MAX_CHARS, AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX,
+    QUESTION_TEXT_MAX_CHARS, QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME,
+    TASK_SUB_ENDED_TOOL_NAME, TASK_SUB_STARTED_TOOL_NAME, ToolCallRecord,
 };
 use flow_engine::NO_PROSE_QUESTIONS_RULE;
 use serde_json::{Value, json};
@@ -85,6 +85,9 @@ fn tool_def(tool: AgentToolName) -> Value {
         "properties": { "width": side, "height": side },
         "required": ["width", "height"]
     });
+    let folder =
+        json!({ "type": "string", "description": "A folder below your output path, like icons." });
+    let line = json!({ "type": "string", "maxLength": ASSET_DESCRIPTION_MAX_CHARS, "description": "One line about the file." });
     let (description, properties, required): (String, Value, Value) = match tool {
         AgentToolName::SubmitOutput => (
             format!(
@@ -194,22 +197,24 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!([]),
         ),
         AgentToolName::FillTemplate => (
-            "Make an SVG file from a template: it is written at <your asset folder>/<name>.svg."
+            "Make an SVG file from a template: it is written at <your output path>/<folder>/<name>.svg."
                 .to_owned(),
             json!({
                 "template_id": string,
                 "name": { "type": "string", "description": "1 to 80 letters, digits, '-' or '_'." },
-                "values": { "type": "object", "additionalProperties": string }
+                "values": { "type": "object", "additionalProperties": string },
+                "folder": folder, "description": line
             }),
             json!(["template_id", "name"]),
         ),
         AgentToolName::MakePicture => (
-            "Say which picture you make with your own CLI's picture maker; hand its files in with save_asset."
+            "Say which picture you make with your own CLI's picture maker; hand its files in with save_asset, with the same folder."
                 .to_owned(),
             json!({
                 "name": string, "prompt": string, "seed": string,
                 "size": size,
-                "references": { "type": "array", "items": string }
+                "references": { "type": "array", "items": string },
+                "folder": folder
             }),
             json!(["name", "prompt"]),
         ),
@@ -219,7 +224,8 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!({
                 "name": string, "prompt": string,
                 "size": size,
-                "references": { "type": "array", "items": string }
+                "references": { "type": "array", "items": string },
+                "folder": folder
             }),
             json!(["name", "prompt"]),
         ),
@@ -230,7 +236,8 @@ fn tool_def(tool: AgentToolName) -> Value {
                 "name": string,
                 "files": { "type": "array", "items": string },
                 "take": { "type": "integer", "minimum": 0 },
-                "way": { "type": "string", "enum": ["code", "tool"] }
+                "way": { "type": "string", "enum": ["code", "tool"] },
+                "folder": folder, "description": line
             }),
             json!(["name", "files"]),
         ),
@@ -439,4 +446,30 @@ async fn list_tool_calls(
         }
     }
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_asset_tool_schemas_show_their_optional_arguments() {
+        let both: &[&str] = &["folder", "description"];
+        for (tool, keys) in [
+            (AgentToolName::FillTemplate, both),
+            (AgentToolName::SaveAsset, both),
+            (AgentToolName::MakePicture, &["folder"]),
+            (AgentToolName::AskForPicture, &["folder"]),
+        ] {
+            let schema = &tool_def(tool)["inputSchema"];
+            for key in keys {
+                let required = schema["required"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    schema["properties"][key]["type"] == "string",
+                    "{tool:?} {key}"
+                );
+                assert!(!required.contains(&json!(key)), "{tool:?} {key}");
+            }
+        }
+    }
 }
