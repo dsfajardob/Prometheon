@@ -12,12 +12,13 @@
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId, session_runtime::GateId,
+    AfterCadence, BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId,
+    session_runtime::GateId,
 };
 
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
-    integration::{IntegrationEnd, integration_due},
+    integration::{IntegrationEnd, all_settled, integration_due},
     rounds::{after_round, go_on_after_failure},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
@@ -399,9 +400,11 @@ fn wait_before(
 }
 
 /// The first turn not completed this round, followed by the per-card turns that run in an
-/// unbroken line after it when it is per-card itself.
+/// unbroken line after it when it is per-card itself. A step after each round is left out of a
+/// round with nothing to report ([`nothing_to_report`]).
 fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
-    let mut rest = state.turns.iter().skip_while(|t| state.is_completed(t));
+    let mut rest =
+        (state.turns.iter()).skip_while(|t| state.is_completed(t) || nothing_to_report(state, t));
     let Some(first) = rest.next() else {
         return Vec::new();
     };
@@ -410,6 +413,15 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
         open.extend(rest.take_while(|t| t.per_card()));
     }
     open
+}
+
+/// Whether `turn` runs after each round and has not started in this one, whose selected cards
+/// all settled with none going `Done`: it neither opens its gate nor completes this round.
+fn nothing_to_report(state: &SessionState, turn: &PlannedTurn) -> bool {
+    turn.step.effective_after_cadence() == Some(AfterCadence::EachRound)
+        && state.current_unit(&turn.turn_id, None).is_none()
+        && all_settled(state)
+        && integration_due(state).is_none()
 }
 
 /// Starts the units of `turn` that may run now: the whole step once, or each selected card
@@ -1475,6 +1487,50 @@ pub(super) mod tests {
                 want,
                 "max {max_rounds}, late {late_card}"
             );
+        }
+        Ok(())
+    }
+
+    /// A step after each round is left out of a round whose cards all settled with none going
+    /// Done: its gate does not open, it does not complete and the next round starts. Once a card
+    /// went Done it opens its gate; an unmarked step opens it in either round.
+    #[test]
+    fn an_after_each_round_step_is_skipped_when_no_card_went_done() -> Res<()> {
+        let wait = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_notes"),
+            kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
+        };
+        let next = EngineCommand::StartRound { round: 2 };
+        for (segment, approved, want) in [
+            (Some("after"), false, next),
+            (Some("after"), true, wait.clone()),
+            (None, false, wait),
+        ] {
+            let plan = vec![
+                turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn(
+                    "notes",
+                    2,
+                    json!({ "segment": segment, "wait_for_me": true }),
+                )?,
+            ];
+            let s = SessionState::new(plan, NonZeroU32::new(2).ok_or("rounds")?);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let k = key("build", Some("A"), 1)?;
+            let verdict = EngineEvent::VerdictGiven {
+                key: k.clone(),
+                approved,
+            };
+            let mut s = run(pass(s, &k)?, &[verdict])?;
+            for command in decide(&s) {
+                if let EngineCommand::MoveCard { card_id, to } = command {
+                    s = run(s, &[EngineEvent::CardMoved { card_id, to }])?;
+                }
+            }
+            let build = TurnId::new("trn_build");
+            let s = run(s, &[EngineEvent::TurnCompleted { turn_id: build }])?;
+            assert_eq!(decide(&s), [want], "{segment:?}, approved {approved}");
         }
         Ok(())
     }
