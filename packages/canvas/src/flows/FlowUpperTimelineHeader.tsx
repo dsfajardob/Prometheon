@@ -33,6 +33,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
 import { useStepHoverStore } from './stepHoverStore';
 
@@ -1156,6 +1157,7 @@ export function FlowUpperTimelineHeader(
               <span>Legacy rounds</span>
             </button>
           ) : null}
+          <FlowRepeatDrawer agents={effectiveRosterAgents} />
         </div>
 
         {renaming !== null && renaming.error !== null ? (
