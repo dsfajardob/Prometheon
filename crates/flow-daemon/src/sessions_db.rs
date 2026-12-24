@@ -1107,6 +1107,7 @@ impl WorkspaceDb {
             "DELETE FROM session_folders WHERE session_id = ?1",
             "DELETE FROM card_file_views WHERE session_id = ?1",
             "DELETE FROM review_comments WHERE session_id = ?1",
+            "DELETE FROM change_sets WHERE session_id = ?1",
         ] {
             sqlx::query(statement)
                 .bind(id.as_str())

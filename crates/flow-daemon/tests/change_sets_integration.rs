@@ -11,7 +11,8 @@
 //! after and its masked diff in `.prometheon/sessions/<id>/changes/<change set id>.json`; a
 //! repaired step leaves two rows whose second diff starts at the first row's base; a run that
 //! moved nothing and a folder without Git leave none; the person's HEAD, index, working tree and
-//! branches stay as they were, and nothing is written under the data folder.
+//! branches stay as they were, and nothing is written under the data folder. CHANGES-04B: the
+//! session's GETs list the rows and serve one stored diff, and deleting the session removes them.
 
 mod support;
 
@@ -25,11 +26,12 @@ use std::{
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    CardDiffResponse, ChangeSetRecord, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
-    HarnessDetection, HarnessId, LoginState, Session, SessionId, SessionStatus, WorkspacePaths,
+    CardDiffResponse, ChangeSetId, ChangeSetRecord, ChangeSetsResponse, CliProviderDetector,
+    DeliveryRecord, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
+    Session, SessionId, SessionStatus, WorkspacePaths,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::{SECRET_REMOVED_MARK, TurnRoundFlowEngine};
@@ -56,6 +58,19 @@ impl CliProviderDetector for FakeHermes {
 }
 
 async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let (status, body) = call(d, m, uri, body).await?;
+    if !status.is_success() {
+        return Err(format!("{uri}: {status} {body}").into());
+    }
+    Ok(body)
+}
+
+async fn call(
+    d: &RunningDaemon,
+    m: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
     let req = Request::builder()
         .method(m)
         .uri(uri)
@@ -65,11 +80,10 @@ async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResul
         .body(Body::from(serde_json::to_vec(&body)?))?;
     let resp = d.router().oneshot(req).await?;
     let (status, bytes) = (resp.status(), to_bytes(resp.into_body(), 4 << 20).await?);
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(format!("{uri}: {status} {body}").into());
-    }
-    Ok(body)
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
@@ -141,6 +155,17 @@ async fn run_session(
     ws: &Path,
     body: &str,
 ) -> TestResult<(Session, Vec<ChangeSetRecord>)> {
+    let (d, s, rows) = start_session(root, ws, body).await?;
+    d.shutdown().await;
+    Ok((s, rows))
+}
+
+/// [`run_session`], answering the daemon too, still running.
+async fn start_session(
+    root: &Path,
+    ws: &Path,
+    body: &str,
+) -> TestResult<(RunningDaemon, Session, Vec<ChangeSetRecord>)> {
     let cli = root.join("hermes");
     std::fs::write(&cli, format!("#!/bin/sh\n{body}\n"))?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
@@ -189,8 +214,13 @@ async fn run_session(
         Err("the session never ended".into())
     }
     .await;
-    d.shutdown().await;
-    outcome
+    match outcome {
+        Ok((s, rows)) => Ok((d, s, rows)),
+        Err(err) => {
+            d.shutdown().await;
+            Err(err)
+        }
+    }
 }
 
 fn stored_diff(ws: &Path, row: &ChangeSetRecord) -> TestResult<(String, CardDiffResponse)> {
@@ -262,15 +292,18 @@ async fn a_step_that_commits_a_file_leaves_one_change_set_with_its_masked_diff()
     Ok(())
 }
 
+/// A fake Hermes whose first answer fails its check (it writes `a.txt`) and whose repair writes
+/// `b.txt`: two change sets of one step.
+const REPAIR: &str = "case \"$*\" in *'Fix your last output'*) printf 'b\\n' > b.txt; echo done; exit 0 ;; esac\nprintf 'a\\n' > a.txt";
+
 /// Acceptance 3 and 4: a step whose first answer fails its check and is repaired has two rows,
 /// the second's diff starting at the first's base; a run that moved nothing and a folder
 /// without Git leave none.
 #[tokio::test]
 async fn repairs_add_a_change_set_and_runs_without_changes_or_git_add_none() -> TestResult {
-    let repair = "case \"$*\" in *'Fix your last output'*) printf 'b\\n' > b.txt; echo done; exit 0 ;; esac\nprintf 'a\\n' > a.txt";
     // (fake CLI, a Git repository, change sets)
     let cases = [
-        (repair, true, 2),
+        (REPAIR, true, 2),
         ("echo done", true, 0),
         ("printf 'x\\n' > out.txt\necho done", false, 0),
     ];
@@ -292,5 +325,165 @@ async fn repairs_add_a_change_set_and_runs_without_changes_or_git_add_none() -> 
             );
         }
     }
+    Ok(())
+}
+
+/// Every path below `dir` but those below `skip`, sorted.
+fn paths_below(dir: &Path, skip: &Path) -> TestResult<Vec<PathBuf>> {
+    let (mut found, mut todo) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.starts_with(skip) {
+                continue;
+            }
+            if path.is_dir() {
+                todo.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+async fn diff_answer(d: &RunningDaemon, s: &Session, id: &str) -> TestResult<(StatusCode, Value)> {
+    let uri = format!("/api/sessions/{}/change-sets/{id}/diff", s.id);
+    call(d, Method::GET, &uri, Value::Null).await
+}
+
+/// CHANGES-04B: the list (oldest first, narrowed, paged, with the delivery that brought each),
+/// one stored diff, the 404s, and deleting the session.
+#[tokio::test]
+async fn a_session_reads_its_change_sets_and_deleting_it_removes_them() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = workspace(&root, true)?;
+    let (d, s, rows) = start_session(&root, &ws, REPAIR).await?;
+    let outcome = reads_then_delete(&d, &ws, &s, &rows).await;
+    d.shutdown().await;
+    outcome
+}
+
+async fn reads_then_delete(
+    d: &RunningDaemon,
+    ws: &Path,
+    s: &Session,
+    rows: &[ChangeSetRecord],
+) -> TestResult {
+    let [first, second] = rows else {
+        return Err(format!("two change sets: {rows:?}").into());
+    };
+    let base = format!("/api/sessions/{}", s.id);
+    let store = d.state().workspaces.open(ws).await?;
+    // Acceptance 1: a delivery that lists the first change set.
+    let delivery: DeliveryRecord = serde_json::from_value(json!({"delivery_id": "dlv_test",
+        "repo": ws, "target_branch": "main", "previous_head": first.base_sha,
+        "delivered_head": first.head_sha, "delivered_at_utc_ms": 1, "session_id": s.id,
+        "folder_id": first.folder_id, "change_sets": [first.id]}))?;
+    store.db().save_delivery(&delivery).await?;
+    let all: ChangeSetsResponse = serde_json::from_value(
+        send(d, Method::GET, &format!("{base}/change-sets"), Value::Null).await?,
+    )?;
+    let got: Vec<_> = (all.change_sets.iter())
+        .map(|e| (&e.record, e.delivery_id.as_ref().map(|i| i.as_str())))
+        .collect();
+    assert_eq!(got, [(first, Some("dlv_test")), (second, None)]);
+    let (turn, round) = (first.turn_id.as_str(), first.round);
+    let both = vec![&first.id, &second.id];
+    for (query, want) in [
+        (format!("?turn_id={turn}"), both.clone()),
+        ("?turn_id=trn_other".to_owned(), vec![]),
+        (format!("?turn_id={turn}&round={round}"), both),
+        (format!("?round={}", round + 1), vec![]),
+        ("?limit=1".to_owned(), vec![&first.id]),
+        ("?offset=1&limit=1".to_owned(), vec![&second.id]),
+    ] {
+        let uri = format!("{base}/change-sets{query}");
+        let page = send(d, Method::GET, &uri, Value::Null).await?;
+        let page: ChangeSetsResponse = serde_json::from_value(page)?;
+        let ids: Vec<&ChangeSetId> = page.change_sets.iter().map(|e| &e.record.id).collect();
+        assert_eq!(ids, want, "{query}");
+    }
+    // Acceptance 2: the stored diff, as stored.
+    let (text, stored) = stored_diff(ws, second)?;
+    let (status, served) = diff_answer(d, s, second.id.as_str()).await?;
+    assert_eq!(status, StatusCode::OK, "{served}");
+    assert_eq!(serde_json::from_value::<CardDiffResponse>(served)?, stored);
+    assert!(stored.from_saved_artifact);
+    // Acceptance 3: rows a path-like id or another session holds, each with a valid diff file
+    // where a careless read would find it, answer as an unknown id does.
+    let paths = WorkspacePaths::of(ws);
+    let changes = paths.session_changes_dir(&s.id).ok_or("no folder")?;
+    let other = SessionId::new("ses_other");
+    for (id, session) in [
+        ("a..b", &s.id),
+        ("x\\y", &s.id),
+        ("../evil", &s.id),
+        ("chs_other", &other),
+    ] {
+        let head_sha = format!("{}{id}", first.head_sha);
+        let row = ChangeSetRecord {
+            id: ChangeSetId::new(id),
+            session_id: session.clone(),
+            head_sha,
+            ..first.clone()
+        };
+        assert!(store.db().insert_change_set(&row).await?, "{id}");
+        std::fs::write(changes.join(format!("{id}.json")), &text)?;
+    }
+    for (id, named) in [
+        ("chs_none", "chs_none"),
+        ("a..b", "a..b"),
+        ("x%5Cy", "x\\y"),
+        ("..%2Fevil", "../evil"),
+        ("chs_other", "chs_other"),
+    ] {
+        let (status, body) = diff_answer(d, s, id).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}: {body}");
+        assert_eq!(
+            body["detail"],
+            format!("Change set '{named}' not found"),
+            "{id}"
+        );
+    }
+    // Acceptance 4: a file that is not JSON, too large, a link (to a valid copy) or removed.
+    let file = paths
+        .session_change_file(&s.id, &second.id)
+        .ok_or("no path")?;
+    let copy = changes.with_file_name("copy.json");
+    std::fs::write(&copy, &text)?;
+    let gone = format!(
+        "The diff of this change is no longer kept. Its commits are on {}: {}..{}.",
+        second.branch, second.review_base_sha, second.head_sha
+    );
+    for what in ["not JSON", "too large", "a link", "removed"] {
+        match what {
+            "not JSON" => std::fs::write(&file, "{not json")?,
+            "too large" => std::fs::write(&file, format!("{text}{}", " ".repeat(2 << 20)))?,
+            "a link" => {
+                std::fs::remove_file(&file)?;
+                std::os::unix::fs::symlink(&copy, &file)?;
+            }
+            _ => std::fs::remove_file(&file)?,
+        }
+        let (status, body) = diff_answer(d, s, second.id.as_str()).await?;
+        assert_eq!(
+            (status, &body["detail"]),
+            (StatusCode::NOT_FOUND, &json!(gone)),
+            "{what}"
+        );
+    }
+    // Acceptance 6: the rows and the changes folder go, nothing else below `sessions`, and the
+    // session branch stays.
+    let kept = paths_below(&paths.sessions_dir(), &changes)?;
+    assert!(changes.is_dir() && kept.contains(&copy));
+    send(d, Method::DELETE, &base, Value::Null).await?;
+    assert!(!changes.exists(), "{}", changes.display());
+    assert_eq!(paths_below(&paths.sessions_dir(), &changes)?, kept);
+    assert!(store.db().list_change_sets(&s.id).await?.is_empty());
+    assert_eq!(store.db().list_change_sets(&other).await?.len(), 1);
+    let branch = git(ws, &["rev-parse", &format!("refs/heads/{}", second.branch)])?;
+    assert_eq!(branch, second.head_sha);
     Ok(())
 }

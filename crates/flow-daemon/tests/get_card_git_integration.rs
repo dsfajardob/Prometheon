@@ -207,6 +207,10 @@ async fn gets_start_nothing(
     let s = format!("/api/sessions/{sid}");
     let (_, session) = send(d, Method::GET, &s, Value::Null).await?;
     let turn = session["turns"][0]["id"].as_str().ok_or("no turn")?;
+    // The plan step's file is the session's one change set (CHANGES-04B).
+    let (_, changes) = send(d, Method::GET, &format!("{s}/change-sets"), Value::Null).await?;
+    let change = changes["change_sets"][0]["record"]["id"].as_str();
+    let change = change.ok_or(format!("no change set: {changes}"))?;
     for uri in [
         "/api/sessions".to_owned(),
         "/api/attention".to_owned(),
@@ -216,6 +220,8 @@ async fn gets_start_nothing(
         format!("{s}/deliveries"),
         format!("{s}/delivery-status"),
         format!("{s}/documents"),
+        format!("{s}/change-sets?turn_id={turn}&round=1"),
+        format!("{s}/change-sets/{change}/diff"),
         format!("/api/projects/{pid}"),
         format!("/api/projects/{pid}/folders"),
         format!("/api/projects/{pid}/folders/{folder}/branches"),
@@ -227,8 +233,9 @@ async fn gets_start_nothing(
     }
     let logged = std::fs::read_to_string(log).unwrap_or_default();
     assert!(logged.is_empty(), "a GET started git:\n{logged}");
-    let (_, session) = send(d, Method::GET, &s, Value::Null).await?;
-    Ok(session)
+    let (_, after) = send(d, Method::GET, &s, Value::Null).await?;
+    assert_eq!(after["updated_at_utc_ms"], session["updated_at_utc_ms"]);
+    Ok(after)
 }
 
 /// Runs the test `name` again in a child whose `PATH` holds only a logging `git` shim (it
@@ -289,12 +296,13 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
     Ok(None)
 }
 
-/// The fake Hermes: plans K-1 and K-2, and runs `k1` / `k2` for each card.
+/// The fake Hermes: plans K-1 and K-2 (writing `plan.md`, the plan step's change set), and runs
+/// `k1` / `k2` for each card.
 #[cfg(unix)]
 fn cards_script(k1: &str, k2: &str) -> String {
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
     format!(
-        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) {k2} ;; *) printf '%s\\n' '{cards}' ;; esac\n"
+        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) {k2} ;; *) echo plan > plan.md; printf '%s\\n' '{cards}' ;; esac\n"
     )
 }
 
