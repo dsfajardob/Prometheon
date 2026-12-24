@@ -12,7 +12,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -26,6 +26,7 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
+    asset_paths::{OutputPathNames, expand_output_path, output_paths_of},
     asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
@@ -641,6 +642,8 @@ pub struct BridgeSession {
     pub session_id: SessionId,
     pub turn_id: TurnId,
     pub card_id: Option<CardId>,
+    /// The card's code and round, put into an asset worker's output path.
+    pub card_names: Option<(String, u32)>,
     /// [`SessionRunContext::handed_in`].
     pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
 }
@@ -815,6 +818,7 @@ pub fn apply_session_context_with_answers(
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
         card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+        card_names: (ctx.card.as_ref()).map(|c| (c.code.clone(), c.round)),
         handed_in: ctx.handed_in.clone(),
     }
 }
@@ -1001,7 +1005,11 @@ impl HarnessAdapter for InvocationBridge {
             };
             let _ = log_tx.send(chunk).await;
         }
-        let snapshot = &node.snapshot;
+        let (mut snapshot, mut prompt) = (node.snapshot.clone(), node.prompt.clone());
+        let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
+        let told = (&mut prompt, &mut req.command_line);
+        place_output_path(&mut snapshot, told, &req.workdir, card, req.iteration).await?;
+        let snapshot = &snapshot;
         let read_only_dirs = (!self.read_only.is_empty()).then(|| self.read_only.clone());
         let mut invocation = AgentInvocation {
             read_only_dirs: read_only_dirs.clone(),
@@ -1100,7 +1108,7 @@ impl HarnessAdapter for InvocationBridge {
             parent_invocation_id: None,
             conversation_id: None,
             agent_snapshot: snapshot.clone(),
-            prompt: node.prompt.clone(),
+            prompt,
             invocation,
             budgets: InvocationBudgets {
                 max_turns: None,
@@ -1227,6 +1235,59 @@ impl HarnessAdapter for InvocationBridge {
             (_, Some(outcome)) => Ok(outcome),
         }
     }
+}
+
+/// Puts the card's code and round (without a card, the node's iteration) and the agent's id
+/// into an asset worker's output path and makes each of its folders, never through a link. The
+/// snapshot (so its tools), its instructions and its command line then name that folder.
+///
+/// # Errors
+/// The sentence when the path cannot be used for this run or a link is on its way: the CLI
+/// does not start.
+async fn place_output_path(
+    snapshot: &mut AgentConfigFile,
+    (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
+    workdir: &Path,
+    card: Option<&(String, u32)>,
+    iteration: u32,
+) -> ContractResult<()> {
+    let agent = snapshot.agent_id.as_str();
+    let Some(worker) = snapshot.asset_worker.as_mut() else {
+        return Ok(());
+    };
+    let names = OutputPathNames {
+        card: card.map(|(code, _)| code.as_str()),
+        round: Some(card.map_or(iteration, |(_, round)| *round)),
+        agent: Some(agent),
+    };
+    let expanded = expand_output_path(&worker.output_path, &names)
+        .map_err(|refusal| ContractError::Other(refusal.to_string()))?;
+    for folder in output_paths_of(&expanded, &worker.ways) {
+        let Ok(at) = crate::session_storage::checked(workdir, &folder).await else {
+            return Err(ContractError::Other(format!(
+                "The output path '{folder}' goes through a link. Choose a folder inside the project."
+            )));
+        };
+        tokio::fs::create_dir_all(&at).await?;
+    }
+    let (from, to) = (worker.output_path.as_str(), expanded.as_str());
+    let (from, to) = (format!("`{from}`"), format!("`{to}`"));
+    // The words of `asset_worker_instructions`, already in the command line, name the folder.
+    let parts = prompt.main_parts.iter_mut();
+    for part in parts.filter(|p| from != to && p.source.as_deref() == Some("asset worker")) {
+        let said = part.content.replacen(&from, &to, 1);
+        let texts = (command_line.stdin.iter_mut()).chain(command_line.args.iter_mut());
+        let files = command_line
+            .scratch_files
+            .iter_mut()
+            .map(|f| &mut f.contents);
+        for text in texts.chain(files) {
+            *text = text.replace(&part.content, &said);
+        }
+        part.content = said;
+    }
+    worker.output_path = expanded;
+    Ok(())
 }
 
 /// Runs the node's own prepared command line (bound agent, library injection, local model
