@@ -85,6 +85,7 @@ pub mod projects_routes;
 pub mod recovery;
 pub mod replay_db;
 pub mod round_outputs;
+pub mod rounds_db;
 pub mod routes;
 pub mod run_manager;
 pub mod secret_scan;
