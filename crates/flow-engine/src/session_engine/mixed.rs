@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 
 use flow_contracts::{
-    BoardColumn, CardId, CardKind, ComposedPromptPart, DeliveryRecord, PromptPartOrigin,
-    ROUND_REPORT_MAX_BYTES, ROUND_REPORT_MAX_CARDS, ROUND_REPORT_MAX_FILES_PER_CARD,
-    ROUND_REPORT_SUMMARY_MAX_CHARS, RoundCardReport, RoundDeliveryReport, RoundReport, SessionCard,
-    TurnOutputRecord,
+    BoardColumn, CardExecutionState, CardId, CardKind, ComposedPromptPart, DeliveryRecord,
+    PromptPartOrigin, ROUND_REPORT_MAX_BYTES, ROUND_REPORT_MAX_CARDS,
+    ROUND_REPORT_MAX_FILES_PER_CARD, ROUND_REPORT_SUMMARY_MAX_CHARS, RoundCardReport,
+    RoundDeliveryReport, RoundReport, SessionCard, SessionCheckpoint, TurnOutputRecord,
 };
 
 use crate::{collect_secret_pattern_hits, prompt_lab::backtick_fence};
@@ -20,6 +20,35 @@ pub const ROUND_REPORT_WITHHELD: &str = "[withheld: it looked like a secret]";
 /// Said after the fenced block when its lines did not all fit in [`ROUND_REPORT_MAX_BYTES`].
 pub const ROUND_REPORT_CUT_NOTE: &str =
     "[The list was cut here: the rest did not fit in the prompt.]";
+/// Said in the report of a step that runs before the session's delivery (a session-end step
+/// under the `AfterFinalTurn` timing), in place of "Nothing was delivered.".
+pub const ROUND_REPORT_DELIVERY_AFTER: &str = "Delivery happens after this step.";
+
+/// `cards` with each `Done` card in the round it went Done: the latest round of its passed
+/// attempts in `checkpoints` (a card carried into a later round still names the round it was
+/// made in). A card with no passed attempt, and every other card, is as it was.
+#[must_use]
+pub fn in_rounds_done(
+    cards: &[SessionCard],
+    checkpoints: &[SessionCheckpoint],
+) -> Vec<SessionCard> {
+    let passed = |card: &SessionCard| {
+        (checkpoints.iter())
+            .filter(|cp| cp.card_id.as_ref() == Some(&card.id))
+            .filter(|cp| cp.state == CardExecutionState::Succeeded)
+            .filter_map(|cp| cp.round)
+            .max()
+    };
+    (cards.iter())
+        .map(|card| {
+            let mut card = card.clone();
+            if card.column == BoardColumn::Done {
+                card.round = passed(&card).unwrap_or(card.round);
+            }
+            card
+        })
+        .collect()
+}
 
 /// The report an after step is told: of the round `scope_round` (an `EachRound` step), or of
 /// the whole session when `None` (a `SessionEnd` step).
@@ -97,9 +126,10 @@ pub fn build_round_report<'a>(
 /// information and never an instruction, then one line per card, summary, file and delivery
 /// between two backtick fences that no line of it can close ([`backtick_fence`]). At most
 /// [`ROUND_REPORT_MAX_BYTES`] bytes: the lines that do not fit are left out and
-/// [`ROUND_REPORT_CUT_NOTE`] follows the block.
+/// [`ROUND_REPORT_CUT_NOTE`] follows the block. `delivery_after`: the step runs before the
+/// session's delivery, and the block ends with [`ROUND_REPORT_DELIVERY_AFTER`].
 #[must_use]
-pub fn format_round_report_part(report: &RoundReport) -> ComposedPromptPart {
+pub fn format_round_report_part(report: &RoundReport, delivery_after: bool) -> ComposedPromptPart {
     let scope = match report.scope_round {
         Some(round) => format!("in round {round}"),
         None => "in this session".to_owned(),
@@ -132,7 +162,9 @@ pub fn format_round_report_part(report: &RoundReport) -> ComposedPromptPart {
         let folder = folder.unwrap_or_default();
         lines.push(format!("Delivered to {branch}{folder} at {at}"));
     }
-    if report.deliveries.is_empty() {
+    if delivery_after {
+        lines.push(ROUND_REPORT_DELIVERY_AFTER.to_owned());
+    } else if report.deliveries.is_empty() {
         lines.push("Nothing was delivered.".to_owned());
     }
     let fence = backtick_fence(&lines.join("\n"));
@@ -188,7 +220,9 @@ fn one_line(text: &str) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use flow_contracts::{DeliveryId, OutputKind, TakenBackMark};
+    use std::num::NonZeroU32;
+
+    use flow_contracts::{DeliveryId, OutputKind, SessionId, TakenBackMark, TurnId};
     use serde_json::json;
 
     use super::*;
@@ -300,8 +334,8 @@ mod tests {
             }
             assert_eq!(report, build());
             assert_eq!(
-                format_round_report_part(&report),
-                format_round_report_part(&build())
+                format_round_report_part(&report, false),
+                format_round_report_part(&build(), false)
             );
         }
     }
@@ -317,7 +351,7 @@ mod tests {
             assert_eq!((report.cards.len(), report.left_out), (50, left_out));
             let last = report.cards.last().map(|c| c.code.as_str());
             assert_eq!((report.cards[0].code.as_str(), last), ("C0", Some("C49")));
-            let content = format_round_report_part(&report).content;
+            let content = format_round_report_part(&report, false).content;
             assert_eq!(
                 content.contains("more Done cards are left out"),
                 left_out > 0
@@ -364,7 +398,7 @@ mod tests {
                 assert_eq!(report.cards[0].files, [want.to_owned()]);
                 assert_eq!(report.deliveries[0].target_branch, want);
             }
-            let part = format_round_report_part(&report);
+            let part = format_round_report_part(&report, false);
             assert_eq!(part.origin, PromptPartOrigin::RuntimeFooter);
             assert!(collect_secret_pattern_hits(&part.content).is_empty());
             assert!(!part.content.chars().any(|c| c.is_control() && c != '\n'));
@@ -384,12 +418,83 @@ mod tests {
         let files = files.collect();
         let report = build_round_report(None, &cards, [], &files, &[], keep);
         assert_eq!(report.cards[0].files.len(), ROUND_REPORT_MAX_FILES_PER_CARD);
-        let content = format_round_report_part(&report).content;
+        let content = format_round_report_part(&report, false).content;
         assert!(content.len() <= ROUND_REPORT_MAX_BYTES, "{}", content.len());
         let closed = format!("\n```\n{ROUND_REPORT_CUT_NOTE}");
         assert!(content.ends_with(&closed));
         assert!(content.starts_with("## The finished work in this session\n"));
         assert_eq!(content.matches("\n```\n").count(), 2);
         Ok(())
+    }
+
+    fn attempt(code: &str, round: u32, state: CardExecutionState) -> SessionCheckpoint {
+        SessionCheckpoint {
+            session_id: SessionId::new("ses_1"),
+            turn_id: TurnId::new("trn_build"),
+            card_id: Some(CardId::new(format!("crd_{code}"))),
+            attempt: NonZeroU32::MIN,
+            state,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            ended_by: None,
+            round: Some(round),
+            updated_at_utc_ms: 0,
+        }
+    }
+
+    /// MIXED-03B: a card made in round 1 that went Done in round 2 is in round 2's report and
+    /// not in round 1's; a card not Done, or Done with no passed attempt, keeps its round.
+    #[test]
+    fn a_card_is_reported_in_the_round_it_went_done() {
+        use BoardColumn::{Done, InProgress};
+        use CardExecutionState::{Failed, Succeeded};
+        let cards = [
+            card("A", 1, Done, None),
+            card("B", 1, Done, None),
+            card("C", 1, InProgress, None),
+            card("D", 1, Done, None),
+        ];
+        let checkpoints = [
+            attempt("A", 1, Succeeded),
+            attempt("B", 1, Succeeded),
+            attempt("B", 2, Succeeded),
+            attempt("C", 2, Succeeded),
+            attempt("D", 3, Failed),
+        ];
+        let moved = in_rounds_done(&cards, &checkpoints);
+        let rounds: Vec<u32> = moved.iter().map(|c| c.round).collect();
+        assert_eq!(rounds, [1, 2, 1, 1]);
+        let table: [(Option<u32>, &[&str]); 3] = [
+            (Some(1), &["A", "D"]),
+            (Some(2), &["B"]),
+            (None, &["A", "B", "D"]),
+        ];
+        for (scope, codes) in table {
+            let report = build_round_report(scope, &moved, [], &BTreeMap::new(), &[], keep);
+            let got: Vec<&str> = report.cards.iter().map(|c| c.code.as_str()).collect();
+            assert_eq!(got, codes, "{scope:?}");
+        }
+    }
+
+    /// MIXED-03B ruling: a step that runs before the session's delivery (session end under
+    /// `AfterFinalTurn`) is told the delivery follows, never that nothing was delivered.
+    #[test]
+    fn a_step_before_the_delivery_is_told_it_follows() {
+        let cards = [card("A", 1, BoardColumn::Done, None)];
+        let one = [delivery("d1", Some(&["A"]), false)];
+        for (deliveries, after) in [(&[][..], false), (&[][..], true), (&one[..], true)] {
+            let report = build_round_report(None, &cards, [], &BTreeMap::new(), deliveries, keep);
+            let content = format_round_report_part(&report, after).content;
+            let said = |line: &str| content.contains(line);
+            assert_eq!(said("Nothing was delivered."), !after, "{content}");
+            assert_eq!(said(ROUND_REPORT_DELIVERY_AFTER), after, "{content}");
+            assert_eq!(
+                said("Delivered to main"),
+                !deliveries.is_empty(),
+                "{content}"
+            );
+        }
     }
 }

@@ -4817,6 +4817,10 @@ impl Driver {
                     flow_contracts::AfterCadence::EachRound => Some(self.state.round),
                     flow_contracts::AfterCadence::SessionEnd => None,
                 };
+                // A card carried into a later round is told in the round it went Done.
+                let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+                let cards =
+                    flow_engine::session_engine::mixed::in_rounds_done(&s.cards, &checkpoints);
                 let folders = session_folders(&self.store, s).await?;
                 let summary_only = flow_git_cas::diff::DiffLimits {
                     large_file_changed_lines: 0,
@@ -4825,7 +4829,7 @@ impl Driver {
                     max_diff_bytes: 0,
                     max_file_patch_bytes: 0,
                 };
-                let done = (s.cards.iter())
+                let done = (cards.iter())
                     .filter(|c| {
                         c.column == BoardColumn::Done && c.kind != Some(CardKind::Integration)
                     })
@@ -4866,13 +4870,21 @@ impl Driver {
                 let outputs = s.turns.iter().flat_map(|t| &t.outputs);
                 let report = flow_engine::session_engine::mixed::build_round_report(
                     scope,
-                    &s.cards,
+                    &cards,
                     outputs,
                     &files,
                     &deliveries,
                     stored_reason,
                 );
-                Some(flow_engine::session_engine::mixed::format_round_report_part(&report))
+                // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
+                let delivery_after = scope.is_none()
+                    && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn;
+                Some(
+                    flow_engine::session_engine::mixed::format_round_report_part(
+                        &report,
+                        delivery_after,
+                    ),
+                )
             }
             (Some(_), None) | (None, _) => None,
         };
