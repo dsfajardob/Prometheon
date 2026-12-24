@@ -676,6 +676,7 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec.context_mode !== undefined) out.context_mode = parseNullableContextMode(rec.context_mode, `${field}.context_mode`);
   if (rec.env_names !== undefined) out.env_names = rec.env_names === null ? null : expectStringArray(rec.env_names, `${field}.env_names`);
   if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
+  if (rec.asset_output_path !== undefined) out.asset_output_path = expectNullableString(rec.asset_output_path, `${field}.asset_output_path`);
   return out;
 }
 

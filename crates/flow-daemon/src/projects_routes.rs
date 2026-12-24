@@ -157,6 +157,7 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
         ignored_files_to_copy: None,
         is_git_repo: None,
         link_status: None,
+        asset_rules: None,
     }
 }
 
@@ -492,6 +493,7 @@ async fn create_project(
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 }],
                 settings: None,
                 updated_at_utc_ms: now,
@@ -1003,6 +1005,7 @@ async fn validate_folder_input(
             inspected.is_writable_on_disk,
             is_git,
         )),
+        asset_rules: None,
     })
 }
 

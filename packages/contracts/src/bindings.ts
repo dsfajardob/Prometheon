@@ -378,6 +378,11 @@ export type AgentOverride = {
 	enabled?: boolean | null,
 	/**  Plugins this layer turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  Where an asset worker puts its files, in place of its own `output_path`. May name
+	 *  `{way}`, `{card}`, `{round}` and `{agent}`.
+	 */
+	asset_output_path?: AssetFolder | null,
 };
 
 /**  Complete payload for rendering an agent performance card. */
@@ -742,6 +747,8 @@ export type AskForPictureToolArgs = {
 	size?: PictureSize | null,
 	/**  Pictures to go by: paths in the agent's working folder. */
 	references?: string[],
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
 };
 
 /**  One question of an `ask_user` call, as the agent writes it. */
@@ -774,6 +781,53 @@ export type AskUserToolInput = {
 	questions: AskUserQuestionInput[],
 };
 
+/**  `asc_<uuid simple>`. */
+export type AssetCatalogId = string;
+
+/**  One kept content of one path. Rows are added, never changed. */
+export type AssetCatalogRecord = {
+	id: AssetCatalogId,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	iteration: number,
+	invocation_id?: string | null,
+	agent_id?: AgentId | null,
+	/**  The linked folder the node worked in. None: the workspace folder itself. */
+	folder_id?: string | null,
+	/**
+	 *  Where the file (for a scene: its folder) was put, relative to that folder, `/` between
+	 *  parts.
+	 */
+	relative_path: string,
+	/**
+	 *  The kept bytes. `filename` is the last part of `relative_path`. For a scene: its entry
+	 *  page.
+	 */
+	file: AssetHandle,
+	measures?: AssetMeasures | null,
+	description?: string | null,
+	made_by: AssetMadeBy,
+	/**  1 for the first content kept at this place, one more for each later content. */
+	version: number,
+	in_lfs?: boolean | null,
+	collected_at_utc_ms: number,
+};
+
+/**  `GET /api/sessions/{id}/assets/{asset_id}`. */
+export type AssetDetailResponse = {
+	asset: AssetCatalogRecord,
+	versions: AssetCatalogRecord[],
+	made?: AssetTry | null,
+	scene?: SceneManifest | null,
+	in_project: AssetInProject,
+};
+
+/**  Why a file is not accepted. `asset_problem_sentence` in `flow-engine` makes the words. */
+export type AssetFileProblem = { problem: "link"; path: string } | { problem: "not_a_file"; path: string } | { problem: "empty"; path: string } | { problem: "outside_output_path"; path: string; output_path: string } | { problem: "too_large"; path: string; size_bytes: number; limit_bytes: number; in_lfs: boolean } | { problem: "wrong_ending"; path: string; real_mime: string } | { problem: "not_what_its_name_says"; path: string; said: AssetKind } | { problem: "unsafe_name"; path: string; reason: string } | { problem: "case_clash"; path: string; other: string } | { problem: "holds_a_key"; path: string } | { problem: "too_many"; found: number } | { problem: "too_much"; total_bytes: number } | { problem: "scene_too_big"; path: string; files: number; total_bytes: number } | { problem: "scene_too_deep"; path: string };
+
 /**
  *  A folder inside the workspace: relative, with `/` between its parts (`assets`, `art/ui`).
  *  Refused when it is read: nothing or `.`, more than [`ASSET_FOLDER_MAX_CHARS`] characters,
@@ -792,11 +846,35 @@ export type AssetHandle = {
 	producer_node: NodeId,
 };
 
+/**  Whether the folder still holds the bytes that were kept, from a read-only look. */
+export type AssetInProject = "same" | "changed" | "not_there" | "not_checked";
+
 /**
  *  What a kept file is. New names are added at the end. A name this build does not know is read
  *  as `Binary`.
  */
 export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary" | "Audio" | "Font" | "Scene" | "Data";
+
+/**  How a kept file was made. A tool-made file points at its try; nothing is repeated here. */
+export type AssetMadeBy = { by: "try"; try_id: AssetTryId } | { by: "not_reported" };
+
+/**  What the app read from the file itself. Never taken from the agent. */
+export type AssetMeasures = {
+	width_px?: number | null,
+	height_px?: number | null,
+	duration_ms?: number | null,
+	/**  A scene: its files. */
+	file_count?: number | null,
+	/**  A scene: the bytes of its files. */
+	total_bytes?: number | null,
+};
+
+/**  What the look under a node's output folders found. Paths are relative to the working folder. */
+export type AssetOutputEvidence = {
+	output_paths: string[],
+	files: FoundAssetFile[],
+	problems: AssetFileProblem[],
+};
 
 /**  How a try was asked for. The way is read from it ([`AssetSource::way`]), never stored twice. */
 export type AssetSource = { from: "template"; template_id: AssetTemplateId; values: { [key in string]: string } } | { from: "picture"; prompt: string; size?: PictureSize | null; seed?: string | null; references?: AssetHandle[] } | { from: "by_hand"; request_id: PictureRequestId } | { from: "code" } | { from: "tool" };
@@ -810,6 +888,8 @@ export type AssetTaken = {
 	taken_index: number,
 	notice?: string | null,
 	at_utc_ms: number,
+	/**  The agent's one line about the file, as it was kept. */
+	description?: string | null,
 };
 
 /**
@@ -3038,6 +3118,10 @@ export type FillTemplateToolArgs = {
 	/**  The asset's name, without a folder or an ending. */
 	name: string,
 	values?: { [key in string]: string },
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+	/**  One line about the file, at most 300 characters. */
+	description?: string | null,
 };
 
 export type FindingSeverity = 
@@ -3580,6 +3664,20 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+/**  A folder's own rules for asset files. A part left out means the default. */
+export type FolderAssetRules = {
+	/**
+	 *  Where files that are not text belong, as the patterns of the clean code check. None:
+	 *  [`DEFAULT_ASSET_PATHS`]. Empty: no check.
+	 */
+	asset_paths?: string[] | null,
+	/**
+	 *  The largest file an agent may leave in this folder, in bytes. None:
+	 *  [`crate::ASSET_FILE_MAX_BYTES`].
+	 */
+	max_file_bytes?: number | null,
+};
+
 /**
  *  How delivering one of the session's folders went. A folder that could not be delivered at
  *  all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
@@ -3645,6 +3743,17 @@ export type FolderPreflightReport = {
 };
 
 export type FolderPreflightStatus = "Pass" | "Warn" | "Fail";
+
+/**  One file the look accepted. */
+export type FoundAssetFile = {
+	path: string,
+	size_bytes: number,
+	kind: AssetKind,
+	mime: string,
+	/**  The scene this file belongs to, when it lies in one. */
+	scene_root?: string | null,
+	in_lfs: boolean,
+};
 
 export type FsDirectoryEntry = {
 	name: string,
@@ -5240,6 +5349,8 @@ export type LinkedFolder = {
 	ignored_files_to_copy?: string[] | null,
 	is_git_repo?: boolean | null,
 	link_status?: FolderLinkStatus | null,
+	/**  Where asset files belong in this folder and how large one may be. */
+	asset_rules?: FolderAssetRules | null,
 };
 
 export type LinkedFolderInput = {
@@ -5257,6 +5368,7 @@ export type LinkedFolderInput = {
 	is_git_repo?: boolean | null,
 	link_status?: FolderLinkStatus | null,
 	confirm_git_init?: boolean | null,
+	asset_rules?: FolderAssetRules | null,
 };
 
 /**  Which limit [`InvocationProgressEvent::tightest_limit_ratio`] is about. */
@@ -5401,6 +5513,8 @@ export type MakePictureToolArgs = {
 	seed?: string | null,
 	/**  Pictures to go by: paths in the agent's working folder. */
 	references?: string[],
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
 };
 
 /**
@@ -5705,6 +5819,11 @@ export type OutputEvidence = {
 	 *  of its folder takes is refused. `None`: owners are not checked.
 	 */
 	owner_routes?: AvailableRoutesResponse[] | null,
+	/**
+	 *  What the look under an asset worker's output folders found. `None`: nothing was looked
+	 *  for, and the Asset check answers from `assets` alone.
+	 */
+	asset_output?: AssetOutputEvidence | null,
 };
 
 /**  One thing an output check found. */
@@ -7144,6 +7263,8 @@ export type ResolvedAgentSettings = {
 	enabled: boolean,
 	runnable: boolean,
 	not_runnable_reason?: string | null,
+	/**  An asset worker's output path; its layer is `provenance["asset_output_path"]`. */
+	asset_output_path?: AssetFolder | null,
 	provenance: { [key in string]: FieldProvenance },
 };
 
@@ -7556,6 +7677,24 @@ export type SaveAssetToolArgs = {
 	take?: number | null,
 	/**  `code` or `tool`. Left out after `make_picture`. */
 	way?: AssetWay | null,
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+	/**  One line about the file, at most 300 characters. */
+	description?: string | null,
+};
+
+/**  One file of a scene as it was collected. `path` is inside the scene, `/` between parts. */
+export type SceneFile = {
+	path: string,
+	hash: Blake3Hash,
+	mime: string,
+	size_bytes: number,
+};
+
+/**  A scene: one page and what it loads. `files` holds the entry too, sorted by `path`. */
+export type SceneManifest = {
+	entry: string,
+	files: SceneFile[],
 };
 
 /**
@@ -7681,6 +7820,13 @@ export type SessionAssetRecord = {
 	blake3_hash?: Blake3Hash | null,
 	preview_url_or_path?: string | null,
 	created_at_utc_ms: number,
+};
+
+/**  `GET /api/sessions/{id}/assets`: newest first. */
+export type SessionAssetsResponse = {
+	assets: AssetCatalogRecord[],
+	/**  Pass as `before` to read the next page. None: this was the last. */
+	next_before?: AssetCatalogId | null,
 };
 
 /**  A file the user hands to a session at launch. */
@@ -8274,7 +8420,9 @@ made?: AssetTry | null } |
 /**  An agent asked the person to make a picture. */
 { type: "picture_requested"; request: PictureRequest } | 
 /**  The person handed the picture in. */
-{ type: "picture_fulfilled"; request: PictureRequest } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | 
+{ type: "picture_fulfilled"; request: PictureRequest } | 
+/**  The files a node run made were kept; `kept` new rows. A page reads the list again. */
+{ type: "assets_collected"; node_id: NodeId; kept: number } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | 
 /**
  *  A CLI started a sub-agent inside the invocation `parent_invocation_id` (FTR-INSIDE).
  *  `subagent_id` is its `SubRunId` and `label` its name.
@@ -9198,7 +9346,9 @@ export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; 
 /**  The code itself is in the working folder; the check reads it there. */
 { kind: "code"; summary: string } | { kind: "verdict"; passed: boolean; reason: string } | { kind: "data"; value: Value } | 
 /**  Files the agent made, relative to its working folder. */
-{ kind: "asset"; paths: string[] };
+{ kind: "asset"; paths: string[]; 
+/**  One line about a file, by its path. */
+descriptions?: { [key in string]: string } | null };
 
 export type SyncTurnCardsRequest = {
 	author_name: string,

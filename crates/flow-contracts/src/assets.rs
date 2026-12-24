@@ -519,6 +519,9 @@ pub struct AssetTaken {
     pub notice: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
+    /// The agent's one line about the file, as it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// One try at one asset. Open while `taken` is none. Kept in the workspace store.
@@ -758,6 +761,8 @@ mod tests {
                 template_id: "icon".into(),
                 name: "logo".to_owned(),
                 values: BTreeMap::new(),
+                folder: None,
+                description: None,
             })?,
             serde_json::to_value(MakePictureToolArgs {
                 name: "logo".to_owned(),
@@ -765,18 +770,22 @@ mod tests {
                 size,
                 seed: Some("7".to_owned()),
                 references: Vec::new(),
+                folder: None,
             })?,
             serde_json::to_value(AskForPictureToolArgs {
                 name: "logo".to_owned(),
                 prompt: "a fox".to_owned(),
                 size,
                 references: Vec::new(),
+                folder: None,
             })?,
             serde_json::to_value(SaveAssetToolArgs {
                 name: "logo".to_owned(),
                 files: Vec::new(),
                 take: Some(0),
                 way: Some(AssetWay::Code),
+                folder: None,
+                description: None,
             })?,
         ];
         let fields: Vec<Vec<&str>> = (values.iter())

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FallbackList, FlowId, HarnessId,
-    InvocationBudgets, LibraryItemId, NodeId, OutputContract, PluginId, PluginOverride,
+    AgentId, AssetFolder, CommitAuthorMode, DeliveryPolicy, EffortId, FallbackList, FlowId,
+    HarnessId, InvocationBudgets, LibraryItemId, NodeId, OutputContract, PluginId, PluginOverride,
     ToolPermissions,
 };
 
@@ -95,6 +95,10 @@ pub struct AgentOverride {
     /// Plugins this layer turns on or off, or whose settings it changes, by plugin id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<PluginId, PluginOverride>>,
+    /// Where an asset worker puts its files, in place of its own `output_path`. May name
+    /// `{way}`, `{card}`, `{round}` and `{agent}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_output_path: Option<AssetFolder>,
 }
 
 /// The layer each setting of a resolved agent came from. One field per setting an
@@ -239,6 +243,9 @@ pub struct ResolvedAgentSettings {
     pub runnable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_runnable_reason: Option<String>,
+    /// An asset worker's output path; its layer is `provenance["asset_output_path"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_output_path: Option<AssetFolder>,
     pub provenance: BTreeMap<String, FieldProvenance>,
 }
 

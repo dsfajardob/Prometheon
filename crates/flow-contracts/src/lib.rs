@@ -6,6 +6,7 @@
 )]
 
 pub mod agent_cards;
+pub mod asset_catalog;
 pub mod assets;
 pub mod attention;
 pub mod builder;
@@ -49,6 +50,7 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use asset_catalog::*;
 pub use assets::*;
 pub use attention::{
     ACTIVITY_FEED_MAX_ITEMS, ACTIVITY_FEED_WINDOW_MS, ActivityFeedItem, ActivityKind,

@@ -520,6 +520,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -536,6 +537,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                 ]),
                 settings: None,
@@ -568,6 +570,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -584,6 +587,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                 ]),
                 settings: None,
@@ -3619,6 +3623,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;
@@ -3643,6 +3648,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;
@@ -3667,6 +3673,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;

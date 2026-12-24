@@ -334,6 +334,7 @@ mod tests {
             ignored_files_to_copy: None,
             is_git_repo: Some(git),
             link_status: None,
+            asset_rules: None,
         }
     }
 

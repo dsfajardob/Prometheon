@@ -61,7 +61,7 @@ impl OutputProbeAdapter {
         attempt: NonZeroU32,
     ) -> ContractResult<OutputValidationRecord> {
         let mut evidence = Self::collect(req).await?;
-        if let Some(SubmittedOutput::Asset { paths }) = submitted {
+        if let Some(SubmittedOutput::Asset { paths, .. }) = submitted {
             for handle in file_handles(req.folder, paths, req.node_id).await {
                 if !evidence
                     .assets
@@ -109,6 +109,7 @@ impl OutputProbeAdapter {
             git,
             owned_paths: req.owned_paths.clone(),
             owner_routes: None,
+            asset_output: None,
         })
     }
 }
@@ -422,6 +423,7 @@ mod tests {
         let one = NonZeroU32::MIN;
         let submit = |paths: &[&str]| SubmittedOutput::Asset {
             paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            descriptions: None,
         };
         let ok =
             OutputProbeAdapter::check(&contract, Some(&submit(&["hero.png"])), &req, one).await?;

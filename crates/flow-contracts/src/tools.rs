@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, ArtifactType, AssetHandle, AssetTemplateId, AssetTemplateSummary, AssetWay,
-    Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, PictureSize, QuestionId, RunId,
-    SessionId, TurnId, projects_agents::SubmitOutputPayload,
+    AgentId, ArtifactType, AssetFolder, AssetHandle, AssetTemplateId, AssetTemplateSummary,
+    AssetWay, Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, PictureSize, QuestionId,
+    RunId, SessionId, TurnId, projects_agents::SubmitOutputPayload,
 };
 
 /// The tools the app offers to agents. Which of them a step's agents get is declared in the
@@ -305,6 +305,12 @@ pub struct FillTemplateToolArgs {
     pub name: String,
     #[serde(default)]
     pub values: BTreeMap<String, String>,
+    /// A place below the output path. It cannot leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<AssetFolder>,
+    /// One line about the file, at most 300 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Arguments of the `make_picture` tool.
@@ -319,6 +325,9 @@ pub struct MakePictureToolArgs {
     /// Pictures to go by: paths in the agent's working folder.
     #[serde(default)]
     pub references: Vec<String>,
+    /// A place below the output path. It cannot leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<AssetFolder>,
 }
 
 /// Arguments of the `ask_for_picture` tool.
@@ -331,6 +340,9 @@ pub struct AskForPictureToolArgs {
     /// Pictures to go by: paths in the agent's working folder.
     #[serde(default)]
     pub references: Vec<String>,
+    /// A place below the output path. It cannot leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<AssetFolder>,
 }
 
 /// Arguments of the `save_asset` tool.
@@ -346,6 +358,12 @@ pub struct SaveAssetToolArgs {
     /// `code` or `tool`. Left out after `make_picture`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub way: Option<AssetWay>,
+    /// A place below the output path. It cannot leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<AssetFolder>,
+    /// One line about the file, at most 300 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
