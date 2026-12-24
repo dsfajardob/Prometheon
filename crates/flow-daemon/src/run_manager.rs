@@ -15,13 +15,14 @@ use flow_contracts::{
     ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
     FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
     HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabReviewId,
-    LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
-    LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
-    Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
-    StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    LabRunRef, LibraryItemId, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord,
+    LibrarySourcesConfigFile, LocalServerProbe, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, PluginId, PluginRunKind, PluginState, Project, ProjectFlowBinding,
+    ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink,
+    RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint,
+    ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError, WorkspacePaths,
+    WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -2115,36 +2116,43 @@ impl RunManager {
             }
             None => BTreeMap::new(),
         });
-        let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds, mcp) =
-            if is_trial {
-                Default::default()
-            } else {
-                Box::pin(apply_workspace_library_injection(
-                    &mut flow,
-                    &workspace,
-                    data_dir,
-                    &run_id,
-                    &agents_btree,
-                    &node_overrides,
-                    project_ctx.as_ref().map(|(proj, _)| proj),
-                    self.harness_registry.as_ref(),
-                    NodeToolWiring {
-                        planned: &planned,
-                        question_parts: &question_parts,
-                        endpoint: &self.invocation_runner.endpoint,
-                        helper: &self.invocation_runner.helper,
-                        modules: &self.invocation_runner.tools.host_modules,
-                        plugins: &self.invocation_runner.tools.plugin_offers,
-                        inflight: &self.invocation_runner.tools.plugin_inflight,
-                    },
-                    PluginRunScope {
-                        session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
-                        session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
-                        is_git_workspace,
-                    },
-                ))
-                .await
-            };
+        let (
+            composed_prompts,
+            consult_prompts,
+            plugin_notes,
+            plugin_servers,
+            plugin_holds,
+            mcp,
+            one_at_a_time,
+        ) = if is_trial {
+            Default::default()
+        } else {
+            Box::pin(apply_workspace_library_injection(
+                &mut flow,
+                &workspace,
+                data_dir,
+                &run_id,
+                &agents_btree,
+                &node_overrides,
+                project_ctx.as_ref().map(|(proj, _)| proj),
+                self.harness_registry.as_ref(),
+                NodeToolWiring {
+                    planned: &planned,
+                    question_parts: &question_parts,
+                    endpoint: &self.invocation_runner.endpoint,
+                    helper: &self.invocation_runner.helper,
+                    modules: &self.invocation_runner.tools.host_modules,
+                    plugins: &self.invocation_runner.tools.plugin_offers,
+                    inflight: &self.invocation_runner.tools.plugin_inflight,
+                },
+                PluginRunScope {
+                    session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                    session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
+                    is_git_workspace,
+                },
+            ))
+            .await
+        };
         drop(question_parts);
         // The host modules offered to its nodes end with the run, or here on an early return.
         let svc = &self.invocation_runner.tools;
@@ -2208,7 +2216,7 @@ impl RunManager {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
             self.permits.watch_run(run_id.clone(), sid, events)
         });
-        let permit_facts = node_permit_facts(&planned);
+        let permit_facts = node_permit_facts(&planned, one_at_a_time);
         let mut sink_val = DaemonEventSink::new(
             run_id.clone(),
             session_id.clone(),
@@ -3234,9 +3242,12 @@ fn compose_agent_and_skills_without_project(
     Some(ComposedSystemPrompt { parts, rendered })
 }
 
-/// What the permit pool needs of each agent node: a judge (verdict output) goes first, and a
-/// local model counts against the local cap.
-fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, NodePermitFacts> {
+/// What the permit pool needs of each agent node: a judge (verdict output) goes first, a local
+/// model counts against the local cap, and a node holds the one-at-a-time tools of its agent.
+fn node_permit_facts(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    mut one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>>,
+) -> BTreeMap<NodeId, NodePermitFacts> {
     (planned.iter())
         .map(|(id, node)| {
             let judge = node.snapshot.output_contract.kind() == OutputKind::Verdict;
@@ -3247,7 +3258,7 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
                     ExecutionLane::Normal
                 },
                 local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
-                exclusive_items: Vec::new(),
+                exclusive_items: one_at_a_time.remove(id).unwrap_or_default(),
             };
             (id.clone(), facts)
         })
@@ -3418,6 +3429,8 @@ type InjectionOutput = (
     Vec<PluginHold>,
     // The library and plugin MCP servers each node's command line was built with.
     BTreeMap<NodeId, Vec<McpServerSpec>>,
+    // The local tools with "one at a time" on that each node's agent has (after its overrides).
+    BTreeMap<NodeId, Vec<LibraryItemId>>,
 );
 
 /// Pure. The installed plugins some layer of this run turns on (the app, the project, the
@@ -3769,6 +3782,30 @@ async fn apply_workspace_library_injection(
             run_plugins.insert(node.id.clone(), work);
         }
     }
+    // A node holds each tool of its agent that only one run may use at a time: an enabled local
+    // MCP server with "one at a time" on, unless the node's override takes it away.
+    let exclusive: Vec<&LibraryItemId> = (cfg.local_mcp_servers.iter())
+        .filter(|m| m.enabled && m.one_at_a_time == Some(true))
+        .map(|m| &m.id)
+        .collect();
+    let one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>> = (flow.nodes.iter())
+        .filter(|_| !exclusive.is_empty())
+        .filter_map(|n| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &n.kind
+            else {
+                return None;
+            };
+            let ids = res_agent(agents.get(aid)?, &n.id).tools.library_item_ids;
+            let held: Vec<LibraryItemId> = (exclusive.iter())
+                .filter(|tool| ids.iter().any(|id| id == tool.as_str()))
+                .map(|tool| (*tool).clone())
+                .collect();
+            (!held.is_empty()).then(|| (n.id.clone(), held))
+        })
+        .collect();
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
     let any_granted = (flow.nodes.iter()).any(|n| tools.granted(run_id, &n.id).is_some());
     // Only the plugins some node's work, consult or Code node uses stay held for the run.
@@ -3794,6 +3831,7 @@ async fn apply_workspace_library_injection(
             BTreeMap::new(),
             holds,
             BTreeMap::new(),
+            one_at_a_time,
         );
     }
 
@@ -4117,6 +4155,7 @@ async fn apply_workspace_library_injection(
         plugin_servers,
         holds,
         node_servers,
+        one_at_a_time,
     )
 }
 
@@ -4255,7 +4294,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),
