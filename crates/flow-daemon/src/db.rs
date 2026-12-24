@@ -195,31 +195,13 @@ pub fn node_run_status_from_str(raw: &str) -> Result<NodeRunStatus, DaemonError>
 /// Pure serialization of [`AssetKind`] to its canonical SQLite text representation.
 #[must_use]
 pub const fn asset_kind_to_str(kind: AssetKind) -> &'static str {
-    match kind {
-        AssetKind::Text => "Text",
-        AssetKind::Code => "Code",
-        AssetKind::Image => "Image",
-        AssetKind::Video => "Video",
-        AssetKind::Model3d => "Model3d",
-        AssetKind::Log => "Log",
-        AssetKind::Binary => "Binary",
-    }
+    kind.as_str()
 }
 
-/// Pure parser from SQLite text representation to [`AssetKind`].
+/// Pure parser from SQLite text representation to [`AssetKind`]. It never fails: a name this
+/// build does not know is read as [`AssetKind::Binary`].
 pub fn asset_kind_from_str(raw: &str) -> Result<AssetKind, DaemonError> {
-    match raw {
-        "Text" => Ok(AssetKind::Text),
-        "Code" => Ok(AssetKind::Code),
-        "Image" => Ok(AssetKind::Image),
-        "Video" => Ok(AssetKind::Video),
-        "Model3d" => Ok(AssetKind::Model3d),
-        "Log" => Ok(AssetKind::Log),
-        "Binary" => Ok(AssetKind::Binary),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized AssetKind in database: '{other}'"
-        ))),
-    }
+    Ok(AssetKind::from_name(raw))
 }
 
 async fn connect_wal_pool(
@@ -1566,7 +1548,13 @@ const fn artifact_type_for_asset_kind(kind: AssetKind) -> ArtifactType {
         AssetKind::Log => ArtifactType::LogBundle,
         AssetKind::Code => ArtifactType::CodeDiff,
         AssetKind::Text => ArtifactType::Document,
-        AssetKind::Video | AssetKind::Model3d | AssetKind::Binary => ArtifactType::Attachment,
+        AssetKind::Video
+        | AssetKind::Model3d
+        | AssetKind::Binary
+        | AssetKind::Audio
+        | AssetKind::Font
+        | AssetKind::Scene
+        | AssetKind::Data => ArtifactType::Attachment,
     }
 }
 
@@ -1869,17 +1857,10 @@ mod tests {
             );
         }
 
-        for kind in [
-            AssetKind::Text,
-            AssetKind::Code,
-            AssetKind::Image,
-            AssetKind::Video,
-            AssetKind::Model3d,
-            AssetKind::Log,
-            AssetKind::Binary,
-        ] {
+        for kind in AssetKind::ALL {
             assert_eq!(asset_kind_from_str(asset_kind_to_str(kind))?, kind);
         }
+        assert_eq!(asset_kind_from_str("Hologram")?, AssetKind::Binary);
 
         Ok(())
     }

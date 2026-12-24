@@ -4,7 +4,6 @@ import type {
   AgentToolName,
   ApiErrorResponse,
   AssetHandle,
-  AssetKind,
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
@@ -74,6 +73,7 @@ import type {
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
   YoloConfig,
 } from '@prometheon/contracts';
+import { readAssetKind } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
@@ -281,21 +281,6 @@ function parseJsonValue(value: unknown, field: string): Value {
   throw new Error(`Expected JSON value for ${field}`);
 }
 
-function parseAssetKind(value: unknown, field: string): AssetKind {
-  switch (value) {
-    case 'Text':
-    case 'Code':
-    case 'Image':
-    case 'Video':
-    case 'Model3d':
-    case 'Log':
-    case 'Binary':
-      return value;
-    default:
-      throw new Error(`Invalid AssetKind for ${field}`);
-  }
-}
-
 export function parseEdgeKind(value: unknown, field: string): EdgeKind {
   switch (value) {
     case 'Forward':
@@ -447,7 +432,7 @@ function parseAssetHandle(value: unknown, field: string): AssetHandle {
   const rec = expectRecord(value, field);
   return {
     hash: expectString(rec.hash, `${field}.hash`),
-    kind: parseAssetKind(rec.kind, `${field}.kind`),
+    kind: readAssetKind(rec.kind),
     mime: expectString(rec.mime, `${field}.mime`),
     size_bytes: expectNumber(rec.size_bytes, `${field}.size_bytes`),
     filename: expectString(rec.filename, `${field}.filename`),

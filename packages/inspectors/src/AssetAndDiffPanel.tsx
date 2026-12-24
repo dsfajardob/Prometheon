@@ -148,6 +148,14 @@ function getAssetKindTone(kind: AssetKind): BadgeTone {
       return 'neutral';
     case 'Binary':
       return 'neutral';
+    case 'Audio':
+      return 'warning';
+    case 'Font':
+      return 'accent';
+    case 'Scene':
+      return 'accent';
+    case 'Data':
+      return 'info';
     default:
       return kind satisfies never;
   }
@@ -158,11 +166,15 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
     case 'Text':
     case 'Code':
     case 'Log':
+    case 'Data':
       return true;
     case 'Image':
     case 'Video':
     case 'Model3d':
     case 'Binary':
+    case 'Audio':
+    case 'Font':
+    case 'Scene':
       return (
         mime.startsWith('text/') ||
         mime === 'application/json' ||

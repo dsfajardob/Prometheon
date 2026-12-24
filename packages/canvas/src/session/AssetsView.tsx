@@ -6,14 +6,19 @@ import type {
   SessionAssetRecord,
   SessionViewProps,
 } from '@prometheon/contracts';
+import { ASSET_KINDS, readAssetKind } from '@prometheon/contracts';
 import {
+  AppWindow,
+  AudioLines,
   Box,
   Code2,
+  Database,
   FileArchive,
   FileText,
   Film,
   Image as ImageIcon,
   ScrollText,
+  Type as TypeIcon,
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { useSessionStore } from '@prometheon/domain';
@@ -21,16 +26,6 @@ import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'agent';
-
-const ASSET_KINDS: readonly AssetKind[] = [
-  'Image',
-  'Code',
-  'Model3d',
-  'Video',
-  'Text',
-  'Log',
-  'Binary',
-];
 
 function renderKindIcon(kind: AssetKind): ReactElement {
   switch (kind) {
@@ -48,6 +43,14 @@ function renderKindIcon(kind: AssetKind): ReactElement {
       return <FileText className="h-4 w-4 text-muted-foreground" />;
     case 'Binary':
       return <FileArchive className="h-4 w-4 text-muted-foreground" />;
+    case 'Audio':
+      return <AudioLines className="h-4 w-4 text-status-warning" />;
+    case 'Font':
+      return <TypeIcon className="h-4 w-4 text-secondary-foreground" />;
+    case 'Scene':
+      return <AppWindow className="h-4 w-4 text-status-accent" />;
+    case 'Data':
+      return <Database className="h-4 w-4 text-status-running" />;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -158,14 +161,7 @@ export function AssetsView(props: SessionViewProps): ReactElement {
           value={kindFilter}
           onChange={(e) => {
             const val = e.target.value;
-            if (val === 'ALL') {
-              setKindFilter('ALL');
-              return;
-            }
-            const found = ASSET_KINDS.find((k) => k === val);
-            if (found !== undefined) {
-              setKindFilter(found);
-            }
+            setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val));
           }}
           className={FIELD_CLASS}
         >

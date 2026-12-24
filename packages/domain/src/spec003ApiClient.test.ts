@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseFlowValue } from './apiClient';
 import { createEstimateApiClient } from './estimateApiClient';
 import { parseSession } from './spec003ApiClient';
 import { makeSession } from './testing';
@@ -46,5 +47,14 @@ describe('spec003ApiClient round team', () => {
     for (const role of ['checker', 'Owner', null, undefined]) {
       expect(() => parseSession(withRole(role))).toThrow('Invalid RoundTeamRole for Session.round_team.members[0].role');
     }
+  });
+});
+
+describe('asset kinds in both API clients', () => {
+  it.each([['Audio', 'Audio'], ['Data', 'Data'], ['Hologram', 'Binary']])('reads %s as %s and never throws', (raw, kind) => {
+    const asset = { id: 'a1', filename: 'f', kind: raw, mime: 'x/y', size_bytes: 1, producer_agent: 'p', created_at_utc_ms: 1 };
+    expect(parseSession({ ...makeSession({ id: 'ses_kind' }), assets: [asset] }).assets[0]?.kind).toBe(kind);
+    const handle = { hash: 'h', kind: raw, mime: 'x/y', size_bytes: 1, filename: 'f', producer_node: 'n' };
+    expect(parseFlowValue({ Asset: handle }, 'value')).toEqual({ Asset: { ...handle, kind } });
   });
 });
