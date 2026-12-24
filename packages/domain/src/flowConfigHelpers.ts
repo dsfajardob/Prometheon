@@ -143,6 +143,8 @@ export function cloneTurnDef(turn: FlowTurnDef): FlowTurnDef {
     ...(turn.forbid_protected_doc_edits !== undefined ? { forbid_protected_doc_edits: turn.forbid_protected_doc_edits } : {}),
     ...(turn.allow_off_round_consults !== undefined ? { allow_off_round_consults: turn.allow_off_round_consults } : {}),
     ...(turn.question_policy !== undefined ? { question_policy: turn.question_policy } : {}),
+    ...(turn.segment !== undefined ? { segment: turn.segment } : {}),
+    ...(turn.after_cadence !== undefined ? { after_cadence: turn.after_cadence } : {}),
   };
 }
 

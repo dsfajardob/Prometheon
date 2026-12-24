@@ -894,6 +894,12 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionRoundRecord>()
         .register::<crate::SessionRoundsResponse>()
         .register::<crate::StopRoundsRequest>()
+        // MIXED-01: steps before the cards and after the rounds, and what an after step is told.
+        .register::<crate::StepSegment>()
+        .register::<crate::AfterCadence>()
+        .register::<crate::RoundReport>()
+        .register::<crate::RoundCardReport>()
+        .register::<crate::RoundDeliveryReport>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

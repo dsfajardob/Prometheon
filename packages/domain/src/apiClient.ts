@@ -1,4 +1,5 @@
 import type {
+  AfterCadence,
   AgentNotRunnableReason,
   AgentOverride,
   AgentToolName,
@@ -72,6 +73,7 @@ import type {
   QuestionAskingPolicy,
   StepInputDef,
   StepMode,
+  StepSegment,
   StepSkipCondition,
   TalkDirection,
   TalkLineStepOverride,
@@ -1236,7 +1238,23 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
       ? { allow_off_round_consults: expectNullableBoolean(rec.allow_off_round_consults, `${field}.allow_off_round_consults`) }
       : {}),
     ...(rec.question_policy !== undefined ? { question_policy: parseQuestionAskingPolicy(rec.question_policy, `${field}.question_policy`) } : {}),
+    ...(rec.segment !== undefined ? { segment: parseStepSegment(rec.segment, `${field}.segment`) } : {}),
+    ...(rec.after_cadence !== undefined ? { after_cadence: parseAfterCadence(rec.after_cadence, `${field}.after_cadence`) } : {}),
   };
+}
+
+/** Where a step stands against the card rounds (`segment`). */
+function parseStepSegment(value: unknown, field: string): StepSegment | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'before' || raw === 'main' || raw === 'after') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
+}
+
+/** When an after step runs (`after_cadence`). */
+function parseAfterCadence(value: unknown, field: string): AfterCadence | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'each_round' || raw === 'session_end') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
 }
 
 /** Whether a flow's or a step's agents may ask the person (`question_policy`). */

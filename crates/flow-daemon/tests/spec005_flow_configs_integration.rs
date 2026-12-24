@@ -470,6 +470,8 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -758,6 +760,8 @@ fn build_single_agent_test_flow(
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
