@@ -141,7 +141,9 @@ function applySessionDefaults(uiMeta: FlowGraphUiMeta | null, patch: FlowSession
   if (cap !== undefined) {
     if (cap !== null) next.max_questions_per_asking = cap; else delete next.max_questions_per_asking;
   }
-  return next;
+  // Defaults the flow already has change nothing: no undo step, not dirty.
+  const keys = ['default_pins', 'default_responder_agent_id', 'question_policy', 'max_questions_per_asking'] as const;
+  return keys.every((key) => JSON.stringify(uiMeta?.[key]) === JSON.stringify(next[key])) ? null : next;
 }
 
 /** The step with its own `question_policy` set, or its key removed for `null`; unchanged for `undefined`. */
