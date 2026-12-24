@@ -1,18 +1,20 @@
 # STATUS
 
-Updated 2026-12-22. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-24. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
-## RESUME HERE (active Line A session, 2026-12-22)
-Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in `.worktrees/_orchestration/recheck/`.
-- **Features Completed & Merged:**
-  - **`FTR-ENVIRONMENT` (`10/10`):** Merged onto `dev` (`e7397636`, **schema 38**; whole-feature review `SHIP` + full `--rust` gate). `fix/active-nodes-work-only` retired.
-  - **`FTR-COACH` (`01..06`):** `01..05` on `epic/EPC-014-prompt-lab-plugin` (`97e9bc67`, 10-PNG check + full gate); `COACH-06` merged (`6fb03a2b`). Only `COACH-07` remains (post-H4 `holds_tool_limits`).
-  - **`FTR-ATTENTION` (`8/8`) & `FTR-ORCHESTRATOR` (`12/12` + Decisions 1 & 2):** Whole-feature reviews `SHIP`, isolated browser checks (0 console errors), and full `--rust` gates PASSED; merged with `CHAT` (`6/6`) into `epic/EPC-011-human-coordination` (`5d63050f`).
-  - **`FTR-KEYS` (`6/6`), `FTR-CUSTOM` (`7/7`) & `FTR-CONTEXT` (`8/8`):** All 21 rows browser-checked (0 console errors), full-gated & merged into `epic/EPC-006-custom-and-composite-work` (`9a4b943b`).
-  - **Other merged tasks:** `MASKING-01..06` (`37b5ec08`), `QUESTIONS` `12/13` (`d3daf752`), `INSIDE` `17/25` (`1edbbada`, `03B/03C/06C/06D` done), `ASSET-01` (`5ad6f192`), `ASSETPATH-03F` (`3a5809d3`).
-- **Stopped at 98% Gemini weekly quota (`2%` remaining, 2026-12-22 16:18 -05:00):** `QUESTIONS-05` (`13/13`) is **BUILT & FAST-GATED (`exit 0`)** at `1ee275db` in `.worktrees/QUESTIONS-05` (`handover/QUESTIONS-05.md`). Next on resume: review `1ee275db` -> merge & tick `QUESTIONS-05` (`576/844`) -> `QUESTIONS-GATE` + **H4** (`EPC-011` -> `dev`, schema 41) -> `COACH-07` (`EPC-014` -> `dev`, schema 42).
+## RESUME HERE (active Line A session, 2026-12-24, Opus only)
+Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
+- **H4 in progress:** `QUESTIONS-05` merged (`45468054`, 13/13); `FTR-QUESTIONS` merged into `epic/EPC-011`. Gate
+  branch `gate/EPC-011-dev` (`.worktrees/EPIC-011-DEV`, `4999bd8d`) = `dev` + EPC-011 (+ LIVE), conflicts
+  settled, **workspace schema 41** (38 env audit, 39 chats, 40 questions, 41 events index). Running: full
+  `--rust` gate, epic review (`_orchestration/reviews/EPC-011-epic.md`). Then browser check of QUESTIONS screens,
+  fix round if needed, fast-forward `dev`.
+- **Building:** `INSIDE-04B` (`.worktrees/INSIDE-04B`), `ROUND-01` (`.worktrees/ROUND-01`, on new
+  `feature/EPC-006-ROUND`).
+- **Next:** `COACH-07` after H4 (EPC-014 -> dev, schema 42); `INSIDE-06F`, `06G`, `07D` -> H6; `MASKING-07`;
+  `ROUND-01B..04E` -> H8; then `CHANGES`, `MIXED`, `NESTED`, `HANDOVER`, `TREE` (H9) and EPC-015.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -45,5 +47,5 @@ Read `.worktrees/_orchestration/handover/_ORCHESTRATOR.md` and feature notes in 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-575 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+576 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
