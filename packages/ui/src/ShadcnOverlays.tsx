@@ -345,7 +345,9 @@ export function DialogContent(props: DialogContentProps): ReactElement {
             : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+          'relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+          // `cn` joins without merging, so a caller's own width must replace the default, not compete with it.
+          className?.includes('max-w-') === true ? null : 'max-w-lg',
           className,
         )}
       >

@@ -1060,7 +1060,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       </div>
 
       <Dialog open={shownPluginPage !== undefined} onOpenChange={(open): void => { if (!open) setOpenPluginPage(null); }}>
-        <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl" testId="plugin-page">
+        <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl overflow-y-auto p-6" testId="plugin-page">
           {shownPluginPage !== undefined && pluginPageHost !== null ? (
             <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} unavailable={activeProjectId === null ? 'Open a project to see this.' : null} />
           ) : null}

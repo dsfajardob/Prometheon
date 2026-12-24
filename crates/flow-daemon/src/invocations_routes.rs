@@ -39,7 +39,7 @@ pub fn invocations_router() -> Router<AppState> {
 
 /// Which invocations [`read_invocations`] returns.
 #[derive(Clone, Copy)]
-enum InvocationScope {
+pub(crate) enum InvocationScope {
     One,
     Run,
     Session,
@@ -51,7 +51,7 @@ fn parse_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>) -> 
 }
 
 /// Invocation records of one workspace store, each with its tokens per model.
-async fn read_invocations(
+pub(crate) async fn read_invocations(
     db: &crate::WorkspaceDb,
     scope: InvocationScope,
     key: &str,

@@ -14,8 +14,8 @@ use flow_contracts::{
     AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
     ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
     FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
-    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef,
-    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
+    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabReviewId,
+    LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
     LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
     NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
     Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
@@ -921,6 +921,9 @@ pub enum RunLaunch {
         agent: Option<Box<AgentProfile>>,
         /// The Prompt Lab cell it runs for: it takes a place from the pool like any run.
         lab: Option<LabRunRef>,
+        /// The Prompt Lab review it runs for: it takes a place from the pool as a lab run does.
+        /// Never set together with `lab`.
+        review: Option<LabReviewId>,
     },
 }
 
@@ -1494,6 +1497,8 @@ impl RunManager {
             RunLaunch::Trial {
                 workspace_root,
                 brief,
+                lab,
+                review,
                 ..
             } => {
                 if brief.trim().is_empty() {
@@ -1501,6 +1506,13 @@ impl RunManager {
                         "brief",
                         "required",
                         "Provide a non-empty trial brief",
+                    )));
+                }
+                if lab.is_some() && review.is_some() {
+                    return Err(StartRunError::Spec002(field_err(
+                        "review",
+                        "lab_and_review",
+                        "A trial runs for a lab cell or for a review, never both",
                     )));
                 }
                 validate_run_workspace(workspace_root, data_dir).await?
@@ -1555,9 +1567,9 @@ impl RunManager {
         };
 
         let is_trial = matches!(&launch, RunLaunch::Trial { .. });
-        let lab = match &launch {
-            RunLaunch::Trial { lab, .. } => lab.clone(),
-            RunLaunch::Graph { .. } | RunLaunch::Config { .. } => None,
+        let (lab, review) = match &launch {
+            RunLaunch::Trial { lab, review, .. } => (lab.clone(), review.clone()),
+            RunLaunch::Graph { .. } | RunLaunch::Config { .. } => (None, None),
         };
         let git_workspace = if is_trial {
             None
@@ -1734,6 +1746,7 @@ impl RunManager {
                 brief,
                 agent,
                 lab: _,
+                review: _,
             } => {
                 if let Some(agent) = agent {
                     agents_btree.insert(agent_id.clone(), *agent);
@@ -2160,7 +2173,8 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
-            bypass: (is_trial && lab.is_none()).then_some(PermitBypassReason::Trial),
+            bypass: (is_trial && lab.is_none() && review.is_none())
+                .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
@@ -2287,6 +2301,9 @@ impl RunManager {
                 let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
                 if let Some(lab) = &lab {
                     db.set_trial_lab(&run_id, lab).await?;
+                }
+                if let Some(review) = &review {
+                    db.set_trial_review(&run_id, review).await?;
                 }
                 (ws, Some(ctx))
             }
