@@ -83,6 +83,7 @@ pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod process_command_routes;
 pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;

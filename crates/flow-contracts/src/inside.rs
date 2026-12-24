@@ -513,6 +513,28 @@ pub struct SubRunDetailResponse {
     pub transcript_blob: Option<InspectableBlobRef>,
 }
 
+/// The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
+/// named by its row (`pid` with `first_seen_utc_ms`). The start token is the stored row's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProcessCommandLineRequest {
+    pub pid: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub first_seen_utc_ms: i64,
+}
+
+/// The full command line of a running process, read from the system when it was asked for and
+/// masked by the daemon. It is kept nowhere (no store, event, log or cache), so it derives no
+/// `Debug` and no `Clone`: show it, never copy it into a store.
+#[derive(Serialize, Deserialize, Type)]
+pub struct ProcessCommandLineResponse {
+    /// `argv[0]` first, each argument on its own (an argument can hold spaces).
+    pub arguments: Vec<String>,
+    /// The last argument was cut at the size bound; its end is hidden.
+    pub cut: bool,
+    /// The arguments past the bounds: counted, not given.
+    pub more: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
