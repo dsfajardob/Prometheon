@@ -34,7 +34,9 @@ use flow_contracts::{
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
-use flow_contracts::{LimitKind, SessionStop, StopCause, StopWhen};
+use flow_contracts::{
+    LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
+};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     coordinator::continuations_restarting_with_loop,
@@ -138,6 +140,9 @@ pub struct SessionDrivers {
     asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
     /// Chosen-not-started cards returned out of the active round, kept across driver passes.
     unselected: Arc<Unselected>,
+    /// The wait of each session between two rounds: when its next round is due, and the task
+    /// that wakes its driver then ([`Self::wake_at`]).
+    waits: Arc<Mutex<HashMap<SessionId, (i64, tokio::task::AbortHandle)>>>,
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
@@ -267,7 +272,12 @@ impl SessionDrivers {
                     ))
                     .await
                     {
-                        Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
+                        Ok((held, due)) => {
+                            if let Some(at) = due {
+                                drivers.wake_at(&sid, (&store, &runs), at);
+                            }
+                            held && !drivers.park(&sid, (&store, &runs), cleared)
+                        }
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
                             asks.refuse(&err.to_string());
@@ -443,6 +453,40 @@ impl SessionDrivers {
             .0
             .insert(sid.clone(), (Arc::clone(store), Arc::clone(runs)));
         true
+    }
+
+    /// Wakes the driver of `sid` at `at` (UTC ms), when its next round is due: one wait a
+    /// session, a new time replacing the one before. It reads the wall clock every second, so a
+    /// computer that slept still wakes it on time, and it ends with the daemon, starting nothing.
+    fn wake_at(
+        &self,
+        sid: &SessionId,
+        (store, runs): (&Arc<WorkspaceStore>, &Arc<RunManager>),
+        at: i64,
+    ) {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        if (waits.get(sid)).is_some_and(|(due, task)| *due == at && !task.is_finished()) {
+            return;
+        }
+        let (me, id) = (self.clone(), sid.clone());
+        let (store, runs) = (Arc::clone(store), Arc::clone(runs));
+        let task = tokio::spawn(async move {
+            loop {
+                let left = at.saturating_sub(now_utc_ms());
+                if runs.stopping() {
+                    return;
+                }
+                if left <= 0 {
+                    break;
+                }
+                let slice = u64::try_from(left.min(1000)).unwrap_or(1000);
+                tokio::time::sleep(Duration::from_millis(slice)).await;
+            }
+            me.ensure(store, runs, id).await;
+        });
+        if let Some((_, before)) = waits.insert(sid.clone(), (at, task.abort_handle())) {
+            before.abort();
+        }
     }
 
     /// A plan limit hold cleared: every parked session goes over its work again.
@@ -621,6 +665,8 @@ struct Driver {
     /// Chosen-not-started cards returned out of the active round, kept across driver passes.
     unselected: Arc<Unselected>,
     turn_progress: BTreeMap<TurnId, (u32, u32)>,
+    /// When the next round is due, while the session waits between two rounds.
+    wake_at: Option<i64>,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -691,7 +737,7 @@ const RETURNED_CUT: &str = "Stopped: the card was returned to the Backlog";
 const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longer be finished";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
-/// `true` when YOLO stopped on a plan limit.
+/// whether YOLO stopped on a plan limit, and when the next round is due if the session waits.
 async fn drive(
     store: &Arc<WorkspaceStore>,
     (runs, held, asks, unselected): (
@@ -703,7 +749,7 @@ async fn drive(
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
-) -> Result<bool, DaemonError> {
+) -> Result<(bool, Option<i64>), DaemonError> {
     let Some(mut d) = Box::pin(Driver::rebuild(
         store,
         (runs, held, asks, unselected),
@@ -713,14 +759,14 @@ async fn drive(
     .await?
     else {
         asks.refuse("this session has no flow to drive");
-        return Ok(false);
+        return Ok((false, None));
     };
     let passed = Box::pin(d.pass(ready)).await;
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
     }
-    passed.map(|()| d.limit_held)
+    passed.map(|()| (d.limit_held, d.wake_at))
 }
 
 impl Driver {
@@ -1020,6 +1066,14 @@ impl Driver {
         .await?;
         for ev in skip_evs {
             self.event(ev, None).await?;
+        }
+        // Stopped now: the round it cut ends as stopped once its runs are recorded.
+        let cut_round = self.ended == Some(SessionStatus::Stopped)
+            && !self.state.stopped
+            && self.state.repeating().is_some()
+            && self.state.ended_round != Some(self.state.round);
+        if cut_round {
+            Box::pin(self.close_round(self.state.round, RoundEnding::Stopped)).await?;
         }
         Ok(())
     }
@@ -2052,6 +2106,7 @@ impl Driver {
             starts: Vec::new(),
             unselected: Arc::clone(unselected),
             turn_progress,
+            wake_at: None,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -2381,9 +2436,13 @@ impl Driver {
             .filter(|_| repeats)
             .map(|t| t.turn_id.clone())
             .collect();
+        self.wake_at = None;
         self.edit(|s| {
             s.current_round = round;
             s.round_team = Some(team.clone());
+            if let Some(repeat) = &mut s.repeat_state {
+                repeat.next_round_at_utc_ms = None;
+            }
             settle_running(s);
             let now = now_utc_ms();
             for turn in s.turns.iter_mut().filter(|t| again.contains(&t.id)) {
@@ -2403,13 +2462,18 @@ impl Driver {
         self.event(SessionEvent::RoundStarted { round }, None).await
     }
 
-    /// Ends `round`, the current one: its row is closed with how it ended and the tokens its
-    /// runs used, then `RoundEnded` is logged and applied, once.
+    /// Ends `round`, the current one, as the state says it ended ([`Self::close_round`]).
     async fn end_round(&mut self, round: u32) -> Result<(), DaemonError> {
+        let ending = round_ending(&self.state, round);
+        self.close_round(round, ending).await
+    }
+
+    /// Ends `round`, the current one, as `ending`: its row is closed with the tokens its runs
+    /// used, then `RoundEnded` is logged and applied, once.
+    async fn close_round(&mut self, round: u32, ending: RoundEnding) -> Result<(), DaemonError> {
         let Some(number) = NonZeroU32::new(round).filter(|_| self.state.round == round) else {
             return Ok(());
         };
-        let ending = round_ending(&self.state, round);
         let db = self.store.db();
         let tokens = round_tokens(db, &self.sid, round).await?;
         let closed = (ending, None);
@@ -2428,6 +2492,45 @@ impl Driver {
         Ok(())
     }
 
+    /// Holds back `round` of a session that repeats (`Some`: no round started). A stop the
+    /// person asked for after the round that ended is applied first (`Some(true)`: decided
+    /// again). Before its planned time, the end of the round before plus the wait, the session
+    /// is between rounds: that round closes, the time is stored once and the driver is woken
+    /// then (`Some(false)`). `None`: the round starts now.
+    async fn hold_round(&mut self, round: u32) -> Result<Option<bool>, DaemonError> {
+        let Some(delay) = (self.state.repeating().map(|p| p.delay_ms)).filter(|_| round > 1) else {
+            return Ok(None);
+        };
+        let session = self.session().await?;
+        let repeat = session.repeat_state.unwrap_or_default();
+        if let Some(after) = repeat
+            .stop_after_round
+            .filter(|_| self.state.stop_after.is_none())
+        {
+            self.apply(EngineEvent::StopAsked { round: after.get() })?;
+            return Ok(Some(true));
+        }
+        let at = match repeat.next_round_at_utc_ms {
+            Some(at) => at,
+            None if delay == 0 => return Ok(None),
+            None => {
+                // The round that ended closes now: the wait counts from its end.
+                Box::pin(self.end_round(round.saturating_sub(1))).await?;
+                now_utc_ms().saturating_add(i64::try_from(delay).unwrap_or(i64::MAX))
+            }
+        };
+        if at <= now_utc_ms() {
+            return Ok(None);
+        }
+        if session.status != SessionStatus::BetweenRounds || repeat.next_round_at_utc_ms.is_none() {
+            // The status follows the stored time ([`edit_session_logged`]).
+            self.edit(|s| s.repeat_state.get_or_insert_default().next_round_at_utc_ms = Some(at))
+                .await?;
+        }
+        self.wake_at = Some(at);
+        Ok(Some(false))
+    }
+
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
         if let EngineCommand::MoveCard {
             card_id,
@@ -2437,7 +2540,12 @@ impl Driver {
             return Box::pin(self.block_waiting(card_id)).await;
         }
         match command {
-            EngineCommand::StartRound { round } => Box::pin(self.start_round(round)).await?,
+            EngineCommand::StartRound { round } => {
+                if let Some(decided) = Box::pin(self.hold_round(round)).await? {
+                    return Ok(decided);
+                }
+                Box::pin(self.start_round(round)).await?;
+            }
             EngineCommand::StartTurn {
                 key,
                 step_id,
@@ -2562,6 +2670,9 @@ impl Driver {
                     let stopped = status == SessionStatus::Stopped;
                     self.edit(|s| {
                         s.stop = stop.clone().or_else(|| s.stop.take());
+                        if let Some(repeat) = &mut s.repeat_state {
+                            repeat.next_round_at_utc_ms = None;
+                        }
                         settle_running(s);
                         let now = now_utc_ms();
                         let waiting = s
@@ -8523,9 +8634,12 @@ async fn edit_session_logged(
             || session.status == SessionStatus::Cancelled
             || finished_by_user(&session);
         let blocked = (session.blocked_by.as_ref()).is_some_and(|b| !b.is_empty());
+        let waits = (session.repeat_state).is_some_and(|r| r.next_round_at_utc_ms.is_some());
         session.status = match ended {
             Some(ended) => ended,
             None if held => session.status,
+            // Its next round is due later: it waits between rounds ([`Driver::hold_round`]).
+            None if waits => SessionStatus::BetweenRounds,
             None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
             None if driving && computed == SessionStatus::Completed => SessionStatus::Running,
             None => computed,
@@ -8598,9 +8712,26 @@ fn kept_attempts(checkpoints: &[SessionCheckpoint]) -> BTreeSet<usize> {
     latest.into_values().collect()
 }
 
-/// Why a session that repeats stopped with `status`: at the cap of its rounds, or after the
-/// round the person asked it to stop after. `None` for any other end.
+/// Why a session stopped with `status`: "Stop here" at a gate, or, in a session that repeats, at
+/// the cap of its rounds or after the round the person asked it to stop after. `None` for any
+/// other end.
 fn session_stop(state: &SessionState, status: SessionStatus, at: i64) -> Option<SessionStop> {
+    let gate = (state.gates.iter().rev()).find(|g| g.decision == Some(GateDecision::Stop));
+    if let Some(gate) = gate.filter(|_| state.stopped && status == SessionStatus::Stopped) {
+        let turn_id = gate.gate.turn_id.clone();
+        let step = (turn_id.as_ref()).and_then(|t| state.turn(t));
+        let reason = format!(
+            "Stopped at '{}'.",
+            step.map_or("", |t| t.step.title.as_str())
+        );
+        return Some(SessionStop {
+            cause: StopCause::Gate,
+            round: state.round,
+            turn_id,
+            reason: reason.chars().take(STOP_REASON_MAX_CHARS).collect(),
+            at_utc_ms: at,
+        });
+    }
     let plan = state.repeating()?;
     let (cause, reason) = if status == SessionStatus::StoppedAtLimit {
         let kind = LimitKind::Rounds;

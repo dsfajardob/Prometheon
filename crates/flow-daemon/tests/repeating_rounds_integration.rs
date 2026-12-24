@@ -10,7 +10,8 @@
 //! `tests/fixtures/fake-rounds-team.mjs`, which answers only from what it was handed: its prompt
 //! and its run key. The flow `flw_rounds` has two steps: `one` runs `a`, `two` runs `b` then
 //! `c`; Start hands the session's input to `a` and `b`, and a Next round edge hands `c`'s value
-//! to `a`. The flow repeats 3 rounds.
+//! to `a`. The flow repeats 3 rounds. The wait between two rounds, Start now and Stop are
+//! ROUND-03B's.
 
 mod support;
 
@@ -29,7 +30,7 @@ use axum::{
 use flow_contracts::{
     CardExecutionState, CliProviderDetector, EventFilter, EventPayload, EventStore, FlowConfigFile,
     FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session, SessionEvent,
-    SessionStatus, TurnStatus, session_runtime::PauseReason,
+    SessionStatus, TurnStatus, now_utc_ms, session_runtime::PauseReason,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, start_daemon_with_detector,
@@ -78,6 +79,11 @@ impl Rig {
     /// The daemon over `<root>/ws` (not a Git repository) and the flow; `extra` adds to the
     /// main prompt of a node.
     async fn boot(root: &Path, extra: &[(&str, String)]) -> TestResult<Self> {
+        Self::boot_with(root, extra, Value::Null).await
+    }
+
+    /// [`Self::boot`] with `gate` on the step `two`.
+    async fn boot_with(root: &Path, extra: &[(&str, String)], gate: Value) -> TestResult<Self> {
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
         let fake = std::fs::canonicalize(fake.join("fake-rounds-team.mjs"))?;
         let cli = root.join("claude");
@@ -119,7 +125,7 @@ impl Rig {
             "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
             "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
             "turns": [{"id": "one", "order_index": 1, "title": "one", "description": ""},
-                {"id": "two", "order_index": 2, "title": "two", "description": ""}],
+                {"id": "two", "order_index": 2, "title": "two", "description": "", "gate": gate}],
             "agents": agents, "inputs": [], "loops": [],
             "connections": [link(("start", "out"), ("a", "prompt"), "OutputHandoff"),
                 link(("start", "out"), ("b", "prompt"), "OutputHandoff"),
@@ -463,4 +469,329 @@ impl EndedLike for SessionStatus {
                 | SessionStatus::Failed
         )
     }
+}
+
+/// A session of `rig` started with `repeat`; its id.
+async fn started(rig: &Rig, repeat: Value) -> TestResult<String> {
+    let (code, body) = rig.start(json!({"repeat": repeat})).await?;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    Ok(body["id"].as_str().ok_or("no id")?.to_owned())
+}
+
+/// POST `/api/sessions/{sid}/{what}`.
+async fn post(rig: &Rig, sid: &str, what: &str, body: Value) -> TestResult<(StatusCode, Value)> {
+    send(
+        &rig.d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/{what}"),
+        body,
+    )
+    .await
+}
+
+/// When the next round of `s` is due.
+fn due(s: &Session) -> Option<i64> {
+    s.repeat_state.and_then(|r| r.next_round_at_utc_ms)
+}
+
+/// The rounds of `sid` once `n` of them ended (at most 10 s).
+async fn ended_rounds(rig: &Rig, sid: &str, n: usize) -> TestResult<Value> {
+    let mut rounds = Value::Null;
+    for _ in 0..100 {
+        rounds = rig.get(&format!("/api/sessions/{sid}/rounds")).await?;
+        if endings(&rounds).iter().filter(|e| e.is_string()).count() == n {
+            return Ok(rounds);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("{n} rounds never ended: {rounds}").into())
+}
+
+/// When round `n` (from 1) of `rounds` started and ended.
+fn times(rounds: &Value, n: usize) -> (Option<i64>, Option<i64>) {
+    let r = &rounds["rounds"][n.saturating_sub(1)];
+    (
+        r["started_at_utc_ms"].as_i64(),
+        r["ended_at_utc_ms"].as_i64(),
+    )
+}
+
+#[tokio::test]
+async fn the_next_round_waits_its_time_from_the_end_of_the_round_and_a_get_moves_nothing()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let rig = Rig::boot(&root, &[]).await?;
+    let repeat = json!({"mode": {"kind": "rounds", "count": 2}, "delay_secs": 2});
+    let sid = started(&rig, repeat).await?;
+    rig.wait(&sid, |s| s.status == SessionStatus::BetweenRounds)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let s: Session = serde_json::from_value(rig.get(&format!("/api/sessions/{sid}")).await?)?;
+    let at = due(&s).ok_or("no time")?;
+    let ended = times(&ended_rounds(&rig, &sid, 1).await?, 1)
+        .1
+        .ok_or("round 1 open")?;
+    assert!((2000..2500).contains(&(at - ended)), "{at} {ended}");
+    // Reads while it waits change nothing and start nothing.
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.get(&format!("/api/sessions/{sid}/rounds")).await?;
+        let again: Session =
+            serde_json::from_value(rig.get(&format!("/api/sessions/{sid}")).await?)?;
+        assert_eq!(
+            (again.status, again.updated_at_utc_ms),
+            (s.status, s.updated_at_utc_ms)
+        );
+    }
+    let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+    assert_eq!((s.status, due(&s)), (SessionStatus::Completed, None));
+    let second = times(&ended_rounds(&rig, &sid, 2).await?, 2).0;
+    assert!(second >= Some(at), "{second:?} {at}");
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn start_now_starts_the_next_round_and_stop_after_this_round_lets_it_finish() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (hold_a, hold_b) = (root.join("hold_a"), root.join("hold_b"));
+    let hold = |n: u32, p: &Path| format!("HOLD_IN_ROUND {n} WHILE {}", p.display());
+    let rig = Rig::boot(&root, &[("a", hold(2, &hold_a)), ("b", hold(1, &hold_b))]).await?;
+    std::fs::write(&hold_a, "")?;
+    let repeat = json!({"mode": {"kind": "rounds", "count": 3}, "delay_secs": 600});
+    let sid = started(&rig, repeat).await?;
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::BetweenRounds)
+        .await?;
+    let at = due(&s).ok_or("no time")?;
+    let (code, body) = post(&rig, &sid, "rounds/start-now", Value::Null).await?;
+    assert_eq!(
+        (code, &body["id"]),
+        (StatusCode::ACCEPTED, &json!(sid)),
+        "{body}"
+    );
+    wait_for_file(&root.join("hold_a.held")).await?;
+    let rounds = rig.get(&format!("/api/sessions/{sid}/rounds")).await?;
+    assert!(times(&rounds, 2).0 < Some(at), "{rounds}");
+    // Round 2 runs: it is not between rounds, and a stop after it lets it finish.
+    let (code, body) = post(&rig, &sid, "rounds/start-now", Value::Null).await?;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    let after = json!({"when": "after_round"});
+    let (code, body) = post(&rig, &sid, "rounds/stop", after.clone()).await?;
+    assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["repeat_state"]["stop_after_round"], json!(2), "{body}");
+    std::fs::remove_file(&hold_a)?;
+    let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+    let stop = serde_json::to_value(s.stop)?;
+    let by_you = json!({"cause": "user", "when": "after_round"});
+    assert_eq!(
+        (s.status, &stop["cause"], &stop["reason"], &stop["round"]),
+        (
+            SessionStatus::Stopped,
+            &by_you,
+            &json!("Stopped by you."),
+            &json!(2)
+        )
+    );
+    let rounds = ended_rounds(&rig, &sid, 2).await?;
+    assert_eq!(endings(&rounds), vec![json!("completed"); 2]);
+    assert_eq!((rig.calls("c", 2), rig.calls("a", 3)), (1, 0));
+    // An ended session, then one that runs once: both refused.
+    std::fs::remove_file(root.join("hold_b.held"))?;
+    std::fs::write(&hold_b, "")?;
+    let once = started(&rig, json!({"mode": {"kind": "once"}})).await?;
+    wait_for_file(&root.join("hold_b.held")).await?;
+    let now = json!({"when": "now"});
+    let cases = [
+        (
+            &sid,
+            "rounds/start-now",
+            Value::Null,
+            "This session is not between rounds.",
+        ),
+        (&sid, "rounds/stop", after.clone(), "The session has ended."),
+        (
+            &once,
+            "rounds/start-now",
+            Value::Null,
+            "This session is not between rounds.",
+        ),
+        (&once, "rounds/stop", after, "This session does not repeat."),
+        (&once, "rounds/stop", now, "This session does not repeat."),
+    ];
+    for (id, what, body, why) in cases {
+        let (code, body) = post(&rig, id, what, body).await?;
+        assert_eq!(code, StatusCode::CONFLICT, "{what}: {body}");
+        assert!(body.to_string().contains(why), "{what}: {body}");
+    }
+    std::fs::remove_file(&hold_b)?;
+    rig.wait(&once, |s| s.status.is_ended_like()).await?;
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_now_cuts_the_run_skips_the_steps_not_done_and_ends_stopped() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let hold_a = root.join("hold_a");
+    std::fs::write(&hold_a, "")?;
+    let held = format!("HOLD_IN_ROUND 2 WHILE {}", hold_a.display());
+    let rig = Rig::boot(&root, &[("a", held)]).await?;
+    let sid = started(&rig, json!({"mode": {"kind": "rounds", "count": 3}})).await?;
+    wait_for_file(&root.join("hold_a.held")).await?;
+    let (code, body) = post(&rig, &sid, "rounds/stop", json!({"when": "now"})).await?;
+    assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+    let skipped = |s: &Session| s.turns.iter().all(|t| t.status == TurnStatus::Skipped);
+    let s = rig
+        .wait(&sid, |s| s.status.is_ended_like() && skipped(s))
+        .await?;
+    // The fake still held when its run ended: it was cut.
+    assert!(hold_a.exists());
+    let stop = serde_json::to_value(s.stop)?;
+    let by_you = json!({"cause": "user", "when": "now"});
+    assert_eq!(
+        (s.status, &stop["cause"], &stop["round"]),
+        (SessionStatus::Stopped, &by_you, &json!(2))
+    );
+    let rounds = ended_rounds(&rig, &sid, 2).await?;
+    assert_eq!(endings(&rounds), [json!("completed"), json!("stopped")]);
+    assert_eq!(rig.calls("b", 2), 0);
+    std::fs::remove_file(&hold_a)?;
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pause_or_an_emergency_stop_between_rounds_holds_the_next_round() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let rig = Rig::boot(&root, &[]).await?;
+    let repeat = json!({"mode": {"kind": "rounds", "count": 3}, "delay_secs": 2});
+    let sid = started(&rig, repeat).await?;
+    // Paused and resumed before the time: the round waits the rest.
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::BetweenRounds)
+        .await?;
+    let at = due(&s).ok_or("no time")?;
+    assert_eq!(
+        post(&rig, &sid, "pause", json!({})).await?.0,
+        StatusCode::ACCEPTED
+    );
+    rig.wait(&sid, |s| s.status == SessionStatus::Paused)
+        .await?;
+    assert_eq!(
+        post(&rig, &sid, "resume", json!({})).await?.0,
+        StatusCode::ACCEPTED
+    );
+    assert!(now_utc_ms() < at, "the resume came after the time");
+    rig.wait(&sid, |s| s.current_round == 2).await?;
+    let second = times(&rig.get(&format!("/api/sessions/{sid}/rounds")).await?, 2).0;
+    assert!(second >= Some(at), "{second:?} {at}");
+    // An emergency stop: no round starts when the time comes; a resume after it starts it.
+    let between = |s: &Session| s.status == SessionStatus::BetweenRounds && s.current_round == 2;
+    let at = due(&rig.wait(&sid, between).await?).ok_or("no time")?;
+    send(&rig.d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::Paused)
+        .await?;
+    assert_eq!(s.pause_reason, Some(PauseReason::EmergencyStop));
+    let past = u64::try_from(at.saturating_sub(now_utc_ms()).max(0))?.saturating_add(300);
+    tokio::time::sleep(Duration::from_millis(past)).await;
+    let s: Session = serde_json::from_value(rig.get(&format!("/api/sessions/{sid}")).await?)?;
+    assert_eq!(
+        (s.status, s.current_round, rig.calls("a", 3)),
+        (SessionStatus::Paused, 2, 0)
+    );
+    let resumed = now_utc_ms();
+    assert_eq!(
+        post(&rig, &sid, "resume", json!({})).await?.0,
+        StatusCode::ACCEPTED
+    );
+    let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+    assert_eq!(s.status, SessionStatus::Completed);
+    let third = times(&ended_rounds(&rig, &sid, 3).await?, 3)
+        .0
+        .ok_or("no round 3")?;
+    assert!(third - resumed < 1500, "{third} {resumed}");
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_between_rounds_pauses_and_the_resumed_wait_starts_the_round_when_due()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let rig = Rig::boot(&root, &[]).await?;
+    let repeat = json!({"mode": {"kind": "rounds", "count": 2}, "delay_secs": 3});
+    let sid = started(&rig, repeat).await?;
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::BetweenRounds)
+        .await?;
+    let at = due(&s).ok_or("no time")?;
+    // The wait ends with the daemon; the next one finds the session paused for the restart.
+    let Rig { d, root, project } = rig;
+    d.shutdown().await;
+    let rig = Rig {
+        d: daemon(&root).await?,
+        root,
+        project,
+    };
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::Paused)
+        .await?;
+    assert_eq!(
+        (s.pause_reason.clone(), due(&s)),
+        (Some(PauseReason::Restart), Some(at))
+    );
+    assert!(now_utc_ms() < at, "the restart took longer than the wait");
+    assert_eq!(
+        post(&rig, &sid, "resume", json!({})).await?.0,
+        StatusCode::ACCEPTED
+    );
+    let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+    assert_eq!(s.status, SessionStatus::Completed);
+    let second = times(&ended_rounds(&rig, &sid, 2).await?, 2).0;
+    assert!(second >= Some(at), "{second:?} {at}");
+    // Only the resumed wait started round 2: the first daemon's left nothing behind.
+    assert_eq!(rig.calls("a", 2), 1);
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_here_at_a_gate_says_where_the_session_stopped() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let gate = json!({"kind": "pre_turn_wait_for_me"});
+    let rig = Rig::boot_with(&root, &[], gate).await?;
+    let sid = started(&rig, json!({"mode": {"kind": "rounds", "count": 2}})).await?;
+    rig.wait(&sid, |s| s.status == SessionStatus::NeedsYou)
+        .await?;
+    let items = rig.get("/api/attention").await?;
+    let item = (items.as_array().into_iter().flatten())
+        .find(|i| i["session_id"] == json!(sid) && i["gate"].is_object())
+        .ok_or("no gate")?;
+    let gate_id = item["gate"]["gate_id"].as_str().ok_or("no gate id")?;
+    let stop = json!({"expected_version": 1, "decision": {"decision": "stop"}});
+    let (code, body) = post(&rig, &sid, &format!("gates/{gate_id}/decide"), stop).await?;
+    assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+    let s = rig
+        .wait(&sid, |s| s.status == SessionStatus::Stopped)
+        .await?;
+    let two = s.turns.iter().find(|t| t.title == "two").ok_or("no turn")?;
+    let stop = serde_json::to_value(&s.stop)?;
+    assert_eq!(
+        (&stop["cause"], &stop["turn_id"], &stop["reason"]),
+        (
+            &json!({"cause": "gate"}),
+            &json!(two.id),
+            &json!("Stopped at 'two'.")
+        )
+    );
+    rig.d.shutdown().await;
+    Ok(())
 }
