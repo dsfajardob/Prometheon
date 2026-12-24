@@ -57,10 +57,11 @@ describe('Custom turns in session screens (1440x900)', () => {
     const failedSession = sessionForFlow({ wait_for_me: true }, 'Failed');
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
       if (url.endsWith('/api/attention')) {
-        return new Response(JSON.stringify(openGates.map((g) => ({
+        // The route answers the three lists (items, notices, activity) since EPC-011.
+        return new Response(JSON.stringify({ items: openGates.map((g) => ({
           id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Custom', project_name: 'demo',
           turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Continue', waiting_since_utc_ms: 1, gate: g,
-        }))), { status: 200 });
+        })), notices: [], activity: [] }), { status: 200 });
       }
       if (init?.method === 'POST') posts.push({ url, body: typeof init.body === 'string' && init.body.length > 0 ? JSON.parse(init.body) : null });
       return new Response(JSON.stringify(failedSession), { status: 200 });
