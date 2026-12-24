@@ -9,7 +9,9 @@
 //! ASSET-03D: the asset tools reach an asset worker and nobody else. One session step run of
 //! fake `codex` CLIs (no MCP: they call through `prometheon-tool` on `PATH`): a plain CLI agent
 //! and an asset worker on a talk line, the worker again in a step whose `app_tools` keep only
-//! `list_templates`, and in one whose `app_tools` keep none. Fake CLIs only.
+//! `list_templates`, and in one whose `app_tools` keep none. ASSET-03E: in the same run a worker
+//! hands in the PNG its CLI wrote, and one whose CLI makes no pictures asks for one; then the
+//! tools are called directly for the candidates, the tries and every refusal. Fake CLIs only.
 
 mod support;
 
@@ -20,14 +22,20 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    ArtifactFilter, AssetSource, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, NodeId, NodeKind,
-    NodePosition, OutputKind, PortId, RunDetailsResponse, RunStatus, SessionId, TurnId,
-    WorkspacePaths, default_ports_for_kind, ports,
+    AgentId, ArtifactFilter, AssetSource, AssetStore as _, EdgeKind, FlowEdge, FlowGraph, FlowId,
+    FlowNode, NodeId, NodeKind, NodePosition, OutputKind, PortId, RunDetailsResponse, RunId,
+    RunStatus, SessionId, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    session_runtime::InvocationKind,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceDb, agent_executor::SessionRunContext,
-    run_manager::RunLaunch, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceStores,
+    agent_executor::SessionRunContext,
+    asset_tools::{AssetWorkerTools, make_picture, save_asset},
+    run_manager::RunLaunch,
+    start_daemon_with_detector,
+    tool_service::{ToolContext, ToolReply},
 };
+use flow_git_cas::FsAssetStore;
 use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -177,6 +185,24 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         json!({ "ways": ["template"], "output_path": "art" }),
     )
     .await?;
+    let coder = agent(
+        &d,
+        "Coder",
+        json!({ "ways": ["code"], "output_path": "art", "candidate_count": 4 }),
+    )
+    .await?;
+    // A hand-edited file may give an agent a way its CLI lacks (Picture on Codex) and both ways
+    // of a file the agent makes itself.
+    let painter = agent(
+        &d,
+        "Painter",
+        json!({ "ways": ["code"], "output_path": "art" }),
+    )
+    .await?;
+    let uri = format!("/api/agents/{painter}/export");
+    let mut file = send(&d, Method::GET, &uri, Value::Null).await?;
+    file["asset_worker"]["ways"] = json!(["code", "tool", "picture"]);
+    send(&d, Method::POST, "/api/agents/import", file).await?;
 
     let fill = |name: &str, caption: Option<&str>| {
         let values = caption.map_or_else(|| json!({}), |c| json!({ "caption": c }));
@@ -209,10 +235,25 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         fill("logo", Some("four")),
     ];
     let narrow_calls = vec![json!(["tools-list"]), fill("n", Some("x"))];
+    let png = |path: &str, mark: &str| json!(["write-png", { "path": path, "mark": mark }]);
+    let save = |name: &str, file: &str| json!(["save-asset", { "name": name, "files": [file] }]);
+    let coder_calls = vec![
+        png("art/one.png", "1"),
+        save("hero", "art/one.png"),
+        png("art/two.png", "2"),
+        save("hero", "art/two.png"),
+    ];
+    let painter_calls = vec![
+        json!(["make-picture", { "name": "sun", "prompt": "A sun ghp_123456789012345678901234567890123456" }]),
+        png("art/p.png", "p"),
+        save("sun", "art/p.png"),
+    ];
     for (id, calls) in [
         ("plain_node", plain_calls),
         ("worker_node", worker_calls),
         ("narrow_node", narrow_calls),
+        ("coder_node", coder_calls),
+        ("painter_node", painter_calls),
     ] {
         std::fs::write(
             rec.join(format!("{id}.calls")),
@@ -224,6 +265,8 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         ("worker_node", &worker, "stp_build"),
         ("narrow_node", &worker, "stp_narrow"),
         ("muted_node", &worker, "stp_muted"),
+        ("coder_node", &coder, "stp_build"),
+        ("painter_node", &painter, "stp_build"),
     ];
     let mut nodes = vec![node("start", NodeKind::Start {}, None)?];
     for (id, agent, step) in ids {
@@ -316,7 +359,10 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         .iter()
         .find(|r| r[0].contains("fill_template"))
         .ok_or("no work run")?;
-    assert_eq!(work[0], r#"["ask_agent","list_templates","fill_template"]"#);
+    assert_eq!(
+        work[0],
+        r#"["ask_agent","list_templates","fill_template","save_asset"]"#
+    );
     assert!(
         work[1].contains(r#""id":"badge""#) && work[1].contains(r#""id":"icon""#),
         "{}",
@@ -444,6 +490,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
             | AssetSource::Code
             | AssetSource::Tool => ("?", 0, None),
         })
+        .filter(|made| made.0 != "?")
         .collect();
     assert_eq!(
         made,
@@ -454,5 +501,287 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
             ("logo", 3, Some("three"))
         ]
     );
+
+    // ASSET-03E (1, 9): the PNG the coder's CLI wrote is at its place, made by code; the second
+    // try replaces the file the first one took; the files handed in left the folder.
+    let coder = answers("coder_node")?;
+    let saved = |i: usize| -> TestResult<Value> { Ok(serde_json::from_str(&coder[0][i])?) };
+    let (one, two) = (saved(1)?, saved(3)?);
+    let counts = |v: &Value| {
+        (
+            v["path"].clone(),
+            v["try_number"].clone(),
+            v["tries_left"].clone(),
+        )
+    };
+    assert_eq!(
+        counts(&one),
+        (json!("art/hero.png"), json!(1), json!(2)),
+        "{one}"
+    );
+    assert_eq!(
+        counts(&two),
+        (json!("art/hero.png"), json!(2), json!(1)),
+        "{two}"
+    );
+    assert!(std::fs::read(ws.join("art/hero.png"))?.ends_with(b"2"));
+    assert!(!ws.join("art/one.png").exists() && !ws.join("art/two.png").exists());
+    let hero: Vec<_> = (tries.iter()).filter(|t| t.name == "hero").collect();
+    assert!(
+        hero.iter()
+            .all(|t| t.source == AssetSource::Code && t.taken.is_some())
+    );
+    let hash = serde_json::from_value(two["asset"]["hash"].clone())?;
+    let assets = WorkspacePaths::of(&ws).assets;
+    assert!(FsAssetStore::new(&assets).blob_path(&hash)?.exists());
+    let pngs = db
+        .list_artifacts(&filter)
+        .await?
+        .into_iter()
+        .filter(|a| a.mime == "image/png");
+    assert_eq!(
+        pngs.filter(|a| a.relative_path == "art/hero.png").count(),
+        2
+    );
+    let saved_events: Vec<String> = sqlx::query_scalar(
+        "SELECT payload_json FROM events WHERE kind = 'session.asset_saved' AND node_id = 'coder_node'",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    assert!(
+        saved_events
+            .iter()
+            .any(|e| e.contains(r#""name":"hero""#) && e.contains(r#""try_number":2"#)),
+        "{saved_events:?}"
+    );
+    // (6, 9) No picture from a CLI that makes none, and nothing was started for it; a worker
+    // with code and Library must say which way made its file.
+    let painter = answers("painter_node")?;
+    assert_eq!(
+        (reason(&painter[0][0])?, reason(&painter[0][2])?),
+        (
+            "This agent's CLI cannot make pictures itself. Use another way.".to_owned(),
+            "Say which way made the file: code or tool.".to_owned()
+        )
+    );
+    let runs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM invocations WHERE node_id = 'painter_node'")
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(runs, 1);
+    // (8) The log keeps a picture's prompt as its size and hash: a key in it is stored nowhere.
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM tool_calls WHERE args_json LIKE '%ghp_%')
+              + (SELECT COUNT(*) FROM events WHERE payload_json LIKE '%ghp_%')",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(keys, 0);
+    assert!(!tries.iter().any(|t| t.name == "sun") && ws.join("art/p.png").exists());
+    Ok(())
+}
+
+fn reason(answer: &str) -> TestResult<String> {
+    let answer: Value = serde_json::from_str(answer)?;
+    Ok(answer["reason"].as_str().unwrap_or("").to_owned())
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0";
+
+fn files_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        (entries.flatten())
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() => files_in(&e.path()),
+                Ok(_) | Err(_) => 1,
+            })
+            .sum()
+    })
+}
+
+/// ASSET-03E by direct calls, as the tool service makes them: `make_picture` for a CLI whose
+/// class makes pictures (none does yet), the candidates, the tries and each refusal.
+#[tokio::test]
+async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let ws = std::fs::canonicalize(tmp.path())?;
+    let stores = WorkspaceStores::new();
+    let store = stores.open(&ws).await?;
+    let config = json!({ "ways": ["picture", "code"], "output_path": "art", "candidate_count": 4 });
+    let ctx = ToolContext {
+        invocation_id: "inv_direct".into(),
+        run_id: RunId::new("run_direct"),
+        node_id: NodeId::new("node_direct"),
+        kind: InvocationKind::Work,
+        session_id: Some(SessionId::new("ses_direct")),
+        turn_id: Some(TurnId::new("trn_direct")),
+        card_id: None,
+        workspace_root: ws.clone(),
+        working_dir: ws.clone(),
+        asset_worker: Some(AssetWorkerTools {
+            agent_id: AgentId::new("agt_direct"),
+            config: serde_json::from_value(config)?,
+            makes_pictures: true,
+        }),
+        grants: ToolGrantSet {
+            tools: Vec::new(),
+            ask_agents: Vec::new(),
+            writable_paths: Vec::new(),
+        },
+        output_contract: serde_json::from_value(json!({ "kind": "asset", "accepted_mimes": [] }))?,
+    };
+    let write = |rel: &str, head: &[u8], mark: &str| -> TestResult {
+        let at = ws.join(rel);
+        std::fs::create_dir_all(at.parent().ok_or("no folder")?)?;
+        Ok(std::fs::write(at, [head, mark.as_bytes()].concat())?)
+    };
+    let said = |r: &ToolReply| r.payload["reason"].as_str().unwrap_or("").to_owned();
+    let (st, cx) = (&*store, &ctx);
+    let s = move |args: Value| save_asset(st, cx, args);
+    let picture = move |args: Value| make_picture(st, cx, args);
+    let db = store.db();
+    let sid = SessionId::new("ses_direct");
+
+    // (8) A key-shaped prompt and a size out of range: refused, nothing kept.
+    let key = "Draw ghp_123456789012345678901234567890123456";
+    let out = picture(json!({ "name": "sun", "prompt": key })).await;
+    assert_eq!(
+        said(&out),
+        "The prompt holds what looks like a key or a token. Take it out."
+    );
+    let out =
+        picture(json!({ "name": "sun", "prompt": "A sun", "size": { "width": 8, "height": 64 } }))
+            .await;
+    assert_eq!(said(&out), "Each side of a picture is 16 to 4096 pixels.");
+    assert!(db.list_session_asset_tries(&sid).await?.is_empty());
+    // (6) The flag on: try 1, no file made, the prompt, size, seed and reference kept.
+    write("ref.png", PNG, "ref")?;
+    let args = json!({ "name": "sun", "prompt": "A sun", "size": { "width": 64, "height": 64 }, "seed": "7", "references": ["ref.png"] });
+    let out = picture(args).await.payload;
+    let got = (
+        &out["result"],
+        &out["try_number"],
+        &out["tries_left"],
+        &out["candidates"],
+        &out["files"],
+    );
+    assert_eq!(
+        got,
+        (
+            &json!("picture_try"),
+            &json!(1),
+            &json!(2),
+            &json!(4),
+            &json!([])
+        ),
+        "{out}"
+    );
+    let first = db.list_session_asset_tries(&sid).await?;
+    let source = serde_json::to_value(&first[0].source)?;
+    assert_eq!(
+        (&source["prompt"], &source["size"], &source["seed"]),
+        (
+            &json!("A sun"),
+            &json!({ "width": 64, "height": 64 }),
+            &json!("7")
+        )
+    );
+    let ref_hash = blake3::hash(&std::fs::read(ws.join("ref.png"))?)
+        .to_hex()
+        .to_string();
+    assert_eq!(source["references"][0]["hash"], json!(ref_hash));
+    // (7) The save ends that try; tries count across both tools, and the fourth is refused.
+    write("art/sun_a.png", PNG, "a")?;
+    let out = s(json!({ "name": "sun", "files": ["art/sun_a.png"] }))
+        .await
+        .payload;
+    assert_eq!(
+        (&out["path"], &out["try_number"]),
+        (&json!("art/sun.png"), &json!(1)),
+        "{out}"
+    );
+    assert_eq!(
+        picture(json!({ "name": "sun", "prompt": "Again" }))
+            .await
+            .payload["try_number"],
+        json!(2)
+    );
+    write("art/sun_b.png", PNG, "b")?;
+    let out = s(json!({ "name": "sun", "files": ["art/sun_b.png"], "way": "code" }))
+        .await
+        .payload;
+    assert_eq!(
+        (&out["try_number"], &out["tries_left"]),
+        (&json!(3), &json!(0)),
+        "{out}"
+    );
+    let none_left = "No tries left for 'sun': 3 of 3 are used. Keep the best one you have.";
+    assert_eq!(
+        said(&picture(json!({ "name": "sun", "prompt": "More" })).await),
+        none_left
+    );
+    write("art/sun_c.png", PNG, "c")?;
+    assert_eq!(
+        said(&s(json!({ "name": "sun", "files": ["art/sun_c.png"], "way": "code" })).await),
+        none_left
+    );
+
+    // (2) Four candidates, the third taken: at its place, the four gone, four blobs, one try.
+    let four: Vec<String> = (1..=4).map(|n| format!("art/c{n}.png")).collect();
+    for (n, rel) in four.iter().enumerate() {
+        write(rel, PNG, &n.to_string())?;
+    }
+    let out = s(json!({ "name": "crest", "files": four, "take": 2, "way": "code" }))
+        .await
+        .payload;
+    assert_eq!(out["path"], json!("art/crest.png"), "{out}");
+    assert!(std::fs::read(ws.join("art/crest.png"))?.ends_with(b"2"));
+    assert!(four.iter().all(|rel| !ws.join(rel).exists()));
+    let tries = db.list_session_asset_tries(&sid).await?;
+    let crest = (tries.iter().find(|t| t.name == "crest"))
+        .and_then(|t| t.taken.clone())
+        .ok_or("no crest")?;
+    let blobs = FsAssetStore::new(store.paths().assets.clone());
+    assert_eq!((crest.candidates.len(), crest.taken_index), (4, 2));
+    assert!(
+        crest
+            .candidates
+            .iter()
+            .all(|c| blobs.blob_path(&c.hash).is_ok_and(|p| p.exists()))
+    );
+    // (3) Five files where four are allowed.
+    let five: Vec<String> = (1..=5).map(|n| format!("art/f{n}.png")).collect();
+    let out = s(json!({ "name": "many", "files": five, "way": "code" })).await;
+    assert_eq!(said(&out), "At most 4 candidates for one picture.");
+
+    // (4, 5, 10) Each refused with its sentence; nothing is written or stored.
+    write("art/photo.png", JPEG, "")?;
+    write("art/photo.jpg", JPEG, "")?;
+    write("art/mine.png", PNG, "the person's")?;
+    write("art/new.png", PNG, "new")?;
+    std::os::unix::fs::symlink(ws.join("ref.png"), ws.join("art/link.png"))?;
+    let big = std::fs::File::create(ws.join("art/big.png"))?;
+    big.set_len(50 * 1024 * 1024 + 1)?;
+    let stored = files_in(&store.paths().assets);
+    let link = format!("{} is a symbolic link", ws.join("art/link.png").display());
+    let inside = |rel: &str| format!("'{rel}' must be a relative path inside the folder");
+    for (name, rel, sentence) in [
+        ("bad", "art/photo.png", "The file's content is image/jpeg but its name ends in '.png'.".to_owned()),
+        ("bad", "art/link.png", link),
+        ("bad", "ref.png", "The file must be inside 'art'.".to_owned()),
+        ("bad", "art/../ref.png", inside("art/../ref.png")),
+        ("bad", ".prometheon/x.png", inside(".prometheon/x.png")),
+        ("bad", "art/big.png", "The file is larger than 50 MB.".to_owned()),
+        ("crest", "art/photo.jpg", "'crest' was made as image/png. A save that changes its type is refused.".to_owned()),
+        ("mine", "art/new.png", "A file is already at 'art/mine.png' and this agent did not make it. Save under another name.".to_owned()),
+    ] {
+        let out = s(json!({ "name": name, "files": [rel], "way": "code" })).await;
+        assert_eq!(said(&out), sentence, "{rel}");
+    }
+    assert_eq!(files_in(&store.paths().assets), stored);
+    assert_eq!(db.list_session_asset_tries(&sid).await?.len(), tries.len());
+    assert!(!ws.join("art/bad.png").exists() && ws.join("art/new.png").exists());
+    assert!(std::fs::read(ws.join("art/mine.png"))?.ends_with(b"the person's"));
     Ok(())
 }

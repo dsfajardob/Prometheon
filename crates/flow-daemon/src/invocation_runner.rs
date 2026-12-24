@@ -873,8 +873,15 @@ impl InvocationRunner {
             workspace_root: store.paths().workspace_root.clone(),
             working_dir: invocation.working_dir.clone(),
             asset_worker: (plan.agent_snapshot.asset_worker.clone()).map(|config| {
-                let agent_id = plan.agent_id.clone();
-                crate::asset_tools::AssetWorkerTools { agent_id, config }
+                let (agent_id, makes_pictures) = (
+                    plan.agent_id.clone(),
+                    b.harness_capabilities().asset_generation,
+                );
+                crate::asset_tools::AssetWorkerTools {
+                    agent_id,
+                    config,
+                    makes_pictures,
+                }
             }),
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),

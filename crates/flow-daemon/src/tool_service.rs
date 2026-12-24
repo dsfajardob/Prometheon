@@ -49,7 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
-    asset_tools::{AssetWorkerTools, fill_template, list_templates},
+    asset_tools::{AssetWorkerTools, fill_template, list_templates, make_picture, save_asset},
     consultations::ConsultationService,
     error::DaemonError,
     plugin_context::{
@@ -61,7 +61,7 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 7] = [
+pub const SERVED_TOOLS: [AgentToolName; 9] = [
     AgentToolName::AskAgent,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
@@ -69,6 +69,8 @@ pub const SERVED_TOOLS: [AgentToolName; 7] = [
     AgentToolName::ReportKpi,
     AgentToolName::ListTemplates,
     AgentToolName::FillTemplate,
+    AgentToolName::MakePicture,
+    AgentToolName::SaveAsset,
 ];
 
 /// Everything the service knows about the invocation a ticket stands for.
@@ -419,9 +421,13 @@ impl AgentToolService {
             .map_err(ToolCallError::Internal)?;
         let started_at = now_utc_ms();
         let clock = Instant::now();
-        let raw_args = (tool != AgentToolName::SaveArtifact)
+        // A picture's prompt is kept on its try; the log keeps its size and hash, so a prompt
+        // refused for a key-shaped value is stored nowhere.
+        let picture = tool == AgentToolName::MakePicture;
+        let body = if picture { "prompt" } else { "text" };
+        let raw_args = (tool != AgentToolName::SaveArtifact && !picture)
             .then(|| serde_json::to_string(&args).unwrap_or_default());
-        let args_json = log_text(&args, "text");
+        let args_json = log_text(&args, body);
         let meta = self.before_call(&store, &ctx, tool, &args_json).await;
         let mut consult_invocation_id = None;
         let reply = match tool {
@@ -458,15 +464,17 @@ impl AgentToolService {
             AgentToolName::FillTemplate => {
                 fill_template(&store, &ctx, self.data_dir.as_deref(), args).await
             }
+            AgentToolName::MakePicture => make_picture(&store, &ctx, args).await,
+            AgentToolName::SaveAsset => save_asset(&store, &ctx, args).await,
             AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
-            | AgentToolName::MakePicture
-            | AgentToolName::AskForPicture
-            | AgentToolName::SaveAsset => refused("This tool is not served by this daemon yet."),
+            | AgentToolName::AskForPicture => {
+                refused("This tool is not served by this daemon yet.")
+            }
         };
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")
