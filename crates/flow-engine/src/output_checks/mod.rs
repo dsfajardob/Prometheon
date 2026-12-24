@@ -428,7 +428,7 @@ impl OutputCheck for AssetOutputCheck {
     }
 }
 
-fn mime_ok(actual: &str, accepted: &str) -> bool {
+pub(crate) fn mime_ok(actual: &str, accepted: &str) -> bool {
     let base = |s: &str| s.split(';').next().unwrap_or(s).trim().to_ascii_lowercase();
     let (a, b) = (base(actual), base(accepted));
     if a.is_empty() || b.is_empty() {
