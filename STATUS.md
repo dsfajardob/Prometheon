@@ -11,8 +11,8 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   settled, **workspace schema 41** (38 env audit, 39 chats, 40 questions, 41 events index). Running: full
   `--rust` gate, epic review (`_orchestration/reviews/EPC-011-epic.md`). Then browser check of QUESTIONS screens,
   fix round if needed, fast-forward `dev`.
-- **Building:** `INSIDE-04B`; `EPC-011-FIX` (review R1, R2 + two merge-broken vitest cases); `ROUND-01B`,
-  `ROUND-04`. `ROUND-01` merged (`6cd0004d`, schema 39 on its branch; rulings in `recheck/ROUND.md`).
+- **Building:** `INSIDE-04B`; `EPC-011-FIX` (review R1, R2 + two merge-broken vitest cases); `ROUND-04`,
+  `ROUND-02`. `ROUND-01B` merged (`a10ad3f1`). EPC-011 fix merged into the gate branch (`ac0194cc`); full gate rerunning. `ROUND-01` merged (`6cd0004d`, schema 39 on its branch; rulings in `recheck/ROUND.md`).
 - **Next:** `COACH-07` after H4 (EPC-014 -> dev, schema 42); `INSIDE-06F`, `06G`, `07D` -> H6; `MASKING-07`;
   `ROUND-01B..04E` -> H8; then `CHANGES`, `MIXED`, `NESTED`, `HANDOVER`, `TREE` (H9) and EPC-015.
 
@@ -47,5 +47,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-577 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+578 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
