@@ -19,6 +19,7 @@ use flow_contracts::{
 };
 use serde_json::{Value, json};
 
+use crate::asset_collection::asset_problem_findings;
 use crate::session_engine::routing::{draft_owner, owner_hint};
 pub use verdict_data::{
     answer_approval, answer_verdict, check_consult_answer, is_result_envelope, verdict_approval,
@@ -444,8 +445,20 @@ impl OutputCheck for AssetOutputCheck {
         let OutputContract::Asset { accepted_mimes } = &ctx.contract else {
             return mismatch(OutputKind::Asset, ctx.contract.kind());
         };
-        let assets = assets_in(ctx);
-        if assets.is_empty() {
+        // An asset worker's look: each problem is a finding of its own; the files it accepted
+        // count beside the handed-in ones.
+        let look = ctx.evidence.asset_output.as_ref();
+        if let Some(look) = look.filter(|look| !look.problems.is_empty()) {
+            return OutputCheckResult {
+                findings: asset_problem_findings(look),
+            };
+        }
+        let mut mimes: Vec<&str> = assets_in(ctx).iter().map(|a| a.mime.as_str()).collect();
+        mimes.extend(
+            look.into_iter()
+                .flat_map(|look| look.files.iter().map(|f| f.mime.as_str())),
+        );
+        if mimes.is_empty() {
             let msg = if ctx.evidence.changed_files.is_empty() {
                 "No produced asset files were provided in output evidence."
             } else {
@@ -454,9 +467,9 @@ impl OutputCheck for AssetOutputCheck {
             return one(msg, None);
         }
         let ok = accepted_mimes.is_empty()
-            || assets
+            || mimes
                 .iter()
-                .any(|a| accepted_mimes.iter().any(|m| mime_ok(&a.mime, m)));
+                .any(|mime| accepted_mimes.iter().any(|m| mime_ok(mime, m)));
         if ok {
             OutputCheckResult::default()
         } else {
@@ -1216,5 +1229,81 @@ mod tests {
         assert_eq!(decide_repair(&ok), RepairDecision::Accept);
         assert!(contract_met(&check_consult_answer("yes")));
         assert!(!contract_met(&check_consult_answer("  \n")));
+    }
+
+    #[test]
+    fn each_problem_of_an_asset_look_is_a_finding_with_its_file_and_one_retry() {
+        use flow_contracts::{AssetFileProblem, AssetOutputEvidence, FoundAssetFile};
+        let contract = |mimes: &[&str]| OutputContract::Asset {
+            accepted_mimes: mimes.iter().map(|m| (*m).to_owned()).collect(),
+        };
+        let look = |files: Vec<FoundAssetFile>, problems| OutputEvidence {
+            asset_output: Some(AssetOutputEvidence {
+                output_paths: vec!["assets".into()],
+                files,
+                problems,
+            }),
+            ..Default::default()
+        };
+        let outside = AssetFileProblem::OutsideOutputPath {
+            path: "x.png".into(),
+            output_path: "assets".into(),
+        };
+        let first = validate_submission(
+            &contract(&[]),
+            None,
+            look(
+                Vec::new(),
+                vec![outside, AssetFileProblem::TooMany { found: 501 }],
+            ),
+            NonZeroU32::MIN,
+        );
+        let errors: Vec<(&str, Option<&str>)> = (first.errors.iter())
+            .map(|f| (f.message.as_str(), f.path.as_deref()))
+            .collect();
+        let sentence = "'x.png' is outside the output path 'assets'. Move it there or remove it.";
+        assert_eq!(
+            errors,
+            [
+                (sentence, Some("x.png")),
+                (
+                    "More than 500 files to hand over. Leave only what is needed.",
+                    None
+                ),
+            ]
+        );
+        let RepairDecision::Retry { message } = decide_repair(&first) else {
+            panic!("a failed look must be retried once");
+        };
+        assert!(
+            message.contains(&format!("{sentence} (x.png)")),
+            "{message}"
+        );
+        let second = OutputValidationRecord {
+            attempt: NonZeroU32::MIN.saturating_add(1),
+            ..first.clone()
+        };
+        assert!(matches!(
+            decide_repair(&second),
+            RepairDecision::InvalidOutput { .. }
+        ));
+
+        // No problem: the files the look accepted meet the contract's types.
+        let png = FoundAssetFile {
+            path: "assets/a.png".into(),
+            size_bytes: 10,
+            kind: AssetKind::Image,
+            mime: "image/png".into(),
+            scene_root: None,
+            in_lfs: false,
+        };
+        for (mimes, files, ok) in [
+            (&["image/*"][..], vec![png.clone()], true),
+            (&["audio/*"][..], vec![png], false),
+            (&[][..], Vec::new(), false),
+        ] {
+            let result = run(contract(mimes), None, look(files, Vec::new()));
+            assert_eq!(contract_met(&result), ok, "{mimes:?}");
+        }
     }
 }
