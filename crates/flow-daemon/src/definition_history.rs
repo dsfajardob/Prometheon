@@ -32,7 +32,7 @@ use crate::{
         validate_safe_flow_id,
     },
     projects_db::WorkspaceListEntry,
-    projects_routes::{find_agent_location, save_agent},
+    projects_routes::{find_agent_location, locked_agent_runtime, save_agent},
     routes::AppState,
     workspace_stores::WorkspaceSearch,
 };
@@ -558,6 +558,7 @@ async fn restore_agent_version(
                 Spec002ApiError::unprocessable(format!("Invalid stored agent: {err}"), Vec::new())
             })?
         };
+    restored.runtime = locked_agent_runtime(&existing.runtime, restored.runtime)?;
     restored.id = existing.id;
     restored.project_id = existing.project_id;
     restored.avatar_cas_hash = existing.avatar_cas_hash;
