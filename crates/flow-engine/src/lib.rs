@@ -49,6 +49,7 @@ pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
+pub mod mixed_flow;
 pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;

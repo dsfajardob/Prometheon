@@ -340,6 +340,7 @@ impl<'a> V<'a> {
         });
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
+            .chain(crate::mixed_flow::mixed_step_problems(self.turns))
             .chain(named)
         {
             match found.severity {
@@ -1866,6 +1867,38 @@ mod tests {
         first.step_mode = Some(StepMode::PerCardLoop);
         let res = validate_flow_diagnostics(&g, &env.ctx());
         assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_marked_step_is_checked_beside_the_other_step_rules() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        for step in &mut meta.turns {
+            match step.id.as_str() {
+                "t1" => step.segment = Some(flow_contracts::StepSegment::Before),
+                "t2" => step.after_cadence = Some(flow_contracts::AfterCadence::SessionEnd),
+                _ => {}
+            }
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let mixed = |found: &[ValidationDiagnostic]| -> Vec<(String, Option<StepId>)> {
+            (found.iter())
+                .filter(|d| d.code.starts_with("segment_") || d.code.starts_with("after_cadence"))
+                .map(|d| (d.code.clone(), d.turn_id.clone()))
+                .collect()
+        };
+        assert!(!res.valid);
+        let step = |id: &str| Some(StepId::from(id));
+        assert_eq!(
+            mixed(&res.errors),
+            [("segment_without_cards".to_owned(), step("t1"))]
+        );
+        assert_eq!(
+            mixed(&res.warnings),
+            [("after_cadence_without_after".to_owned(), step("t2"))]
+        );
         Ok(())
     }
 
