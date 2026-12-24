@@ -212,6 +212,7 @@ function isSessionEnded(status: SessionStatus): boolean {
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
+    case 'BetweenRounds':
       return false;
     default: {
       const unreachable: never = status;
@@ -231,6 +232,7 @@ function getSessionStatusDotClass(status: SessionStatus): string {
       return 'bg-status-warning';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'bg-status-idle';

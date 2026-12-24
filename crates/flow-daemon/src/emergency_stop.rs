@@ -409,8 +409,8 @@ impl SessionsStopHook {
     }
 }
 
-/// Whether the emergency stop pauses a session: one running or pausing, or one with a run
-/// going or a live driver (a session between turns included). A session waiting on the person
+/// Whether the emergency stop pauses a session: one running, pausing or between rounds (so
+/// its next round never starts), or one with a run going or a live driver (a session between turns included). A session waiting on the person
 /// with nothing running starts nothing until they act and keeps its status; a pause someone
 /// made stays as it is.
 const fn stops_session(
@@ -420,7 +420,7 @@ const fn stops_session(
     driven: bool,
 ) -> bool {
     match status {
-        SessionStatus::Running | SessionStatus::Pausing => true,
+        SessionStatus::Running | SessionStatus::Pausing | SessionStatus::BetweenRounds => true,
         SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou => has_runs,
         SessionStatus::Paused => paused_for.is_none() && (has_runs || driven),
         SessionStatus::Completed
@@ -613,10 +613,11 @@ mod tests {
 
     #[test]
     fn stops_sessions_with_work_going_and_leaves_those_waiting_on_the_person() {
-        use SessionStatus::{BlockedNeedsYou, NeedsYou, Paused, Pausing, Running};
+        use SessionStatus::{BetweenRounds, BlockedNeedsYou, NeedsYou, Paused, Pausing, Running};
         let user = Some(&PauseReason::User);
         for (status, paused_for, has_runs, driven, stops) in [
             (Running, None, false, false, true),
+            (BetweenRounds, None, false, false, true),
             (Pausing, user, true, true, true),
             (Paused, None, false, true, true),
             (Paused, None, false, false, false),

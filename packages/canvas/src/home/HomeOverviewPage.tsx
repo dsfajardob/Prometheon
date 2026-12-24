@@ -218,6 +218,7 @@ function getSessionStatusLightClass(status: SessionStatus): string {
       return 'bg-status-error';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
       return 'bg-status-idle';
     case 'Completed':
       return 'bg-status-success';

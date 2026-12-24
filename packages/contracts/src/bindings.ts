@@ -6519,7 +6519,12 @@ export type SessionRoundsResponse = {
 
 export type SessionStatus = "Running" | "NeedsYou" | 
 /**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
-"Pausing" | "Paused" | "Completed" | "Failed" | 
+"Pausing" | "Paused" | 
+/**
+ *  A session that repeats, waiting for its next round: no run is going and the next round
+ *  starts at `repeat_state.next_round_at_utc_ms`. It has not ended.
+ */
+"BetweenRounds" | "Completed" | "Failed" | 
 /**  The user ended the session at a gate ("Stop here"); it does not go on. */
 "Stopped" | 
 /**

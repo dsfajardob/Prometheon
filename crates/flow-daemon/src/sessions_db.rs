@@ -36,6 +36,7 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::Running => "Running",
         SessionStatus::NeedsYou => "NeedsYou",
         SessionStatus::Paused => "Paused",
+        SessionStatus::BetweenRounds => "BetweenRounds",
         SessionStatus::Completed => "Completed",
         SessionStatus::Failed => "Failed",
         SessionStatus::Stopped => "Stopped",
@@ -52,6 +53,7 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "Running" => Ok(SessionStatus::Running),
         "NeedsYou" => Ok(SessionStatus::NeedsYou),
         "Paused" => Ok(SessionStatus::Paused),
+        "BetweenRounds" => Ok(SessionStatus::BetweenRounds),
         "Completed" => Ok(SessionStatus::Completed),
         "Failed" => Ok(SessionStatus::Failed),
         "Stopped" => Ok(SessionStatus::Stopped),
@@ -157,7 +159,8 @@ pub fn finished_by_user(session: &Session) -> bool {
 }
 
 /// Whether the session is driven (launched from a flow) and its status is one the driver sets
-/// when it ends a session, or a pause the user asked for (kept until it resumes). A later
+/// when it ends a session or waits between rounds, or a pause the user asked for (kept until
+/// it resumes). A later
 /// write that recomputes the status keeps it unless the user explicitly reopens the session;
 /// a session run by hand always recomputes.
 #[must_use]
@@ -171,6 +174,7 @@ pub const fn keeps_ended_status(session: &Session) -> bool {
         | SessionStatus::Stopped
         | SessionStatus::Cancelled
         | SessionStatus::BlockedNeedsYou
+        | SessionStatus::BetweenRounds
         | SessionStatus::Failed => true,
         SessionStatus::Paused | SessionStatus::Pausing => session.pause_reason.is_some(),
         SessionStatus::Running | SessionStatus::NeedsYou => false,
@@ -209,7 +213,8 @@ pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str
         | SessionStatus::NeedsYou
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Paused
-        | SessionStatus::Pausing => false,
+        | SessionStatus::Pausing
+        | SessionStatus::BetweenRounds => false,
     };
     // A review node's gate closes with its own run, which the driver tells the store
     // (`close_run_gates`): never because its turn's status changed.
@@ -2099,6 +2104,48 @@ mod tests {
             compute_session_status(&[t_done], &[review_card]),
             SessionStatus::NeedsYou
         );
+    }
+
+    /// A session between rounds is stored as its own text, kept by a route write, holds its
+    /// open gates and takes a target or a requeue as a running one does.
+    #[test]
+    fn a_session_between_rounds_is_stored_kept_and_answers_like_a_running_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let between = SessionStatus::BetweenRounds;
+        assert_eq!(session_status_to_str(between), "BetweenRounds");
+        assert_eq!(session_status_from_str("BetweenRounds")?, between);
+        let flow: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../definitions/flows/flw_single_agent.json"
+        ))?;
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": "ses_1", "project_name": "P", "title": "S", "brief": "",
+            "status": "BetweenRounds", "yolo_enabled": false, "delivered_round": 1,
+            "current_round": 2, "delivery_policy": "Manual",
+            "commit_author_mode": "KeepAgentName", "turns": [], "cards": [], "timeline": [],
+            "assets": [], "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+            "launch_snapshot": { "flow": flow, "skipped_step_ids": [], "launched_at_utc_ms": 1 }
+        }))?;
+        assert!(keeps_ended_status(&session));
+        let gate = OpenGate {
+            gate_id: GateId::new("gat_1"),
+            session_id: session.id.clone(),
+            kind: GateKind::NodeHumanReview,
+            version: NonZeroU32::MIN,
+            prompt: String::new(),
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            opened_at_utc_ms: 1,
+            closed_note: None,
+            run_id: None,
+            sends_back: None,
+        };
+        assert_eq!(gate_closed_by(&session, &gate), None);
+        use crate::session_driver::{bring_target_refusal, requeue_refusal};
+        let running = SessionStatus::Running;
+        assert_eq!(bring_target_refusal(between), bring_target_refusal(running));
+        assert_eq!(requeue_refusal(between), requeue_refusal(running));
+        Ok(())
     }
 
     #[tokio::test]
