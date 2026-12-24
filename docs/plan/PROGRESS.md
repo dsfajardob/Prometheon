@@ -50,9 +50,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 101 | 42 | 42% | **H8 on `dev`** (`181a8533`, schema 45): `KEYS`, `CUSTOM`, `CONTEXT`, `ROUND` (35/35) epic-gated; `CHANGES` 6/17, `MIXED` started |
+| 006 Custom and composite | 101 | 52 | 51% | H8 on `dev` (`181a8533`): `KEYS`, `CUSTOM`, `CONTEXT`, `ROUND` 35/35; `CHANGES` 6/17 (dev sync), `MIXED` 11/12; NESTED, HANDOVER, TREE to start |
 | 016 Workspace navigation | 22 | 0 | 0% | — |
-| 015 Asset production | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ART`, `MEDIA`, `STUDIO` rows synced |
+| 015 Asset production | 81 | 25 | 31% | `ASSET` 20/23, `ASSETPATH` 5/22 (ASSET synced in); `ART`, `MEDIA`, `STUDIO` to start |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
 
 ## 3. Line A features
