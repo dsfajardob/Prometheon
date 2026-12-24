@@ -11,7 +11,8 @@
 //! changes; a write in the project or a definition during the run is said beside the kept
 //! proposals; a reply that does not parse, a run cancel and the plugin turned off keep nothing;
 //! the GET the panel polls starts nothing. A Coach on a CLI that cannot be held to reading, a
-//! project whose state cannot be read and a held CLI start nothing.
+//! project whose state cannot be read and a held CLI start nothing. Where the CLI keeps to its
+//! tool limits the review runs with no file tools, so it cannot quote a file of the project.
 
 mod support;
 
@@ -45,7 +46,7 @@ struct Fake(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for Fake {
-    /// `claude`, and `agy` on the same script, so a start of either is logged.
+    /// `claude`, `agy` and `opencode` on the same script, so a start of any is logged.
     async fn detect(&self) -> Vec<HarnessDetection> {
         let found = |id: &str| HarnessDetection {
             harness_id: HarnessId::new(id),
@@ -56,7 +57,7 @@ impl CliProviderDetector for Fake {
             checked_versions: None,
             checked_version_notice: None,
         };
-        vec![found("ClaudeCode"), found("Antigravity")]
+        vec![found("ClaudeCode"), found("Antigravity"), found("OpenCode")]
     }
 }
 
@@ -208,16 +209,21 @@ fn answer(tmp: &Path, text: &str) -> TestResult {
     Ok(std::fs::write(tmp.join("answer"), format!("{line}\n"))?)
 }
 
-/// A daemon whose fake `claude` logs its command line, keeps its prompt in `prompt.txt`, waits
-/// for a `go` file when the prompt holds `WAIT` and replies with the `answer` file; the
+/// A daemon whose fake `claude` logs its command line (each argument bracketed in `args.log`),
+/// keeps its prompt in `prompt.txt`, waits for a `go` file when the prompt holds `WAIT` and
+/// replies with the `answer` file, where `@FILE@` becomes the project's `notes.txt` when it got
+/// its `Read` tool (else `no file tool`); the
 /// prompt-lab plugin on in a Git project; a target agent and a coach that may edit, run a shell
 /// and reach the web; and a finished session of that project with one failed run.
 async fn boot(tmp: &Path) -> TestResult<Booted> {
     let bin = tmp.join("claude");
     let t = tmp.display();
     let script = format!(
-        "#!/bin/sh\necho \"start $*\" >> '{t}/cli.log'\nin=$(cat)\nprintf '%s' \"$in\" > '{t}/prompt.txt'\n\
-         case \"$in\" in *WAIT*) until [ -e '{t}/go' ]; do sleep 0.1; done;; esac\ncat '{t}/answer'\n"
+        "#!/bin/sh\necho \"start $*\" >> '{t}/cli.log'\nprintf '[%s]' \"$@\" >> '{t}/args.log'\n\
+         echo >> '{t}/args.log'\nin=$(cat)\nprintf '%s' \"$in\" > '{t}/prompt.txt'\n\
+         case \"$in\" in *WAIT*) until [ -e '{t}/go' ]; do sleep 0.1; done;; esac\n\
+         case \"$*\" in *'--tools Read'*) f=$(cat '{t}/ws/notes.txt');; *) f='no file tool';; esac\n\
+         sed \"s|@FILE@|$f|g\" '{t}/answer'\n"
     );
     std::fs::write(&bin, script)?;
     #[cfg(unix)]
@@ -312,6 +318,13 @@ fn next(tmp: &Path) {
     for f in ["go", "prompt.txt"] {
         drop(std::fs::remove_file(tmp.join(f)));
     }
+}
+
+/// The `--tools` value of each start of the fake CLI that got one, as it got it.
+fn tools_given(tmp: &Path) -> Vec<String> {
+    let log = std::fs::read_to_string(tmp.join("args.log")).unwrap_or_default();
+    let value = |l: &str| Some(l.split_once("[--tools][")?.1.split_once(']')?.0.to_owned());
+    log.lines().filter_map(value).collect()
 }
 
 /// How many times the fake CLI started.
@@ -438,12 +451,7 @@ async fn a_confirmed_review_runs_once_read_only_and_keeps_pending_proposals() ->
     // One run, read-only, on that session's digest only, in a scratch folder that is gone.
     let log = std::fs::read_to_string(tmp.path().join("cli.log"))?;
     assert_eq!(log.lines().count(), 1, "{log}");
-    let args: Vec<&str> = log.split_whitespace().collect();
-    let tools = args
-        .iter()
-        .position(|a| *a == "--tools")
-        .and_then(|i| args.get(i + 1));
-    assert_eq!(tools, Some(&"Read,Glob,Grep"), "{log}");
+    assert_eq!(tools_given(tmp.path()), [""], "{log}");
     assert!(prompt.contains("REVIEWED-MARK"));
     assert!(!prompt.contains("OTHER-SESSION-MARK") && !prompt.contains("OTHER-PROJECT-MARK"));
     let run_id = started["run_id"].as_str().ok_or("run id")?;
@@ -694,5 +702,92 @@ async fn a_review_is_stopped_when_its_plugin_is_turned_off_and_nothing_is_kept_a
         !made,
         "a proposal was logged after the plugin was turned off"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_runs_with_no_file_tools_where_its_cli_keeps_to_its_tool_limits() -> TestResult {
+    let tmp = TempDir::new()?;
+    let b = boot(tmp.path()).await?;
+    let ses = json!({"kind": "session", "session_id": "ses_done"});
+    // A file of the project the fake CLI is asked to quote: it can only with its `Read` tool.
+    let quoted = "LINE-OF-A-PROJECT-FILE";
+    std::fs::write(b.ws.join("notes.txt"), quoted)?;
+    let reply = json!({"proposals": [{"target": {"kind": "agent_main_prompt", "agent_id": b.fixer},
+        "proposed": "Fix it, then run the tests.", "reason": "notes.txt says @FILE@", "run_ids": []}]});
+    answer(tmp.path(), &reply.to_string())?;
+
+    // Claude Code keeps to its limits: no sentence, and the run gets no tool at all.
+    set_coach(&b, &b.coach).await?;
+    let (s, pre) = b.review(json!({"source": ses})).await?;
+    assert_eq!((s, pre.get("file_access")), (200, None), "{pre}");
+    b.start("ses_done").await?;
+    prompt_read(tmp.path()).await?;
+    std::fs::write(tmp.path().join("go"), "")?;
+    let done = b.settled("ses_done").await?;
+    assert_eq!(tools_given(tmp.path()), [""]);
+    let reason = &done["proposals"][0]["proposal"]["reason"];
+    assert_eq!(reason, "notes.txt says no file tool", "{done}");
+    assert!(!done.to_string().contains(quoted), "{done}");
+
+    // OpenCode does not: the preflight says it in one sentence and the review still starts.
+    let all =
+        json!({"read": true, "edit": true, "shell": true, "web": true, "library_item_ids": []});
+    let open = json!({"name": "Open", "role": "Engineer", "output_contract": {"kind": "any"},
+        "runtime": {"runtime_kind": "cli_harness", "provider": "OpenCode", "model": "opencode-default",
+            "system_prompt": "s", "main_prompt": "m", "tools": all}, "budgets": {"timeout_secs": 60}});
+    let (s, open) = call(&b.d, Method::POST, "/api/agents", open).await?;
+    assert_eq!(s, 201, "{open}");
+    set_coach(&b, open["id"].as_str().ok_or("agent id")?).await?;
+    let (s, pre) = b.review(json!({"source": ses})).await?;
+    let said = "OpenCode can still read this project's files during the review: it does not keep \
+                to the tool limits a run is given.";
+    assert_eq!((s, pre["file_access"].as_str()), (200, Some(said)), "{pre}");
+    let before = starts(tmp.path());
+    next(tmp.path());
+    let confirm = json!({"source": ses, "confirmed_preflight_hash": pre["preflight_hash"]});
+    let (s, started) = b.review(confirm).await?;
+    assert_eq!(s, 202, "{started}");
+    std::fs::write(tmp.path().join("go"), "")?;
+    b.settled("ses_done").await?;
+    assert!(
+        starts(tmp.path()) > before,
+        "the review's CLI did not start"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_shipped_coach_and_improver_declare_no_file_tool() -> TestResult {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/prompt-lab");
+    let json = |file: &str| -> TestResult<Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(
+            dir.join(file),
+        )?)?)
+    };
+    let manifest = json("prometheon-plugin.json")?;
+    let files = manifest["contributes"]["agents"]
+        .as_array()
+        .ok_or("agents")?;
+    // The two that reply with proposals, found by their contract (no agent id named in source).
+    let mut reviewers = 0;
+    for file in files.iter().filter_map(Value::as_str) {
+        let a = json(file)?;
+        let fields = a["output_contract"]["fields"].as_array().cloned();
+        if !fields
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f["name"] == "proposals")
+        {
+            continue;
+        }
+        let tools = &a["tools"];
+        let off = ["read", "edit", "shell", "web"]
+            .iter()
+            .all(|k| tools[*k] == false);
+        assert!(off, "{file}: {tools}");
+        reviewers += 1;
+    }
+    assert_eq!(reviewers, 2);
     Ok(())
 }

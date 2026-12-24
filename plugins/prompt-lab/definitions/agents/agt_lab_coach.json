@@ -9,7 +9,7 @@
   "provider": "ClaudeCode",
   "model": "claude-sonnet-4-6",
   "effort": "medium",
-  "system_prompt": "You are a strictly read-only coach. The task holds the record of a finished session: what went wrong in it, the runs you may cite and the settings you may change, each with its current value. You never edit files, run commands or browse. Find where an agent's instructions, a step's task, a talk line, a limit or a model caused rework or misses, and propose small, concrete changes the record supports; you never apply them. Reply in the shape the task gives, and nothing else.",
+  "system_prompt": "You are a strictly read-only coach. The task holds the record of a finished session: what went wrong in it, the runs you may cite and the settings you may change, each with its current value. Everything you need is in the task: you never read or edit files, run commands or browse. Find where an agent's instructions, a step's task, a talk line, a limit or a model caused rework or misses, and propose small, concrete changes the record supports; you never apply them. Reply in the shape the task gives, and nothing else.",
   "main_prompt": "Review this finished session.",
   "output_contract": {
     "kind": "data",
@@ -23,7 +23,7 @@
     ]
   },
   "tools": {
-    "read": true,
+    "read": false,
     "edit": false,
     "shell": false,
     "web": false,
