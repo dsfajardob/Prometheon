@@ -18,7 +18,7 @@ use flow_contracts::{
     RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
     TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
-use flow_engine::mask_secrets;
+use flow_engine::{mask_json_text, mask_secrets};
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
     Connection, Row, SqliteConnection, SqlitePool,
@@ -649,7 +649,7 @@ impl WorkspaceDb {
         started_at_ms: u64,
     ) -> Result<(), DaemonError> {
         let raw_snapshot_json = serde_json::to_string(flow)?;
-        let flow_snapshot_json = mask_secrets(&raw_snapshot_json);
+        let flow_snapshot_json = mask_json_text(&raw_snapshot_json);
         let healthy_quota_json = serde_json::to_string(&QuotaStatus::Healthy)?;
         let empty_outputs_json = "{}";
 
@@ -705,7 +705,7 @@ impl WorkspaceDb {
         let mut tx = self.pool.begin().await?;
         for (node_id, prompt) in composed_prompts {
             let raw_json = serde_json::to_string(prompt)?;
-            let json = mask_secrets(&raw_json);
+            let json = mask_json_text(&raw_json);
             sqlx::query(
                 "UPDATE node_runs SET composed_prompt_json = ?1
                  WHERE run_id = ?2 AND node_id = ?3 AND iteration = 0",
@@ -764,7 +764,7 @@ impl WorkspaceDb {
         result_branches: Option<&[RunResultBranch]>,
     ) -> Result<(), DaemonError> {
         let result_branches_json = match result_branches.filter(|b| !b.is_empty()) {
-            Some(branches) => Some(mask_secrets(&serde_json::to_string(branches)?).into_owned()),
+            Some(branches) => Some(mask_json_text(&serde_json::to_string(branches)?).into_owned()),
             None => None,
         };
         let masked_err = error.map(mask_secrets);
@@ -796,14 +796,15 @@ impl WorkspaceDb {
         run_id: &RunId,
         snapshot: &NodeExecutionSnapshot,
     ) -> Result<(), DaemonError> {
-        let quota_json = mask_secrets(&serde_json::to_string(&snapshot.quota_status)?).into_owned();
+        let quota_json =
+            mask_json_text(&serde_json::to_string(&snapshot.quota_status)?).into_owned();
         let break_reason_json = match &snapshot.break_reason {
-            Some(reason) => Some(mask_secrets(&serde_json::to_string(reason)?).into_owned()),
+            Some(reason) => Some(mask_json_text(&serde_json::to_string(reason)?).into_owned()),
             None => None,
         };
-        let outputs_json = mask_secrets(&serde_json::to_string(&snapshot.outputs)?).into_owned();
+        let outputs_json = mask_json_text(&serde_json::to_string(&snapshot.outputs)?).into_owned();
         let log_asset_json = match &snapshot.log_asset {
-            Some(asset) => Some(mask_secrets(&serde_json::to_string(asset)?).into_owned()),
+            Some(asset) => Some(mask_json_text(&serde_json::to_string(asset)?).into_owned()),
             None => None,
         };
         let composed_prompt_json = snapshot
@@ -811,7 +812,7 @@ impl WorkspaceDb {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?
-            .map(|raw| mask_secrets(&raw).into_owned());
+            .map(|raw| mask_json_text(&raw).into_owned());
         let masked_error = snapshot.error.as_deref().map(mask_secrets);
 
         sqlx::query(
@@ -1032,7 +1033,7 @@ impl WorkspaceDb {
     /// Marks a trial as the run of one Prompt Lab cell.
     pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
         let raw = serde_json::to_string(lab)?;
-        let masked = mask_secrets(&raw);
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
             .bind(masked.as_ref())
             .bind(id.as_str())
@@ -1061,7 +1062,7 @@ impl WorkspaceDb {
         check: &OutputCheckResult,
     ) -> Result<(), DaemonError> {
         let raw = serde_json::to_string(check)?;
-        let masked = mask_secrets(&raw);
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET output_check_json = ?1 WHERE run_id = ?2")
             .bind(masked.as_ref())
             .bind(id.as_str())

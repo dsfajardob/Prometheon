@@ -1,7 +1,8 @@
 //! Cleans the texts a workspace stored before masking (FTR-MASKING), once, at the write open that
 //! upgrades its store under the folder lock (a read open never does). Files first: a blob that
 //! holds a key-shaped value goes, so does the raw log of an invocation whose answer or reasoning
-//! the mask changes, and run log files are masked in place. Then the rows of [`RUN_TEXT_TABLES`]
+//! the mask changes, and the text files of runs and rounds are masked in place (run logs, the
+//! files handed to a node, a session's round files). Then the rows of [`RUN_TEXT_TABLES`]
 //! are masked, a batch per transaction with the place reached, and references to blobs that are
 //! gone are cleared. Then `VACUUM`, the pre-upgrade copies go and one event gives the numbers.
 //! Cut patches, code diffs and locked documents are never touched. A stopped or failed cleaning
@@ -11,13 +12,14 @@ use std::{
     borrow::Cow,
     collections::BTreeSet,
     io::ErrorKind,
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
 use flow_contracts::{
-    AssetStore as _, Blake3Hash, NewEvent, RunId, SessionEvent, SessionId, WorkspacePaths,
+    AssetStore as _, Blake3Hash, NewEvent, NodeId, RunId, SessionEvent, SessionId, WorkspacePaths,
 };
-use flow_engine::{MaskedStream, mask_secrets};
+use flow_engine::{MaskedStream, mask_json_text, mask_secrets, replay_keys::inputs_dir};
 use flow_git_cas::FsAssetStore;
 use futures_util::TryStreamExt;
 use serde_json::Value;
@@ -35,8 +37,10 @@ use crate::{
 pub const RUN_TEXT_TABLES: &str = "invocations tool_calls events agent_messages artifacts \
     node_runs runs sessions session_gates session_checkpoints review_comments builder_messages \
     builder_drafts builder_chats sub_runs run_processes chat_messages user_questions trial_runs \
-    cut_runs assets";
+    cut_runs assets session_rounds dashboard_points unpinned_kpis";
 const BATCH: u64 = 200;
+/// The ending of the file a masked file is written to before it is renamed over it.
+const TMP_SUFFIX: &str = ".masked.tmp";
 /// The blobs that hold a row's text past its first 64 KB, raw logs aside.
 const BLOB_SQL: &str = "SELECT prompt_blob_hash FROM invocations \
     UNION SELECT reasoning_blob_hash FROM invocations \
@@ -268,7 +272,7 @@ async fn clean_files(pool: &SqlitePool, paths: &WorkspacePaths) -> Result<(), Da
             remove_blob(pool, &path, hash, "logs_removed").await?;
         }
     }
-    mask_log_files(pool, paths).await
+    mask_run_files(pool, paths).await
 }
 
 async fn is_dir(path: &Path) -> std::io::Result<bool> {
@@ -279,47 +283,121 @@ async fn is_dir(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Masks the files in each run's `logs` folder in place, each written whole beside it and renamed
-/// over it. A log that holds a key and is read-only stops the cleaning.
-async fn mask_log_files(pool: &SqlitePool, paths: &WorkspacePaths) -> Result<(), DaemonError> {
-    if !is_dir(&paths.runs).await? {
-        return Ok(());
-    }
-    let mut runs = tokio::fs::read_dir(&paths.runs).await?;
-    while let Some(run) = runs.next_entry().await? {
-        let id = run.file_name().to_string_lossy().into_owned();
-        let Some(logs) = paths.run_logs_dir(&RunId::new(id)) else {
+/// Masks in place the text files that runs and rounds leave: each run's `logs`, the files handed
+/// to its nodes (`scratch/<node>/.flow-inputs`) and each session's round files. Links are never
+/// followed. A file that holds a key and is read-only stops the cleaning.
+async fn mask_run_files(pool: &SqlitePool, paths: &WorkspacePaths) -> Result<(), DaemonError> {
+    let mut dirs = Vec::new();
+    for run in sub_dirs(&paths.runs).await? {
+        let run = RunId::new(run);
+        dirs.extend(paths.run_logs_dir(&run));
+        let Some(scratch) = paths.run_scratch_root(&run) else {
             continue;
         };
-        if !run.file_type().await?.is_dir() || !is_dir(&logs).await? {
-            continue;
+        for node in sub_dirs(&scratch).await? {
+            let node = paths.run_scratch_dir(&run, &NodeId::new(node));
+            dirs.extend(node.as_deref().map(inputs_dir));
         }
-        let mut files = tokio::fs::read_dir(&logs).await?;
-        while let Some(file) = files.next_entry().await? {
-            let path = file.path();
-            let meta = tokio::fs::symlink_metadata(&path).await?;
-            if !meta.is_file() {
-                continue;
+    }
+    for session in sub_dirs(&paths.sessions_dir()).await? {
+        let session = SessionId::new(session);
+        let Some(rounds) = paths.session_rounds_dir(&session) else {
+            continue;
+        };
+        for round in sub_dirs(&rounds).await? {
+            if let Ok(round) = round.parse::<NonZeroU32>() {
+                dirs.extend(paths.session_round_dir(&session, round));
             }
-            let Some(masked) = masked_bytes(&tokio::fs::read(&path).await?) else {
-                continue;
-            };
-            if meta.permissions().readonly() {
-                let why = "a run log that holds a key cannot be written";
-                return Err(std::io::Error::new(ErrorKind::PermissionDenied, why).into());
-            }
-            let name = file.file_name().to_string_lossy().into_owned();
-            let tmp = logs.join(format!(".{name}.masked.tmp"));
-            let mut out = tokio::fs::File::create(&tmp).await?;
-            out.write_all(&masked).await?;
-            out.sync_all().await?;
-            drop(out);
-            tokio::fs::set_permissions(&tmp, meta.permissions()).await?;
-            tokio::fs::rename(&tmp, &path).await?;
-            bump(pool, "logs_changed").await?;
+        }
+    }
+    for dir in dirs {
+        for file in files_under(&dir).await? {
+            mask_file(pool, &file).await?;
         }
     }
     Ok(())
+}
+
+/// The names of the folders in `dir`, links left out; none when `dir` is not a folder.
+async fn sub_dirs(dir: &Path) -> Result<Vec<String>, DaemonError> {
+    let mut names = Vec::new();
+    if !is_dir(dir).await? {
+        return Ok(names);
+    }
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_type().await?.is_dir() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// The regular files under `dir` and its folders; links are never followed.
+async fn files_under(dir: &Path) -> Result<Vec<PathBuf>, DaemonError> {
+    let (mut files, mut stack) = (Vec::new(), Vec::new());
+    if is_dir(dir).await? {
+        stack.push(dir.to_path_buf());
+    }
+    while let Some(at) = stack.pop() {
+        let mut entries = tokio::fs::read_dir(&at).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let kind = entry.file_type().await?;
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(TMP_SUFFIX) {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The bytes of a file with each key-shaped value replaced by the mark, a JSON file still JSON;
+/// `None` when they hold none.
+fn masked_file(bytes: &[u8]) -> Option<Vec<u8>> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => match mask_json_text(text) {
+            Cow::Owned(masked) => Some(masked.into_bytes()),
+            Cow::Borrowed(_) => None,
+        },
+        Err(_) => masked_bytes(bytes),
+    }
+}
+
+/// Masks one file: written whole to a new file beside it (a link or a file already there is
+/// taken away first, never written through) and renamed over it.
+async fn mask_file(pool: &SqlitePool, path: &Path) -> Result<(), DaemonError> {
+    let meta = match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let Some(masked) = masked_file(&tokio::fs::read(path).await?) else {
+        return Ok(());
+    };
+    if meta.permissions().readonly() {
+        let why = "a run file that holds a key cannot be written";
+        return Err(std::io::Error::new(ErrorKind::PermissionDenied, why).into());
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let tmp = dir.join(format!(".{}{TMP_SUFFIX}", name.to_string_lossy()));
+    match tokio::fs::remove_file(&tmp).await {
+        Err(err) if err.kind() != ErrorKind::NotFound => return Err(err.into()),
+        Ok(()) | Err(_) => {}
+    }
+    let mut out = (tokio::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&tmp)
+        .await?;
+    out.write_all(&masked).await?;
+    out.sync_all().await?;
+    drop(out);
+    tokio::fs::set_permissions(&tmp, meta.permissions()).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    bump(pool, "logs_changed").await
 }
 
 /// Masks the rows of [`RUN_TEXT_TABLES`] from where the last call stopped, a batch per
@@ -456,30 +534,12 @@ fn row_changes(
     Ok((sets, values))
 }
 
-/// `text` masked; `None` when it holds no key-shaped value. A JSON text the mask would leave
-/// unreadable is masked string by string, so that it still parses.
+/// `text` masked; `None` when it holds no key-shaped value. A JSON text stays JSON
+/// ([`mask_json_text`]).
 fn mask_text(text: &str) -> Option<String> {
-    let Cow::Owned(masked) = mask_secrets(text) else {
-        return None;
-    };
-    if serde_json::from_str::<serde::de::IgnoredAny>(&masked).is_ok() {
-        return Some(masked);
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(mut value) => {
-            mask_strings(&mut value);
-            Some(value.to_string())
-        }
-        Err(_) => Some(masked),
-    }
-}
-
-fn mask_strings(value: &mut Value) {
-    match value {
-        Value::String(text) => *text = mask_secrets(text).into_owned(),
-        Value::Array(items) => items.iter_mut().for_each(mask_strings),
-        Value::Object(map) => map.values_mut().for_each(mask_strings),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    match mask_json_text(text) {
+        Cow::Owned(masked) => Some(masked),
+        Cow::Borrowed(_) => None,
     }
 }
 

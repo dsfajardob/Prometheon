@@ -17,7 +17,8 @@ use flow_contracts::{
     session_runtime::{InvocationPlan, InvocationResult},
 };
 use flow_engine::{
-    ARTIFACT_DB_MAX_BYTES, mask_secrets, snapshot_from_agent_config, truncate_for_db_utf8,
+    ARTIFACT_DB_MAX_BYTES, mask_json_text, mask_secrets, snapshot_from_agent_config,
+    truncate_for_db_utf8,
 };
 use flow_git_cas::FsAssetStore;
 use serde::Serialize;
@@ -34,7 +35,7 @@ pub(crate) fn wire_name(value: &impl Serialize) -> Option<String> {
 
 fn json(value: &impl Serialize) -> String {
     let raw = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-    mask_secrets(&raw).into_owned()
+    mask_json_text(&raw).into_owned()
 }
 
 fn int(value: u64) -> i64 {

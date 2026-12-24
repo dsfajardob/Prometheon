@@ -22,7 +22,7 @@ use flow_contracts::{
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
-use flow_engine::mask_secrets;
+use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -469,7 +469,7 @@ fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     for card in &mut stored.cards {
         card.chosen_for_round = None;
     }
-    serde_json::to_string(&stored).map(|raw| mask_secrets(&raw).into_owned())
+    serde_json::to_string(&stored).map(|raw| mask_json_text(&raw).into_owned())
 }
 
 fn row_to_session(
@@ -803,7 +803,7 @@ impl WorkspaceDb {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?
-            .map(|raw| mask_secrets(&raw).into_owned());
+            .map(|raw| mask_json_text(&raw).into_owned());
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
@@ -1422,7 +1422,7 @@ impl WorkspaceDb {
                 closed_note: Some(note.to_owned()),
                 ..gate
             };
-            let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
+            let gate_json = mask_json_text(&serde_json::to_string(&closed)?).into_owned();
             sqlx::query(
                 "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                     updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1 AND version = ?5",
@@ -1476,7 +1476,7 @@ impl WorkspaceDb {
             })?;
             return Ok(Some((serde_json::from_str(&raw)?, open)));
         };
-        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
+        let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
                 decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1528,7 +1528,7 @@ impl WorkspaceDb {
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
-        let decision_json = mask_secrets(&serde_json::to_string(record)?).into_owned();
+        let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
                 decision_json, decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1564,7 +1564,7 @@ pub const RETRY_THE_CHECK: &str = "Retry the check";
 /// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
 /// changes nothing.
 async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
-    let gate_json = mask_secrets(&serde_json::to_string(gate)?).into_owned();
+    let gate_json = mask_json_text(&serde_json::to_string(gate)?).into_owned();
     sqlx::query(
         "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
             card_id, node_id, gate_json, updated_at_utc_ms)
@@ -1626,7 +1626,7 @@ async fn close_stale_gates(
             closed_note: Some(note.to_owned()),
             ..gate
         };
-        let gate_json = mask_secrets(&serde_json::to_string(&closed)?).into_owned();
+        let gate_json = mask_json_text(&serde_json::to_string(&closed)?).into_owned();
         sqlx::query(
             "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                 updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
@@ -1812,7 +1812,7 @@ async fn save_checkpoint_on(
     cp: &SessionCheckpoint,
 ) -> Result<(), DaemonError> {
     let state = serde_json::to_value(cp.state)?;
-    let checkpoint_json = mask_secrets(&serde_json::to_string(cp)?).into_owned();
+    let checkpoint_json = mask_json_text(&serde_json::to_string(cp)?).into_owned();
     sqlx::query(
         "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
             checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

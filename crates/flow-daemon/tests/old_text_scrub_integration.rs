@@ -10,15 +10,17 @@
 
 use std::{
     collections::BTreeMap,
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
-use flow_contracts::{AssetKind, AssetStore, Blake3Hash, NodeId, WorkspacePaths};
+use flow_contracts::{AssetKind, AssetStore, Blake3Hash, NodeId, RunId, SessionId, WorkspacePaths};
 use flow_daemon::{
     WorkspaceDb, WorkspaceLookup, WorkspaceStores,
     backup::{CreateBackupOptions, create_workspace_backup},
     old_text_scrub::{RUN_TEXT_TABLES, ScrubStop},
 };
+use flow_engine::{SECRET_REMOVED_MARK, replay_keys::inputs_dir};
 use flow_git_cas::FsAssetStore;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -71,8 +73,10 @@ struct Fixture {
 }
 
 /// A store of schema 45 holding `key` in every text column of the run-text tables, in a blob of
-/// each kind a row names and in a run log; with `kept`, a cut patch, a code diff and a locked
-/// document holding that other key (the locked one also named by a declared document).
+/// each kind a row names, in a run log, a round file (a JSON number after a key name too) and a
+/// file handed to a node; a link where the log's masked copy is written; with `kept`, a cut
+/// patch, a code diff and a locked document holding that other key (the locked one also named
+/// by a declared document).
 async fn old_store(root: &Path, key: &str, kept: Option<&str>) -> TestResult<Fixture> {
     std::fs::create_dir_all(root)?;
     let paths = WorkspacePaths::of(root);
@@ -104,6 +108,8 @@ async fn old_store(root: &Path, key: &str, kept: Option<&str>) -> TestResult<Fix
         for (name, ty, pk) in &cols {
             insert = if ty.contains("INT") || ty == "REAL" {
                 insert.bind(1_i64)
+            } else if name == "value_kind" {
+                insert.bind("text")
             } else if *pk > 0 || name == "id" || name.ends_with("_id") {
                 insert.bind(format!("{table}-{name}"))
             } else {
@@ -259,11 +265,27 @@ async fn old_store(root: &Path, key: &str, kept: Option<&str>) -> TestResult<Fix
     std::fs::create_dir_all(&logs)?;
     std::fs::write(logs.join("a.log"), format!("line {key}\n"))?;
     std::fs::write(logs.join("b.log"), "clean\n")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("outside.txt"), logs.join(".a.log.masked.tmp"))?;
+    let round = round_file(&paths)?;
+    std::fs::create_dir_all(round.parent().ok_or("no round folder")?)?;
+    let data = json!({ "note": key, "NEXT_PAGE_TOKEN": 12_345_678_901_234_567_u64 });
+    std::fs::write(&round, serde_json::to_string_pretty(&data)?)?;
+    let scratch = paths.run_scratch_dir(&RunId::new("run-1"), &NodeId::new("n"));
+    let handed = inputs_dir(&scratch.ok_or("no scratch")?).join("brief");
+    std::fs::create_dir_all(&handed)?;
+    std::fs::write(handed.join("brief.md"), format!("brief {key}\n"))?;
     Ok(Fixture {
         removed,
         clean: vec![clean_log, clean_part],
         kept: kept_blobs,
     })
+}
+
+fn round_file(paths: &WorkspacePaths) -> TestResult<PathBuf> {
+    let (session, node) = (SessionId::new("ses_r"), NodeId::new("n_data"));
+    let file = paths.session_round_output_file(&session, NonZeroU32::MIN, &node, true);
+    Ok(file.ok_or("no round file")?)
 }
 
 fn files(dir: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
@@ -335,9 +357,10 @@ async fn events(store: &Path) -> TestResult<Vec<Value>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// The event: numbers only. 27 records are the 21 key rows and the six that named a blob.
+/// The event: numbers only. 30 records are the 24 key rows and the six that named a blob; three
+/// files are masked (a log, a round file, a handed file).
 fn cleaned(finished: bool) -> Value {
-    let (records, logs) = if finished { (27, 1) } else { (0, 0) };
+    let (records, logs) = if finished { (30, 3) } else { (0, 0) };
     json!({ "stream": "session", "event": { "type": "old_texts_cleaned",
         "records_changed": records, "logs_changed": logs, "logs_removed": 3, "blobs_removed": 10,
         "finished": finished } })
@@ -416,6 +439,9 @@ async fn an_old_store_is_cleaned_once_at_its_write_open_and_never_by_a_get() -> 
         refs.4
     );
     assert_eq!(refs.5, "answer [secret removed]");
+    let round: Value = serde_json::from_slice(&std::fs::read(round_file(&paths)?)?)?;
+    assert_eq!(round["NEXT_PAGE_TOKEN"], SECRET_REMOVED_MARK);
+    assert!(!root.join("outside.txt").exists(), "written through a link");
     assert_eq!(std::fs::read(root.join("notes.txt"))?, key.as_bytes());
     assert_eq!(std::fs::read(data.join("settings.json"))?, key.as_bytes());
     assert_eq!(events(&paths.store_db).await?, vec![cleaned(true)]);
@@ -446,7 +472,7 @@ async fn a_stopped_or_failed_cleaning_goes_on_at_the_next_write_open() -> TestRe
         .close()
         .await;
 
-    // Stopped after the files, then after half of the 28 rows: it ends as the straight one.
+    // Stopped after the files, then after 14 of the 31 rows: it ends as the straight one.
     let scrub = WorkspaceDb::connect_scrubbing;
     scrub(&stopped.store_db, ScrubStop::AfterFiles)
         .await?

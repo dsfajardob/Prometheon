@@ -16,7 +16,7 @@ use flow_contracts::{
     BuilderDraftStep, BuilderMessage, BuilderMessageId, BuilderMessageRole, BuilderStepId,
     BuilderToolCallSummary, FlowId, HarnessId, TokenUsage, now_utc_ms,
 };
-use flow_engine::mask_secrets;
+use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
 use crate::{WorkspaceDb, error::DaemonError};
@@ -174,8 +174,8 @@ async fn persist_draft<'e, E>(executor: E, draft: &BuilderDraft) -> Result<(), D
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    let current_json = mask_secrets(&serde_json::to_string(&draft.current)?).into_owned();
-    let steps_json = mask_secrets(&serde_json::to_string(&draft.steps)?).into_owned();
+    let current_json = mask_json_text(&serde_json::to_string(&draft.current)?).into_owned();
+    let steps_json = mask_json_text(&serde_json::to_string(&draft.steps)?).into_owned();
     let pending_int = i64::from(draft.edited_by_hand_pending_note);
 
     sqlx::query(

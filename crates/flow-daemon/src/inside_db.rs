@@ -26,7 +26,7 @@ use flow_contracts::{
     RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunId, SubRunRecord,
     SubRunTokens,
 };
-use flow_engine::mask_secrets;
+use flow_engine::{mask_json_text, mask_secrets};
 use serde::de::DeserializeOwned;
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -208,7 +208,7 @@ impl WorkspaceDb {
             masked(record.task.as_deref()),
         );
         let model = masked(record.model.as_deref());
-        let tool_calls_json = mask_secrets(&serde_json::to_string(tool_calls)?).into_owned();
+        let tool_calls_json = mask_json_text(&serde_json::to_string(tool_calls)?).into_owned();
         sqlx::query(
             "INSERT OR REPLACE INTO sub_runs (id, invocation_id, parent_sub_run_id, depth, cli_ref,
                 kind, name, library_item_id, task, prompt, prompt_blob_hash, prompt_size_bytes,

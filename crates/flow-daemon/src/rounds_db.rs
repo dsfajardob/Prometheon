@@ -8,11 +8,13 @@
 //! The record of each round of a session (`session_rounds`, ROUND-03), in the workspace store
 //! (HC8): a row is opened when the round starts and closed once when it ends, with how it ended
 //! and the tokens its runs used. Every driven session writes them, also one that runs once. The
-//! driver writes; `GET /api/sessions/{id}/rounds` only reads.
+//! driver writes; `GET /api/sessions/{id}/rounds` only reads. The reason and the summary are
+//! stored with key-shaped values masked (MASKING).
 
 use std::num::NonZeroU32;
 
 use flow_contracts::{RoundEnding, RoundSummary, RunId, SessionId, SessionRoundRecord, TokenUsage};
+use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::Row;
 
 use crate::{dashboard_recorder::list_round_run_ids, db::WorkspaceDb, error::DaemonError};
@@ -56,7 +58,7 @@ impl WorkspaceDb {
         .bind(i64::from(number.get()))
         .bind(at)
         .bind(ending.as_str())
-        .bind(reason)
+        .bind(reason.map(mask_secrets).as_deref())
         .bind(i64::try_from(tokens.input_tokens).unwrap_or(i64::MAX))
         .bind(i64::try_from(tokens.output_tokens).unwrap_or(i64::MAX))
         .execute(self.pool())
@@ -98,7 +100,7 @@ impl WorkspaceDb {
         )
         .bind(sid.as_str())
         .bind(i64::from(number.get()))
-        .bind(serde_json::to_string(&summary)?)
+        .bind(mask_json_text(&serde_json::to_string(&summary)?).as_ref())
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

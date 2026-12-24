@@ -1117,9 +1117,10 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
 
     /// Acceptance 1, 2, 3: `request_cards_step` discovers the cards-producing step by output
     /// contract (never by agent or step name, skipping disabled nodes), answers immediately, runs
-    /// that step's agent as a read-only work invocation in the session's base workspace, drops
-    /// secret-bearing drafts, deduplicates by title and code so no card is created twice, puts
-    /// the new cards in Backlog, and posts a `System` chat message when they arrive.
+    /// that step's agent as a read-only work invocation in the session's base workspace, keeps a
+    /// draft whose key was masked before it was read (with the mark), deduplicates by title and
+    /// code so no card is created twice, puts the new cards in Backlog, and posts a `System` chat
+    /// message when they arrive.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn request_cards_step_discovers_by_contract_runs_in_base_workspace_and_deduplicates_into_backlog()
     -> TestResult {
@@ -1207,14 +1208,14 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         let arrived = chat_notes.last().cloned().unwrap_or_default();
         assert!(
             arrived.contains(
-                "Added 2 draft cards from Zebra to the Backlog (accept them on the Board to run):"
+                "Added 3 draft cards from Zebra to the Backlog (accept them on the Board to run):"
             ),
             "{chat_notes:?}"
         );
 
         let board = session(f).await?;
         let cards = board["cards"].as_array().ok_or("no cards array")?;
-        assert_eq!(cards.len(), 3, "{cards:?}");
+        assert_eq!(cards.len(), 4, "{cards:?}");
         assert_eq!(
             (&cards[0]["title"], &cards[0]["chat_draft"]),
             (&json!("Initial setup"), &json!(true))
@@ -1233,12 +1234,21 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
                 &json!(true),
             )
         );
+        let masked_brief = format!("Uses {}", flow_engine::SECRET_REMOVED_MARK);
+        assert_eq!(
+            (&cards[2]["title"], &cards[2]["brief"], &cards[2]["column"]),
+            (
+                &json!("Leaked card"),
+                &json!(masked_brief),
+                &json!("Backlog")
+            )
+        );
         assert_eq!(
             (
-                &cards[2]["title"],
-                &cards[2]["column"],
-                &cards[2]["acceptance_criteria"],
-                &cards[2]["chat_draft"],
+                &cards[3]["title"],
+                &cards[3]["column"],
+                &cards[3]["acceptance_criteria"],
+                &cards[3]["chat_draft"],
             ),
             (
                 &json!("Add metrics"),
@@ -1284,7 +1294,7 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             (Some(InvocationKind::Work), true, cards_agent.as_str())
         );
 
-        // Secret-bearing draft was dropped and leaked nowhere.
+        // The key leaked nowhere.
         let chats = api(
             f,
             &format!("/api/chats/{}/messages", default_chat_id(&f.sid)),
@@ -1308,7 +1318,7 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(3));
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(4));
         assert_eq!(notes(f).await?.len(), 3);
         Ok(())
     }

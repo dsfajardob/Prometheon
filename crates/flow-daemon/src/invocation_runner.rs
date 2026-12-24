@@ -39,7 +39,7 @@ use flow_engine::{
         effective_tool_permissions, may_consult, remaining_timeout,
     },
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
-    mask_secrets,
+    mask_json_text, mask_secrets,
     output_checks::{RepairDecision, decide_repair},
     secret_mask::MaskedStream,
 };
@@ -698,7 +698,7 @@ fn mask_serde<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(val: &T
     let Ok(raw) = serde_json::to_string(val) else {
         return val.clone();
     };
-    match mask_secrets(&raw) {
+    match mask_json_text(&raw) {
         Cow::Borrowed(_) => val.clone(),
         Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or_else(|_| val.clone()),
     }

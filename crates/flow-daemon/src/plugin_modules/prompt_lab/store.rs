@@ -11,7 +11,7 @@ use flow_contracts::{
     JudgeVerdict, LabCaseId, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef,
     LabVariantId, PluginId, WorkspacePaths,
 };
-use flow_engine::mask_secrets;
+use flow_engine::mask_json_text;
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions,
@@ -117,7 +117,7 @@ impl LabStore {
         value: &impl Serialize,
     ) -> Result<(), DaemonError> {
         let raw_json = serde_json::to_string(value)?;
-        let json = mask_secrets(&raw_json);
+        let json = mask_json_text(&raw_json);
         let mut conn = self.write().await?;
         let sql =
             format!("INSERT OR REPLACE INTO {table} (experiment_id, k, json) VALUES (?1, ?2, ?3)");
@@ -214,7 +214,7 @@ impl LabStore {
     /// verdict that compared it: they were given for the output it replaces.
     pub async fn save_rerun_cell(&self, cell: &LabCell) -> Result<(), DaemonError> {
         let (key, raw_json) = (cell_key(&cell.cell)?, serde_json::to_string(cell)?);
-        let json = mask_secrets(&raw_json);
+        let json = mask_json_text(&raw_json);
         let experiment = cell.cell.experiment_id.as_str();
         let mut conn = self.write().await?;
         let mut tx = conn.begin().await?;
@@ -296,7 +296,7 @@ impl LabStore {
             Stale::Verdicts => (&[("verdicts", "$.experiment_id")], id.as_str()),
         };
         let raw_json = serde_json::to_string(exp)?;
-        let json = mask_secrets(&raw_json);
+        let json = mask_json_text(&raw_json);
         let mut conn = self.write().await?;
         let mut tx = conn.begin().await?;
         for (table, path) in deletes {

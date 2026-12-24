@@ -27,7 +27,7 @@ use flow_contracts::{
 use flow_engine::{
     LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID,
     custom_program::parse_custom_program_stdout,
-    mask_secrets,
+    mask_json_text, mask_json_value, mask_secrets,
     output_checks::{answer_verdict, is_result_envelope},
     secret_mask::MaskedStream,
     trial_flow,
@@ -124,13 +124,7 @@ fn mask_trial_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 fn mask_trial_value(value: Value) -> Value {
-    let Ok(raw) = serde_json::to_string(&value) else {
-        return value;
-    };
-    match mask_secrets(&raw) {
-        Cow::Borrowed(_) => value,
-        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or(Value::String(masked)),
-    }
+    mask_json_value(value)
 }
 
 /// The invocation row of a custom program's trial, with the names of the variables it was given
@@ -141,12 +135,12 @@ async fn insert_invocation_record(
     env_audit: &EnvAuditSummary,
 ) {
     let tools_raw = serde_json::to_string(&inv.reported_tool_calls).unwrap_or_else(|_| "[]".into());
-    let tools = mask_secrets(&tools_raw);
+    let tools = mask_json_text(&tools_raw);
     let kpis_raw = serde_json::to_string(&inv.custom_kpis).unwrap_or_else(|_| "[]".into());
-    let kpis = mask_secrets(&kpis_raw);
+    let kpis = mask_json_text(&kpis_raw);
     let audit = serde_json::to_string(env_audit)
         .ok()
-        .map(|raw| mask_secrets(&raw).into_owned());
+        .map(|raw| mask_json_text(&raw).into_owned());
     let reasoning = inv.reasoning_text.as_deref().map(mask_secrets);
     if let Err(e) = sqlx::query(
         "INSERT INTO invocations (id,run_id,node_id,agent_id,iteration,is_demo,succeeded,started_at_utc_ms,duration_ms,input_tokens,output_tokens,cost_usd,incomplete_metrics,reasoning_text,reported_tool_calls_json,custom_kpis_json,env_audit_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",

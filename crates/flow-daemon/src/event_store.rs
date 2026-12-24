@@ -802,7 +802,8 @@ impl WorkspaceEventStore {
             .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
         let raw_json = serde_json::to_string(&raw_val)
             .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
-        let (payload_val, payload_json) = match flow_engine::mask_secrets(&raw_json) {
+        // Masked value by value where the text's mask would leave it unreadable.
+        let (payload_val, payload_json) = match flow_engine::mask_json_text(&raw_json) {
             Cow::Borrowed(_) => (raw_val, raw_json),
             Cow::Owned(masked_json) => {
                 stored.payload = serde_json::from_str(&masked_json).map_err(|e| {

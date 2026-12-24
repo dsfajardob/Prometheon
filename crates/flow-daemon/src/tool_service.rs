@@ -43,7 +43,7 @@ use flow_engine::{
     chat_rules::has_control_characters,
     dashboard_pins::infer_value_kind,
     library_inject::{RunPlugin, is_safe_plugin_tool_id},
-    mask_secrets,
+    mask_json_text, mask_json_value, mask_secrets,
     output_checks::validate_submission,
     question_cap, validate_and_dedup_questions,
 };
@@ -479,7 +479,7 @@ fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
     };
     let scrubbed = scrub_tool_json(&masked);
     let raw = serde_json::to_string(&*scrubbed).unwrap_or_default();
-    let full = mask_secrets(&raw).into_owned();
+    let full = mask_json_text(&raw).into_owned();
     if !body_key.is_empty() {
         let mut text = full;
         text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
@@ -487,42 +487,6 @@ fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
     }
     let preview = full[..full.floor_char_boundary(LOGGED_ARGS_MAX_BYTES)].to_owned();
     (Some(full), preview)
-}
-
-fn mask_json_strings(value: &mut Value) {
-    match value {
-        Value::String(s) => {
-            if let Cow::Owned(masked) = mask_secrets(s) {
-                *s = masked;
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_json_strings),
-        Value::Object(map) => {
-            let entries: Vec<(String, Value)> = std::mem::take(map)
-                .into_iter()
-                .map(|(k, mut v)| {
-                    mask_json_strings(&mut v);
-                    (mask_secrets(&k).into_owned(), v)
-                })
-                .collect();
-            map.extend(entries);
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn mask_json_value(mut value: Value) -> Value {
-    if let Ok(raw) = serde_json::to_string(&value) {
-        return match mask_secrets(&raw) {
-            Cow::Borrowed(_) => value,
-            Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or_else(|_| {
-                mask_json_strings(&mut value);
-                value
-            }),
-        };
-    }
-    mask_json_strings(&mut value);
-    value
 }
 
 fn mask_builtin_tool_args(tool: AgentToolName, mut args: Value) -> Value {
@@ -1830,7 +1794,7 @@ async fn report_kpi(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> T
             session_id: session_id.clone(),
             round,
             pin_name: mask_secrets(name).into_owned(),
-            value_json: mask_secrets(&value_json).into_owned(),
+            value_json: mask_json_text(&value_json).into_owned(),
             value_kind: infer_value_kind(&args.value),
             unit: unit.map(|u| mask_secrets(&u).into_owned()),
             flow_version_id,
@@ -1940,9 +1904,9 @@ impl WorkspaceDb {
             duration_ms,
             consult_invocation_id,
         } = row;
-        let masked_args = mask_secrets(args_json);
+        let masked_args = mask_json_text(args_json);
         let args_json = masked_args.as_ref();
-        let masked_result = mask_secrets(result_text);
+        let masked_result = mask_json_text(result_text);
         let result_text = masked_result.as_ref();
         let (args_blob_hash, args_size_bytes) =
             offload_tool_json(self, assets_dir, &ctx.node_id, "tool-args.json", args_json).await?;

@@ -14,7 +14,7 @@ use flow_contracts::{
     ConversationRecord, ConversationsResponse, NodeId, RunId, SessionId, StepId, TurnId,
     projects_agents::SubmitOutputPayload,
 };
-use flow_engine::mask_secrets;
+use flow_engine::{mask_json_text, mask_secrets};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 
@@ -348,7 +348,7 @@ impl WorkspaceDb {
         let mut payload = payload.clone();
         payload.decisions = payload.decisions.filter(|d| !d.is_empty());
         let json = serde_json::to_string(&payload)?;
-        let masked = mask_secrets(&json);
+        let masked = mask_json_text(&json);
         sqlx::query("UPDATE invocations SET output_json = ?2 WHERE id = ?1")
             .bind(invocation_id)
             .bind(masked.as_ref())

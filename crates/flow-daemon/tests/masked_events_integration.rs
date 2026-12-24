@@ -456,6 +456,7 @@ fn make_code_node(id: &str, script: &str, output_kind: OutputKind) -> FlowNode {
         timeout_secs: 15,
         env_names: Vec::new(),
         reviewed: true,
+        data_fields: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
@@ -937,5 +938,74 @@ async fn key_free_events_stay_byte_for_byte_and_get_session_replay_leaves_store_
     drop(opened_store);
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// A key-shaped value in a JSON number (after an upper-case key name) and one in a JSON string:
+/// the node run and the event are stored as JSON that still reads back, both values masked.
+#[tokio::test]
+async fn a_key_in_a_json_number_and_a_json_string_round_trips_through_store_and_read() -> TestResult
+{
+    let secrets = build_runtime_secrets()?;
+    let tmp = TempDir::new()?;
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+    let (run_id, node_id) = (RunId::from("run_json_mask"), NodeId::from("n_data"));
+    let port = PortId::from(ports::HARNESS_OUT_RESULT);
+    let data = FlowValue::Json(json!({
+        "NEXT_PAGE_TOKEN": 12_345_678_901_234_567_u64,
+        "note": format!("use {}", secrets.event_key),
+        "count": 3,
+    }));
+    let want = FlowValue::Json(json!({
+        "NEXT_PAGE_TOKEN": SECRET_REMOVED_MARK,
+        "note": format!("use {SECRET_REMOVED_MARK}"),
+        "count": 3,
+    }));
+    let flow = FlowGraph {
+        id: FlowId::from("flw-json-mask"),
+        name: "Json Mask".to_owned(),
+        description: String::new(),
+        nodes: vec![make_code_node("n_data", "true", OutputKind::Data)],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    db.insert_run(&run_id, &flow, flow_contracts::RunStatus::Running, 1)
+        .await?;
+    let snapshot = flow_contracts::NodeExecutionSnapshot {
+        node_id: node_id.clone(),
+        status: flow_contracts::NodeRunStatus::Succeeded,
+        iteration: 0,
+        token_usage: flow_contracts::TokenUsage::default(),
+        quota_status: flow_contracts::QuotaStatus::Healthy,
+        break_reason: None,
+        outputs: [(port.clone(), data.clone())].into(),
+        log_asset: None,
+        error: None,
+        composed_prompt: None,
+    };
+    db.upsert_node_run(&run_id, &snapshot).await?;
+    let details = db.get_run_details(&run_id).await?.ok_or("no run details")?;
+    let node = (details.nodes.iter())
+        .find(|n| n.node_id == node_id)
+        .ok_or("no node run")?;
+    assert_eq!(node.outputs.get(&port), Some(&want));
+
+    let event = RunEvent::NodeOutputProduced {
+        run_id: run_id.clone(),
+        node_id,
+        port_id: port,
+        value: data,
+    };
+    let stored = (db.event_store())
+        .append(NewEvent::run(run_id, None, event))
+        .await?;
+    let EventPayload::Run(RunEvent::NodeOutputProduced { value, .. }) = &stored.payload else {
+        return Err("not the output event".into());
+    };
+    assert_eq!(value, &want);
+    let replayed = (db.event_store())
+        .replay(&EventFilter::default(), 0, 10)
+        .await?;
+    assert_eq!(replayed, vec![stored]);
     Ok(())
 }

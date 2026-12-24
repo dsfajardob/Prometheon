@@ -5120,12 +5120,9 @@ pub(crate) async fn add_requested_card_drafts(
             if d.brief.trim().is_empty() {
                 d.brief.clone_from(&d.title);
             }
-            // The runner masks a key before the cards are read: a draft that holds the mark
-            // held a key, and is left out as one with the key would be.
-            if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err()
-                || serde_json::to_string(&d)
-                    .is_ok_and(|json| json.contains(flow_engine::SECRET_REMOVED_MARK))
-            {
+            // The runner masks a key before the cards are read: a draft that holds the mark is
+            // already free of it and is kept as it is.
+            if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err() {
                 continue;
             }
             let nt = normalized_card_title(&d.title);

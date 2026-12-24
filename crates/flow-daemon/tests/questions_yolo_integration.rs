@@ -13,8 +13,8 @@
 //! - Partial auto-answer: keeping Orchestrator-answered items while routing `needs_human` items
 //!   to `QuestionTarget::User` and waiting in `NeedsYou` until the person answers the rest.
 //! - Fallback to `QuestionAnswerMode::Default` (`QuestionAnsweredBy::DefaultFallback`) when the
-//!   responder errors, outputs unparseable text, leaks a secret, or is unavailable, while waiting
-//!   for the person when `auto_answer_questions` is off.
+//!   responder errors, outputs unparseable text, or is unavailable, while waiting for the person
+//!   when `auto_answer_questions` is off. A reply that leaked a key is kept with the key masked.
 //! - Pause and Stop eligibility & cancellation (cutting an in-flight auto-answer CLI run without
 //!   overwriting pending questions with `DefaultFallback`, never starting while paused, and
 //!   recovering orphaned `QuestionRouted { to: Agent }` askings after an interrupted run).
@@ -923,8 +923,9 @@ async fn partial_auto_answer_keeps_answered_items_routes_rest_to_user_and_waits_
 
 /// AC3 & AC5:
 /// - Fallback to `QuestionAnswerMode::Default` (`QuestionAnsweredBy::DefaultFallback`) with
-///   `answer_reason` when the responder fails (non-zero exit), emits unparseable output, leaks a
-///   secret (never stored!), or when no responder agent is available (`CoordinatorUnavailable`).
+///   `answer_reason` when the responder fails (non-zero exit), emits unparseable output, or when
+///   no responder agent is available (`CoordinatorUnavailable`). A reply that leaks a key is
+///   masked before it is read and kept as it is: the key is never stored.
 /// - When `auto_answer_questions` is off, the session waits in `NeedsYou` for the person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fallback_to_defaults_on_error_unparseable_secret_or_unavailable_and_waits_when_off()
@@ -1092,6 +1093,14 @@ async fn fallback_to_defaults_on_error_unparseable_secret_or_unavailable_and_wai
         .await?;
         assert_eq!(qs.questions.len(), 1, "case {case_mode}");
         let q = &qs.questions[0];
+        if case_mode == "secret" {
+            let mark = flow_engine::SECRET_REMOVED_MARK;
+            assert_eq!(q.answered_by, Some(QuestionAnsweredBy::Orchestrator));
+            assert_eq!(q.answer_mode, Some(QuestionAnswerMode::FreeText));
+            assert_eq!(q.answer, Some(format!("use token {mark}")));
+            assert_eq!(q.answer_reason, Some(format!("leaked credential {mark}")));
+            continue;
+        }
         assert_eq!(
             q.answered_by,
             Some(QuestionAnsweredBy::DefaultFallback),

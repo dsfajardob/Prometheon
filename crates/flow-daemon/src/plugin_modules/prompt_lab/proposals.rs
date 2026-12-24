@@ -17,7 +17,7 @@ use flow_contracts::{
     LabProposalId, LabReview, LabReviewId, LabReviewSource, LabReviewStatus, Proposal,
     ProposalStatus, now_utc_ms,
 };
-use flow_engine::mask_secrets;
+use flow_engine::mask_json_text;
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{Connection, SqliteConnection};
 
@@ -30,9 +30,9 @@ type ApiResult<T> = Result<T, Spec002ApiError>;
 pub const LEFT_RUNNING: &str =
     "This review did not finish: the daemon stopped, or the plugin was turned off, while it ran.";
 
-/// A record's JSON as it is stored: key-shaped values masked (the mark keeps the JSON valid).
+/// A record's JSON as it is stored: key-shaped values masked so that it still parses.
 fn stored_json(record: &impl Serialize) -> serde_json::Result<String> {
-    Ok(mask_secrets(&serde_json::to_string(record)?).into_owned())
+    Ok(mask_json_text(&serde_json::to_string(record)?).into_owned())
 }
 
 /// What a record rests on, as its first column.
