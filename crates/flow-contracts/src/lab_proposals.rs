@@ -357,8 +357,9 @@ pub struct LabReviewPreflight {
     /// Covers the source, the agent with its harness and model, and the text the agent would be
     /// given, so a record or an agent that changed since makes the confirmation stale.
     pub preflight_hash: Blake3Hash,
-    /// One plain sentence when the review's CLI does not keep to the tool limits a run is given:
-    /// it can still read the project's files. `None` where the review runs with no file tools.
+    /// One plain sentence when the review's CLI can still read the project's files: its class
+    /// does not keep to the tool limits a run is given, or it cannot turn reading off. `None`
+    /// where the review runs with no file tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_access: Option<String>,
 }

@@ -1,7 +1,7 @@
 //! The coach and the improver (FTR-COACH): a review is one read-only run of one agent, started
 //! only by `POST /reviews` with the hash of the preflight the user saw (D-088). Its whole input is
-//! the reviewed workspace's digest, so it runs with no file tools where the CLI keeps to its tool
-//! limits; it runs in an empty scratch repository under that workspace's
+//! the reviewed workspace's digest, so it runs with no file tools where the CLI's class can turn
+//! reading off; it runs in an empty scratch repository under that workspace's
 //! `.prometheon/`; a change to the project or to a definition it read while it ran is said in its
 //! `detail` (each proposal is checked against the value then held when it is accepted); its
 //! proposals are kept pending; the plugin turned off for the project stops it, and nothing is
@@ -36,6 +36,7 @@ use flow_engine::{
     build_review_digest, collect_secret_pattern_hits, compute_review_preflight,
     parse_and_validate_proposals, prepare_review_prompt, render_proposal_diff,
 };
+use flow_harnesses::preview_invocation;
 use serde::Deserialize;
 
 use super::{
@@ -67,7 +68,8 @@ const LIMIT: &str = "The agent's CLI reached its limit, so the review did not fi
 const FILES_CHANGED: &str = "Files in this project changed while the review ran (another session working here counts too): read each proposal with that in mind.";
 const DEFS_CHANGED: &str = "An agent or a flow it reviews changed while the review ran: a proposal for a setting changed since is refused when you accept it.";
 const UNREAD: &str = "This project's files could not be read, so a review could not be checked for changes: nothing was started.";
-const READS_FILES: &str = "can still read this project's files during the review: it does not keep to the tool limits a run is given.";
+const READS_FILES: &str =
+    "can still read this project's files during the review: its reading cannot be turned off.";
 const UNREAD_AFTER: &str = "The project or a definition it reviews could not be read after the review, so changes made while it ran are not known.";
 
 /// The reviews this daemon runs (workspace, id, source). A review write copies the ids under
@@ -308,12 +310,28 @@ fn can_review(d: &HarnessDescriptor) -> bool {
             && matches!(&d.checked_versions, Some(v) if !v.trim().is_empty()))
 }
 
+/// Whether this CLI can still read the project with every tool off: its class does not hold a
+/// run to its tool limits, or the command line it builds is the same with reading on as off.
+/// Pure: both lines are built, no process starts.
+fn still_reads(st: &AppState, d: &HarnessDescriptor) -> bool {
+    let class = st.harness_registry.get(&d.harness_id);
+    let Some(class) = class.filter(|_| d.capabilities.holds_tool_limits) else {
+        return true;
+    };
+    let line = |read: bool| {
+        let mut invocation = preview_invocation(None, None, String::new(), String::new());
+        invocation.permissions.read = read;
+        class.build_invocation(&invocation)
+    };
+    line(true) == line(false)
+}
+
 /// The review's agent with edit, shell and web off. A review's whole input is in its brief, so
-/// on a CLI that keeps to its tool limits reading is off too; elsewhere it stays on, as today.
-fn review_agent_tools(agent: AgentProfile, holds_tool_limits: bool) -> AgentProfile {
+/// where the CLI can turn reading off it is off too; elsewhere it stays on, as today.
+fn review_agent_tools(agent: AgentProfile, reads: bool) -> AgentProfile {
     let mut agent = runner::read_only(agent);
     if let AgentRuntimeConfig::CliHarness { tools, .. } = &mut agent.runtime {
-        tools.read = !holds_tool_limits;
+        tools.read = reads;
     }
     agent
 }
@@ -356,8 +374,8 @@ async fn request(
         );
         return Err(field_err("agent_id", "cli_not_read_only", msg));
     }
-    let holds = cli.is_some_and(|d| d.capabilities.holds_tool_limits);
-    preflight.file_access = (!holds).then(|| format!("{name} {READS_FILES}"));
+    let reads = cli.is_none_or(|d| still_reads(&st, d));
+    preflight.file_access = reads.then(|| format!("{name} {READS_FILES}"));
     let writes = Arc::clone(&reviews.writes).lock_owned().await;
     if (reviews.live().iter()).any(|l| l.0 == root && l.2 == req.source) {
         let msg = "A review of this is running: wait for it, or stop its run";
@@ -398,7 +416,7 @@ async fn request(
         agent_id: agent.id.clone(),
         workspace_root: root.clone(),
         brief: prompt,
-        agent: Some(Box::new(review_agent_tools(agent, holds))),
+        agent: Some(Box::new(review_agent_tools(agent, reads))),
         lab: None,
         review: Some(id),
     };
