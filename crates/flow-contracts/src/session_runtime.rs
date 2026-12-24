@@ -17,14 +17,14 @@ use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
-    AssetHandle, AssetTry, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize,
-    ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection,
-    EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId,
-    InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
-    OutputValidationRecord, PictureRequest, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot,
-    QuotaStatus, RoundEnding, RunEvent, RunId, RunStatus, SessionId, SessionStatus,
-    SpecCheckAttempt, StopWhen, StructuredCardDraft, TokenUsage, ToolCallRecord, ToolGrantSet,
-    TurnId, TurnStatus,
+    AssetHandle, AssetOutputEvidence, AssetTry, AttentionKind, Blake3Hash, BoardColumn, CardId,
+    CardSize, ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall,
+    DocumentSyncDirection, EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource,
+    HandoffMode, HarnessId, InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId,
+    OutputContract, OutputKind, OutputValidationRecord, PictureRequest, ProjectId,
+    PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus, RoundEnding, RunEvent, RunId,
+    RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StopWhen, StructuredCardDraft,
+    TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -1024,6 +1024,10 @@ pub struct OutputEvidence {
     /// of its folder takes is refused. `None`: owners are not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_routes: Option<Vec<AvailableRoutesResponse>>,
+    /// What the look under an asset worker's output folders found. `None`: nothing was looked
+    /// for, and the Asset check answers from `assets` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_output: Option<AssetOutputEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1649,6 +1653,11 @@ pub enum SessionEvent {
     /// The person handed the picture in.
     PictureFulfilled {
         request: Box<PictureRequest>,
+    },
+    /// The files a node run made were kept; `kept` new rows. A page reads the list again.
+    AssetsCollected {
+        node_id: NodeId,
+        kept: u32,
     },
     LimitHit {
         harness_id: HarnessId,

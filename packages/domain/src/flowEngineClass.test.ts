@@ -993,6 +993,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',
       env_names: ['HOME'], enabled: true,
       plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'] } },
+      asset_output_path: 'assets/{agent}',
     };
     const agent: Required<FlowAgentBindingDef> = {
       node_id: 'agent_1', label: 'Reviewer', agent_id: 'agt_reviewer', output_kind: 'Verdict', turn_id: 'turn_1', round_id: 'round_1',

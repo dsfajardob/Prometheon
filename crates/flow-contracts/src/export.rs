@@ -787,6 +787,12 @@ pub fn collect_types() -> Types {
         .register::<crate::PictureRequestDetail>()
         .register::<crate::SessionPictureRequestsResponse>()
         .register::<crate::PickWatchedFileRequest>()
+        // ASSETPATH-02: collected files, a folder's asset rules and what the look found.
+        .register::<crate::AssetCatalogRecord>()
+        .register::<crate::SessionAssetsResponse>()
+        .register::<crate::AssetDetailResponse>()
+        .register::<crate::FolderAssetRules>()
+        .register::<crate::AssetOutputEvidence>()
         // COACH-01: improvement proposal contracts
         .register::<crate::lab_proposals::LabReviewId>()
         .register::<crate::lab_proposals::CoachTrigger>()

@@ -1161,6 +1161,7 @@ mod tests {
             ignored_files_to_copy: None,
             is_git_repo: None,
             link_status: None,
+            asset_rules: None,
         };
         let mut cases = [
             // Non-canonical root path still resolves to `ws`.

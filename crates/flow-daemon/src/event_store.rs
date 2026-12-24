@@ -126,6 +126,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::AssetSaved { .. } => "session.asset_saved",
             SessionEvent::PictureRequested { .. } => "session.picture_requested",
             SessionEvent::PictureFulfilled { .. } => "session.picture_fulfilled",
+            SessionEvent::AssetsCollected { .. } => "session.assets_collected",
             SessionEvent::LimitHit { .. } => "session.limit_hit",
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
@@ -910,6 +911,18 @@ mod tests {
 
     use super::*;
     use crate::db::WorkspaceDb;
+
+    #[test]
+    fn collected_assets_are_stored_under_their_own_kind() {
+        let collected = SessionEvent::AssetsCollected {
+            node_id: NodeId::from("artist"),
+            kept: 1,
+        };
+        assert_eq!(
+            event_kind_label(&EventPayload::Session(collected)),
+            "session.assets_collected"
+        );
+    }
 
     #[tokio::test]
     async fn append_commits_before_broadcast_and_replays_run_and_session_events()

@@ -149,6 +149,36 @@ pub trait AssetStore: Send + Sync {
     fn blob_path(&self, hash: &Blake3Hash) -> ContractResult<PathBuf>;
 
     async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()>;
+
+    /// As `put_file`, for a file an agent left: never through a link, and at most `max_bytes`.
+    /// The default looks once with `symlink_metadata`; a store may check the file it opened.
+    ///
+    /// # Errors
+    /// `InvalidInput` when `source_path` is a link, not a plain file, or above `max_bytes`.
+    async fn put_file_bounded(
+        &self,
+        source_path: &Path,
+        max_bytes: u64,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let meta = tokio::fs::symlink_metadata(source_path).await?;
+        if !meta.file_type().is_file() {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' is not a plain file",
+                source_path.display()
+            )));
+        }
+        if meta.len() > max_bytes {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' has {} bytes, more than the limit of {max_bytes}",
+                source_path.display(),
+                meta.len()
+            )));
+        }
+        self.put_file(source_path, kind, mime, producer).await
+    }
 }
 
 /// Tool-service wiring and the in-memory run ticket handed to a spawned harness process.
@@ -1105,6 +1135,85 @@ mod tests {
             sign_err,
             NodeExecutionFailure::Contract(ContractError::GitSigningBlocked { .. })
         ));
+        Ok(())
+    }
+
+    /// Keeps nothing: answers a handle for whatever file reaches `put_file`.
+    struct NamingStore;
+
+    #[async_trait]
+    impl AssetStore for NamingStore {
+        async fn put_file(
+            &self,
+            path: &Path,
+            kind: AssetKind,
+            mime: &str,
+            producer: &NodeId,
+        ) -> ContractResult<AssetHandle> {
+            Ok(AssetHandle {
+                hash: Blake3Hash::from("0".repeat(64)),
+                kind,
+                mime: mime.to_owned(),
+                size_bytes: tokio::fs::metadata(path).await?.len(),
+                filename: path.display().to_string(),
+                producer_node: producer.clone(),
+            })
+        }
+
+        async fn put_bytes(
+            &self,
+            _bytes: &[u8],
+            _filename: &str,
+            _kind: AssetKind,
+            _mime: &str,
+            _producer: &NodeId,
+        ) -> ContractResult<AssetHandle> {
+            Err(ContractError::Other("unused".to_owned()))
+        }
+
+        async fn open_read(&self, _hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
+            Err(ContractError::Other("unused".to_owned()))
+        }
+
+        fn blob_path(&self, _hash: &Blake3Hash) -> ContractResult<PathBuf> {
+            Err(ContractError::Other("unused".to_owned()))
+        }
+
+        async fn materialize(&self, _hash: &Blake3Hash, _dest: &Path) -> ContractResult<()> {
+            Err(ContractError::Other("unused".to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bounded_put_refuses_a_link_a_folder_and_a_file_above_the_limit() -> ContractResult<()>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "flow-contracts-put-bounded-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        tokio::fs::create_dir_all(dir.join("folder")).await?;
+        let file = dir.join("hero.png");
+        tokio::fs::write(&file, [7_u8; 10]).await?;
+        let mut cases = vec![
+            (file.clone(), 10, true),
+            (file.clone(), 9, false),
+            (dir.join("folder"), 10, false),
+            (dir.join("gone.png"), 10, false),
+        ];
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.png");
+            std::os::unix::fs::symlink(&file, &link)?;
+            cases.push((link, 10, false));
+        }
+        let node = NodeId::from("artist");
+        for (path, max_bytes, kept) in &cases {
+            let put = NamingStore
+                .put_file_bounded(path, *max_bytes, AssetKind::Image, "image/png", &node)
+                .await;
+            assert_eq!(put.is_ok(), *kept, "{} at {max_bytes}", path.display());
+        }
+        tokio::fs::remove_dir_all(&dir).await?;
         Ok(())
     }
 

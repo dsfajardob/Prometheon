@@ -186,6 +186,7 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
         enabled: true,
         runnable: false,
         not_runnable_reason: None,
+        asset_output_path: None,
         provenance,
     };
     let is_custom = match &profile.runtime {

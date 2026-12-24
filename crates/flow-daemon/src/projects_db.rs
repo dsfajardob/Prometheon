@@ -200,6 +200,7 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
         ignored_files_to_copy,
         is_git_repo: None,
         link_status: None,
+        asset_rules: None,
     })
 }
 
@@ -1547,6 +1548,7 @@ mod tests {
                 ignored_files_to_copy: None,
                 is_git_repo: None,
                 link_status: None,
+                asset_rules: None,
             }],
             settings: Some(ProjectSettings {
                 rag_strategy: Some("fts".to_owned()),

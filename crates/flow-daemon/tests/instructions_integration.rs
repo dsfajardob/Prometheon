@@ -299,6 +299,7 @@ async fn live_core_instruction_edit_and_4_layer_composed_prompt_persisted_on_run
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;

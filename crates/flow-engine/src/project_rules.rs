@@ -1663,6 +1663,7 @@ mod tests {
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 },
                 LinkedFolder {
                     id: "fld_01DESIGN000000000000000000".to_owned(),
@@ -1680,6 +1681,7 @@ mod tests {
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 },
             ],
             core_instruction: core_instruction.to_owned(),

@@ -552,6 +552,7 @@ mod tests {
             ignored_files_to_copy: None,
             is_git_repo: Some(true),
             link_status,
+            asset_rules: None,
         }
     }
 

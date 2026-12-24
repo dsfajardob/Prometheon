@@ -8,8 +8,9 @@ use std::{
 
 use crate::{
     AssetWorkerConfig, Blake3Hash, CommitAuthorMode, ContextMode, CustomAgentContractInput,
-    CustomAgentContractOutput, DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId,
-    NodeId, OutputFinding, SessionId, SessionStatus, StructuredCardDraft, YoloConfig,
+    CustomAgentContractOutput, DeliveryPolicy, DiffFileStatus, EffortId, FolderAssetRules,
+    HarnessId, LibraryItemId, NodeId, OutputFinding, SessionId, SessionStatus, StructuredCardDraft,
+    YoloConfig,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -176,6 +177,9 @@ pub struct LinkedFolder {
     pub is_git_repo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_status: Option<FolderLinkStatus>,
+    /// Where asset files belong in this folder and how large one may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_rules: Option<FolderAssetRules>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -521,6 +525,9 @@ pub enum SubmittedOutput {
     /// Files the agent made, relative to its working folder.
     Asset {
         paths: Vec<String>,
+        /// One line about a file, by its path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        descriptions: Option<BTreeMap<String, String>>,
     },
 }
 
@@ -963,6 +970,8 @@ pub struct LinkedFolderInput {
     pub link_status: Option<FolderLinkStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_git_init: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_rules: Option<FolderAssetRules>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

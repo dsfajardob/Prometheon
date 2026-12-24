@@ -75,7 +75,7 @@ pub fn validate_submission(
         Some(_) | None => {
             // Each submitted file must have been found (as an asset) in the working folder.
             let missing: Vec<OutputFinding> = match submitted {
-                Some(SubmittedOutput::Asset { paths }) => paths
+                Some(SubmittedOutput::Asset { paths, .. }) => paths
                     .iter()
                     .filter(|p| !evidence.assets.iter().any(|a| norm(&a.filename) == norm(p)))
                     .map(|p| {
