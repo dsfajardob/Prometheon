@@ -70,7 +70,7 @@ async function main() {
   }
   const answer = [...prompt.matchAll(/ANSWER_IN_ROUND (\d+) (.+)/g)].find((m) => Number(m[1]) === round);
   if (answer) {
-    emitClaude(answer[2].replaceAll('KEY_SHAPED', `${'sk-ant-'}api03-${'a1'.repeat(16)}`));
+    emitClaude(answer[2].replaceAll('KEY_SHAPED', ['sk', 'ant', 'api03', 'a1'.repeat(16)].join('-')));
     return;
   }
   const handed = [...new Set(prompt.match(/\b[a-z_]+@\d+(?:\+in)?/g) ?? [])];
