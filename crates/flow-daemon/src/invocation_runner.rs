@@ -356,6 +356,16 @@ impl Watch {
         self.inside_progress(trace);
     }
 
+    /// One input of the attempt's ticket: a sub-agent its agent named goes to the inside fold,
+    /// as a line of its CLI would; the rest to the live picture.
+    async fn input(&mut self, trace: &mut Trace, input: LiveInput) {
+        if let LiveInput::SubAgent(event) = input {
+            self.observe_sub_events(trace, vec![*event]).await;
+        } else {
+            trace.live.input(input);
+        }
+    }
+
     async fn observe_inside_note(&mut self, trace: &mut Trace, note: HarnessInsideNote) {
         self.observe_sub_events(trace, note.sub_agents).await;
         trace
@@ -493,7 +503,7 @@ async fn consume(
                 continue;
             }
             Some(input) = watch.live.recv() => {
-                trace.live.input(input);
+                watch.input(&mut trace, input).await;
                 watch.progress(&mut trace);
                 continue;
             }
@@ -536,6 +546,12 @@ async fn consume(
             cancel.cancel();
         }
         watch.progress(&mut trace);
+    }
+    // A sub-agent named in a call answered before the CLI ended is in the channel by now.
+    while let Ok(input) = watch.live.try_recv() {
+        if let LiveInput::SubAgent(event) = input {
+            watch.observe_sub_events(&mut trace, vec![*event]).await;
+        }
     }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {

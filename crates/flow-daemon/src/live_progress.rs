@@ -18,8 +18,8 @@ use flow_contracts::{
     InvocationProgressEvent, LIVE_TOOL_CALL_WINDOW, LimitRatio, LiveLimitKind as Limit,
     LiveToolCall, LiveWorkerState,
     LiveWorkerState::{CheckingOutput, Starting, Stuck},
-    LogStream, RawLogChunk, TaskProgressToolArgs, TelemetryReportingState, TokenUsage, UsageScope,
-    live_line,
+    LogStream, RawLogChunk, SubAgentStreamEvent, TaskProgressToolArgs, TelemetryReportingState,
+    TokenUsage, UsageScope, live_line,
     projects_agents::InvocationBudgets,
     session_runtime::InvocationModelUsage,
 };
@@ -37,6 +37,9 @@ pub enum LiveInput {
     AskOpened,
     /// It ended, answered or not; `counted`: it made a consult, which `max_consults` counts.
     AskClosed { counted: bool },
+    /// A `task_sub_started` or `task_sub_ended` call of the attempt's agent: one sub-agent
+    /// event, which the run's inside fold takes as it takes a line of the CLI.
+    SubAgent(Box<SubAgentStreamEvent>),
 }
 
 /// Why a `task_progress` call is refused, or `None` when it is taken. Every other state is
@@ -243,6 +246,8 @@ impl LiveProgress {
                     }
                 }
             }
+            // The inside fold's, never the live picture's: the runner hands it there.
+            LiveInput::SubAgent(_) => {}
         }
     }
 

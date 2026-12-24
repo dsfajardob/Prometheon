@@ -18,7 +18,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use flow_contracts::{AgentToolName, TASK_PROGRESS_TOOL_NAME, ToolCallRecord};
+use flow_contracts::{
+    AgentToolName, TASK_PROGRESS_TOOL_NAME, TASK_SUB_ENDED_TOOL_NAME, TASK_SUB_STARTED_TOOL_NAME,
+    ToolCallRecord,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -165,6 +168,49 @@ fn task_progress_def() -> Value {
     })
 }
 
+/// The `tools/list` entries of `task_sub_started` and `task_sub_ended`, whose arguments are
+/// `SubAgentStart` and `SubAgentEnd`, offered to every ticket beside `task_progress`.
+fn task_sub_defs() -> [Value; 2] {
+    let (string, count) = (
+        json!({ "type": "string" }),
+        json!({ "type": "integer", "minimum": 0 }),
+    );
+    let cli_ref = json!({ "type": "string", "description": "Your own id for the sub-agent, unique in this run." });
+    let tokens = json!({ "type": "object", "description": "Its whole usage at its end; leave out what you do not know.", "properties": {
+        "input_tokens": count, "output_tokens": count, "cached_input_tokens": count,
+        "cache_write_tokens": count, "reasoning_tokens": count, "total_tokens": count,
+        "cost_usd": { "type": "number", "minimum": 0 }
+    } });
+    let def = |name: &str, description: &str, properties: Value| {
+        json!({ "name": name, "description": description,
+            "inputSchema": { "type": "object", "required": ["cli_ref"], "properties": properties } })
+    };
+    [
+        def(
+            TASK_SUB_STARTED_TOOL_NAME,
+            "Say that this run started a sub-agent. It is shown live and kept with this run.",
+            json!({
+                "cli_ref": cli_ref,
+                "parent_cli_ref": { "type": "string", "description": "The cli_ref of the sub-agent that started it; leave out when this run did." },
+                "kind": string, "name": string,
+                "task": { "type": "string", "description": "What it is asked to do, in one line." },
+                "prompt": string,
+                "mode": { "type": "string", "enum": ["sync", "background"] },
+                "model": string
+            }),
+        ),
+        def(
+            TASK_SUB_ENDED_TOOL_NAME,
+            "Say that a sub-agent of this run ended, with what it gave back and what it used.",
+            json!({
+                "cli_ref": cli_ref,
+                "ok": { "type": "boolean", "description": "false when it failed." },
+                "result": string, "tokens": tokens, "model": string
+            }),
+        ),
+    ]
+}
+
 async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let unauthorized = || {
         status_error(
@@ -211,13 +257,18 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let kind = crate::plugin_modules::run_kind(ctx.kind);
             let modules =
                 (state.tool_service.host_modules).tool_specs(&ctx.run_id, &ctx.node_id, kind);
+            let own_names = [
+                TASK_PROGRESS_TOOL_NAME,
+                TASK_SUB_STARTED_TOOL_NAME,
+                TASK_SUB_ENDED_TOOL_NAME,
+            ];
             let modules = modules
                 .into_iter()
-                .filter(|t| t.name != TASK_PROGRESS_TOOL_NAME);
+                .filter(|t| !own_names.contains(&t.name.as_str()));
             let modules = modules.map(|t| {
                 json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
             });
-            let own = std::iter::once(task_progress_def());
+            let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
             let tools: Vec<Value> = tools.into_iter().chain(modules).chain(own).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
@@ -234,6 +285,9 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let result = match serde_json::from_value::<AgentToolName>(json!(name)) {
                 // Every ticket's own progress line, before any tool: no grant, no row, no event.
                 _ if name == TASK_PROGRESS_TOOL_NAME => service.task_progress(ticket, args),
+                // The sub-agents of its own run: no grant and no tool call row either.
+                _ if name == TASK_SUB_STARTED_TOOL_NAME => service.task_sub_started(ticket, args),
+                _ if name == TASK_SUB_ENDED_TOOL_NAME => service.task_sub_ended(ticket, args),
                 // The helper's plugin form: a tool of a plugin that is on for this node.
                 Ok(AgentToolName::PluginTool) => {
                     let (ws, data) = (&state.workspaces, &state.data_dir);
