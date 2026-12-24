@@ -356,6 +356,9 @@ async fn delivery_status(
                             DeliveryWait::RoundIntegration => DeliveryWaitInfo::RoundIntegration,
                             DeliveryWait::FinalTurn => DeliveryWaitInfo::FinalTurn,
                             DeliveryWait::You => DeliveryWaitInfo::You,
+                            DeliveryWait::Review { turn_id } => {
+                                DeliveryWaitInfo::Review { turn_id }
+                            }
                         }),
                         unverified_by_integration: s.unverified_by_integration,
                     }
