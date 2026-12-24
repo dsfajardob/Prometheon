@@ -59,6 +59,7 @@ import {
   StatTile,
 } from '@prometheon/ui';
 import { SpecCheckActions } from '../session/SpecChecksPanel';
+import { formatSessionStop } from '../session/sessionFormatters';
 import {
   Folder,
   FolderOpen,
@@ -218,6 +219,7 @@ function getSessionStatusLightClass(status: SessionStatus): string {
       return 'bg-status-error';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
       return 'bg-status-idle';
     case 'Completed':
       return 'bg-status-success';
@@ -1090,7 +1092,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {displayedSessions.map((session) => {
-                const standSummary = describeSessionStand(session);
+                // A stopped session says where and why in place of where it stands.
+                const standSummary = formatSessionStop(session) ?? describeSessionStand(session);
 
                 return (
                   <li

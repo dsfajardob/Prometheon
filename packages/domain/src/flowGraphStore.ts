@@ -6,6 +6,7 @@ import {
   getFlowNodeAgentId,
   isPortCompatible,
   nodeInStep,
+  repeatSaysNothing,
   stepLastNodes,
   stepNameRefusal,
   trimStepText,
@@ -22,6 +23,7 @@ import type {
   FlowId,
   FlowNode,
   FlowNodeTurnTask,
+  FlowRepeat,
   FlowRoundDef,
   FlowTalkLineDef,
   FlowTurnDef,
@@ -191,6 +193,8 @@ export interface FlowGraphStoreState {
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
+  /** Sets how the flow repeats (`ui_meta.repeat`); `null`, or once with nothing else set, removes it. Undo puts it back. */
+  readonly setFlowRepeat: (repeat: FlowRepeat | null) => void;
   /** Adds a step at the end; a name the rule refuses or another step has gives the next free "n Step n". */
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   /** Renames a step, never its id; a refused name changes nothing and its sentence is returned. */
@@ -799,6 +803,17 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       } else {
         delete nextMeta.default_pins;
       }
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
+    setFlowRepeat(repeat: FlowRepeat | null): void {
+      const state = get();
+      const snapshot = buildFlowGraph(state);
+      const base: FlowGraphUiMeta = cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null };
+      const { repeat: _old, ...rest } = base;
+      const nextMeta: FlowGraphUiMeta = repeat === null || repeatSaysNothing(repeat)
+        ? rest
+        : { ...rest, repeat: { ...repeat, mode: { ...repeat.mode }, ...(repeat.rules != null ? { rules: repeat.rules.map((rule) => ({ ...rule })) } : {}) } };
       set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
     },
 

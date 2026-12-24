@@ -25,7 +25,7 @@ use crate::{
     stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
-pub(crate) const KNOWN_KEYS: [&str; 19] = [
+pub(crate) const KNOWN_KEYS: [&str; 20] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -45,6 +45,7 @@ pub(crate) const KNOWN_KEYS: [&str; 19] = [
     "appearance",
     "notifications",
     "confirmations",
+    "kept_rounds",
 ];
 
 /// The settings key of the disclaimer acceptance. It is no setting a settings write names
@@ -161,6 +162,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         appearance: parse_opt(obj, "appearance", &mut errors),
         notifications: parse_opt(obj, "notifications", &mut errors),
         confirmations: parse_opt(obj, "confirmations", &mut errors),
+        kept_rounds: parse_opt::<NonZeroU32>(obj, "kept_rounds", &mut errors),
         disclaimer_acceptance: None,
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
@@ -737,6 +739,7 @@ mod tests {
             appearance: Some(flow_contracts::AppearancePreferences::default()),
             notifications: Some(flow_contracts::NotificationPreferences::default()),
             confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
+            kept_rounds: Some(NonZeroU32::MIN),
             // Not a setting: only `POST /api/disclaimer/accept` writes it.
             disclaimer_acceptance: None,
         };
@@ -834,6 +837,23 @@ mod tests {
             serde_json::json!({ "theme": "dark" }),
         )]);
         assert!(set_aside_unparsed(&mut stored_again, &named).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn kept_rounds_is_read_written_and_refused_at_zero() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = parse_settings_object(&serde_json::json!({"kept_rounds": 50}))
+            .map_err(|err| err.0.detail)?;
+        assert_eq!(parsed.kept_rounds, NonZeroU32::new(50));
+        assert_eq!(
+            serde_json::to_value(&parsed)?,
+            serde_json::json!({"kept_rounds": 50})
+        );
+        let Err(refused) = parse_settings_object(&serde_json::json!({"kept_rounds": 0})) else {
+            return Err("a count of 0 must be refused".into());
+        };
+        let fields: Vec<&str> = refused.0.fields.iter().map(|f| f.field.as_str()).collect();
+        assert_eq!((refused.0.status, fields), (422, vec!["kept_rounds"]));
         Ok(())
     }
 

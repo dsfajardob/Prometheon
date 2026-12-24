@@ -901,6 +901,7 @@ mod tests {
         FlowConfigFile {
             appetite: None,
             default_pins: None,
+            repeat: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

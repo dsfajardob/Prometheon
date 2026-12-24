@@ -350,6 +350,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             // writes the file keeps them.
             appetite: None,
             default_pins: graph_ui.and_then(|meta| meta.default_pins.clone()),
+            repeat: graph_ui.and_then(|meta| meta.repeat.clone()),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -596,6 +597,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 prerequisites: config.prerequisites.clone(),
                 sort_index: config.sort_index,
                 default_pins: config.default_pins.clone(),
+                repeat: config.repeat.clone(),
             }),
         };
 
@@ -1012,6 +1014,7 @@ mod tests {
                 prerequisites: None,
                 sort_index: None,
                 default_pins: None,
+                repeat: None,
             }),
         };
 
@@ -1108,6 +1111,7 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            repeat: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1373,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_and_exit_when()
+    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_exit_when_and_repeat()
     -> TestResult {
         use flow_contracts::{
             FlowConfigFile, FlowNodeTurnTask, FlowRouterBindingDef, FlowTalkLineDef, HandoffMode,
@@ -1384,6 +1388,21 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            // File to graph to file keeps the whole repeat (ROUND-01).
+            repeat: Some(flow_contracts::FlowRepeat {
+                mode: flow_contracts::RepeatMode::UntilStopped {
+                    max_rounds: NonZeroU32::MIN.saturating_add(19),
+                },
+                delay_secs: Some(30),
+                on_failed_step: Some(flow_contracts::OnFailedStep::GoOn),
+                rules: Some(vec![flow_contracts::BreakRule {
+                    when: "execution.stocks <= 0".to_owned(),
+                    ends: flow_contracts::RuleEnds::Session,
+                    reason: Some("Nothing left to sell.".to_owned()),
+                }]),
+                max_duration_ms: Some(3_600_000),
+                max_tokens: Some(50_000),
+            }),
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

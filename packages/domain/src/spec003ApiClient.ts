@@ -72,6 +72,8 @@ import type {
   ReviewCommentSide,
   ReviewCommentState,
   ReviseSessionSpecRequest,
+  RoundEnding,
+  RoundSummary,
   RoundTeamSummary,
   RoundTeamRole,
   RouteTarget,
@@ -90,8 +92,15 @@ import type {
   SessionNodeOverride,
   SessionPreflightCheck,
   SessionPreflightResponse,
+  SessionRepeatState,
+  SessionRoundRecord,
+  SessionRoundsResponse,
   SessionStatus,
+  SessionStop,
   SessionPlanResponse,
+  StopCause,
+  StopRoundsRequest,
+  StopWhen,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTimelineSpan,
@@ -132,7 +141,7 @@ import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
+import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
@@ -353,6 +362,12 @@ export interface Spec003ApiClient {
   selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
   /** Pauses, stops now, resumes, cancels or finishes the session; the daemon answers with it. */
   controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
+  /** The session's rounds, oldest first, and how many keep their details (`GET /api/sessions/{id}/rounds`). */
+  getSessionRounds?: (sessionId: SessionId) => Promise<SessionRoundsResponse>;
+  /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
+  startRoundNow?: (sessionId: SessionId) => Promise<Session>;
+  /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
+  stopRounds?: (sessionId: SessionId, req: StopRoundsRequest) => Promise<Session>;
   /** Streams the session's events; after a dropped connection it asks only for what it missed. */
   connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
   /** The sessions a restart stopped and that still wait (`GET /api/recovery/banner`). */
@@ -754,6 +769,7 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
     case 'StoppedAtLimit':
     case 'Pausing':
     case 'Cancelled':
+    case 'BetweenRounds':
       return value;
     default:
       throw new Error(`Invalid SessionStatus for ${field}`);
@@ -1552,6 +1568,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
     ...(has('commit_author_mode') && rec['commit_author_mode'] !== null ? { commit_author_mode: parseCommitAuthorMode(rec['commit_author_mode'], `${field}.commit_author_mode`) } : {}),
     ...(yolo !== undefined ? { yolo: yolo === null ? null : parseYoloConfig(yolo, `${field}.yolo`) } : {}),
     ...(has('max_rounds') ? { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) } : {}),
+    ...(has('repeat') ? { repeat: rec['repeat'] === null ? null : parseFlowRepeat(rec['repeat'], `${field}.repeat`) } : {}),
     ...(has('cards_by') && rec['cards_by'] !== null ? { cards_by: parseCardsBy(rec['cards_by'], `${field}.cards_by`) } : {}),
     ...(has('input_is_spec') ? { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) } : {}),
     ...(folders !== undefined ? { selected_folder_ids: folders === null ? null : expectStringArray(folders, `${field}.selected_folder_ids`) } : {}),
@@ -1614,6 +1631,50 @@ function parsePauseReason(value: unknown, field: string): PauseReason {
   }
 }
 
+function parseStopWhen(value: unknown, field: string): StopWhen {
+  if (value === 'after_round' || value === 'now') return value;
+  throw new Error(`Invalid StopWhen for ${field}`);
+}
+
+function parseStopCause(value: unknown, field: string): StopCause {
+  const rec = expectRecord(value, field);
+  const kind = LIMIT_KINDS.find((k) => k === rec['kind']);
+  switch (rec['cause']) {
+    case 'rule':
+      return { cause: 'rule', index: expectNumber(rec['index'], `${field}.index`) };
+    case 'limit':
+      if (kind !== undefined) return { cause: 'limit', kind };
+      throw new Error(`Invalid LimitKind for ${field}.kind`);
+    case 'user':
+      return { cause: 'user', when: parseStopWhen(rec['when'], `${field}.when`) };
+    case 'gate':
+      return { cause: 'gate' };
+    default:
+      throw new Error(`Invalid StopCause for ${field}`);
+  }
+}
+
+/** Why and where a session stopped (`Session.stop`). */
+function parseSessionStop(value: unknown, field: string): SessionStop {
+  const rec = expectRecord(value, field);
+  return {
+    cause: parseStopCause(rec['cause'], `${field}.cause`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    reason: expectString(rec['reason'], `${field}.reason`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+  };
+}
+
+/** What changes while a session repeats (`Session.repeat_state`). */
+function parseSessionRepeatState(value: unknown, field: string): SessionRepeatState {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['next_round_at_utc_ms'] !== undefined ? { next_round_at_utc_ms: expectNullableNumber(rec['next_round_at_utc_ms'], `${field}.next_round_at_utc_ms`) } : {}),
+    ...(rec['stop_after_round'] !== undefined ? { stop_after_round: expectNullableNumber(rec['stop_after_round'], `${field}.stop_after_round`) } : {}),
+  };
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -1671,6 +1732,8 @@ export function parseSession(
     ...(rec['appetite'] !== undefined ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
     ...(rec['resolved_appetite'] !== undefined ? { resolved_appetite: parseAppetite(rec['resolved_appetite'], `${field}.resolved_appetite`) } : {}),
     ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
+    ...(rec['repeat_state'] !== undefined ? { repeat_state: rec['repeat_state'] === null ? null : parseSessionRepeatState(rec['repeat_state'], `${field}.repeat_state`) } : {}),
+    ...(rec['stop'] !== undefined ? { stop: rec['stop'] === null ? null : parseSessionStop(rec['stop'], `${field}.stop`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1722,6 +1785,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         skipped_step_ids: expectStringArray(rec['skipped_step_ids'], `${field}.skipped_step_ids`),
         ...(rec['yolo'] === undefined ? {} : { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) }),
         ...(rec['max_rounds'] === undefined ? {} : { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) }),
+        ...(rec['repeat'] === undefined ? {} : { repeat: rec['repeat'] === null ? null : parseFlowRepeat(rec['repeat'], `${field}.repeat`) }),
         ...(rec['cards_by'] === undefined ? {} : { cards_by: rec['cards_by'] === null ? null : parseCardsBy(rec['cards_by'], `${field}.cards_by`) }),
         ...(rec['input_is_spec'] === undefined ? {} : { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) }),
         ...(rec['selected_folder_ids'] === undefined ? {} : { selected_folder_ids: rec['selected_folder_ids'] === null ? null : expectStringArray(rec['selected_folder_ids'], `${field}.selected_folder_ids`) }),
@@ -2019,6 +2083,39 @@ export function parseSessionDashboardResponse(value: unknown, field: string = 'S
       };
     }),
     ...(rec['available_unpinned_kpis'] !== undefined ? { available_unpinned_kpis: expectStringArray(rec['available_unpinned_kpis'], `${field}.available_unpinned_kpis`) } : {}),
+  };
+}
+
+const ROUND_ENDINGS: readonly RoundEnding[] = ['completed', 'ended_by_rule', 'failed', 'stopped'];
+
+function parseRoundSummary(value: unknown, field: string): RoundSummary {
+  const rec = expectRecord(value, field);
+  return { outputs: expectNumber(rec['outputs'], `${field}.outputs`), output_bytes: expectNumber(rec['output_bytes'], `${field}.output_bytes`) };
+}
+
+function parseSessionRoundRecord(value: unknown, field: string): SessionRoundRecord {
+  const rec = expectRecord(value, field);
+  const ending = rec['ending'];
+  const matched = ROUND_ENDINGS.find((e) => e === ending);
+  if (ending !== undefined && ending !== null && matched === undefined) throw new Error(`Invalid RoundEnding for ${field}.ending`);
+  const summary = rec['summary'];
+  return {
+    number: expectNumber(rec['number'], `${field}.number`),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(rec['ended_at_utc_ms'] !== undefined ? { ended_at_utc_ms: expectNullableNumber(rec['ended_at_utc_ms'], `${field}.ended_at_utc_ms`) } : {}),
+    ...(ending !== undefined ? { ending: matched ?? null } : {}),
+    ...(rec['reason'] !== undefined ? { reason: expectNullableString(rec['reason'], `${field}.reason`) } : {}),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    ...(summary !== undefined ? { summary: summary === null ? null : parseRoundSummary(summary, `${field}.summary`) } : {}),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/rounds`. */
+export function parseSessionRoundsResponse(value: unknown, field: string = 'SessionRoundsResponse'): SessionRoundsResponse {
+  const rec = expectRecord(value, field);
+  return {
+    rounds: expectArray(rec['rounds'], `${field}.rounds`).map((item, i) => parseSessionRoundRecord(item, `${field}.rounds[${String(i)}]`)),
+    kept_rounds: expectNumber(rec['kept_rounds'], `${field}.kept_rounds`),
   };
 }
 
@@ -2469,6 +2566,22 @@ export function createSpec003ApiClient(
       return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/${action}`,
         { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    getSessionRounds(sessionId: SessionId): Promise<SessionRoundsResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds`, { method: 'GET' }, (raw) => parseSessionRoundsResponse(raw));
+    },
+
+    startRoundNow(sessionId: SessionId): Promise<Session> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds/start-now`, { method: 'POST' }, (raw) => parseSession(raw, 'Session'));
+    },
+
+    stopRounds(sessionId: SessionId, req: StopRoundsRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds/stop`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSession(raw, 'Session'),
       );
     },

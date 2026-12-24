@@ -1,8 +1,11 @@
+import { resolveRepeat } from '@prometheon/contracts';
 import type {
   CreateSessionRequest,
   FlowInputBindingDef,
   FlowInputMediaKind,
+  FlowRepeat,
   NodeId,
+  RepeatMode,
   SessionNodeOverride,
   SessionPreflightReport,
   StepId,
@@ -35,7 +38,75 @@ export function extractInputFields(
 }
 
 function plural(count: number, word: string): string {
-  return `${String(count)} ${word}${count === 1 ? '' : 's'}`;
+  return `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
+}
+
+/** A unit of the wait between two rounds, and its seconds. */
+export type WaitUnit = 'seconds' | 'minutes' | 'hours';
+export const WAIT_UNIT_SECS: Readonly<Record<WaitUnit, number>> = { seconds: 1, minutes: 60, hours: 3_600 };
+const WAIT_UNIT_SHORT: Readonly<Record<WaitUnit, string>> = { seconds: 's', minutes: 'min', hours: 'h' };
+
+/** The largest unit that holds a wait whole; seconds for no wait. */
+export function waitUnitOf(secs: number): WaitUnit {
+  if (secs > 0 && secs % 3_600 === 0) return 'hours';
+  return secs > 0 && secs % 60 === 0 ? 'minutes' : 'seconds';
+}
+
+/** The most rounds a mode runs. */
+export function roundCount(mode: RepeatMode): number {
+  switch (mode.kind) {
+    case 'once':
+      return 1;
+    case 'rounds':
+      return mode.count;
+    case 'until_stopped':
+      return mode.max_rounds;
+    default:
+      return mode satisfies never;
+  }
+}
+
+const ONCE: FlowRepeat = { mode: { kind: 'once' } };
+
+/** How this start repeats: its own choice, else the flow's, else once. */
+export function launchRepeat(req: CreateSessionRequest, flowRepeat: FlowRepeat | null): FlowRepeat {
+  return resolveRepeat(flowRepeat, req.repeat) ?? ONCE;
+}
+
+/**
+ * The choices with `next` as this start's repeat. The request carries `repeat` only when it
+ * differs from the flow's in what the form changes (how often and the wait), and never
+ * `max_rounds`: a flow that repeats takes its number of rounds from `repeat`.
+ */
+export function withLaunchRepeat(req: CreateSessionRequest, flowRepeat: FlowRepeat | null, next: FlowRepeat): CreateSessionRequest {
+  const { repeat: _repeat, max_rounds: _maxRounds, ...rest } = req;
+  const base = flowRepeat ?? ONCE;
+  const same = next.mode.kind === base.mode.kind && roundCount(next.mode) === roundCount(base.mode) &&
+    (next.delay_secs ?? 0) === (base.delay_secs ?? 0);
+  return same ? rest : { ...rest, repeat: next };
+}
+
+/** Whether a field a refused start names belongs to the repeat part of the form. */
+export function isRepeatField(field: string): boolean {
+  return field === 'max_rounds' || field === 'repeat' || field.startsWith('repeat.');
+}
+
+/** What the session does about rounds: the start's or the flow's repeat, else the round cap. */
+function roundsLine(repeat: FlowRepeat | null, maxRounds: number | null | undefined): string {
+  if (repeat === null) return maxRounds != null ? `Runs ${plural(maxRounds, 'round')} at most.` : "Keeps the flow's round limit.";
+  const delay = repeat.delay_secs ?? 0;
+  const unit = waitUnitOf(delay);
+  const apart = delay > 0 ? `, ${(delay / WAIT_UNIT_SECS[unit]).toLocaleString('en-US')} ${WAIT_UNIT_SHORT[unit]} apart` : '';
+  switch (repeat.mode.kind) {
+    case 'once':
+      return 'Runs once.';
+    case 'rounds':
+      return `Runs ${plural(repeat.mode.count, 'round')}${apart}.`;
+    case 'until_stopped':
+      return `Runs ${plural(repeat.mode.max_rounds, 'round')} at most${apart}.`;
+    default:
+      return repeat.mode satisfies never;
+  }
 }
 
 /** Plain sentences that say what a launch will do, in the order a person reads them. */
@@ -43,6 +114,7 @@ export function formatLaunchSummary(
   req: CreateSessionRequest,
   report: SessionPreflightReport | null,
   stepTitles: ReadonlyMap<StepId, string>,
+  flowRepeat: FlowRepeat | null = null,
 ): readonly string[] {
   const lines: string[] = [];
   const failed = report?.checks.filter((c) => c.status === 'Fail').length ?? 0;
@@ -65,11 +137,7 @@ export function formatLaunchSummary(
   } else if (req.cards_by === 'agents') {
     lines.push('Agents write the cards.');
   }
-  lines.push(
-    req.max_rounds !== undefined && req.max_rounds !== null
-      ? `Stops after ${plural(req.max_rounds, 'round')} and asks you.`
-      : "Keeps the flow's round limit.",
-  );
+  lines.push(roundsLine(resolveRepeat(flowRepeat, req.repeat), req.max_rounds));
   lines.push(req.yolo_enabled ? 'Goes on without waiting for your approvals.' : 'Waits for you at each approval.');
   const disabled = req.disabled_node_ids?.length ?? 0;
   if (disabled > 0) {

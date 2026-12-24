@@ -5,9 +5,10 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, DashboardValueKind, FlowConfigFile, FlowId,
-    FlowInputBindingDef, FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind,
-    OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId,
-    TokenUsage, generate_prefixed_ulid,
+    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, OutputFinding,
+    OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId,
+    SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -133,11 +134,16 @@ pub enum SessionStatus {
     /// Pause was asked for; CLI runs already started finish before the session is `Paused`.
     Pausing,
     Paused,
+    /// A session that repeats, waiting for its next round: no run is going and the next round
+    /// starts at `repeat_state.next_round_at_utc_ms`. It has not ended.
+    BetweenRounds,
     Completed,
     Failed,
     /// The user ended the session at a gate ("Stop here"); it does not go on.
     Stopped,
-    /// The session ended because a step reached its round limit.
+    /// The session reached its own round limit (`max_rounds`) with cards still left; with
+    /// rounds that repeat, also a limit of its `repeat` (rounds, time, tokens). It asks nothing.
+    /// `Session::stop` says which limit when it is set.
     StoppedAtLimit,
     /// The user cancelled the session; it does not go on.
     Cancelled,
@@ -671,6 +677,9 @@ pub struct SessionLaunchSnapshot {
     pub yolo: Option<YoloConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<NonZeroU32>,
+    /// The repeat the start chose; `None` means the flow's (`flow.repeat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_by: Option<CardsBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -840,6 +849,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub appetite_warned_at_utc_ms: Option<i64>,
+    /// What changes while the session repeats its rounds; missing on a session that does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_state: Option<SessionRepeatState>,
+    /// Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<SessionStop>,
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
@@ -939,9 +954,13 @@ pub struct CreateSessionRequest {
     pub folder_bindings: Option<Vec<SessionFolderBinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
-    /// Rounds the session may run before it stops and asks; `None` keeps the flow's limit.
+    /// The most rounds a session with a per-card step runs while cards are left; at the cap it
+    /// ends `StoppedAtLimit` and asks nothing. `None` keeps the flow's limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<NonZeroU32>,
+    /// How this session repeats, in place of the flow's whole `repeat`; `None` keeps the flow's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_by: Option<CardsBy>,
     /// The brief is a finished spec, so steps `skippable_when` `input_is_spec` are left out.
@@ -1321,6 +1340,7 @@ mod tests {
         for (status, wire) in [
             (SessionStatus::Pausing, "\"Pausing\""),
             (SessionStatus::Cancelled, "\"Cancelled\""),
+            (SessionStatus::BetweenRounds, "\"BetweenRounds\""),
         ] {
             assert_eq!(serde_json::to_string(&status)?, wire);
             assert_eq!(serde_json::from_str::<SessionStatus>(wire)?, status);

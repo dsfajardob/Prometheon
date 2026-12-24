@@ -506,6 +506,11 @@ export type AppSettings = {
 	/**  The confirmations the user turned off (only those of actions with an undo). */
 	confirmations?: ConfirmationPreferences | null,
 	/**
+	 *  How many of a session's latest rounds keep their details; older rounds keep one line.
+	 *  [`crate::DEFAULT_KEPT_ROUNDS`] when missing.
+	 */
+	kept_rounds?: number | null,
+	/**
 	 *  The execution disclaimer version the user accepted on this computer. Written only by
 	 *  `POST /api/disclaimer/accept`; no settings write, import or export changes it.
 	 */
@@ -685,6 +690,16 @@ export type BreakReason = ({ DataConditionMet: {
 } }) & { QuotaTriggered?: never } | "MaxIterationsReached" | "TimeoutReached" | "LoopTokenBudgetReached" | "RunTokenBudgetReached" | ({ QuotaTriggered: {
 	status: QuotaStatus,
 } }) & { DataConditionMet?: never };
+
+/**
+ *  A condition over names of the flow context (`risk.verdict == "fail"`) checked after each
+ *  step. `reason` may quote a value: `Rejected: {risk.findings}`.
+ */
+export type BreakRule = {
+	when: string,
+	ends: RuleEnds,
+	reason?: string | null,
+};
 
 /**
  *  What the user decides at a held breakpoint. `brief` and `named_values` replace the held
@@ -1440,8 +1455,13 @@ export type CreateSessionRequest = {
 	skip_optional_steps?: boolean | null,
 	folder_bindings?: SessionFolderBinding[] | null,
 	yolo?: YoloConfig | null,
-	/**  Rounds the session may run before it stops and asks; `None` keeps the flow's limit. */
+	/**
+	 *  The most rounds a session with a per-card step runs while cards are left; at the cap it
+	 *  ends `StoppedAtLimit` and asks nothing. `None` keeps the flow's limit.
+	 */
 	max_rounds?: number | null,
+	/**  How this session repeats, in place of the flow's whole `repeat`; `None` keeps the flow's. */
+	repeat?: FlowRepeat | null,
 	cards_by?: CardsBy | null,
 	/**  The brief is a finished spec, so steps `skippable_when` `input_is_spec` are left out. */
 	input_is_spec?: boolean | null,
@@ -2184,6 +2204,8 @@ export type FlowConfigFile = {
 	appetite?: FlowAppetitePolicy | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**  How a session of this flow repeats its steps; missing means once. */
+	repeat?: FlowRepeat | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -2295,6 +2317,11 @@ export type FlowGraphUiMeta = {
 	requested_brain_write_node_ids?: NodeId[] | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**
+	 *  How the flow repeats its steps (`FlowConfigFile::repeat`), carried both ways so the
+	 *  editor saves it.
+	 */
+	repeat?: FlowRepeat | null,
 };
 
 export type FlowId = string;
@@ -2388,6 +2415,23 @@ export type FlowOverviewTurnSummary = {
 	gate?: StepGateDef | null,
 };
 
+/**
+ *  How a flow repeats its steps: a key of the flow file and of its graph, and of a start that
+ *  replaces it for one session.
+ */
+export type FlowRepeat = {
+	mode: RepeatMode,
+	/**  Seconds between the end of a round and the start of the next; missing or 0: no wait. */
+	delay_secs?: number | null,
+	/**  Missing means [`OnFailedStep::WaitForMe`]. */
+	on_failed_step?: OnFailedStep | null,
+	rules?: BreakRule[] | null,
+	/**  Milliseconds since the session was created, pauses included; missing means no limit. */
+	max_duration_ms?: number | null,
+	/**  Input and output tokens of every step so far; missing means no limit. */
+	max_tokens?: number | null,
+};
+
 export type FlowRoleSlot = {
 	slot_key: string,
 	label: string,
@@ -2423,7 +2467,7 @@ export type FlowRouterBindingDef = {
 /**
  *  How a flow runs as a session. In a flow file every field is optional and a missing field
  *  means "not set here". In a session's events the settings are resolved: every field is
- *  present except `max_rounds`, where a missing value means there is no limit, and an empty
+ *  present except `max_rounds`, where a missing value means one round, and an empty
  *  `auto_resolve_gates` means no gate resolves by itself.
  */
 export type FlowSettings = {
@@ -2431,7 +2475,11 @@ export type FlowSettings = {
 	auto_resolve_gates?: GateKind[] | null,
 	/**  Let an agent of the flow answer questions meant for the user. */
 	auto_answer_questions?: boolean | null,
-	/**  How many rounds the session may run before it stops and asks. */
+	/**
+	 *  The most rounds a session runs while cards are left (it counts only for a flow with a
+	 *  per-card step); at the cap the session ends `StoppedAtLimit` and asks nothing. Missing
+	 *  means one round. A flow that repeats takes its rounds from `FlowConfigFile::repeat`.
+	 */
 	max_rounds?: number | null,
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
@@ -4159,6 +4207,16 @@ export type NotificationPreferences = {
 	sound?: boolean | null,
 };
 
+/**  What a session that repeats does when a step of a round fails. */
+export type OnFailedStep = 
+/**  The failed step waits for the person, as in a session that does not repeat. */
+"wait_for_me" | 
+/**
+ *  The round ends and the next one starts, until [`FAILED_ROUNDS_IN_A_ROW_MAX`] rounds in a
+ *  row failed.
+ */
+"go_on";
+
 /**
  *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
  *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
@@ -5204,6 +5262,16 @@ export type RemovedModelWarning = {
 	suggested_replacements: string[],
 };
 
+/**  How often a session runs its flow's steps. A flow without `repeat` runs once. */
+export type RepeatMode = { kind: "once" } | 
+/**  Exactly `count` rounds; the session is `Completed` after the last. */
+{ kind: "rounds"; count: number } | 
+/**
+ *  Until a rule or the person stops it, and never past `max_rounds`: at the cap the session
+ *  ends `StoppedAtLimit`. There is no "until stopped" without a number.
+ */
+{ kind: "until_stopped"; max_rounds: number };
+
 /**  One tool call an agent kept making, and how many times in a row. */
 export type RepeatedToolCall = {
 	name: string,
@@ -5416,6 +5484,9 @@ export type ReviseSessionSpecResponse = {
 	replaced_card_ids: CardId[],
 };
 
+/**  How one round ended. */
+export type RoundEnding = "completed" | "ended_by_rule" | "failed" | "stopped";
+
 /**  An agent node of a round's per-card step, whether or not it works this round. */
 export type RoundRosterNode = {
 	node_id: NodeId,
@@ -5427,6 +5498,12 @@ export type RoundRosterNode = {
 	 *  one of them owns a card, and only those cards.
 	 */
 	checks?: NodeId[],
+};
+
+/**  The one line kept for a round whose details were removed. */
+export type RoundSummary = {
+	outputs: number,
+	output_bytes: number,
 };
 
 /**  One agent node working in the session's round. */
@@ -5494,6 +5571,9 @@ export type RouterBranchRule = {
 	is_default: boolean,
 	target_port?: PortId | null,
 };
+
+/**  What a break rule ends when its condition holds. A rule never starts or adds a round. */
+export type RuleEnds = "round" | "session";
 
 export type RunDetailsResponse = {
 	summary: RunSummary,
@@ -5751,6 +5831,10 @@ export type Session = {
 	resolved_appetite?: AppetiteChoice | null,
 	/**  When active work went past the appetite and the user was told. Set once. */
 	appetite_warned_at_utc_ms?: number | null,
+	/**  What changes while the session repeats its rounds; missing on a session that does not. */
+	repeat_state?: SessionRepeatState | null,
+	/**  Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`. */
+	stop?: SessionStop | null,
 	/**  The flow's nodes that work on cards now. Filled when the session is read, never stored. */
 	active_nodes?: ActiveNodeState[] | null,
 	turns: SessionTurn[],
@@ -6096,7 +6180,11 @@ settings: FlowSettings } |
  *  the limit unchanged, runs them and waits for no selection gate). Logged before the session's status changes; a rebuild treats the
  *  session as ended only when a `SessionFinished` follows it.
  */
-{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string; requeued_cards?: CardId[] | null } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string; requeued_cards?: CardId[] | null } | { type: "round_started"; round: number } | 
+/**  A round ended, and how. `reason` is the sentence of the rule or the stop that ended it. */
+{ type: "round_ended"; round: number; ending: RoundEnding; reason?: string | null } | 
+/**  Someone asked a session that repeats to stop, after the round going on or now. */
+{ type: "stop_asked"; when: StopWhen; round: number; by: Actor } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**
  *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
  *  gate. `reason` says what it waits for.
@@ -6299,6 +6387,8 @@ export type SessionLaunchSnapshot = {
 	skipped_step_ids: StepId[],
 	yolo?: YoloConfig | null,
 	max_rounds?: number | null,
+	/**  The repeat the start chose; `None` means the flow's (`flow.repeat`). */
+	repeat?: FlowRepeat | null,
 	cards_by?: CardsBy | null,
 	input_is_spec?: boolean | null,
 	selected_folder_ids?: string[] | null,
@@ -6400,12 +6490,48 @@ export type SessionPreflightResponse = {
 	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
+/**  What changes while a session repeats. */
+export type SessionRepeatState = {
+	/**  When the next round starts, while the session waits between two rounds. */
+	next_round_at_utc_ms?: number | null,
+	/**  The person asked to stop once this round is over. */
+	stop_after_round?: number | null,
+};
+
+/**  One round of a session, as the workspace store keeps it (`session_rounds`). */
+export type SessionRoundRecord = {
+	number: number,
+	started_at_utc_ms: number,
+	ended_at_utc_ms?: number | null,
+	ending?: RoundEnding | null,
+	reason?: string | null,
+	tokens: TokenUsage,
+	/**  Set once the round's details were removed: what is left of it. */
+	summary?: RoundSummary | null,
+};
+
+/**  The answer to `GET /api/sessions/{id}/rounds`. */
+export type SessionRoundsResponse = {
+	rounds: SessionRoundRecord[],
+	/**  How many rounds keep their details. */
+	kept_rounds: number,
+};
+
 export type SessionStatus = "Running" | "NeedsYou" | 
 /**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
-"Pausing" | "Paused" | "Completed" | "Failed" | 
+"Pausing" | "Paused" | 
+/**
+ *  A session that repeats, waiting for its next round: no run is going and the next round
+ *  starts at `repeat_state.next_round_at_utc_ms`. It has not ended.
+ */
+"BetweenRounds" | "Completed" | "Failed" | 
 /**  The user ended the session at a gate ("Stop here"); it does not go on. */
 "Stopped" | 
-/**  The session ended because a step reached its round limit. */
+/**
+ *  The session reached its own round limit (`max_rounds`) with cards still left; with
+ *  rounds that repeat, also a limit of its `repeat` (rounds, time, tokens). It asks nothing.
+ *  `Session::stop` says which limit when it is set.
+ */
 "StoppedAtLimit" | 
 /**  The user cancelled the session; it does not go on. */
 "Cancelled" | 
@@ -6414,6 +6540,16 @@ export type SessionStatus = "Running" | "NeedsYou" |
  *  must decide. `Session::blocked_by` names the cards.
  */
 "BlockedNeedsYou";
+
+/**  Why and where a session stopped. Set with `Stopped` and `StoppedAtLimit`. */
+export type SessionStop = {
+	cause: StopCause,
+	round: number,
+	turn_id?: TurnId | null,
+	/**  The sentence shown, at most [`STOP_REASON_MAX_CHARS`] characters. */
+	reason: string,
+	at_utc_ms: number,
+};
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -6737,6 +6873,21 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  Who or what stopped a session. */
+export type StopCause = 
+/**  The break rule at `index` of the repeat in force ended the session. */
+{ cause: "rule"; index: number } | { cause: "limit"; kind: LimitKind } | { cause: "user"; when: StopWhen } | 
+/**  "Stop here" at a gate. */
+{ cause: "gate" };
+
+/**  The body of `POST /api/sessions/{id}/rounds/stop`. */
+export type StopRoundsRequest = {
+	when: StopWhen,
+};
+
+/**  When the person's Stop takes effect. */
+export type StopWhen = "after_round" | "now";
 
 /**  A session the app found stopped after a restart, as the recovery banner lists it. */
 export type StoppedSessionNotice = {

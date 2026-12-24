@@ -11,6 +11,7 @@ import type {
   FlowEdge,
   FlowGraph,
   FlowNode,
+  FlowRepeat,
   FlowTurnDef,
   NodeId,
   NodeKind,
@@ -776,5 +777,39 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
         ['context_name_shadowed', '', 'input', "The node id 'input' is also a reserved name, so nothing can read its output by name"],
       ],
     });
+  });
+});
+
+// How a flow repeats says what `flow_engine::session_engine::rounds::repeat_problems` and `break_rules` say.
+describe('validateFlowDiagnostics repeat (twin of repeat_problems and break_rule_problems)', () => {
+  const graph = (repeat: FlowRepeat, stepMode?: FlowTurnDef['step_mode']): FlowGraph => ({
+    id: 'f', name: 'F', description: '',
+    nodes: [makeNode('start', 'Start', { Start: {} }), makeAgentNode('risk', 'agt_qa', 'one')],
+    edges: [],
+    ui_meta: { is_template: false, turns: [makeTurn('one', 1, { title: 'One', ...(stepMode !== undefined ? { step_mode: stepMode } : {}) })], repeat },
+  });
+  const agents = [makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' })];
+  const codes = (res: ValidateFlowResponse): string[][] =>
+    [...res.errors, ...res.warnings].filter((d) => d.code.startsWith('repeat_') || d.code.startsWith('break_rule')).map((d) => [d.severity, d.code, d.message]);
+
+  it('reports each problem of the repeat as an error with its sentence, and nothing for a good one', () => {
+    expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, rules: [{ when: 'risk.verdict == "fail"', ends: 'round' }] }), { agents }))).toEqual([]);
+    const bad = validateFlowDiagnostics(graph({ mode: { kind: 'rounds', count: 10_001 }, delay_secs: 86_401, max_tokens: 0 }, 'per_card_loop'), { agents });
+    expect(bad.valid).toBe(false);
+    expect(codes(bad)).toEqual([
+      ['error', 'repeat_rounds_too_many', 'A flow repeats at most 10,000 rounds.'],
+      ['error', 'repeat_delay_too_long', 'The wait between rounds is at most 24 hours.'],
+      ['error', 'repeat_limit_zero', 'A limit of 0 would stop the session before it starts. Leave it empty for no limit.'],
+      ['error', 'repeat_with_cards', 'A flow with a step that runs once per card cannot repeat: its rounds already go on while cards are left.'],
+    ]);
+  });
+
+  it('refuses a break rule that names a node the flow does not have', () => {
+    const res = validateFlowDiagnostics(graph({ mode: { kind: 'rounds', count: 3 }, rules: [{ when: 'round >= 2', ends: 'session' }, { when: 'trader.verdict == "fail"', ends: 'round' }] }), { agents });
+    expect(res.valid).toBe(false);
+    expect(codes(res)).toEqual([['error', 'break_rule_name', "Rule 2: No agent or code node 'trader' is in this flow, or it is switched off"]]);
+    // A node that is switched off gives no value either.
+    expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'once' }, rules: [{ when: 'risk.verdict == "fail"', ends: 'session' }] }), { agents, disabledNodes: new Set(['risk']) })))
+      .toEqual([['error', 'break_rule_name', "Rule 1: No agent or code node 'risk' is in this flow, or it is switched off"]]);
   });
 });

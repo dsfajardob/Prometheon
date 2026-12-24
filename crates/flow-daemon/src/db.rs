@@ -98,10 +98,12 @@ ALTER TABLE invocations ADD COLUMN final_text TEXT; \
 ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
 const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
+const MIGRATION_EPC006_SESSION_ROUNDS: &str =
+    include_str!("../migrations/epc006_session_rounds.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 38;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 39;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1307,6 +1309,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
     // The run key and the handoff hash of a recorded node (step 38).
     apply_additive_migration(pool, MIGRATION_EPC006_REPLAY_KEYS).await?;
+    // One row per round of a session (step 39).
+    apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2732,7 +2736,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (38, 38));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3023,6 +3027,56 @@ mod tests {
         assert_eq!(
             in_state_db, 0,
             "HC8: run keys live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_38_gains_the_session_rounds_table() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // `apply_additive_migration` splits on `;`, so no comment may hold one.
+        let commented = MIGRATION_EPC006_SESSION_ROUNDS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE session_rounds; PRAGMA user_version = 38")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Twice: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('session_rounds') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(key, ["session_id", "number"]);
+        let insert = "INSERT INTO session_rounds (session_id, number, started_at_utc_ms)
+                      VALUES ('ses_1', 1, 10)";
+        sqlx::query(insert).execute(upgraded.pool()).await?;
+        assert!(sqlx::query(insert).execute(upgraded.pool()).await.is_err());
+
+        let in_state_db: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'session_rounds'")
+                .fetch_one(daemon_db.pool())
+                .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: rounds live only in the workspace store"
         );
         Ok(())
     }

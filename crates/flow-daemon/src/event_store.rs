@@ -62,6 +62,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::SessionFinished { .. } => "session.session_finished",
             SessionEvent::SessionReopened { .. } => "session.session_reopened",
             SessionEvent::RoundStarted { .. } => "session.round_started",
+            SessionEvent::RoundEnded { .. } => "session.round_ended",
+            SessionEvent::StopAsked { .. } => "session.stop_asked",
             SessionEvent::TurnStarted { .. } => "session.turn_started",
             SessionEvent::TurnFinished { .. } => "session.turn_finished",
             SessionEvent::TurnHeld { .. } => "session.turn_held",
@@ -907,6 +909,53 @@ mod tests {
             "expected idx_events_session_id in query plan, got: {session_plan_rows:?}"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn round_events_keep_their_kinds_and_come_back_as_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{Actor, RoundEnding, StopWhen};
+
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        let session_id = SessionId::from("ses-rounds");
+        let cases = [
+            (
+                SessionEvent::RoundEnded {
+                    round: 2,
+                    ending: RoundEnding::EndedByRule,
+                    reason: Some("Rejected: too risky".to_owned()),
+                },
+                "session.round_ended",
+            ),
+            (
+                SessionEvent::StopAsked {
+                    when: StopWhen::AfterRound,
+                    round: 3,
+                    by: Actor::User,
+                },
+                "session.stop_asked",
+            ),
+        ];
+        let mut written = Vec::new();
+        for (event, kind) in cases {
+            let stored = store
+                .append(NewEvent::session(session_id.clone(), None, event))
+                .await?;
+            let row: String = sqlx::query_scalar("SELECT kind FROM events WHERE seq = ?1")
+                .bind(i64::try_from(stored.seq)?)
+                .fetch_one(ws_db.pool())
+                .await?;
+            assert_eq!(row, kind);
+            written.push(stored);
+        }
+        let filter = EventFilter {
+            session_id: Some(session_id),
+            run_id: None,
+        };
+        assert_eq!(store.replay(&filter, 0, 10).await?, written);
         Ok(())
     }
 

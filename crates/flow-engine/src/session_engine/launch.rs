@@ -6,17 +6,18 @@ use std::collections::BTreeSet;
 
 use flow_contracts::{
     AgentOverride, AgentProfile, AgentRuntimeConfig, CardsBy, CreateSessionRequest,
-    DisabledImpactSeverity, FlowAgentBindingDef, FlowConfigFile, FlowGraph, FlowId,
+    DisabledImpactSeverity, FlowAgentBindingDef, FlowConfigFile, FlowGraph, FlowId, FlowRepeat,
     FolderPreflightStatus, LocalServerProbe, NodeId, NodeKind, ProjectId, Session, SessionId,
     SessionPreflightCheck, SessionPreflightReport, SessionTurn, StepId, StepSkipCondition,
     TokenUsage, TurnAgentExecution, TurnId, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
 };
 
+use super::rounds::round_plan;
 use crate::{
     disabled_effects::{is_disabled, predict_disabled_node_effects},
     fallback::LimitHold,
     flow_validation::{ValidationContext, validate_flow_diagnostics},
-    local_models::find_agents_blocked_by_local_server,
+    local_models::{LOCAL_MODEL_PREFIX, find_agents_blocked_by_local_server},
 };
 
 /// The session's title: the given one, else the first nonblank line of the brief. The
@@ -296,6 +297,8 @@ pub struct PreflightFacts<'a> {
     pub limit_holds: &'a [LimitHold],
     pub local_server: &'a LocalServerProbe,
     pub now_utc_ms: i64,
+    /// The repeat this launch runs: the start's when it sends one, else the flow's.
+    pub repeat: Option<&'a FlowRepeat>,
 }
 
 fn check(
@@ -319,7 +322,9 @@ fn check(
 }
 
 /// The checks run before launch. Flow errors outside skipped steps fail the launch; turned
-/// off nodes, held CLI limits, unattended shell access and missing local models warn.
+/// off nodes, held CLI limits, unattended shell access, missing local models and a session
+/// that repeats (its largest number of rounds and every agent not on the local model server)
+/// warn.
 #[must_use]
 pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightReport {
     use FolderPreflightStatus::{Fail, Warn};
@@ -394,6 +399,7 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
         .collect();
     let profiles: Vec<AgentProfile> = active.iter().map(|(_, p, _)| (*p).clone()).collect();
     let blocked = find_agents_blocked_by_local_server(&profiles, f.local_server);
+    let mut not_local: Vec<String> = Vec::new();
 
     for (node, profile, node_override) in active {
         let patch = node
@@ -402,8 +408,21 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             .and_then(|m| m.override_patch.as_ref());
         let layers: Vec<&AgentOverride> = node_override.into_iter().chain(patch).collect();
         let (step, label) = (step_of(node), &node.label);
+        let mut name_not_local = |model: Option<&String>, named: String| {
+            if !model.is_some_and(|m| m.starts_with(LOCAL_MODEL_PREFIX))
+                && !not_local.contains(&named)
+            {
+                not_local.push(named);
+            }
+        };
+        if let AgentRuntimeConfig::CustomProgram { model_hint, .. } = &profile.runtime {
+            name_not_local(model_hint.as_ref(), label.clone());
+        }
         if let AgentRuntimeConfig::CliHarness {
-            provider, tools, ..
+            provider,
+            model: model_of_profile,
+            tools,
+            ..
         } = &profile.runtime
         {
             let harness = layers
@@ -411,6 +430,9 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
                 .rev()
                 .find_map(|o| o.provider.as_ref())
                 .unwrap_or(provider);
+            let model = layers.iter().rev().find_map(|o| o.model.as_ref());
+            let model = model.unwrap_or(model_of_profile);
+            name_not_local(Some(model), format!("{label} ({harness})"));
             let shell = layers
                 .iter()
                 .rev()
@@ -455,6 +477,30 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
                 Some("Start the local model server or change the model."),
             ));
         }
+    }
+
+    // A session that repeats says what every round will run before the person starts it. It
+    // only warns: the person chose the number.
+    if let Some(rounds) = f
+        .repeat
+        .map(|r| round_plan(r).max_rounds)
+        .filter(|n| n.get() > 1)
+    {
+        let summary = if not_local.is_empty() {
+            format!("This session runs up to {rounds} rounds, all on your local model server.")
+        } else {
+            let names = not_local.join(", ");
+            format!("This session runs up to {rounds} rounds. Each round runs {names}.")
+        };
+        let remediation = Some("Lower the number of rounds under Repeat if that is too many.");
+        checks.push(check(
+            "repeat_rounds",
+            Warn,
+            summary,
+            None,
+            None,
+            remediation,
+        ));
     }
 
     SessionPreflightReport {
@@ -863,6 +909,7 @@ mod tests {
                 limit_holds: holds,
                 local_server: probe,
                 now_utc_ms: 100,
+                repeat: None,
             };
             let report = evaluate_session_preflight(&facts);
             assert_eq!(
@@ -883,6 +930,115 @@ mod tests {
                 None => assert!(report.checks.is_empty(), "{:?}", report.checks),
             }
             assert_eq!(report.skipped_step_ids, skipped);
+        }
+    }
+
+    #[test]
+    fn preflight_of_a_repeating_session_names_its_rounds_and_every_agent_not_on_the_local_server() {
+        let local = format!("{LOCAL_MODEL_PREFIX}m");
+        let harnesses: BTreeMap<HarnessId, HarnessDescriptor> =
+            [harness("h1", &local), harness("h2", "m")]
+                .into_iter()
+                .map(|h| (h.harness_id.clone(), h))
+                .collect();
+        let installed: BTreeSet<HarnessId> = ["h1", "h2"].into_iter().map(HarnessId::new).collect();
+        let none = BTreeSet::new();
+        let mode = |m: Value| serde_json::from_value::<FlowRepeat>(json!({ "mode": m })).ok();
+        let program = json!({"runtime_kind": "custom_program", "source_path": "p.py",
+            "approved_hash": null, "recognized_framework": null, "enabled": true});
+        let up_to = "This session runs up to";
+        // (repeat, agt_b is a program, model changes, expected warning); a2 and a3 run agt_b,
+        // which is on the local server unless it is a program.
+        type RepeatCase<'a> = (
+            Option<FlowRepeat>,
+            bool,
+            &'a [(&'a str, &'a str)],
+            Option<String>,
+        );
+        let cases: [RepeatCase<'_>; 6] = [
+            (None, false, &[], None),
+            (mode(json!({"kind": "once"})), false, &[], None),
+            (
+                mode(json!({"kind": "rounds", "count": 5})),
+                false,
+                &[],
+                Some(format!("{up_to} 5 rounds. Each round runs a1 (h2).")),
+            ),
+            (
+                mode(json!({"kind": "until_stopped", "max_rounds": 40})),
+                false,
+                &[("a3", "m")],
+                Some(format!(
+                    "{up_to} 40 rounds. Each round runs a1 (h2), a3 (h1)."
+                )),
+            ),
+            (
+                mode(json!({"kind": "rounds", "count": 3})),
+                false,
+                &[("a1", &local)],
+                Some(format!("{up_to} 3 rounds, all on your local model server.")),
+            ),
+            (
+                mode(json!({"kind": "rounds", "count": 2})),
+                true,
+                &[],
+                Some(format!(
+                    "{up_to} 2 rounds. Each round runs a1 (h2), a2, a3."
+                )),
+            ),
+        ];
+        for (repeat, is_program, models, expected) in cases {
+            let mut b = profile("agt_b", "h1", &local, false);
+            if is_program {
+                b.runtime = serde_json::from_value(program.clone()).unwrap();
+            }
+            let agents: BTreeMap<AgentId, AgentProfile> = [profile("agt_a", "h2", "m", false), b]
+                .into_iter()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+            let mut graph = default_flow_engine()
+                .compile_config_to_graph(&flow())
+                .unwrap();
+            for (node, model) in models {
+                let node = graph.nodes.iter_mut().find(|n| n.id.as_str() == *node);
+                let meta = node.unwrap().ui_meta.get_or_insert_with(Default::default);
+                meta.override_patch = Some(AgentOverride {
+                    model: Some((*model).to_owned()),
+                    ..AgentOverride::default()
+                });
+            }
+            let ctx = ValidationContext {
+                agents: &agents,
+                harnesses: &harnesses,
+                installed_harnesses: &installed,
+                disabled_nodes: &none,
+            };
+            let report = |repeat: Option<&FlowRepeat>| {
+                evaluate_session_preflight(&PreflightFacts {
+                    graph: &graph,
+                    validation: &ctx,
+                    skipped_step_ids: &[],
+                    yolo_enabled: false,
+                    limit_holds: &[],
+                    local_server: &LocalServerProbe::NotConfigured,
+                    now_utc_ms: 0,
+                    repeat,
+                })
+            };
+            let (got, once) = (report(repeat.as_ref()), report(None));
+            let warnings: Vec<_> = got
+                .checks
+                .iter()
+                .filter(|c| c.id == "repeat_rounds")
+                .collect();
+            let summaries: Vec<_> = warnings.iter().map(|c| c.summary.clone()).collect();
+            assert_eq!(summaries, Vec::from_iter(expected.clone()), "{repeat:?}");
+            for w in warnings {
+                assert_eq!(w.status, FolderPreflightStatus::Warn);
+                let text = format!("{} {:?}", w.summary, w.remediation).to_lowercase();
+                assert!(!text.contains("paid"), "{text}");
+            }
+            assert_eq!(got.can_launch, once.can_launch, "{repeat:?}");
         }
     }
 }

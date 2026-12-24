@@ -21,8 +21,11 @@ import type {
   FallbackEntry,
   EdgeInteraction,
   EdgeKind,
+  BreakRule,
   FlowDefaultPinDef,
   FlowEdge,
+  FlowRepeat,
+  RepeatMode,
   FlowGateRole,
   FlowGraph,
   FlowGraphUiMeta,
@@ -1322,6 +1325,68 @@ export function parseFlowDefaultPinDef(
   };
 }
 
+/** A whole number of `min` or more: a count of rounds is never 0, and no limit or wait is negative. */
+function expectWholeNumber(value: unknown, field: string, min: number): number {
+  const n = expectNumber(value, field);
+  if (Number.isInteger(n) && n >= min) return n;
+  throw new Error(`Expected a whole number of ${String(min)} or more for ${field}`);
+}
+
+function parseRepeatMode(value: unknown, field: string): RepeatMode {
+  const rec = expectRecord(value, field);
+  const kind = expectString(rec.kind, `${field}.kind`);
+  switch (kind) {
+    case 'once':
+      return { kind: 'once' };
+    case 'rounds':
+      return { kind: 'rounds', count: expectWholeNumber(rec.count, `${field}.count`, 1) };
+    case 'until_stopped':
+      return { kind: 'until_stopped', max_rounds: expectWholeNumber(rec.max_rounds, `${field}.max_rounds`, 1) };
+    default:
+      throw new Error(`Invalid ${field}.kind: ${kind}`);
+  }
+}
+
+function parseBreakRule(value: unknown, field: string): BreakRule {
+  const rec = expectRecord(value, field);
+  const when = expectString(rec.when, `${field}.when`);
+  const reason = rec.reason !== undefined ? { reason: expectNullableString(rec.reason, `${field}.reason`) } : {};
+  switch (rec.ends) {
+    case 'round':
+      return { when, ends: 'round', ...reason };
+    case 'session':
+      return { when, ends: 'session', ...reason };
+    default:
+      throw new Error(`Invalid ${field}.ends`);
+  }
+}
+
+/** How a flow repeats its rounds (`FlowConfigFile.repeat`, `FlowGraphUiMeta.repeat`, a start's). */
+export function parseFlowRepeat(value: unknown, field: string): FlowRepeat {
+  const rec = expectRecord(value, field);
+  const whole = (raw: unknown, name: string): number | null =>
+    raw === null ? null : expectWholeNumber(raw, `${field}.${name}`, 0);
+  const onFailed = rec.on_failed_step;
+  if (onFailed !== undefined && onFailed !== null && onFailed !== 'wait_for_me' && onFailed !== 'go_on') {
+    throw new Error(`Invalid ${field}.on_failed_step`);
+  }
+  return {
+    mode: parseRepeatMode(rec.mode, `${field}.mode`),
+    ...(rec.delay_secs !== undefined ? { delay_secs: whole(rec.delay_secs, 'delay_secs') } : {}),
+    ...(onFailed !== undefined ? { on_failed_step: onFailed } : {}),
+    ...(rec.rules !== undefined
+      ? {
+          rules:
+            rec.rules === null
+              ? null
+              : expectArray(rec.rules, `${field}.rules`).map((item, idx) => parseBreakRule(item, `${field}.rules[${String(idx)}]`)),
+        }
+      : {}),
+    ...(rec.max_duration_ms !== undefined ? { max_duration_ms: whole(rec.max_duration_ms, 'max_duration_ms') } : {}),
+    ...(rec.max_tokens !== undefined ? { max_tokens: whole(rec.max_tokens, 'max_tokens') } : {}),
+  };
+}
+
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
   const rec = expectRecord(value, field);
   return {
@@ -1361,6 +1426,9 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
                   parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
                 ),
         }
+      : {}),
+    ...(rec.repeat !== undefined
+      ? { repeat: rec.repeat === null ? null : parseFlowRepeat(rec.repeat, `${field}.repeat`) }
       : {}),
   };
 }

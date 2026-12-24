@@ -226,6 +226,11 @@ async fn launch_stores_snapshot_blobs_and_events_and_invalid_launches_write_noth
             change(json!({"system_prompt": "use sk-ant-api03-abcdef0123456789xyz"})),
             "node_overrides.0.changes.system_prompt",
         ),
+        (
+            json!({"repeat": {"mode": {"kind": "once"}, "rules": [{"when": "round >= 2",
+                "ends": "session", "reason": "use sk-ant-api03-abcdef0123456789xyz"}]}}),
+            "repeat.rules",
+        ),
         (json!({"flow_id": "flw_ghost"}), "flow_id"),
         (
             json!({"turns": [turn], "attachments": [{"name": "x.png", "path": "aGVsbG8=", "kind": "Image"}]}),

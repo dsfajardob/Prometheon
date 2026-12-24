@@ -18,6 +18,7 @@ use flow_contracts::{
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
     integration::{IntegrationEnd, integration_due},
+    rounds::{after_round, go_on_after_failure},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
 
@@ -121,6 +122,10 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
     }
     if let Some(wait) = reopened_wait(state) {
         return vec![wait];
+    }
+    // A rule or a stop ended this round of a session that repeats: its other steps are left out.
+    if state.repeating().is_some() && state.ended_round == Some(state.round) {
+        return vec![round_over(state)];
     }
     let mut out = Vec::new();
     for ((turn_id, card_id), unit) in &state.units {
@@ -287,8 +292,12 @@ fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
 /// round included) the next round starts, or the session stops at its round limit. A card
 /// Blocked for good ([`SessionState::blocked_out`]) is left for no round; when nothing else is
 /// left the session waits for the person on the last per-card step, naming every such card of
-/// the board (also one Blocked in an earlier round), and never finishes over it.
+/// the board (also one Blocked in an earlier round), and never finishes over it. A session that
+/// repeats goes on as its plan says ([`after_round`]).
 fn round_over(state: &SessionState) -> EngineCommand {
+    if let Some(plan) = state.repeating() {
+        return after_round(state, plan);
+    }
     let last = state.turns.iter().rev().find(|t| t.per_card());
     let left = (state.open_cards()).any(|c| !state.blocked_out(c) && !state.card_approved(&c.id))
         || (state.cards.iter()).any(|c| {
@@ -535,7 +544,8 @@ fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
     let failed = (state.units.iter())
         .find(|((_, c), u)| u.round == state.round && u.phase == UnitPhase::Failed && !blocked(c));
     if let Some(failed) = failed.and_then(|((t, _), _)| state.turn(t)) {
-        return hold(Some(failed), HoldReason::Failed);
+        return go_on_after_failure(state)
+            .unwrap_or_else(|| hold(Some(failed), HoldReason::Failed));
     }
     let blocked = state
         .open_cards()
