@@ -50,6 +50,9 @@ Two lines run in parallel, as `docs/plan/PARALLEL-PLAN.md` sets out (the split, 
 - **Line B, a second harness (Antigravity intended):** its strongest model orchestrates and validates; Neon-class models (or Opus where offered) implement through `dispatch.sh` with `LANE_BASE=lane-b`. Its manual is `docs/plan/LANE-B.md`, its status `docs/plan/LANE-B-STATUS.md`. Line A's answers go in `docs/plan/LANE-ANSWERS.md`.
 - Each line runs at most 3 sub-agents at once and one full gate at a time; Line B's gates run under `nice -n 10`.
 
+## Who implements in Line A (user directive 2026-12-24; it replaces the 2026-12-21 section below)
+The Fable quota is nearly dry: **Opus does all of Line A's work**: contract and pre-flight notes, implementation (the `Agent` tool, `model: opus`, from the brief plus `_line-a-implementer.md`), fix rounds, and the epic gate's review and challenge. No Fable agent is started. The CPU rules of the 2026-12-21 section stay in force; quality is checked once per epic (Review levels).
+
 ## Who implements in Line A (user directive 2026-12-21; it ends the 2026-12-20 section below)
 Line A is the priority: it is to finish as soon as its quality allows.
 - **Opus sub-agents at xhigh effort implement** (the `Agent` tool with `model: opus`, `effort: xhigh`), one task each in its worktree, from the brief plus `.worktrees/_orchestration/briefs/_line-a-implementer.md`. Line A does not call `dispatch.sh` or `agy-run.sh`.
@@ -96,11 +99,12 @@ Line A does not use Antigravity: every Line A task is implemented by an **Opus s
 - Rust: no `unwrap` / `expect` outside tests, no wildcard enum match arms, no `unsafe`. TypeScript: strict, no `any`, no unsafe `as`. Wire types come from Rust through specta; `bindings.ts` is never edited by hand.
 - Tests never call a real CLI (fake CLIs in `tests/fixtures/`). No Docker. No new third-party dependency without an orchestrator decision.
 
-## Review levels ("Ship" means merge; polish notes go into one cleanup task per feature)
-- Per task: `gate.sh --fast` plus the orchestrator's quick look at the diff.
-- Per task with an Opus review: only tasks that change core interfaces, the engine or where anything is stored.
-- Per feature merge: the full gate, then one Opus pass (ponytail-review; for UI also the frontend design skill, `DESIGN.md` and screenshots). It checks all eight hard constraints and names the storage boundary.
-- Per epic close: one Opus audit, which also confirms that every feature of that epic in `product-decomposition/` is implemented or explicitly discarded.
+## Review levels (user directive 2026-12-24: the quality and challenge gate runs once per epic)
+"Ship" means merge. Nothing below the epic gets a review, a challenge pass or a browser check any more.
+- **Per task:** the implementer's `gate.sh --fast --task <id>` must exit 0; the orchestrator glances at the diff stat and file list, then `task-merge.sh`. No per-task review, no per-task browser check.
+- **Per feature:** merge `--no-ff` into its epic branch as soon as its last task is in. No review and no full gate; when the merge needed a conflict fix, a `cargo check --workspace` plus `tsc --build` on the merged tip.
+- **Per epic close (the quality and challenge gate, before `dev`):** on the epic branch merged with `dev` in a gate worktree: (1) the full `gate.sh --rust`; (2) one Opus review and challenge of the whole epic diff (`git diff dev...epic/<EPIC>`): correctness, security, the eight hard constraints, the storage boundary, the package graph, `DESIGN.md`; (3) one isolated browser check of the epic's screens through `capture.sh`; (4) the coverage audit against `product-decomposition/` (each feature built or explicitly discarded). Findings go to one Opus fix round on the epic branch, then the full gate once more, then `dev`.
+- An epic that hands off to Line B mid-way (H4..H9) runs this gate on the part it hands off, at the handoff.
 - Sub-agents cannot ask mid-run: briefs pre-answer. A returned question gets one to three lines and its ruling is recorded here or in §5.1.
 
 ## Safety
@@ -114,7 +118,7 @@ Line A does not use Antigravity: every Line A task is implemented by an **Opus s
 - User text is never a CLI option; every flag a harness class passes is confirmed against that CLI's help (D-058).
 - A run never touches the user's branches; it publishes `prometheon/run-<8 hex>[/<node>]` (D-057). A flow file names agents by id and never holds a command line (D-051, D-054).
 - Oversized files (over about 800 lines): a task may make a targeted edit there only when its brief names the function and says to read only that function. New routes go into a new module exposing `<name>_router()`, which the orchestrator merges into `routes::build_router` before the dispatch. Anything broader waits for a split task.
-- Branch flow: the orchestrator's contract and pre-wiring commits go on the epic branch and are merged into the feature branch before the next dispatch. A task merges into its feature branch after the fast gate, the orchestrator's look at the diff and, for core types, the engine or storage, one Opus pass. The feature merges into the epic once, after the full gate and one Opus pass.
+- Branch flow: the orchestrator's contract and pre-wiring commits go on the epic branch and are merged into the feature branch before the next dispatch. A task merges into its feature branch after its fast gate; the feature merges into the epic when its last task is in; the epic reaches `dev` after the epic gate (Review levels, 2026-12-24).
 - The gate checks `cargo fmt --all -- --check`, and the size budget is measured on formatted code (Rust unit-test modules inside a source file count as tests). A `[size-ok]` mark counts only when the task's row carries it.
 - One concern per daemon task (a store with its hooks, OR its routes), at most two screens per UI task: a row that holds more is split before dispatch. Realistic size per task: about 450 lines of formatted non-test code.
 - One Opus pass may cover two task diffs when both are due at the same time.
