@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -299,6 +300,26 @@ async function readPipedStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// FAKE_CLI_TOOL_CALLS names a JSON file of [command, arguments] pairs: each is called through
+// the `prometheon-tool` helper on PATH, as an agent would, and what it answered is appended to
+// `<file>.out` as one JSON line per run: [{ command, code, out }, ...].
+function callToolsThroughHelper() {
+  const file = process.env.FAKE_CLI_TOOL_CALLS;
+  if (!file || !fs.existsSync(file)) {
+    return;
+  }
+  const calls = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const answers = calls.map(([command, args]) => {
+    const run = spawnSync('prometheon-tool', [command, JSON.stringify(args ?? {})], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 20_000,
+    });
+    return { command, code: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}`.trim() };
+  });
+  fs.appendFileSync(`${file}.out`, `${JSON.stringify(answers)}\n`);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
@@ -411,6 +432,8 @@ async function main() {
     fs.writeFileSync(targetPath, body, 'utf8');
     writtenDeliverable = opts.deliverable;
   }
+
+  callToolsThroughHelper();
 
   for (const kind of opts.unknownEvents) {
     process.stdout.write(`${JSON.stringify({ type: kind, provider: opts.provider })}\n`);

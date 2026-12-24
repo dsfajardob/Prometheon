@@ -296,6 +296,8 @@ async fn report_kpi_tool_and_session_driver_record_round_snapshots() -> TestResu
                 turn_id: Some(TurnId::new("trn_1")),
                 card_id: None,
                 workspace_root: ws.path().to_path_buf(),
+                working_dir: ws.path().to_path_buf(),
+                asset_worker: None,
                 grants: ToolGrantSet {
                     tools,
                     ..ToolGrantSet::default()

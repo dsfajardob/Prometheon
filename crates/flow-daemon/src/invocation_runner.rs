@@ -871,6 +871,11 @@ impl InvocationRunner {
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
+            working_dir: invocation.working_dir.clone(),
+            asset_worker: (plan.agent_snapshot.asset_worker.clone()).map(|config| {
+                let agent_id = plan.agent_id.clone();
+                crate::asset_tools::AssetWorkerTools { agent_id, config }
+            }),
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };

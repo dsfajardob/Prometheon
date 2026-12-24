@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
+    asset_tools::{AssetWorkerTools, fill_template, list_templates},
     consultations::ConsultationService,
     error::DaemonError,
     plugin_context::{
@@ -60,12 +61,14 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 5] = [
+pub const SERVED_TOOLS: [AgentToolName; 7] = [
     AgentToolName::AskAgent,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
     AgentToolName::GetArtifact,
     AgentToolName::ReportKpi,
+    AgentToolName::ListTemplates,
+    AgentToolName::FillTemplate,
 ];
 
 /// Everything the service knows about the invocation a ticket stands for.
@@ -81,6 +84,11 @@ pub struct ToolContext {
     pub card_id: Option<CardId>,
     /// The invocation's workspace: every path a tool reads or writes stays inside it.
     pub workspace_root: PathBuf,
+    /// The invocation's own folder (its run worktree, or the workspace): an asset tool writes
+    /// its file under it, so the file is part of the run's work.
+    pub working_dir: PathBuf,
+    /// The agent and its asset settings when it is an asset worker; the asset tools read them.
+    pub asset_worker: Option<AssetWorkerTools>,
     pub grants: ToolGrantSet,
     /// What `submit_output` is checked against.
     pub output_contract: OutputContract,
@@ -114,12 +122,12 @@ pub struct ToolReply {
     pub is_error: bool,
 }
 
-fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
+pub(crate) fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
     let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
     ToolReply { payload, is_error }
 }
 
-fn refused(reason: impl Into<String>) -> ToolReply {
+pub(crate) fn refused(reason: impl Into<String>) -> ToolReply {
     reply(
         &AgentToolResult::Refused {
             reason: reason.into(),
@@ -305,6 +313,8 @@ pub struct AgentToolService {
     pub plugin_offers: Arc<PluginOffers>,
     /// The per-plugin in-flight guard every run and plugin call holds; uninstall waits for it.
     pub plugin_inflight: Arc<PluginInFlight>,
+    /// The app's data folder, where the person's own asset templates are; `None`: no templates.
+    pub data_dir: Option<PathBuf>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -444,14 +454,16 @@ impl AgentToolService {
                 Err(reply) => reply,
             },
             AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
+            AgentToolName::ListTemplates => list_templates(self.data_dir.as_deref()).await,
+            AgentToolName::FillTemplate => {
+                fill_template(&store, &ctx, self.data_dir.as_deref(), args).await
+            }
             AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
-            | AgentToolName::ListTemplates
-            | AgentToolName::FillTemplate
             | AgentToolName::MakePicture
             | AgentToolName::AskForPicture
             | AgentToolName::SaveAsset => refused("This tool is not served by this daemon yet."),

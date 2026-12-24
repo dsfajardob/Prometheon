@@ -66,6 +66,8 @@ fn context(
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,
         workspace_root: f.ws.path().to_path_buf(),
+        working_dir: f.ws.path().to_path_buf(),
+        asset_worker: None,
         grants: ToolGrantSet {
             tools,
             ask_agents: Vec::new(),
@@ -355,20 +357,21 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
     Ok(())
 }
 
-/// Until the asset tools are wired to asset workers, no run is offered one, not even a run that
-/// was granted all five, and a call to one is answered with a refusal.
+/// The asset tools not served yet are offered to no run, not even one granted all five, and a
+/// call to one is answered with a refusal; the two template tools are offered.
 #[tokio::test]
-async fn asset_tools_are_offered_to_nobody_and_a_call_is_refused() -> TestResult {
+async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused() -> TestResult {
     let f = fixture().await?;
     let asset_tools = [
-        (AgentToolName::ListTemplates, "list_templates"),
-        (AgentToolName::FillTemplate, "fill_template"),
         (AgentToolName::MakePicture, "make_picture"),
         (AgentToolName::AskForPicture, "ask_for_picture"),
         (AgentToolName::SaveAsset, "save_asset"),
     ];
-    let helper = flow_harnesses::tool_transport::HELPER_COMMANDS;
-    let mut granted = vec![AgentToolName::GetArtifact];
+    let mut granted = vec![
+        AgentToolName::GetArtifact,
+        AgentToolName::ListTemplates,
+        AgentToolName::FillTemplate,
+    ];
     granted.extend(asset_tools.iter().map(|(tool, _)| *tool));
     let t = issue(&f, granted, &[], Duration::from_secs(60));
     let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
@@ -376,9 +379,12 @@ async fn asset_tools_are_offered_to_nobody_and_a_call_is_refused() -> TestResult
     assert_eq!(status, StatusCode::OK, "{body}");
     let listed = body["result"]["tools"].as_array().ok_or("tools")?;
     let listed: Vec<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(listed, ["get_artifact"], "{body}");
-    for (tool, name) in asset_tools {
-        assert!(helper.iter().all(|(_, offered)| *offered != tool), "{name}");
+    assert_eq!(
+        listed,
+        ["get_artifact", "list_templates", "fill_template"],
+        "{body}"
+    );
+    for (_, name) in asset_tools {
         let (status, body) = call(&f, Some(&t), name, json!({})).await?;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         assert!(is_error(&body), "{name}: {body}");
