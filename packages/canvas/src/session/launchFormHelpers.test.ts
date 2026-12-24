@@ -98,7 +98,7 @@ describe('launch form helpers', () => {
           'Skips 2 steps: Write the spec, s-unknown.',
           'Starts from your brief as a finished spec.',
           'You write the cards.',
-          'Stops after 1 round and asks you.',
+          'Runs 1 round at most.',
           'Goes on without waiting for your approvals.',
           'Leaves out 2 nodes for this session.',
           'Hands the agents 1 file.',
@@ -110,7 +110,7 @@ describe('launch form helpers', () => {
         [
           '1 warning to read; the session can still start.',
           'Agents write the cards.',
-          'Stops after 3 rounds and asks you.',
+          'Runs 3 rounds at most.',
           'Waits for you at each approval.',
         ],
       ],

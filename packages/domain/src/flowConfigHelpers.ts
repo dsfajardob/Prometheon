@@ -11,6 +11,7 @@ import type {
   FlowNode,
   FlowNodeTurnTask,
   FlowNodeUiMeta,
+  FlowRepeat,
   FlowRouterBindingDef,
   FlowTalkLineDef,
   FlowTurnDef,
@@ -120,6 +121,9 @@ export function cloneTurnDef(turn: FlowTurnDef): FlowTurnDef {
     output_kind: turn.output_kind ?? null,
     conversation_turns: turn.conversation_turns ?? null,
     ...(turn.gate !== undefined ? { gate: turn.gate !== null ? { ...turn.gate } : null } : {}),
+    ...(turn.wait_for_me !== undefined ? { wait_for_me: turn.wait_for_me } : {}),
+    ...(turn.inputs !== undefined ? { inputs: turn.inputs !== null ? turn.inputs.map((input) => ({ ...input })) : null } : {}),
+    ...(turn.allow_subflow !== undefined ? { allow_subflow: turn.allow_subflow } : {}),
     ...(turn.requires !== undefined ? { requires: turn.requires !== null ? [...turn.requires] : null } : {}),
     ...(turn.app_tools !== undefined ? { app_tools: turn.app_tools !== null ? [...turn.app_tools] : null } : {}),
     ...(turn.optional !== undefined ? { optional: turn.optional } : {}),
@@ -292,9 +296,20 @@ function cloneDefaultPins(
   }));
 }
 
+/** A copy of a flow's repeat that shares nothing with it. */
+function cloneFlowRepeat(repeat: FlowRepeat | null): FlowRepeat | null {
+  if (repeat === null) return null;
+  const { rules, ...rest } = repeat;
+  return {
+    ...rest,
+    mode: { ...repeat.mode },
+    ...(rules !== undefined ? { rules: rules === null ? null : rules.map((rule) => ({ ...rule })) } : {}),
+  };
+}
+
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -309,12 +324,13 @@ export function extractGraphMetaExtras(
       : {}),
     ...(uiMeta?.question_policy !== undefined ? { question_policy: uiMeta.question_policy } : {}),
     ...(uiMeta?.max_questions_per_asking !== undefined ? { max_questions_per_asking: uiMeta.max_questions_per_asking } : {}),
+    ...(uiMeta?.repeat !== undefined ? { repeat: cloneFlowRepeat(uiMeta.repeat) } : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -329,5 +345,6 @@ export function compileConfigMetaExtras(
       : {}),
     ...(config.question_policy !== undefined ? { question_policy: config.question_policy } : {}),
     ...(config.max_questions_per_asking !== undefined ? { max_questions_per_asking: config.max_questions_per_asking } : {}),
+    ...(config.repeat !== undefined ? { repeat: cloneFlowRepeat(config.repeat) } : {}),
   };
 }

@@ -15,6 +15,7 @@ import type {
   DeliveryPolicy,
   DisabledImpactSeverity,
   DisabledNodeEffect,
+  FieldValidationError,
   FlowGraph,
   FlowId,
   FlowNode,
@@ -49,6 +50,7 @@ import {
   isDisclaimerRequired,
   isYoloOn,
   parseAndValidateSessionTemplateJson,
+  Spec002ApiError,
   useAppSettingsStore,
   useDisclaimerStore,
   usePluginsStore,
@@ -81,7 +83,8 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
-import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
+import { extractInputFields, formatLaunchSummary, isRepeatField, setNodeEnabled } from './launchFormHelpers';
+import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -403,6 +406,8 @@ function NewSessionModalBody(
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  // The fields a refused start named; the repeat part says its own at its field.
+  const [launchFields, setLaunchFields] = useState<readonly FieldValidationError[]>([]);
   const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
   // Opening the form reads whether the disclaimer is accepted; unaccepted, it shows inline.
   const disclaimerView = useDisclaimerStore((s) => s.view);
@@ -651,9 +656,21 @@ function NewSessionModalBody(
 
   const selectedFlowProducesCode = useMemo<boolean>(() => {
     const flow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
-    if (flow !== undefined) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+    if (flow !== undefined) {
+      if (!flowLaunch) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+      const projOff = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
+      const repOff = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
+      const offIds = flow.nodes
+        .filter((node) => {
+          const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
+          if (override === true) return false;
+          return override === false || choices.disabled_node_ids?.includes(node.id) === true || isFlowNodeDisabled(node) || projOff.has(node.id) || repOff.has(node.id);
+        })
+        .map((n) => n.id);
+      return flowOutputsCode(flow, agents, offIds);
+    }
     return turns.some((t) => (t.requirement !== 'None' && t.expectedKind === 'Code') || t.agentNames.some((n) => agents.find((a) => a.name === n)?.output_contract.kind === 'code'));
-  }, [selectedFlowId, resolvedFlows, agents, chosenProject, turns]);
+  }, [selectedFlowId, resolvedFlows, flowLaunch, choices, preflight, agents, chosenProject, turns]);
 
   const folderScopeError = useMemo<string | null>(() => {
     if (chosenProject === undefined) return null;
@@ -835,7 +852,7 @@ function NewSessionModalBody(
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
-  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title]))) : [];
+  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title])), selectedFlow?.ui_meta?.repeat ?? null) : [];
   const impactEffects: DisabledNodeEffect[] = offNodes.map((node) => {
     const found = preflight?.report.checks.find((c) => c.node_id === node.id && c.id.startsWith('node_turned_off'));
     return {
@@ -861,6 +878,7 @@ function NewSessionModalBody(
     setSubmitting(true);
     setLaunchError(null);
     setLaunchIdentityBlockers([]);
+    setLaunchFields([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
@@ -871,7 +889,11 @@ function NewSessionModalBody(
       const refused = isDisclaimerRequired(err);
       if (refused) await useDisclaimerStore.getState().load();
       const latest = useDisclaimerStore.getState().view;
-      if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      const fields = err instanceof Spec002ApiError ? err.fields : [];
+      const atRepeat = fields.length > 0 && fields.every((f) => isRepeatField(f.field));
+      setLaunchFields(fields);
+      if (atRepeat) setShowChange(true);
+      else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
@@ -1151,21 +1173,7 @@ function NewSessionModalBody(
                 </div>
                 {showChange ? (
                   <div data-testid="new-session-change-panel" className="space-y-2 border-t border-border pt-3">
-                    <label className="flex items-center gap-2">
-                      <span className={LABEL_CLASS}>Stop after rounds</span>
-                      <input
-                        type="number"
-                        min={1}
-                        data-testid="new-session-max-rounds"
-                        value={choices.max_rounds ?? ''}
-                        placeholder="Flow limit"
-                        onChange={(e) => {
-                          const n = Number.parseInt(e.target.value, 10);
-                          setChoices((c) => ({ ...c, max_rounds: Number.isFinite(n) && n > 0 ? n : null }));
-                        }}
-                        className={`${FIELD_CLASS} w-24 tabular-nums`}
-                      />
-                    </label>
+                    <RepeatLaunchSection key={selectedFlowId ?? ''} flow={selectedFlow} choices={choices} errors={launchFields} onChange={(update) => { setLaunchFields([]); setChoices(update); }} />
                     {agentNodes.map((node) => {
                       const sessionOv = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes;
                       const flowOv = ('Agent' in node.kind ? node.kind.Agent.overrides : null) ?? node.ui_meta?.override_patch ?? null;
@@ -1322,9 +1330,16 @@ function NewSessionModalBody(
             )}
 
             <section className="space-y-2" data-testid="new-session-folder-scope">
-              <SectionHeading title="Linked folders" count={chosenProject?.linked_folders.length ?? 0} />
+              <SectionHeading
+                title={selectedFlowProducesCode ? 'Linked folders' : 'Folders its agents may read'}
+                count={chosenProject?.linked_folders.length ?? 0}
+              />
               {chosenProject === undefined ? (
-                <p className="text-[11px] text-muted-foreground">Choose a project to configure folder scope and target branches.</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {selectedFlowProducesCode
+                    ? 'Choose a project to configure folder scope and target branches.'
+                    : 'Choose a project to configure folder scope.'}
+                </p>
               ) : chosenProject.linked_folders.length === 0 ? (
                 <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">No linked folders on this project.</p>
               ) : (
@@ -1366,7 +1381,7 @@ function NewSessionModalBody(
               ) : null}
             </section>
 
-            {chosenProject !== undefined ? (
+            {chosenProject !== undefined && selectedFlowProducesCode ? (
               <section className="space-y-1.5" data-testid="new-session-delivery">
                 <button
                   type="button"

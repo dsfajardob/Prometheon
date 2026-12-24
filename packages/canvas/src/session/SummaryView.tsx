@@ -35,11 +35,13 @@ import {
   formatQuestionAnswerText,
   isDecidedForYouQuestion,
   isSessionEnded,
+  sessionRepeat,
 } from './sessionFormatters';
 import type { SessionSummaryExtra } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
+import { RoundsList } from './RoundsList';
 
 const STRINGS = {
   decidedForYou: 'Decided for you',
@@ -446,6 +448,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       {ended && unfinishedCards.length > 0 ? (
         <UnfinishedCards session={session} cards={unfinishedCards} />
       ) : null}
+
+      {sessionRepeat(session) !== null ? <RoundsList session={session} /> : null}
 
       {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
         <RoundDashboardView sessionId={session.id} />

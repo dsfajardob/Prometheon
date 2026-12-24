@@ -4,6 +4,8 @@ import type {
   AssetKind,
   BoardColumn,
   HarnessOverview,
+  FlowRepeat,
+  RepeatMode,
   RouteTarget,
   Session,
   SessionCard,
@@ -13,6 +15,7 @@ import type {
   TurnStatus,
   UserQuestion,
 } from '@prometheon/contracts';
+import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider } from '@prometheon/domain';
 
 const SUMMARY_STRINGS = {
@@ -303,6 +306,7 @@ export function formatSessionStatusDotClass(status: SessionStatus): string {
       return 'bg-status-warning';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'bg-status-idle';
@@ -329,10 +333,58 @@ export function isSessionEnded(status: SessionStatus): boolean {
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
+    case 'BetweenRounds':
       return false;
     default:
       return status satisfies never;
   }
+}
+
+/** How many rounds a repeat runs at most. */
+export function repeatRoundCount(mode: RepeatMode): number {
+  switch (mode.kind) {
+    case 'once':
+      return 1;
+    case 'rounds':
+      return mode.count;
+    case 'until_stopped':
+      return mode.max_rounds;
+    default:
+      return mode satisfies never;
+  }
+}
+
+/** The repeat the session runs (the start's, else its flow's), only when it runs more than one round. */
+export function sessionRepeat(session: Session): FlowRepeat | null {
+  const snap = session.launch_snapshot;
+  const repeat = resolveRepeat(snap?.flow.repeat, snap?.repeat);
+  return repeat !== null && repeatRoundCount(repeat.mode) > 1 ? repeat : null;
+}
+
+/**
+ * Where and why the session stopped: "Stopped: {reason} · Round 3 · {step}"; null when nothing
+ * stopped it. The person's and a gate's reasons already say "Stopped". The reason is shown as the
+ * daemon sent it (masked and cut there).
+ */
+export function formatSessionStop(session: Session): string | null {
+  const stop = session.stop;
+  if (stop == null) return null;
+  const { cause } = stop;
+  let lead: string;
+  switch (cause.cause) {
+    case 'rule':
+    case 'limit':
+      lead = `Stopped: ${stop.reason}`;
+      break;
+    case 'user':
+    case 'gate':
+      lead = stop.reason;
+      break;
+    default:
+      lead = cause satisfies never;
+  }
+  const step = stop.turn_id == null ? undefined : session.turns.find((t) => t.id === stop.turn_id)?.title;
+  return [lead, `Round ${String(stop.round)}`, ...(step === undefined ? [] : [step])].join(' · ');
 }
 
 /**

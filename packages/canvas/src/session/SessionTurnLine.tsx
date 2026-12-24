@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
+import { stepWaitsForMe } from '@prometheon/contracts';
 import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
@@ -15,6 +16,7 @@ export interface SessionTurnLineProps {
 /** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
 export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
   const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+  if (step !== undefined && stepWaitsForMe(step)) return 'pre_turn_wait_for_me';
   return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
 }
 
@@ -26,9 +28,10 @@ export function useLiveYolo(session: Session): YoloConfig {
 
 /** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
 function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateKind | null {
-  const after = prev === undefined ? null : turnGateKind(session, prev);
+  const prevGate = prev === undefined ? null : (session.launch_snapshot?.flow.turns.find((t) => t.id === prev.step_id)?.gate?.kind ?? null);
+  const after = prevGate !== 'pre_turn_wait_for_me' ? prevGate : null;
   const before = turnGateKind(session, next);
-  if (after !== null && after !== 'pre_turn_wait_for_me') return after;
+  if (after !== null) return after;
   return before === 'pre_turn_wait_for_me' ? before : null;
 }
 

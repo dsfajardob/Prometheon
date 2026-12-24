@@ -42,7 +42,7 @@
     {
       "id": "turn_2_implement",
       "order_index": 2,
-      "title": "2 Implement & Verify",
+      "title": "2 Implement and Verify",
       "description": "Bounded implementation and read-only code review rounds",
       "output_name": "verified_patch",
       "output_kind": "Code",

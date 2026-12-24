@@ -94,7 +94,7 @@ describe('NewSessionModal flow launch', () => {
     expect(screen.getByTestId('new-session-input-in_goal')).toHaveProperty('value', 'prior goal');
     expect(screen.getByText('Goal')).toBeTruthy();
     expect(screen.getByTestId('new-session-yolo').textContent).toContain('YOLO on');
-    expect(screen.getByTestId('new-session-launch-summary').textContent).toContain('Stops after 3 rounds');
+    expect(screen.getByTestId('new-session-launch-summary').textContent).toContain('Runs 3 rounds at most.');
   });
 
   it('starts YOLO from the user default when neither the project nor the flow sets it', async () => {

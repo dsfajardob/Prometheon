@@ -22,8 +22,8 @@ use crate::{
     FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
     InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
     OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
-    RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft,
-    TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
+    RoundEnding, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StopWhen,
+    StructuredCardDraft, TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -1133,6 +1133,19 @@ pub enum SessionEvent {
     },
     RoundStarted {
         round: u32,
+    },
+    /// A round ended, and how. `reason` is the sentence of the rule or the stop that ended it.
+    RoundEnded {
+        round: u32,
+        ending: RoundEnding,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Someone asked a session that repeats to stop, after the round going on or now.
+    StopAsked {
+        when: StopWhen,
+        round: u32,
+        by: Actor,
     },
     TurnStarted {
         turn_id: TurnId,

@@ -201,6 +201,7 @@ fn make_code_node(
         timeout_secs,
         env_names: env_names.into_iter().map(str::to_owned).collect(),
         reviewed,
+        data_fields: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
@@ -1077,6 +1078,9 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 question_policy: None,
                 id: step_id.clone(),
@@ -1121,6 +1125,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             default_responder_agent_id: None,
             question_policy: None,
             max_questions_per_asking: None,
+            repeat: None,
         }),
     };
 
@@ -1304,6 +1309,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         default_responder_agent_id: None,
         question_policy: None,
         max_questions_per_asking: None,
+        repeat: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,
@@ -1332,6 +1338,9 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             auto_advance: true,
         }],
         turns: vec![FlowTurnDef {
+            wait_for_me: None,
+            inputs: None,
+            allow_subflow: None,
             allow_off_round_consults: None,
             question_policy: None,
             id: step_id.clone(),
@@ -1382,6 +1391,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             timeout_secs: 10,
             env_names: Vec::new(),
             reviewed: true,
+            data_fields: None,
             turn_id: Some(step_id),
             round_id: Some("round_1".to_owned()),
             parent_loop_id: None,

@@ -542,6 +542,7 @@ function tryParseSessionStatus(value: unknown): SessionStatus | null {
   switch (value) {
     case 'Running': case 'NeedsYou': case 'Pausing': case 'Paused': case 'Completed':
     case 'Failed': case 'Stopped': case 'StoppedAtLimit': case 'Cancelled': case 'BlockedNeedsYou':
+    case 'BetweenRounds':
       return value;
     default: return null;
   }

@@ -9,15 +9,18 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentOverride, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode,
-    FlowTalkLineDef, FlowTurnDef, FlowValue, NodeId, NodeKind, PortId, SessionNodeOverride, StepId,
-    StepMode, ValidationError, default_ports_for_kind, ports,
+    FlowTalkLineDef, FlowTurnDef, FlowValue, NodeId, NodeKind, PortDataType, PortId,
+    SessionNodeOverride, StepId, StepMode, ValidationError, default_ports_for_kind, ports,
 };
 
 use crate::{
     conditions::ConditionError,
     consultations::resolve_talk_line,
     disabled_effects::is_disabled,
-    session_engine::decide::cards_at_once,
+    session_engine::{
+        custom_turns::{missing_fields, step_input, take_input},
+        decide::cards_at_once,
+    },
     validator::{validate_conditions, validate_flow},
 };
 
@@ -47,6 +50,10 @@ pub struct TurnSlice {
     pub step_mode: StepMode,
     /// How many cards of a `PerCardLoop` step run at once ([`cards_at_once`]).
     pub max_parallel_cards: NonZeroU32,
+    /// The fields the step asked for (`StepInputDef::SelectedFields`) that a value handed to it
+    /// does not have, by the node and port that produced the value: left out, and the step
+    /// still runs. Field names only, never a value.
+    pub missing_fields: BTreeMap<(NodeId, PortId), Vec<String>>,
 }
 
 /// Why a Step could not be compiled.
@@ -77,6 +84,8 @@ pub type EntryInputs = BTreeMap<(NodeId, PortId), FlowValue>;
 /// Compiles `step` out of `graph` without changing `graph`. Edges inside the Step are kept,
 /// edges leaving it are dropped, and each forward edge entering it is fed by the flow's own
 /// `Start`/`Input` node or by an entry `Input` node holding the upstream output from `entry`.
+/// Each value an `Input` node holds is what the step takes of it ([`take_input`] under the
+/// step's `inputs` entry for the node that handed it on); its port stays fed, typed as before.
 pub fn compile_turn_slice(
     graph: &FlowGraph,
     step: &FlowTurnDef,
@@ -102,6 +111,11 @@ pub fn compile_turn_slice(
     }
     let member = |id: &NodeId| by_id.get(id).is_some_and(|n| in_step(n));
     let mut edges = Vec::new();
+    let mut missing = BTreeMap::new();
+    // What the step takes is read from the graph's own copy of it, when the graph has one: a
+    // session's run graph carries an entry of a node that is off to its stand-ins.
+    let takes = (graph.ui_meta.iter().flat_map(|m| &m.turns)).find(|t| t.id == step.id);
+    let takes = takes.unwrap_or(step);
     for edge in &graph.edges {
         if !member(&edge.target_node) {
             continue;
@@ -117,7 +131,12 @@ pub fn compile_turn_slice(
         };
         if matches!(source.kind, NodeKind::Start {} | NodeKind::Input { .. }) {
             if !nodes.iter().any(|n| n.id == source.id) {
-                nodes.push((*source).clone());
+                let mut own = (*source).clone();
+                if let NodeKind::Input { value } = &mut own.kind {
+                    let out = (&source.id, &PortId::from(ports::INPUT_OUT));
+                    *value = narrow(takes, out, value, &mut missing);
+                }
+                nodes.push(own);
             }
             edges.push(edge.clone());
             continue;
@@ -137,7 +156,8 @@ pub fn compile_turn_slice(
         };
         let entry_id = NodeId::from(format!("entry__{}__{}", key.0, key.1));
         if !nodes.iter().any(|n| n.id == entry_id) {
-            nodes.push(entry_node(entry_id.clone(), source, value.clone()));
+            let taken = narrow(takes, (&key.0, &key.1), value, &mut missing);
+            nodes.push(entry_node(entry_id.clone(), source, value, taken));
         }
         edges.push(FlowEdge {
             source_node: entry_id,
@@ -181,7 +201,24 @@ pub fn compile_turn_slice(
         graph: slice,
         step_mode: step.step_mode.unwrap_or_default(),
         max_parallel_cards: cards_at_once(step.max_parallel_cards, default_max_parallel_cards),
+        missing_fields: missing,
     })
+}
+
+/// What `step` takes of `value`, handed on by `node`'s `port`; the fields it asked for and did
+/// not get go into `missing`.
+fn narrow(
+    step: &FlowTurnDef,
+    (node, port): (&NodeId, &PortId),
+    value: &FlowValue,
+    missing: &mut BTreeMap<(NodeId, PortId), Vec<String>>,
+) -> FlowValue {
+    let entry = step_input(step, node.as_str());
+    let absent = missing_fields(entry, value);
+    if !absent.is_empty() {
+        missing.insert((node.clone(), port.clone()), absent);
+    }
+    take_input(entry, value)
 }
 
 /// Keeps on `graph` only the talk lines whose both ends are agent nodes of `graph` and that
@@ -311,10 +348,14 @@ pub fn external_talk_peers(
     }
 }
 
+/// An entry `Input` node holding `taken`, what the step takes of `value`; its port is typed by
+/// `value`, so a narrowed handoff still feeds the port it fed.
 // No `ui_meta.input_media_kind` here: the binder tells a stand-in from an authored Input by it.
-fn entry_node(id: NodeId, source: &FlowNode, value: FlowValue) -> FlowNode {
-    let kind = NodeKind::Input { value };
-    let (inputs, outputs) = default_ports_for_kind(&kind);
+fn entry_node(id: NodeId, source: &FlowNode, value: &FlowValue, taken: FlowValue) -> FlowNode {
+    let kind = NodeKind::Input { value: taken };
+    let (inputs, mut outputs) = default_ports_for_kind(&kind);
+    let data_type = value.data_type().unwrap_or(PortDataType::Any);
+    outputs.iter_mut().for_each(|p| p.data_type = data_type);
     FlowNode {
         id,
         label: source.label.clone(),
@@ -538,6 +579,157 @@ mod tests {
             compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry, None),
             Err(SliceError::InvalidCondition { at, .. }) if at == "e5"
         ));
+        Ok(())
+    }
+
+    /// A step takes only what it asks for of each source that feeds it (two outputs of earlier
+    /// steps and the flow's own Input), every port still fed in the same edge order; an entry
+    /// for a source that does not feed it is ignored; what is left out is nowhere in the slice.
+    #[test]
+    fn a_slice_takes_only_what_its_step_asks_for() -> Result<(), serde_json::Error> {
+        let mut graph = flow();
+        let more = [
+            ("e6", ("brief", "out"), ("review", "prompt")),
+            ("e7", ("build_b", "result"), ("review", "feedback")),
+        ];
+        graph
+            .edges
+            .extend(more.map(|(id, from, to)| edge(id, from, to, None)));
+        graph.nodes[1].kind = NodeKind::Input {
+            value: FlowValue::Text("MARKER brief".into()),
+        };
+        let object = json!({ "keep": 1, "drop": "MARKER" });
+        let at = |node: &str, port: &str| (NodeId::from(node), PortId::from(port));
+        let entry = EntryInputs::from([
+            (at("build_a", "text"), FlowValue::Text(object.to_string())),
+            (
+                at("build_b", "text"),
+                FlowValue::Text("MARKER plain".into()),
+            ),
+            (at("build_b", "result"), FlowValue::Json(object)),
+            (at("plan", "text"), FlowValue::Text("the plan".into())),
+        ]);
+        let compile = |step_id: &str, inputs: serde_json::Value| -> Result<_, serde_json::Error> {
+            let mut def = step(step_id, None)?;
+            def.inputs = serde_json::from_value(inputs)?;
+            Ok(compile_turn_slice(&graph, &def, &[], &entry, None))
+        };
+        let some =
+            |s: &str| json!({ "mode": "selected_fields", "source": s, "fields": ["keep", "gone"] });
+        let none = |s: &str| json!({ "mode": "none", "source": s });
+        let (a, c) = (
+            r#"text {"drop":"MARKER","keep":1}"#,
+            r#"json {"drop":"MARKER","keep":1}"#,
+        );
+        let (b, brief, empty) = ("text MARKER plain", "text MARKER brief", "text ");
+        let (some_a, some_c) = (r#"text {"keep":1}"#, r#"json {"keep":1}"#);
+        // (inputs; what build_a.text, build_b.text, build_b.result and brief hand on; the fields
+        // missing, by node and port; whether every value holding the marker was left out)
+        let cases = [
+            (json!(null), [a, b, c, brief], vec![], false),
+            (
+                json!([{ "mode": "whole", "source": "build_a" }]),
+                [a, b, c, brief],
+                vec![],
+                false,
+            ),
+            (
+                json!([none("build_b"), none("brief")]),
+                [a, empty, empty, empty],
+                vec![],
+                false,
+            ),
+            (
+                json!([some("build_a"), some("build_b"), none("brief")]),
+                [some_a, empty, some_c, empty],
+                vec![
+                    ("build_a", "text", &["gone"][..]),
+                    ("build_b", "result", &["gone"]),
+                    ("build_b", "text", &["keep", "gone"]),
+                ],
+                true,
+            ),
+            (
+                json!([some("brief")]),
+                [a, b, c, empty],
+                vec![("brief", "out", &["keep", "gone"][..])],
+                false,
+            ),
+            (
+                json!([none("ghost"), none("plan")]),
+                [a, b, c, brief],
+                vec![],
+                false,
+            ),
+        ];
+        let edge_ids = |s: &TurnSlice| ids(&s.graph.edges, |e| e.id.clone());
+        let Ok(base) = compile("s_review", json!(null))?.map(|s| edge_ids(&s)) else {
+            panic!("the review step compiles");
+        };
+        for (inputs, values, missing, left_out) in cases {
+            let Ok(slice) = compile("s_review", inputs.clone())? else {
+                panic!("{inputs}");
+            };
+            let held = |id: &str| {
+                let node = slice.graph.nodes.iter().find(|n| n.id.as_str() == id)?;
+                let NodeKind::Input { value } = &node.kind else {
+                    return None;
+                };
+                Some(match value {
+                    FlowValue::Text(t) => format!("text {t}"),
+                    FlowValue::Json(j) => format!("json {j}"),
+                    FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip => {
+                        format!("{value:?}")
+                    }
+                })
+            };
+            let nodes = [
+                "entry__build_a__text",
+                "entry__build_b__text",
+                "entry__build_b__result",
+                "brief",
+            ];
+            assert_eq!(
+                nodes.map(held),
+                values.map(|v| Some(v.to_owned())),
+                "{inputs}"
+            );
+            let missing: BTreeMap<_, _> = (missing.iter())
+                .map(|(n, p, f)| (at(n, p), f.iter().map(|f| (*f).to_owned()).collect()))
+                .collect();
+            assert_eq!(
+                (slice.missing_fields.clone(), edge_ids(&slice)),
+                (missing, base.clone()),
+                "{inputs}"
+            );
+            assert_eq!(
+                !format!("{slice:?}").contains("MARKER"),
+                left_out,
+                "{inputs}"
+            );
+            // A narrowed value still feeds the port its type fed.
+            let result = slice
+                .graph
+                .nodes
+                .iter()
+                .find(|n| n.id.as_str() == "entry__build_b__result");
+            let port = result.and_then(|n| n.outputs.first()).map(|p| p.data_type);
+            assert_eq!(port, Some(PortDataType::Json), "{inputs}");
+        }
+        // A skipped value stays skipped under "Nothing": the node that did not run still shows.
+        let mut skipped = entry.clone();
+        skipped.insert(at("build_b", "result"), FlowValue::Skip);
+        let mut def = step("s_review", None)?;
+        def.inputs = serde_json::from_value(json!([none("build_b")]))?;
+        let Ok(slice) = compile_turn_slice(&graph, &def, &[], &skipped, None) else {
+            panic!("a skipped value compiles");
+        };
+        let result = (slice.graph.nodes.iter()).find(|n| n.id.as_str() == "entry__build_b__result");
+        let value = FlowValue::Skip;
+        assert_eq!(result.map(|n| &n.kind), Some(&NodeKind::Input { value }));
+        // An entry for a later step's node, or for no node, changes nothing.
+        let later = json!([none("review"), none("ghost")]);
+        assert_eq!(compile("s_build", later)?, compile("s_build", json!(null))?);
         Ok(())
     }
 

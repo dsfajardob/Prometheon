@@ -159,7 +159,8 @@ fn ended_sentence(title: &str, status: SessionStatus) -> Option<String> {
         | SessionStatus::NeedsYou
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Pausing
-        | SessionStatus::Paused => return None,
+        | SessionStatus::Paused
+        | SessionStatus::BetweenRounds => return None,
     };
     Some(format!("'{title}' {how}"))
 }

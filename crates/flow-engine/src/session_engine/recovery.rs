@@ -51,8 +51,8 @@ pub struct ReconciliationPlan {
 }
 
 /// Plans what a restart (or a clean shutdown) does with interrupted work. Runs still queued
-/// or running are stopped and their running nodes kept as cut runs; sessions that were running
-/// or pausing are paused, and so are sessions waiting for the person (`NeedsYou`,
+/// or running are stopped and their running nodes kept as cut runs; sessions that were running,
+/// pausing or between rounds are paused, and so are sessions waiting for the person (`NeedsYou`,
 /// `BlockedNeedsYou`) that had work going (`working`: a card or turn still running beside the
 /// one that waits). Runs that ended (a user cancel included), sessions waiting with nothing
 /// going, paused or ended are left untouched. Planning again over the result changes nothing.
@@ -100,7 +100,7 @@ pub fn plan_startup_reconciliation(
     let no_turns = SessionState::new(Vec::new(), NonZeroU32::MIN);
     for (session_id, lifecycle) in sessions {
         match lifecycle.status {
-            SessionStatus::Running | SessionStatus::Pausing => {}
+            SessionStatus::Running | SessionStatus::Pausing | SessionStatus::BetweenRounds => {}
             SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou
                 if working.contains(session_id) => {}
             SessionStatus::NeedsYou
@@ -202,8 +202,10 @@ mod tests {
             ),
             run("run_done", RunStatus::Succeeded, Vec::new(), Vec::new()),
         ];
-        use SessionStatus::{BlockedNeedsYou, Cancelled, NeedsYou, Paused, Pausing, Running};
-        let mut sessions: Vec<_> = [Running, Pausing, NeedsYou, Paused, Cancelled]
+        use SessionStatus::{
+            BetweenRounds, BlockedNeedsYou, Cancelled, NeedsYou, Paused, Pausing, Running,
+        };
+        let mut sessions: Vec<_> = [Running, Pausing, BetweenRounds, NeedsYou, Paused, Cancelled]
             .into_iter()
             .map(|s| (SessionId::new(format!("{s:?}")), lc(s)))
             .collect();
@@ -244,6 +246,7 @@ mod tests {
             [
                 ("Running", Paused, restart.clone()),
                 ("Pausing", Paused, restart.clone()),
+                ("BetweenRounds", Paused, restart.clone()),
                 ("NeedsYouWorking", Paused, restart.clone()),
                 ("BlockedWorking", Paused, restart)
             ]

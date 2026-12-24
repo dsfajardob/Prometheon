@@ -12,16 +12,19 @@ use flow_contracts::traits::NodeExecutionFailure;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CodeLanguage, CodeNodeStdinPayload, ContractError,
     ContractResult, FlowValue, GitSnapshot, LogStream, NodeExecutionRequest, NodeExecutionResult,
-    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RunEvent, RunEventSink, RunId,
-    TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms, ports,
+    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RUN_KEY_ENV_VAR, RunEvent,
+    RunEventSink, RunId, RunKey, TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms,
+    ports,
 };
 use flow_contracts::{
     EnvCatalogFile, EnvScope, HarnessRegistry, OutputContract, PluginRunKind, RunTicket,
-    ToolEndpoint, ToolGrantSet, session_runtime::InvocationKind,
+    ToolEndpoint, ToolGrantSet, projects_agents::DataFieldDef, session_runtime::InvocationKind,
 };
 use flow_engine::{
-    code_output::parse_code_output, custom_program::is_valid_env_var_name,
+    code_output::{ParsedCodeOutput, parse_code_output},
+    custom_program::is_valid_env_var_name,
     executors::LeaseTrackingWorktreeDriver,
+    output_checks::data_field_findings,
 };
 use flow_git_cas::IdentityEnv;
 use flow_harnesses::{
@@ -46,6 +49,33 @@ const GIT_ENV: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
 ];
+
+/// Parses a code node's `stdout` for `output_kind` and, when `output_kind` is [`OutputKind::Data`]
+/// with declared `data_fields`, checks the output against [`data_field_findings`].
+pub(crate) fn parse_and_check_code_output(
+    stdout: &str,
+    output_kind: OutputKind,
+    data_fields: Option<&[DataFieldDef]>,
+) -> Result<ParsedCodeOutput, String> {
+    let parsed =
+        parse_code_output(stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))?;
+    if output_kind == OutputKind::Data
+        && let Some(fields) = data_fields.filter(|f| !f.is_empty())
+    {
+        let raw = serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .unwrap_or_else(|_| parsed.json.clone());
+        let findings = data_field_findings(fields, &raw);
+        if !findings.is_empty() {
+            let joined = findings
+                .iter()
+                .map(|f| f.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(format!("invalid output: {joined}"));
+        }
+    }
+    Ok(parsed)
+}
 
 /// [`NodeExecutor`] for deterministic `NodeKind::Code` nodes (`Python` via `uv`, `Shell` via host shell).
 pub struct CodeExecutor {
@@ -230,6 +260,7 @@ impl NodeExecutor for CodeExecutor {
             timeout_secs,
             ref env_names,
             reviewed,
+            ref data_fields,
         } = req.node.kind
         else {
             return Err(ContractError::InvalidInput(format!(
@@ -343,7 +374,8 @@ impl NodeExecutor for CodeExecutor {
         stdin.push(b'\n');
 
         let timeout = Duration::from_secs(u64::from(timeout_secs));
-        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, &passed);
+        let key = req.run_key.as_ref();
+        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, &passed, key);
         let ticket = self.wire_plugin_tools(&req, &mut cmd, timeout);
         let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
         drop(ticket);
@@ -383,7 +415,7 @@ impl NodeExecutor for CodeExecutor {
                 code.unwrap_or(-1)
             ))
         } else {
-            parse_code_output(&stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))
+            parse_and_check_code_output(&stdout, output_kind, data_fields.as_deref())
         };
         let parsed = match parsed {
             Ok(p) => p,
@@ -600,13 +632,15 @@ impl CodeExecutor {
     }
 }
 
-/// The node's command, with only the variables named in `inherited` of the daemon's environment.
+/// The node's command, with only the variables named in `inherited` of the daemon's environment
+/// and the run key the daemon gives it.
 fn build_cmd(
     uv_bin: &Path,
     lang: CodeLanguage,
     script_path: &Path,
     workdir: &Path,
     inherited: &[String],
+    run_key: Option<&RunKey>,
 ) -> Command {
     let mut cmd = match lang {
         CodeLanguage::Python => {
@@ -633,10 +667,18 @@ fn build_cmd(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
-    for key in inherited {
+    for key in inherited
+        .iter()
+        // Never the daemon's own run key (a daemon started inside a keyed run has one).
+        .filter(|name| name.as_str() != RUN_KEY_ENV_VAR)
+    {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
         }
+    }
+    // Set by the daemon after its runtime variables, so no listed name stands in for it.
+    if let Some(key) = run_key {
+        cmd.env(RUN_KEY_ENV_VAR, key.to_string());
     }
     configure_process_group(&mut cmd);
     cmd
@@ -882,4 +924,59 @@ fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, num::NonZeroU32};
+
+    use flow_contracts::{RunKeyScope, SessionId, TurnId};
+
+    use super::*;
+
+    #[test]
+    fn a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Shown under a daemon that has a run key of its own: without one, rerun in a child
+        // test process that has `outer` (the environment of the other tests is left alone).
+        if std::env::var_os(RUN_KEY_ENV_VAR).is_none() {
+            let name = "code_executor::tests::\
+                        a_code_node_gets_its_run_key_from_the_daemon_and_none_outside_a_session";
+            let out = std::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--test-threads=1"])
+                .env(RUN_KEY_ENV_VAR, "outer")
+                .stdin(Stdio::null())
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return Ok(());
+        }
+        let scope = RunKeyScope {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            turn_id: TurnId::new("trn_1"),
+            card_id: None,
+            revision: NonZeroU32::MIN,
+        };
+        let key = scope.node_key(&NodeId::from("check"), 1);
+        // Listing the name hands nothing: only the daemon sets it.
+        let listed = [RUN_KEY_ENV_VAR.to_owned()];
+        let run_key_of = |key: Option<&RunKey>| -> Option<OsString> {
+            let (bin, script) = (Path::new("uv"), Path::new("s.sh"));
+            let cmd = build_cmd(
+                bin,
+                CodeLanguage::Shell,
+                script,
+                Path::new("."),
+                &listed,
+                key,
+            );
+            let mut envs = cmd.as_std().get_envs();
+            let found = envs.find(|(name, _)| *name == OsStr::new(RUN_KEY_ENV_VAR));
+            found.and_then(|(_, value)| value.map(OsStr::to_owned))
+        };
+        assert_eq!(run_key_of(Some(&key)), Some(key.to_string().into()));
+        assert_eq!(run_key_of(None), None);
+        Ok(())
+    }
 }

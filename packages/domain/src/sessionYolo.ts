@@ -9,18 +9,18 @@ export interface YoloFlip {
   readonly on: boolean;
 }
 
-/** Whether YOLO ever decides a gate of `kind`: delivery and limits always wait for the user (the engine's rule). */
+/** Whether YOLO ever decides a gate of `kind`: delivery, limits and Wait for me always wait for the user (the engine's rule). */
 export function yoloCanDecide(kind: GateKind): boolean {
   switch (kind) {
     case 'approve_output':
     case 'select_items':
     case 'approve_card':
     case 'approve_fix':
-    case 'pre_turn_wait_for_me':
     case 'node_human_review':
       return true;
     case 'confirm_delivery':
     case 'limit_decision':
+    case 'pre_turn_wait_for_me':
       return false;
     default:
       return kind satisfies never;

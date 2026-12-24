@@ -980,6 +980,7 @@ fn session_ctx(
         appetite: None,
         no_appetite: BTreeSet::new(),
         node_kinds: BTreeMap::new(),
+        key_scope: None,
     }
 }
 
@@ -1242,13 +1243,9 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
             start_edge("gate_writer"),
         ],
         ui_meta: Some(FlowGraphUiMeta {
-            turns: vec![
-                stp_when.clone(),
-                stp_never,
-                stp_tools_off,
-                stp_always.clone(),
-                stp_gate,
-            ],
+            // `stp_always` has no node here (it runs in its own flow below), and a step with no
+            // node is refused at start (CUSTOM-01).
+            turns: vec![stp_when.clone(), stp_never, stp_tools_off, stp_gate],
             question_policy: Some(QuestionAskingPolicy::WhenUnclear),
             ..FlowGraphUiMeta::default()
         }),

@@ -15,6 +15,7 @@ pub mod delivery;
 pub mod disclaimer;
 pub mod environment;
 pub mod export;
+mod flow_context;
 pub mod flow_schema;
 pub mod harness;
 pub mod inside;
@@ -29,6 +30,8 @@ pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
 pub mod questions;
+pub mod repeat;
+pub mod run_keys;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -86,6 +89,7 @@ pub use environment::{
     EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning,
     StartupWarningKind,
 };
+pub use flow_context::*;
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
@@ -164,6 +168,8 @@ pub use questions::{
     QUESTIONS_PER_ASKING_MAX, QuestionAnswerInput, QuestionAnswerMode, QuestionAnsweredBy,
     QuestionAskingPolicy, SessionDecisionsResponse, SessionQuestionsResponse, UserQuestion,
 };
+pub use repeat::*;
+pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
@@ -590,6 +596,11 @@ pub enum NodeKind {
         env_names: Vec<String>,
         #[serde(default = "default_true")]
         reviewed: bool,
+        /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+        /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+        /// type fails the node. Fields beyond the list are kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     },
     Harness {
         cli_bin: String,
@@ -782,6 +793,53 @@ where
     Ok(Some(out))
 }
 
+/// The longest name a step may have, in characters (`FlowTurnDef::title`).
+pub const STEP_NAME_MAX_CHARS: usize = 40;
+
+/// Names the flow protocol keeps for itself; no step id is one of them. `input`, `round`,
+/// `previous` and `given` open a name of the flow context; `none`, `end` and `next_round` are
+/// where a route may point.
+pub const RESERVED_STEP_IDS: [&str; 7] = [
+    "input",
+    "round",
+    "previous",
+    "given",
+    "none",
+    "end",
+    "next_round",
+];
+
+/// What the session was asked, as a source a step takes from (`StepInputDef`).
+pub const FLOW_INPUT_SOURCE: &str = "input";
+
+/// How much a step takes of one value in its reach (`FlowTurnDef::inputs`). `source` is
+/// [`FLOW_INPUT_SOURCE`] or the id of a node of an earlier step. An entry narrows a value and
+/// never brings one in reach: a forward edge into the step does that, and what the session was
+/// asked is always in reach. A value with no entry is taken whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StepInputDef {
+    /// The whole value.
+    Whole { source: String },
+    /// Only the named top-level fields of a structured value. A field the value does not have
+    /// is left out; a value that is not structured hands nothing.
+    SelectedFields { source: String, fields: Vec<String> },
+    /// Nothing of it. The edge still orders the two steps.
+    None { source: String },
+}
+
+impl StepInputDef {
+    /// The value this entry narrows.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Whole { source }
+            | Self::SelectedFields { source, .. }
+            | Self::None { source } => source,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTurnDef {
     pub id: StepId,
@@ -797,6 +855,19 @@ pub struct FlowTurnDef {
     /// The decision this step waits for once its output is in. `None` means it goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<StepGateDef>,
+    /// "Wait for me": the session waits before this step starts, in every round, until the
+    /// person says Continue or Stop here. Nothing decides it for them, YOLO included. Continue
+    /// lets the step run for that round, reruns included (a repair, a review's re-entry, a card
+    /// sent back, a resume after a cut): none asks again; a new round always asks. `None` means
+    /// no. Read it through [`FlowTurnDef::waits_for_me`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_me: Option<bool>,
+    /// How much this step takes of each value in its reach. `None` means all of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<StepInputDef>>,
+    /// Whether a node of this step may run another flow. `None` means yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subflow: Option<bool>,
     /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
     #[serde(
         default,
@@ -861,6 +932,16 @@ pub struct FlowTurnDef {
     pub question_policy: Option<QuestionAskingPolicy>,
 }
 
+impl FlowTurnDef {
+    /// Whether the session waits for the person before this step starts: `wait_for_me`, or the
+    /// older spelling, a `gate` of kind `PreTurnWaitForMe`.
+    #[must_use]
+    pub fn waits_for_me(&self) -> bool {
+        self.wait_for_me == Some(true)
+            || matches!(&self.gate, Some(gate) if gate.kind == GateKind::PreTurnWaitForMe)
+    }
+}
+
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
 pub const MAX_CHECK_RETRIES: u32 = 5;
 /// The revisions a step check asks for when its step sets no cap.
@@ -921,6 +1002,10 @@ pub struct FlowGraphUiMeta {
     /// keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_questions_per_asking: Option<NonZeroU32>,
+    /// How the flow repeats its steps (`FlowConfigFile::repeat`), carried both ways so the
+    /// editor saves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1030,6 +1115,11 @@ pub struct FlowCodeBindingDef {
     pub env_names: Vec<String>,
     #[serde(default = "default_true")]
     pub reviewed: bool,
+    /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+    /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+    /// type fails the node. Fields beyond the list are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1182,6 +1272,9 @@ pub struct FlowConfigFile {
     /// when the flow is written. Read from the flow as launched, like `question_policy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_questions_per_asking: Option<NonZeroU32>,
+    /// How a session of this flow repeats its steps; missing means once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2078,6 +2171,54 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_file_and_its_graph_keep_repeat_and_refuse_one_without_a_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = include_str!("../../../definitions/flows/tpl_parallel_fanout.json");
+        let file: serde_json::Value = serde_json::from_str(raw)?;
+        let plain: FlowConfigFile = serde_json::from_value(file.clone())?;
+        assert!(plain.repeat.is_none());
+        assert!(serde_json::to_value(&plain)?.get("repeat").is_none());
+        let meta = serde_json::json!({"turns": [], "is_template": false});
+        for (repeat, ok) in [
+            (serde_json::json!({"mode": {"kind": "once"}}), true),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 3}, "delay_secs": 30}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped", "max_rounds": 20},
+                    "on_failed_step": "go_on", "max_tokens": 5000,
+                    "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round"}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 0}}),
+                false,
+            ),
+        ] {
+            let (mut with_file, mut with_meta) = (file.clone(), meta.clone());
+            with_file["repeat"] = repeat.clone();
+            with_meta["repeat"] = repeat.clone();
+            let parsed_file = serde_json::from_value::<FlowConfigFile>(with_file);
+            let parsed_meta = serde_json::from_value::<FlowGraphUiMeta>(with_meta);
+            assert_eq!(
+                (parsed_file.is_ok(), parsed_meta.is_ok()),
+                (ok, ok),
+                "{repeat}"
+            );
+            if let (Ok(parsed_file), Ok(parsed_meta)) = (parsed_file, parsed_meta) {
+                assert_eq!(serde_json::to_value(&parsed_file)?["repeat"], repeat);
+                assert_eq!(serde_json::to_value(&parsed_meta)?["repeat"], repeat);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
@@ -2085,6 +2226,7 @@ mod tests {
             default_responder_agent_id: None,
             question_policy: None,
             max_questions_per_asking: None,
+            repeat: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2129,6 +2271,9 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: StepId::from("turn_plan"),
@@ -2154,6 +2299,9 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: StepId::from("turn_build"),

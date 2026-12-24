@@ -905,6 +905,7 @@ mod tests {
             default_responder_agent_id: None,
             question_policy: None,
             max_questions_per_asking: None,
+            repeat: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -926,6 +927,9 @@ mod tests {
             },
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 question_policy: None,
                 id: StepId::from("step-1"),
