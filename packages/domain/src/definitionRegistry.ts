@@ -21,11 +21,12 @@ import type {
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTemplateTurnDef,
+  SubAgentTokenAccounting,
   TurnOutputRequirement,
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath, validateAssetWorker } from '@prometheon/contracts';
+import { isSafeRelativePath, validateAssetWorker, validateDataFields } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -314,6 +315,7 @@ export function agentConfigFileToProfile(
       ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
       ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
       ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
+      ...(config.coordinator_commands != null ? { coordinator_commands: [...config.coordinator_commands] } : {}),
     },
     ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
     created_at_utc_ms: tsMs,
@@ -414,6 +416,15 @@ export function parseAndValidateAgentConfigJson(
       errors.push(`${problem.field.replace(/^runtime\./, '')}: ${problem.message}`);
     }
   }
+  // As the daemon refuses it: a custom program runs no CLI, so it cannot answer a session's chat.
+  if (config.runtime_kind === 'custom_program' && (config.coordinator_commands?.length ?? 0) > 0) {
+    errors.push('A custom program agent cannot declare coordinator_commands.');
+  }
+  // An imported agent's data fields keep the agent form's rule; data with no field list takes any fields.
+  const contract = config.output_contract;
+  if (contract.kind === 'data' && contract.fields != null) {
+    for (const [field, why] of Object.entries(validateDataFields(contract.fields))) errors.push(`${field}: ${why}`);
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };
@@ -425,6 +436,12 @@ export function parseAndValidateAgentConfigJson(
     profile: agentConfigFileToProfile(config, tsMs),
   };
 }
+
+/**
+ * The most questions a flow's `max_questions_per_asking` may allow in one asking; the same cap
+ * as Rust `QUESTIONS_PER_ASKING_MAX`.
+ */
+const QUESTIONS_PER_ASKING_MAX = 8;
 
 export function parseAndValidateFlowConfigJson(
   rawJson: string,
@@ -494,6 +511,16 @@ export function parseAndValidateFlowConfigJson(
   }
   if (config.end_node.node_id.trim().length === 0) {
     errors.push('Flow end_node.node_id must not be empty.');
+  }
+  // `question_policy` (on the flow and on each step) is carried by the parser, which refuses a
+  // name that is not a policy; the cap is checked here.
+  const questionCap = config.max_questions_per_asking;
+  if (
+    questionCap !== undefined &&
+    questionCap !== null &&
+    (!Number.isInteger(questionCap) || questionCap < 1 || questionCap > QUESTIONS_PER_ASKING_MAX)
+  ) {
+    errors.push(`Flow max_questions_per_asking must be an integer from 1 to ${String(QUESTIONS_PER_ASKING_MAX)}.`);
   }
 
   const turnIds = new Set<string>();
@@ -635,6 +662,13 @@ export function parseAndValidateFlowConfigJson(
   }
 
   errors.push(...validateDefaultPins(config, turnIds));
+  // Whether the agent exists is not checked: a flow may be imported before its agents.
+  const responder = config.default_responder_agent_id;
+  if (responder !== undefined && responder !== null && !isSafeDefinitionId(responder)) {
+    errors.push(
+      `Invalid default_responder_agent_id "${responder}": must be a non-empty safe identifier without path separators.`,
+    );
+  }
   errors.push(...validateStepTransitionFields(parsed));
   // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
   errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));
@@ -1387,6 +1421,18 @@ export function parseHarnessEstimateDefaults(value: unknown): HarnessEstimateDef
   };
 }
 
+/** Reads a harness file's `sub_agent_token_accounting`: one of the three values the daemon reads. */
+export function parseSubAgentTokenAccounting(value: unknown): SubAgentTokenAccounting {
+  switch (value) {
+    case 'included_in_parent':
+    case 'added_separately':
+    case 'not_reported':
+      return value;
+    default:
+      throw new Error('Invalid sub_agent_token_accounting');
+  }
+}
+
 function parseHarnessDefinitionObject(
   rec: Readonly<Record<string, unknown>>,
 ): HarnessDefinitionFile {
@@ -1435,6 +1481,9 @@ function parseHarnessDefinitionObject(
       : {}),
     ...(rec['estimate_defaults'] !== undefined && rec['estimate_defaults'] !== null
       ? { estimate_defaults: parseHarnessEstimateDefaults(rec['estimate_defaults']) }
+      : {}),
+    ...(rec['sub_agent_token_accounting'] !== undefined && rec['sub_agent_token_accounting'] !== null
+      ? { sub_agent_token_accounting: parseSubAgentTokenAccounting(rec['sub_agent_token_accounting']) }
       : {}),
   };
 }
@@ -1537,6 +1586,9 @@ function buildExportableAgentConfigFile(
       : {}),
     ...(agent.ui_meta?.plugins != null
       ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }
+      : {}),
+    ...(agent.ui_meta?.coordinator_commands != null
+      ? { coordinator_commands: [...agent.ui_meta.coordinator_commands] }
       : {}),
   };
 }

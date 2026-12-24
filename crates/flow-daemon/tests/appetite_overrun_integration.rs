@@ -269,7 +269,7 @@ async fn work_past_the_appetite_is_told_once_and_the_session_goes_on() -> TestRe
             .filter(|a| a.text.contains("Small appetite"))
             .count();
         let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
-        let items = (items.as_array().into_iter().flatten())
+        let items = (items["notices"].as_array().into_iter().flatten())
             .filter(|i| i["session_id"] == json!(sid) && i["kind"] == "AppetiteExceeded")
             .count();
         Ok((events, lines, items))

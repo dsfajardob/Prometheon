@@ -136,7 +136,7 @@ pub(super) fn apply_gate_decision(
         }
         GateDecision::Select { item_ids } => {
             for card in &mut state.cards {
-                card.selected = item_ids.contains(&card.id.0);
+                card.selected = !card.chat_draft && item_ids.contains(&card.id.0);
             }
         }
         GateDecision::Stop => state.stopped = true,
@@ -168,14 +168,20 @@ pub fn cards_under_review(state: &SessionState, gate: &OpenGate) -> Vec<CardId> 
         .collect()
 }
 
-/// The gate a turn's step declares before it starts ("wait for me") and the one it waits for
-/// once its output is in.
+/// The gate a turn's step waits for before it starts ("wait for me", in either spelling:
+/// [`flow_contracts::FlowTurnDef::waits_for_me`]) and the one it waits for once its output is
+/// in (its `gate`, unless that is the old spelling of "wait for me"). A step may have both: the
+/// first opens before each round's start, the second after that round's output; one "wait for
+/// me" gate per start however it is spelt.
 #[must_use]
 pub fn declared_gates(turn: &PlannedTurn) -> (Option<GateKind>, Option<GateKind>) {
-    match turn.step.gate.as_ref().map(|g| g.kind) {
-        Some(GateKind::PreTurnWaitForMe) => (Some(GateKind::PreTurnWaitForMe), None),
-        after => (None, after),
-    }
+    let before = turn
+        .step
+        .waits_for_me()
+        .then_some(GateKind::PreTurnWaitForMe);
+    let after = (turn.step.gate.as_ref().map(|g| g.kind))
+        .filter(|kind| *kind != GateKind::PreTurnWaitForMe);
+    (before, after)
 }
 
 /// Where a turn's gate of one kind stands this round.
@@ -387,7 +393,7 @@ mod tests {
             }
             let mut rebuilt = rebuilt;
             for (seq, cp) in (0u64..).zip(&cps) {
-                let unit = checkpoint_unit(cp, seq);
+                let unit = checkpoint_unit(cp, seq, false);
                 rebuilt
                     .units
                     .insert((cp.turn_id.clone(), cp.card_id.clone()), unit);
@@ -425,6 +431,7 @@ mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: flow_contracts::CardKind::Work,
+                chat_draft: false,
             },
         };
         let opened = EngineEvent::GateOpened {

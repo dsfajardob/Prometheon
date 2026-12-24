@@ -8,9 +8,9 @@
 //! `prometheon-tool`: how a running agent calls the app's tools.
 //!
 //! - `prometheon-tool mcp` serves MCP over stdio for a CLI that starts it as an MCP server.
-//! - `prometheon-tool <submit|ask|save-artifact|get-artifact|list-templates|fill-template|
-//!   make-picture|ask-for-picture|save-asset> ['<json>']` calls one tool; the JSON arguments
-//!   come from the argument or, without one, from stdin.
+//! - `prometheon-tool <submit|ask|ask-user|save-artifact|get-artifact|list-templates|
+//!   fill-template|make-picture|ask-for-picture|save-asset> ['<json>']` calls one tool; the JSON
+//!   arguments come from the argument or, without one, from stdin.
 //! - `prometheon-tool plugin <plugin id> <tool> ['<json>']` calls one tool of a plugin that is on
 //!   for this node, through the daemon; the JSON arguments come the same way.
 //!

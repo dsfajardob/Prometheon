@@ -18,6 +18,7 @@ use flow_contracts::{
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
     integration::{IntegrationEnd, integration_due},
+    rounds::{after_round, go_on_after_failure},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
 
@@ -86,6 +87,11 @@ pub enum EngineCommand {
     BlockSession {
         blocked_by: Vec<CardId>,
     },
+    /// Hand the pending questions of one asking (the run `invocation_id`) to the agent that
+    /// answers for the person: one per asking [`super::yolo::askings_to_auto_answer`] names.
+    DispatchAutoAnswer {
+        invocation_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +112,9 @@ pub enum HoldReason {
     PlanLimit,
     /// A per-card turn has no cards to work on yet.
     NoCards,
+    /// Units of the turn wait for the person's answers: the codes of its cards that asked,
+    /// none for the turn's own questions.
+    Answers(Vec<String>),
 }
 
 /// The commands that move the session on from `state`.
@@ -121,6 +130,10 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
     }
     if let Some(wait) = reopened_wait(state) {
         return vec![wait];
+    }
+    // A rule or a stop ended this round of a session that repeats: its other steps are left out.
+    if state.repeating().is_some() && state.ended_round == Some(state.round) {
+        return vec![round_over(state)];
     }
     let mut out = Vec::new();
     for ((turn_id, card_id), unit) in &state.units {
@@ -141,7 +154,11 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
                 key,
                 message: message.clone(),
             }),
-            UnitPhase::Running | UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Retry => {}
+            UnitPhase::Running
+            | UnitPhase::Succeeded
+            | UnitPhase::Failed
+            | UnitPhase::Retry
+            | UnitPhase::Asked => {}
         }
     }
     for card in state.open_cards().filter(|c| state.card_approved(&c.id)) {
@@ -169,7 +186,7 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         if state.is_completed(turn) {
             continue;
         }
-        let (before, after) = declared_gates(turn);
+        let (_, after) = declared_gates(turn);
         // A step that holds each card at a gate of its own (or the round's integration step)
         // opens no gate for the whole turn.
         let after = after.filter(|_| !turn.gates_cards() && !state.is_integration_turn(turn));
@@ -198,8 +215,6 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             out.push(hold(Some(turn), HoldReason::NoCards));
             continue;
         }
-        // A turn already started this round never waits mid-turn: "wait for me" ticked on a
-        // running turn applies from the next round.
         let started = state
             .units
             .iter()
@@ -208,17 +223,14 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         if state.is_integration_turn(turn) && !started && integration_due(state).is_none() {
             continue;
         }
-        if let Some(wait) = before
-            .filter(|_| !started)
-            .and_then(|kind| gate_command(state, turn, kind))
-        {
-            out.push(wait);
-            continue;
-        }
         // The step just before this one in plan order, also once it completed: a card it
         // runs again (sent back at a later card gate) goes on only after it passes there.
         let earlier = state.turns.iter().take_while(|t| t.turn_id != turn.turn_id);
         let previous = earlier.last().filter(|p| p.per_card() && turn.per_card());
+        if let Some(wait) = wait_before(state, turn, previous) {
+            out.push(wait);
+            continue;
+        }
         dispatch_then_hold(state, turn, previous, holds, &mut out);
     }
     if open.is_empty() {
@@ -226,12 +238,19 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
     }
     // A unit to run again that cannot start now (the step before it has not passed it) is no
     // work going on: the failure that stops it is shown, beside the card gates that wait. Cards
-    // that wait at their gates are never reported as blocked cards.
+    // that wait at their gates or for answers are never reported as blocked cards.
     let active = (state.units.values()).any(|u| u.round == state.round && in_flight(&u.phase));
     let card_holds = (out.iter())
         .filter(|c| {
             matches!(c, EngineCommand::Hold { reason: HoldReason::Gate(id), .. }
             if state.gates.iter().any(|g| &g.gate.gate_id == id && g.gate.card_id.is_some()))
+                || matches!(
+                    c,
+                    EngineCommand::Hold {
+                        reason: HoldReason::Answers(_),
+                        ..
+                    }
+                )
         })
         .count();
     if let (true, false, Some(turn)) = (out.len() == card_holds, active, open.first()) {
@@ -292,8 +311,12 @@ fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
 /// round included) the next round starts, or the session stops at its round limit. A card
 /// Blocked for good ([`SessionState::blocked_out`]) is left for no round; when nothing else is
 /// left the session waits for the person on the last per-card step, naming every such card of
-/// the board (also one Blocked in an earlier round), and never finishes over it.
+/// the board (also one Blocked in an earlier round), and never finishes over it. A session that
+/// repeats goes on as its plan says ([`after_round`]).
 fn round_over(state: &SessionState) -> EngineCommand {
+    if let Some(plan) = state.repeating() {
+        return after_round(state, plan);
+    }
     let last = state.turns.iter().rev().find(|t| t.per_card());
     let left = (state.open_cards()).any(|c| !state.blocked_out(c) && !state.card_approved(&c.id))
         || (state.cards.iter()).any(|c| {
@@ -328,6 +351,10 @@ fn reenter(state: &SessionState, review: &PlannedTurn, out: &mut Vec<EngineComma
     for (pos, turn) in line.iter().enumerate() {
         let previous = pos.checked_sub(1).and_then(|p| line.get(p)).copied();
         let holds = card_gates(state, turn, out);
+        if let Some(wait) = wait_before(state, turn, previous) {
+            out.push(wait);
+            continue;
+        }
         dispatch_then_hold(state, turn, previous, holds, out);
     }
     let busy = state.units.iter().any(|((t, _), u)| {
@@ -348,6 +375,27 @@ fn reenter(state: &SessionState, review: &PlannedTurn, out: &mut Vec<EngineComma
             round: state.round,
         });
     }
+}
+
+/// The gate a step's "Wait for me" asks before the step starts, or `None` when it may start;
+/// every way into a step asks here. Continue lets the step run for that round, reruns included
+/// (a repair, a review's re-entry, a card sent back, a resume after a cut): none asks again; a
+/// new round always asks. So a step already started this round never waits mid-turn (ticked
+/// on a running step, it waits from the next round). After `previous`, the per-card step
+/// before it in a card line, the gate opens once a card passed `previous`; once open it holds.
+fn wait_before(
+    state: &SessionState,
+    turn: &PlannedTurn,
+    previous: Option<&PlannedTurn>,
+) -> Option<EngineCommand> {
+    let started =
+        (state.units.iter()).any(|((t, _), u)| t == &turn.turn_id && u.round == state.round);
+    let (before, _) = declared_gates(turn);
+    let wait = before
+        .filter(|_| !started)
+        .and_then(|k| gate_command(state, turn, k))?;
+    let can_enter = previous.is_none_or(|p| state.open_cards().any(|c| goes_on(state, p, &c.id)));
+    (can_enter || !matches!(wait, EngineCommand::OpenGate { .. })).then_some(wait)
 }
 
 /// The first turn not completed this round, followed by the per-card turns that run in an
@@ -483,9 +531,10 @@ fn card_gates(
     holds
 }
 
-/// [`dispatch`], then the `holds` of the turn's waiting card gates, only when it starts nothing
-/// and none of its units is in flight: a turn whose other cards still run is not shown as
-/// waiting, while one whose unit only waits to start (on a rework in an earlier step) is.
+/// [`dispatch`], then the `holds` of the turn's waiting card gates and its wait for answers,
+/// only when it starts nothing and none of its units is in flight: a turn whose other cards
+/// still run is not shown as waiting, while one whose unit only waits to start (on a rework in
+/// an earlier step) is.
 fn dispatch_then_hold(
     state: &SessionState,
     turn: &PlannedTurn,
@@ -499,7 +548,21 @@ fn dispatch_then_hold(
         .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round && in_flight(&u.phase));
     if out.len() == before && !busy {
         out.extend(holds);
+        out.extend(answers_hold(state, turn));
     }
+}
+
+/// The turn's wait for answers, when a unit of it asked: the codes of its cards that asked, in
+/// board order, or none for the turn's own questions.
+fn answers_hold(state: &SessionState, turn: &PlannedTurn) -> Option<EngineCommand> {
+    let asked = |card: Option<&CardId>| {
+        (state.current_unit(&turn.turn_id, card)).is_some_and(|u| u.phase == UnitPhase::Asked)
+    };
+    let codes: Vec<String> = (state.cards.iter())
+        .filter(|c| asked(Some(&c.id)))
+        .map(|c| c.code.clone())
+        .collect();
+    (asked(None) || !codes.is_empty()).then(|| hold(Some(turn), HoldReason::Answers(codes)))
 }
 
 /// Why nothing runs and nothing can start in `turn`.
@@ -515,7 +578,15 @@ fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
     let failed = (state.units.iter())
         .find(|((_, c), u)| u.round == state.round && u.phase == UnitPhase::Failed && !blocked(c));
     if let Some(failed) = failed.and_then(|((t, _), _)| state.turn(t)) {
-        return hold(Some(failed), HoldReason::Failed);
+        return go_on_after_failure(state)
+            .unwrap_or_else(|| hold(Some(failed), HoldReason::Failed));
+    }
+    let pending: Vec<&super::state::EngineCard> = state
+        .open_cards()
+        .filter(|c| !state.succeeded(&turn.turn_id, Some(&c.id)) && !state.blocked_out(c))
+        .collect();
+    if !pending.is_empty() && pending.iter().all(|c| state.waits_on_chat_draft(c)) {
+        return hold(Some(turn), HoldReason::NoCards);
     }
     let blocked = state
         .open_cards()
@@ -581,6 +652,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: CardKind::Work,
+                chat_draft: false,
             },
         }
     }
@@ -1103,6 +1175,277 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// The gates `decide` asks to open.
+    fn opens(s: &SessionState) -> Vec<GateKind> {
+        let opened = |c: &EngineCommand| {
+            let EngineCommand::OpenGate { kind, .. } = c else {
+                return None;
+            };
+            Some(*kind)
+        };
+        decide(s).iter().filter_map(opened).collect()
+    }
+
+    /// Completes `turn` with card `C<round>` Done, then starts the next round with a new card.
+    pub(crate) fn next_round(s: SessionState, turn: &str, round: u32) -> Res<SessionState> {
+        let completed = EngineEvent::TurnCompleted {
+            turn_id: TurnId::new(format!("trn_{turn}")),
+        };
+        let done = EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_C{round}")),
+            to: BoardColumn::Done,
+        };
+        let (next, round) = (card(&format!("C{}", round + 1), &[]), round + 1);
+        run(
+            s,
+            &[completed, done, next, EngineEvent::RoundStarted { round }],
+        )
+    }
+
+    /// "Wait for me" beside an approval: the step waits before it starts and after its output
+    /// in every round of its loop. A retry runs again the attempt the person let start this
+    /// round, asking nothing; the next round waits again.
+    #[test]
+    fn wait_for_me_beside_an_approval_waits_before_and_after_in_every_round() -> Res<()> {
+        let extra = json!({ "step_mode": "per_card_loop", "wait_for_me": true,
+            "gate": { "kind": "approve_output" } });
+        let mut s = sess(vec![turn("build", 1, extra)?], &[card("C1", &[])])?;
+        let unit = |round: u32, attempt| {
+            let card = Some(format!("crd_C{round}"));
+            ("trn_build".to_owned(), card, attempt)
+        };
+        for round in 1..=3u32 {
+            let (wait, review, code) = (
+                format!("w{round}"),
+                format!("r{round}"),
+                format!("C{round}"),
+            );
+            assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe], "round {round}");
+            s = run(s, &[opened(&wait, "build", GateKind::PreTurnWaitForMe)?])?;
+            assert!(started(&decide(&s)).is_empty(), "round {round}");
+            s = run(s, &[decided(&wait, 1, GateDecision::Approve)?])?;
+            assert_eq!(started(&decide(&s)), [unit(round, 1)], "round {round}");
+            let mut k = key("build", Some(&code), 1)?;
+            if round == 2 {
+                // Its checks fail twice; the person's retry runs it again at once.
+                let (go, end) = (
+                    EngineEvent::TurnStarted { key: k.clone() },
+                    EngineEvent::RunFinished { key: k.clone() },
+                );
+                s = run(
+                    s,
+                    &[
+                        go,
+                        end.clone(),
+                        checked(&k, false, 1)?,
+                        end,
+                        checked(&k, false, 2)?,
+                    ],
+                )?;
+                s = run(
+                    s,
+                    &[EngineEvent::TurnRetried {
+                        turn_id: k.turn_id.clone(),
+                    }],
+                )?;
+                assert_eq!(
+                    (opens(&s), started(&decide(&s))),
+                    (vec![], vec![unit(round, 2)])
+                );
+                k = key("build", Some(&code), 2)?;
+            }
+            s = pass(s, &k)?;
+            assert_eq!(opens(&s), [GateKind::ApproveOutput], "round {round}");
+            s = run(s, &[opened(&review, "build", GateKind::ApproveOutput)?])?;
+            assert!(opens(&s).is_empty() && started(&decide(&s)).is_empty());
+            s = run(s, &[decided(&review, 1, GateDecision::Approve)?])?;
+            s = next_round(s, "build", round)?;
+        }
+        Ok(())
+    }
+
+    /// In a line of per-card steps, `qa`'s "Wait for me" opens once the first card passed
+    /// `build`, never before (also when `qa` is all that is left); Continue lets every card of
+    /// the round in, a later one with no new gate; the next round asks again.
+    #[test]
+    fn a_later_step_of_a_card_line_asks_once_the_first_card_can_enter() -> Res<()> {
+        let plan = vec![
+            turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn(
+                "qa",
+                2,
+                json!({ "step_mode": "per_card_loop", "wait_for_me": true }),
+            )?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &[])])?;
+        let unit = |t: &str, c: &str| (format!("trn_{t}"), Some(format!("crd_{c}")), 1);
+        assert_eq!(opens(&s), []);
+        let (c1, c2) = (key("build", Some("C1"), 1)?, key("build", Some("C2"), 1)?);
+        let go = |k: &UnitKey| EngineEvent::TurnStarted { key: k.clone() };
+        let s = run(s, &[go(&c1), go(&c2)])?;
+        // Nothing to show while build works on both.
+        assert_eq!(decide(&s), []);
+        let s = run(
+            s,
+            &[
+                EngineEvent::RunFinished { key: c1.clone() },
+                checked(&c1, true, 1)?,
+            ],
+        )?;
+        assert_eq!(
+            (opens(&s), started(&decide(&s))),
+            (vec![GateKind::PreTurnWaitForMe], vec![])
+        );
+        let s = run(s, &[opened("g1", "qa", GateKind::PreTurnWaitForMe)?])?;
+        let held = |id: &str| EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_qa")),
+            reason: HoldReason::Gate(GateId::new(id)),
+        };
+        assert_eq!(decide(&s), [held("g1")]);
+        let s = run(s, &[decided("g1", 1, GateDecision::Approve)?])?;
+        assert_eq!(started(&decide(&s)), [unit("qa", "C1")]);
+        let s = pass(s, &key("qa", Some("C1"), 1)?)?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::RunFinished { key: c2.clone() },
+                checked(&c2, true, 1)?,
+            ],
+        )?;
+        assert_eq!(
+            (opens(&s), started(&decide(&s))),
+            (vec![], vec![unit("qa", "C2")])
+        );
+        let s = pass(s, &key("qa", Some("C2"), 1)?)?;
+        let complete = |t: &str| EngineEvent::TurnCompleted {
+            turn_id: TurnId::new(format!("trn_{t}")),
+        };
+        let done = |c: &str| EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_{c}")),
+            to: BoardColumn::Done,
+        };
+        let s = run(
+            s,
+            &[complete("build"), complete("qa"), done("C1"), done("C2")],
+        )?;
+        let s = run(
+            s,
+            &[card("C3", &[]), EngineEvent::RoundStarted { round: 2 }],
+        )?;
+        assert_eq!(
+            (opens(&s), started(&decide(&s))),
+            (vec![], vec![unit("build", "C3")])
+        );
+        let s = pass(s, &key("build", Some("C3"), 1)?)?;
+        let s = run(s, &[complete("build")])?;
+        assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe]);
+        let s = run(s, &[opened("g2", "qa", GateKind::PreTurnWaitForMe)?])?;
+        assert_eq!(decide(&s), [held("g2")]);
+        Ok(())
+    }
+
+    /// A whole review's re-entry asks `qa`'s "Wait for me" like any other way in. Card A leaves
+    /// the line before `qa` ran it (returned to the Backlog once the gate opened, or not passed
+    /// by `build`), so `qa` completes; card C, added while the review runs, re-enters the line
+    /// after the approval and waits at `qa`'s gate of this round until Continue.
+    #[test]
+    fn a_review_re_entry_waits_at_the_gate_of_a_step_that_waits_for_me() -> Res<()> {
+        let build = json!({ "step_mode": "per_card_loop", "output_kind": "Verdict" });
+        let qa = json!({ "step_mode": "per_card_loop", "wait_for_me": true });
+        let unit = |t: &str, c: &str| (format!("trn_{t}"), Some(format!("crd_{c}")), 1);
+        let complete = |t: &str| EngineEvent::TurnCompleted {
+            turn_id: TurnId::new(format!("trn_{t}")),
+        };
+        let held = EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_qa")),
+            reason: HoldReason::Gate(GateId::new("g1")),
+        };
+        for returned in [true, false] {
+            let plan = vec![
+                turn("build", 1, build.clone())?,
+                turn("qa", 2, qa.clone())?,
+                turn("review", 3, json!({ "output_kind": "Verdict" }))?,
+            ];
+            let s = sess(plan, &[card("A", &[])])?;
+            assert_eq!(
+                (opens(&s), started(&decide(&s))),
+                (vec![], vec![unit("build", "A")])
+            );
+            let mut s = verdict(s, &key("build", Some("A"), 1)?, returned)?;
+            if returned {
+                assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe]);
+                let back = EngineEvent::CardReturned {
+                    card_id: CardId::new("crd_A"),
+                };
+                s = run(s, &[opened("g1", "qa", GateKind::PreTurnWaitForMe)?, back])?;
+            }
+            assert_eq!(opens(&s), [], "returned {returned}");
+            let k = key("review", None, 1)?;
+            s = run(
+                s,
+                &[
+                    complete("build"),
+                    complete("qa"),
+                    EngineEvent::TurnStarted { key: k.clone() },
+                    card("C", &[]),
+                    EngineEvent::RunFinished { key: k.clone() },
+                    checked(&k, true, 1)?,
+                    EngineEvent::VerdictGiven {
+                        key: k,
+                        approved: true,
+                    },
+                ],
+            )?;
+            assert_eq!(
+                (opens(&s), started(&decide(&s))),
+                (vec![], vec![unit("build", "C")])
+            );
+            s = verdict(s, &key("build", Some("C"), 1)?, true)?;
+            if !returned {
+                assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe]);
+                s = run(s, &[opened("g1", "qa", GateKind::PreTurnWaitForMe)?])?;
+            }
+            assert_eq!(
+                decide(&s),
+                std::slice::from_ref(&held),
+                "returned {returned}"
+            );
+            s = run(s, &[decided("g1", 1, GateDecision::Approve)?])?;
+            assert_eq!(
+                started(&decide(&s)),
+                [unit("qa", "C")],
+                "returned {returned}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A rerun asks nothing in the round the person let its step in; in a new round the gate
+    /// comes first. Here a resume after a cut brought back a retry (a pending checkpoint).
+    #[test]
+    fn a_resumed_retry_waits_only_behind_a_new_round_gate() -> Res<()> {
+        for (ran_in, asks) in [(1, true), (2, false)] {
+            let mut s = sess(vec![turn("build", 1, json!({ "wait_for_me": true }))?], &[])?;
+            s.round = 2;
+            let retry = super::super::state::Unit {
+                attempt: NonZeroU32::MIN,
+                round: ran_in,
+                checks: 1,
+                phase: UnitPhase::Retry,
+                seq: 0,
+            };
+            s.units.insert((TurnId::new("trn_build"), None), retry);
+            let want = if asks {
+                (vec![GateKind::PreTurnWaitForMe], vec![])
+            } else {
+                (vec![], vec![("trn_build".into(), None, 2)])
+            };
+            let got = (opens(&s), started(&decide(&s)));
+            assert_eq!(got, want, "ran in round {ran_in}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn round_limit_stops_at_limit_or_completes() -> Res<()> {
         let end = |status| Some(EngineCommand::EndSession { status });
@@ -1300,6 +1643,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: false,
                 kind: CardKind::Work,
+                chat_draft: false,
             },
         };
         let cards = [card("C1", &[]), left_out, card("C3", &["D"])];
@@ -1473,8 +1817,78 @@ pub(super) mod tests {
         run(s, &[started, finished.clone(), first, finished, second])
     }
 
+    /// A card whose run asked frees its place at once and the other card goes on; the turn
+    /// waits for the answers only when nothing else of it starts or runs (a failure of its own
+    /// is shown instead), a step's own questions hold it too, and the answers start the unit's
+    /// next attempt.
+    #[test]
+    fn a_unit_that_asked_frees_its_place_waits_only_when_nothing_moves_and_resumes() -> Res<()> {
+        let one_at_once = json!({ "step_mode": "per_card_loop", "max_parallel_cards": 1 });
+        let plan = vec![turn("impl", 1, one_at_once)?];
+        let s = sess(plan.clone(), &[card("C1", &[]), card("C2", &[])])?;
+        let (c1, c2) = (key("impl", Some("C1"), 1)?, key("impl", Some("C2"), 1)?);
+        let asked = |k: &UnitKey| EngineEvent::QuestionsAsked { key: k.clone() };
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted { key: c1.clone() }, asked(&c1)],
+        )?;
+        let start =
+            |card: &str, attempt| vec![("trn_impl".to_owned(), Some(card.to_owned()), attempt)];
+        assert_eq!(started(&decide(&s)), start("crd_C2", 1));
+        let waits = hold(plan.first(), HoldReason::Answers(vec!["C1".to_owned()]));
+        let done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C2"),
+            to: BoardColumn::Done,
+        };
+        let c2_done = run(pass(s.clone(), &c2)?, &[done])?;
+        // (what C2 did, what the session does)
+        for (state, want) in [
+            (
+                run(s.clone(), &[EngineEvent::TurnStarted { key: c2.clone() }])?,
+                vec![],
+            ),
+            (c2_done.clone(), vec![waits]),
+            (fail(s, &c2)?, vec![hold(plan.first(), HoldReason::Failed)]),
+        ] {
+            assert_eq!(decide(&state), want);
+        }
+        let spec = sess(vec![turn("spec", 1, json!({}))?], &[])?;
+        let k = key("spec", None, 1)?;
+        let spec = run(
+            spec,
+            &[EngineEvent::TurnStarted { key: k.clone() }, asked(&k)],
+        )?;
+        let own = hold(spec.turns.first(), HoldReason::Answers(Vec::new()));
+        assert_eq!(decide(&spec), [own]);
+        // Only a unit that waits takes answers, and only a run going on can ask.
+        let answered = EngineEvent::QuestionsAnswered {
+            turn_id: c1.turn_id.clone(),
+            card_id: c1.card_id.clone(),
+        };
+        let s = run(c2_done, std::slice::from_ref(&answered))?;
+        assert_eq!(started(&decide(&s)), start("crd_C1", 2));
+        assert_eq!(
+            apply(s, &answered),
+            Err(ApplyError::UnexpectedUnit(c1.clone()))
+        );
+        let s = pass(sess(plan.clone(), &[card("C1", &[])])?, &c1)?;
+        assert_eq!(
+            apply(s, &asked(&c1)),
+            Err(ApplyError::UnexpectedUnit(c1.clone()))
+        );
+        // A repair run may ask too.
+        let finished = EngineEvent::RunFinished { key: c1.clone() };
+        let to_repair = [EngineEvent::TurnStarted { key: c1.clone() }, finished];
+        let s = run(sess(plan, &[card("C1", &[])])?, &to_repair)?;
+        let s = run(s, &[checked(&c1, false, 1)?, asked(&c1)])?;
+        let phase = s.current_unit(&c1.turn_id, c1.card_id.as_ref());
+        assert_eq!(phase.map(|u| &u.phase), Some(&UnitPhase::Asked));
+        Ok(())
+    }
+
     /// After a send back at a card's gate, the rework fails for good: the session shows the
     /// failure beside the other card's gate that waits (both gates waiting before is no stop).
+    /// A rework that asks opens its step again: it waits for the answer, and is never blocked.
     #[test]
     fn a_failed_rework_after_a_card_gate_send_back_is_shown() -> Res<()> {
         let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
@@ -1501,17 +1915,38 @@ pub(super) mod tests {
             note: "again".into(),
         };
         let s = run(s, &[decided("g2", 1, back)?])?;
-        let s = fail(s, &key("impl", Some("C2"), 2)?)?;
+        let rework = key("impl", Some("C2"), 2)?;
         let failed = hold(impl_turn.as_ref(), HoldReason::Failed);
-        assert_eq!(decide(&s), [gate("g1"), failed.clone()]);
+        let started = EngineEvent::TurnStarted {
+            key: rework.clone(),
+        };
+        let asked = EngineEvent::QuestionsAsked {
+            key: rework.clone(),
+        };
+        let waits = hold(impl_turn.as_ref(), HoldReason::Answers(vec!["C2".into()]));
         let c1 = CardId::new("crd_C1");
         let approve = decided("g1", 1, GateDecision::Approve)?;
         let to_done = EngineEvent::CardMoved {
             card_id: c1,
             to: BoardColumn::Done,
         };
-        let s = run(s, &[approve, to_done])?;
-        assert_eq!(decide(&s), [failed]);
+        // (the rework's end, the session while C1's gate waits, and once C1 is Done)
+        for (s, waiting, alone) in [
+            (
+                fail(s.clone(), &rework)?,
+                [gate("g1"), failed.clone()],
+                failed,
+            ),
+            (
+                run(s, &[started, asked])?,
+                [waits.clone(), gate("g1")],
+                waits,
+            ),
+        ] {
+            assert_eq!(decide(&s), waiting);
+            let s = run(s, &[approve.clone(), to_done.clone()])?;
+            assert_eq!(decide(&s), [alone]);
+        }
         Ok(())
     }
 
@@ -1826,6 +2261,7 @@ pub(super) mod tests {
                 column: BoardColumn::InProgress,
                 selected: true,
                 kind: CardKind::Integration,
+                chat_draft: false,
             },
         }
     }
@@ -1839,6 +2275,7 @@ pub(super) mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: CardKind::FollowUp,
+                chat_draft: false,
             },
         }
     }

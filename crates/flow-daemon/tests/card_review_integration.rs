@@ -1377,7 +1377,7 @@ async fn returning_a_waiting_card_closes_its_gate_and_next_round_opens_one_gate_
         let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
         let attn_before = send(&b.d, Method::GET, "/api/attention", Value::Null).await?;
         assert!(
-            attn_before.as_array().is_some_and(|list| list
+            attn_before["items"].as_array().is_some_and(|list| list
                 .iter()
                 .any(|i| i["gate"]["gate_id"] == g1.gate_id.as_str())),
             "{attn_before}"
@@ -1410,7 +1410,7 @@ async fn returning_a_waiting_card_closes_its_gate_and_next_round_opens_one_gate_
         );
         let attn_after = send(&b.d, Method::GET, "/api/attention", Value::Null).await?;
         assert!(
-            attn_after.as_array().is_some_and(|list| !list
+            attn_after["items"].as_array().is_some_and(|list| !list
                 .iter()
                 .any(|i| i["gate"]["gate_id"] == g1.gate_id.as_str())),
             "{attn_after}"

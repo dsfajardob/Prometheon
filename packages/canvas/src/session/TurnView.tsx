@@ -20,17 +20,23 @@ import type {
 import {
   specCheckWaits,
   parseStructuredCardsPayload,
+  runningInvocationOf,
+  selectSessionQuestions,
   useAppSettingsStore,
+  useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { RunningInvocation } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -209,6 +215,7 @@ interface TurnViewBodyProps {
   readonly turn: SessionTurn;
   readonly agents: readonly AgentProfile[];
   readonly invocations: readonly InvocationRecord[];
+  readonly running: readonly RunningInvocation[];
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   readonly boardVisible: boolean;
   readonly onOpenBoard: () => void;
@@ -225,6 +232,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     turn,
     agents,
     invocations,
+    running,
     onInspectInvocation,
     boardVisible,
     onOpenBoard,
@@ -254,7 +262,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
-  const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null;
+  const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null && (g.closed_note ?? null) === null) ?? null;
   const reviewQueue = useMemo(() => {
     const items: { readonly gate: OpenGate; readonly card: SessionCard }[] = [];
     for (const g of allGates ?? []) {
@@ -267,6 +275,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [selectedReviewIndex, setSelectedReviewIndex] = useState<number>(0);
   const activeReviewIndex = reviewQueue.length === 0 ? -1 : Math.min(selectedReviewIndex, reviewQueue.length - 1);
   const gateNotice = useSessionStore((state) => state.gateNotice);
+  const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -305,6 +314,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     );
 
   const isTerminal = turn.status === 'Done' || turn.status === 'Skipped';
+  const shownStatus: SessionTurn['status'] = gate !== null || reviewQueue.length > 0 ? 'WaitingForYou' : turn.status;
   // While a gate or its spec check (failed, or could not run) waits on the turn, only its answer moves the turn on.
   const checkFailed = specCheckWaits(turn);
   const canComplete = !isTerminal && gate === null && !checkFailed;
@@ -451,10 +461,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               {turn.title}
             </h2>
             <span
-              className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${getStatusPillClass(turn.status)}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${getStatusPillClass(shownStatus)}`}
             >
               <span className="size-1.5 rounded-full bg-current" />
-              {formatTurnStatusLabel(turn.status)}
+              {formatTurnStatusLabel(shownStatus)}
             </span>
           </div>
 
@@ -531,7 +541,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 }}
               >
                 <RotateCcw />
-                Retry
+                Retry turn
               </Button>
             ) : null}
           </div>
@@ -558,6 +568,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+        <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
             <SectionHeading title={`Waiting for your review (${String(reviewQueue.length)})`} hint="↑/↓ or j/k, Enter to review" />
@@ -862,7 +873,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <SectionHeading title="Agents" count={turn.agents.length} />
         {turn.agents.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            {turn.human_gate
+            {shownStatus === 'WaitingForYou'
               ? 'No agent runs in this turn: waiting for you.'
               : 'No agent runs recorded for this turn.'}
           </p>
@@ -889,13 +900,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <span>
-                      {exec.duration_ms > 0
-                        ? formatDurationCompact(exec.duration_ms)
-                        : '—'}
-                    </span>
-                    <span>{formatTokensCompact(totalTok)} tok</span>
+                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
+                      <span>
+                        {exec.duration_ms > 0
+                          ? formatDurationCompact(exec.duration_ms)
+                          : '—'}
+                      </span>
+                      {/* A model run never totals 0: none were reported, which is never shown as 0. */}
+                      <span>{totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
+                    </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}
                     </span>
@@ -913,6 +927,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <SectionHeading title="Invocations" count={invocations.length} />
           <ul>{invocations.map((inv) => {
             const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
+            // A run that asked ends as a cancelled run: it is never called failed or stopped.
+            const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
                 <button type="button" data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
@@ -924,7 +940,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <span>{`${formatTokensCompact(inv.input_tokens + inv.output_tokens)} tok`}</span>
-                    <span className={inv.succeeded ? 'text-status-success' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : 'Failed'}</span>
+                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : asked ? 'Asked a question' : 'Failed'}</span>
                   </span>
                 </button>
               </li>
@@ -1072,6 +1088,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);
+  const running = useRunningInvocations(session.id);
 
   const handleUpdateTurn = async (
     turnId: TurnId,
@@ -1099,6 +1116,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
         turn={turn}
         agents={agents}
         invocations={turnInvocations}
+        running={running}
         onInspectInvocation={effectiveOnInspectInvocation}
         boardVisible={visibleViewIds.includes('board')}
         onOpenBoard={() => {

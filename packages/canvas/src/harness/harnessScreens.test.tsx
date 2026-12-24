@@ -165,7 +165,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     expect(screen.getByTestId('harness-model-gemini-4-carbon').textContent).toContain('high (default)');
 
     const caps = within(screen.getByTestId('harness-section-capabilities')).getAllByTestId(/^harness-capability-/);
-    expect(caps).toHaveLength(18);
+    expect(caps).toHaveLength(19);
     expect(caps.slice(0, 3).map((el) => el.getAttribute('data-testid'))).toEqual([
       'harness-capability-structured_stream',
       'harness-capability-system_prompt',

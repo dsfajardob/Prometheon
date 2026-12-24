@@ -152,6 +152,8 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         appetite: None,
         resolved_appetite: None,
         appetite_warned_at_utc_ms: None,
+        repeat_state: None,
+        stop: None,
         first_version_at_utc_ms: None,
     }
 }
@@ -1391,5 +1393,124 @@ async fn workspace_process_registry_preserves_session_id_across_launching_to_run
     assert!(store.db().list_open_tracked_processes().await?.is_empty());
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// INSIDE-06F: the pass ends the process a finished run left running once its pid gives the same
+/// start token and program, and marks its row; every row it cannot match (another token, no
+/// token, another program, a gone pid) and every row of a run still going on stays as it was.
+#[cfg(unix)]
+#[tokio::test]
+async fn orphan_pass_ends_only_the_verified_process_a_finished_run_left_running() -> TestResult {
+    use flow_contracts::{ProcessEndedBy, ProcessKind, RunProcessRecord};
+
+    let tmp = TempDir::new()?;
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let paths = WorkspacePaths::of(&ws_dir);
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    let assets: Arc<dyn flow_contracts::AssetStore> = Arc::new(
+        flow_daemon::PersistingAssetStore::new(&paths.assets, db.clone()),
+    );
+    let driver = flow_git_cas::GitWorktreeDriver::new(db.pool().clone(), assets);
+
+    let (mut left_child, mut left_guard, _, left_id) = spawn_sleeper()?;
+    let (mut kept_child, mut kept_guard, kept_pid, kept_id) = spawn_sleeper()?;
+    let (mut gone_child, mut gone_guard, _, gone_id) = spawn_sleeper()?;
+    let _ = gone_child.kill().await;
+    let _ = gone_child.wait().await;
+    gone_guard.disarm();
+
+    let done_run = RunId::from("run_left_running_done");
+    let live_run = RunId::from("run_left_running_live");
+    let flow = sample_flow("flw_left_running");
+    db.insert_run(&done_run, &flow, RunStatus::Succeeded, 1_000)
+        .await?;
+    db.insert_run(&live_run, &flow, RunStatus::Running, 1_000)
+        .await?;
+    for (invocation, run) in [("inv_done", &done_run), ("inv_live", &live_run)] {
+        sqlx::query(
+            "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms)
+             VALUES (?1, ?2, 'worker', 'agent', 1000)",
+        )
+        .bind(invocation)
+        .bind(run.as_str())
+        .execute(db.pool())
+        .await?;
+    }
+    let row = |id: &OsProcessIdentity, first_seen_utc_ms: i64| RunProcessRecord {
+        pid: id.pid,
+        parent_pid: None,
+        start_token: id.start_token.clone(),
+        kind: ProcessKind::Program,
+        command: flow_engine::describe_process(
+            id.executable.as_deref().unwrap_or_default(),
+            false,
+            &[],
+        )
+        .1,
+        first_seen_utc_ms,
+        last_seen_utc_ms: now_utc_ms(),
+        left_running: true,
+        ended_by: None,
+    };
+    let done_rows = vec![
+        row(&left_id, 1),
+        RunProcessRecord {
+            start_token: Some("another-start".to_owned()),
+            ..row(&kept_id, 2)
+        },
+        RunProcessRecord {
+            start_token: None,
+            ..row(&kept_id, 3)
+        },
+        RunProcessRecord {
+            command: "node".to_owned(),
+            ..row(&kept_id, 4)
+        },
+        row(&gone_id, 5),
+    ];
+    let live_rows = vec![row(&kept_id, 6)];
+    db.upsert_run_processes("inv_done", &done_rows).await?;
+    db.upsert_run_processes("inv_live", &live_rows).await?;
+
+    let active = std::collections::BTreeSet::from([live_run.clone()]);
+    let report = flow_daemon::orphan_reaper::sweep_workspace_db(
+        &paths,
+        &db,
+        &driver,
+        std::process::id(),
+        &active,
+        200,
+    )
+    .await;
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), left_child.wait()).await;
+    if ended.is_err() {
+        let _ = left_child.kill().await;
+        let _ = left_child.wait().await;
+    }
+    left_guard.disarm();
+    let kept_alive = is_process_alive(kept_pid);
+    let _ = kept_child.kill().await;
+    let _ = kept_child.wait().await;
+    kept_guard.disarm();
+
+    assert_eq!(report?.ended_left_running, 1);
+    assert!(
+        ended.is_ok(),
+        "the verified process left running must be ended"
+    );
+    assert!(
+        kept_alive,
+        "a process no matching row of a finished run names is left alone"
+    );
+    let mut expected_done = done_rows;
+    if let Some(first) = expected_done.first_mut() {
+        first.ended_by = Some(ProcessEndedBy::OrphanCleanup);
+    }
+    assert_eq!(db.list_run_processes("inv_done").await?, expected_done);
+    assert_eq!(db.list_run_processes("inv_live").await?, live_rows);
+    db.pool().close().await;
     Ok(())
 }

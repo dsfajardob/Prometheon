@@ -253,6 +253,7 @@ fn opencode_writes_the_local_server_into_its_private_run_config() -> TestResult 
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     OpenCodeHarness.attach_local_model_server(
         &mut cmd,

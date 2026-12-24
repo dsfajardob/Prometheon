@@ -178,6 +178,15 @@ pub struct HarnessRequest {
     pub tool_access: Option<ToolAccess>,
 }
 
+impl HarnessRequest {
+    /// The run key this request hands its process ([`crate::RUN_KEY_ENV_VAR`] of its command
+    /// line), as its text. `None` for work outside a session's unit.
+    #[must_use]
+    pub fn run_key(&self) -> Option<&str> {
+        self.command_line.run_key()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HarnessOutcome {
     pub exit_code: i32,
@@ -208,6 +217,9 @@ pub struct NodeExecutionRequest {
     pub workspace_inputs: Vec<(NodeId, GitSnapshot)>,
     pub cancel: CancellationToken,
     pub prev_clean_snapshot: Option<GitSnapshot>,
+    /// The key of this node's work, when the run does a session unit's work. The node's
+    /// executor hands it to the process it starts ([`crate::RUN_KEY_ENV_VAR`]).
+    pub run_key: Option<crate::RunKey>,
 }
 
 impl NodeExecutionRequest {
@@ -230,12 +242,19 @@ impl NodeExecutionRequest {
             workspace_inputs: Vec::new(),
             cancel,
             prev_clean_snapshot,
+            run_key: None,
         }
     }
 
     #[must_use]
     pub fn with_workspace_inputs(mut self, workspace_inputs: Vec<(NodeId, GitSnapshot)>) -> Self {
         self.workspace_inputs = workspace_inputs;
+        self
+    }
+
+    #[must_use]
+    pub fn with_run_key(mut self, run_key: Option<crate::RunKey>) -> Self {
+        self.run_key = run_key;
         self
     }
 }
@@ -327,6 +346,25 @@ pub trait ProcessRegistrySink: Send + Sync {
 
     /// Removes (or closes) the tracked process row on normal exit, cancellation, or launch failure.
     async fn remove(&self, process_id: &str) -> ContractResult<()>;
+}
+
+/// What the process watch of a run may keep, handed by the daemon to the adapter that runs
+/// CLIs. An adapter that was given none watches nothing and starts no task. Nothing the watch
+/// read of a process leaves the adapter before it went through `describe`.
+pub trait ProcessWatchPolicy: Send + Sync {
+    /// The settings in force for a run that starts now.
+    fn settings(&self) -> crate::inside::ProcessWatchSettings;
+
+    /// Pure. The kind of a process, told from `program` (its program name) and `is_run_cli`
+    /// (it is the run's own CLI) alone, and the text kept for it: the program's name, at most
+    /// [`crate::inside::PROCESS_COMMAND_MAX_CHARS`] characters. The watch calls it with
+    /// `command_line: None`; nothing of a command line is read or kept.
+    fn describe(
+        &self,
+        program: &str,
+        command_line: Option<&str>,
+        is_run_cli: bool,
+    ) -> (crate::inside::ProcessKind, String);
 }
 
 /// What a node asks of the [`ExecutionPermitPool`] before its agent invocation starts.
@@ -844,6 +882,69 @@ pub trait CliHarnessBackend: Send + Sync {
     fn parse_login_probe(&self, _output: &HarnessCommandOutput) -> LoginState {
         LoginState::Unknown
     }
+
+    /// How this CLI reports token usage while a run is going on, before any report has come:
+    /// `Reported` when its stream carries usage as it goes, `NotReportedUntilEnd` when usage
+    /// comes only with the end, `Unreported` (the default) when it never comes. A class never
+    /// answers `Incomplete`. Everything else about a live run (state, last action, text and
+    /// reasoning, tool calls, tokens) is reported through `parse_stream_line`.
+    fn live_usage_reporting(&self) -> crate::live::TelemetryReportingState {
+        crate::live::TelemetryReportingState::Unreported
+    }
+
+    /// Pure. Where this CLI keeps its own record of the session `session_id` (the id of its
+    /// `SessionStarted` event), when that record gets token counts the stream does not carry.
+    /// `None` (the default): there is no such record. The class describes the place; the
+    /// adapter finds and follows the file.
+    fn session_record_locator(
+        &self,
+        _session_id: &str,
+    ) -> Option<crate::live::SessionRecordLocator> {
+        None
+    }
+
+    /// Pure. Reads one line of the session record that `session_record_locator` names. It
+    /// returns token counts (`Usage` with scope `Total`: the session's count as the record
+    /// states it) and plan windows (`Quota`) and nothing else: the prompts and answers in the
+    /// record are never read out.
+    fn parse_session_record_line(&self, _line: &str) -> Vec<HarnessStreamEvent> {
+        Vec::new()
+    }
+
+    /// Whether this class reads its CLI's sub-agents at all. `false` (the default): the CLI
+    /// says nothing about them that the class understands, and a run of it shows "This CLI
+    /// does not report its sub-agents" where their tree would be.
+    fn reports_sub_agents(&self) -> bool {
+        false
+    }
+
+    /// Pure. What one line this CLI printed says about its sub-agents: their start, what they
+    /// do and their end. It is called on the same lines as `parse_stream_line`, whose result
+    /// it never changes: the run's own events, turns and usage are read there as before.
+    fn parse_sub_agent_line(
+        &self,
+        _line: &str,
+        _source: StreamSource,
+    ) -> Vec<crate::inside::SubAgentStreamEvent> {
+        Vec::new()
+    }
+
+    /// Pure. Post-run command exporting one observed sub-agent child session (`None` by default,
+    /// or when `sub_agent_ref` fails D-058 CLI-argument validation).
+    fn sub_agent_export_command(&self, _sub_agent_ref: &str) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Parses [`Self::sub_agent_export_command`] output into sub-agent events (`Ended`
+    /// carries the child's own `tokens`; empty on error, timeout or non-child output).
+    fn parse_sub_agent_export(
+        &self,
+        _sub_agent_ref: &str,
+        _parent_session_id: Option<&str>,
+        _output: &HarnessCommandOutput,
+    ) -> Vec<crate::inside::SubAgentStreamEvent> {
+        Vec::new()
+    }
 }
 
 /// The single source of harnesses. Built once from the harness classes and their definition
@@ -872,6 +973,20 @@ pub trait HarnessRegistry: Send + Sync {
         _id: &HarnessId,
     ) -> Option<crate::catalog::HarnessEstimateDefaults> {
         None
+    }
+
+    /// `login_env_names`, `billing_env_vars` and `isolation_limits` of this harness's
+    /// definition file (`HarnessDefinitionFile::env_facts`). `None` when the file declares
+    /// none. Not part of the descriptor: the daemon's environment filter and routes read it.
+    fn env_facts(&self, _id: &HarnessId) -> Option<crate::environment::HarnessEnvFacts> {
+        None
+    }
+
+    /// `sub_agent_token_accounting` of this harness's definition file: how the CLI's total for
+    /// a run stands to its sub-agents' tokens. `NotReported` when the file does not say. Data
+    /// of the file, so no caller asks which harness it is.
+    fn sub_agent_token_accounting(&self, _id: &HarnessId) -> crate::SubAgentTokenAccounting {
+        crate::SubAgentTokenAccounting::NotReported
     }
 }
 

@@ -39,11 +39,45 @@ import type {
   SessionViewProps,
   SessionViewTab,
   SpecId,
+  StopWhen,
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, createPictureRequestApiClient, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, usePictureRequestStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { EstimateApiClient, GitDeliveryApiClient, PictureRequestApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import {
+  buildSubRunTree,
+  createInsideApiClient,
+  createPictureRequestApiClient,
+  createQuestionApiClient,
+  parseInvocationRecord,
+  selectFirstPendingQuestion,
+  selectInvocationInside,
+  selectLiveInside,
+  selectLiveUnreachable,
+  selectPendingTotal,
+  selectSessionQuestions,
+  sessionYoloSwitches,
+  useAttentionStore,
+  useDisclaimerStore,
+  useFlowGraphStore,
+  useNavigationStore,
+  usePictureRequestStore,
+  useProjectStore,
+  useQuestionStore,
+  useRunTelemetryStore,
+  useSessionStore,
+  withYoloFlips,
+} from '@prometheon/domain';
+import type {
+  ChatApiClient,
+  EstimateApiClient,
+  EventStreamClient,
+  GitDeliveryApiClient,
+  PictureRequestApiClient,
+  QuestionApiClient,
+  SessionControlAction,
+  Spec002ApiClient,
+  Spec003ApiClient,
+} from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
@@ -57,6 +91,7 @@ import {
   FileText,
   GitBranch,
   ImageIcon,
+  MessageCircleQuestionMark,
   Pause,
   Pencil,
   Plus,
@@ -68,6 +103,8 @@ import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plug
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
+import { SessionRoundsBar } from './SessionRoundsBar';
+import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
@@ -79,6 +116,9 @@ import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
 import { PictureRequestDialog } from './PictureRequestDialog';
+import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
+import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
+import { LiveActivityScope } from './LiveNodeBadge';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -153,6 +193,12 @@ export interface SessionWorkspaceProps {
   readonly estimateClient?: EstimateApiClient | undefined;
   /** Reads and fulfils the session's picture requests; by default the daemon's, when there is one. */
   readonly pictureClient?: PictureRequestApiClient | undefined;
+  /** The session chat routes; without one the session has no chat. */
+  readonly chatClient?: ChatApiClient | undefined;
+  /** The stream the chat's live messages (without one, the session store's) and the agents' questions arrive on. */
+  readonly eventStreamClient?: EventStreamClient | null | undefined;
+  /** The question routes; without one, the daemon's at the API base URL. */
+  readonly questionClient?: QuestionApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -217,6 +263,7 @@ function isSessionEnded(status: SessionStatus): boolean {
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
+    case 'BetweenRounds':
       return false;
     default: {
       const unreachable: never = status;
@@ -236,6 +283,7 @@ function getSessionStatusDotClass(status: SessionStatus): string {
       return 'bg-status-warning';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'bg-status-idle';
@@ -269,6 +317,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     documentsClient,
     estimateClient,
     pictureClient: pictureClientProp,
+    chatClient,
+    eventStreamClient,
+    questionClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -408,6 +459,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
+  const [chatOpen, setChatOpen] = useState<boolean>(false);
+  const [chatFocusKey, setChatFocusKey] = useState<number>(0);
+  const closeChat = useCallback((): void => { setChatOpen(false); }, []);
+  const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
   const pictureClient = useMemo<PictureRequestApiClient | null>(
@@ -418,8 +473,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     if (pictureClient !== null) void usePictureRequestStore.getState().load(pictureClient, session.id);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again each time the session changes
   }, [pictureClient, session.id, session.updated_at_utc_ms]);
-  const eventStreamClient = useSessionStore((s) => s.eventStreamClient);
-  useEffect(() => eventStreamClient?.subscribeGlobal({ onEvent: usePictureRequestStore.getState().applyFrame }), [eventStreamClient]);
+  // Picture frames come on the stream given to the screen, the one the questions arrive on.
+  const pictureStream = eventStreamClient ?? null;
+  useEffect(() => pictureStream?.subscribeGlobal({ onEvent: usePictureRequestStore.getState().applyFrame }), [pictureStream]);
   const pictureRequests = usePictureRequestStore((s) => s.bySession[session.id]?.requests);
   const waitingPicture = pictureRequests?.find((r) => r.state.state === 'pending');
   const [openPictureId, setOpenPictureId] = useState<PictureRequestId | null>(null);
@@ -427,6 +483,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pictureAssetUrl = useCallback((hash: string): string => `${resolvedApiBaseUrl.replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`, [resolvedApiBaseUrl]);
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
+  // One drawer on the right at a time: asked for over the inspector, the chat closes it and takes the focus.
+  const toggleChat = useCallback((): void => {
+    if (inspectedInvocationId === null) {
+      setChatOpen((open) => !open);
+      return;
+    }
+    setInspectedInvocation(null);
+    setChatOpen(true);
+    setChatFocusKey((key) => key + 1);
+  }, [inspectedInvocationId]);
+  // One watcher for the screen: the store opens the session's stream and lists its questions.
+  const questionStream = eventStreamClient ?? null;
+  const resolvedQuestionClient = useMemo(() => questionClient ?? createQuestionApiClient(resolvedApiBaseUrl), [questionClient, resolvedApiBaseUrl]);
+  useEffect(
+    () => (questionStream === null ? undefined : useQuestionStore.getState().watchSession(resolvedQuestionClient, questionStream, session.id)),
+    [resolvedQuestionClient, questionStream, session.id],
+  );
+  const pendingQuestions = useQuestionStore(selectPendingTotal(session.id));
+  const firstQuestion = useQuestionStore(selectFirstPendingQuestion(session.id));
+  const inspectedAsked = useQuestionStore((state) => inspectedInvocationId !== null && invocationAsked(selectSessionQuestions(session.id)(state), inspectedInvocationId));
+  const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
+  const answerContext = useMemo<AnswerContextValue>(
+    () => ({ client: resolvedQuestionClient, focusQuestionId, focusQuestion: setFocusQuestionId }),
+    [resolvedQuestionClient, focusQuestionId],
+  );
   const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -435,9 +516,18 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     loadSessionInvocations: effectiveClient?.listSessionInvocations,
     loadRunInvocations,
     apiBaseUrl: resolvedApiBaseUrl,
-    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
+    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph' || activeTab === 'usage'),
     refreshKey: session.updated_at_utc_ms,
   });
+  // Holds the session's live socket across tab changes and reads nothing: a frame renders only what shows it.
+  useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
+  // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
+  const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
+  const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
+  const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
+  const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
+  // The command of a running process is read on demand and handed to its popover; nothing here keeps it.
+  const readProcessCommand = useMemo(() => createInsideApiClient(resolvedApiBaseUrl).readProcessCommand, [resolvedApiBaseUrl]);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -459,12 +549,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, counted by the same function.
-  const attentionGates = useSessionStore((state) => state.gates);
-  const daemonAttention = useSessionStore((state) => state.daemonAttention);
-  const waitingItemsCount =
-    computeAttentionItems([session], [], attentionGates ?? []).length +
-    daemonAttention.filter((item) => item.session_id === session.id).length;
+  // The rows Home's "Needs you" lists for this session, as the daemon listed them.
+  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).length);
 
   const progressSummaryText =
     session.cards.length > 0
@@ -566,6 +652,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
   const sessionEnded = isSessionEnded(session.status);
   const canPause = !sessionEnded && session.status !== 'Pausing' && session.status !== 'Paused';
+  // A session that repeats ends through its rounds bar's Stop, so Finish and Cancel are not offered.
+  const repeats = sessionRepeat(session) !== null;
+  const runRoundControl = (call: ((sessionId: SessionId) => Promise<Session>) | undefined): void => {
+    if (call === undefined) return;
+    setControlBusy(true);
+    setControlError(null);
+    void call(session.id)
+      .then((fresh) => {
+        const store = useSessionStore.getState();
+        store.setSessions(store.sessions.map((s) => (s.id === fresh.id ? fresh : s)));
+      }, (err: unknown) => { setControlError(err instanceof Error ? err.message : 'The session could not be changed.'); })
+      .finally(() => { setControlBusy(false); });
+  };
+  const stopRounds = effectiveClient?.stopRounds;
+  const handleStopRounds = (when: StopWhen): void => {
+    runRoundControl(stopRounds === undefined ? undefined : (id) => stopRounds(id, { when }));
+  };
 
   const openAddTurnDialog = useCallback((): void => {
     setAddTurnOpen(true);
@@ -579,6 +682,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     },
     [visibleViewIds, onChangeTab],
   );
+
+  // A card's question opens the Board with that card's panel, a turn's the Turn view on its turn.
+  const goToFirstQuestion = (): void => {
+    if (firstQuestion === null) return;
+    setFocusQuestionId(firstQuestion.id);
+    if (firstQuestion.card_id != null) {
+      handleOpenView('board');
+      useSessionStore.getState().openCardDiff(session.id, firstQuestion.card_id);
+      return;
+    }
+    useSessionStore.getState().closeCardDiff();
+    setSelectedTurnId(firstQuestion.turn_id);
+    handleOpenView('turn');
+  };
 
   const viewProps: SessionViewProps = {
     session,
@@ -630,9 +747,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             Home
           </Button>
 
+          {/* Not connected, the status is what was last known: the dot claims no run. */}
           <span
-            className={`size-2 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
-            title={session.status}
+            data-testid="session-status-dot"
+            className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : getSessionStatusDotClass(session.status)}`}
+            title={unreachable ? `Last known: ${session.status}` : session.status}
           />
 
           {editingTitle ? (
@@ -739,6 +858,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </>
             ) : null}
           </span>
+
+          {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
+          {unreachable ? (
+            <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              Not connected to the app. Trying again…
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -747,6 +873,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             testId="session-yolo-toggle"
             value={yoloSwitches}
             error={yoloError}
+            explainChat={chatClient !== undefined}
             onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
           />
 
@@ -853,7 +980,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </PopoverContent>
           </Popover>
 
-          {sessionEnded && !canMakeTrigger ? null : (
+          {(sessionEnded || repeats) && !canMakeTrigger ? null : (
             <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
               {canMakeTrigger ? (
                 <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
@@ -861,7 +988,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   Make a trigger from this session
                 </DropdownMenuItem>
               ) : null}
-              {sessionEnded ? null : (
+              {sessionEnded || repeats ? null : (
                 <>
                   <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
                     <span className="flex flex-col">
@@ -876,6 +1003,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               )}
             </ActionMenu>
           )}
+
+          {chatClient === undefined ? null : <SessionChatToggle open={chatOpen} onToggle={toggleChat} />}
 
           <Button
             variant="secondary"
@@ -915,6 +1044,21 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         onResume={() => {
           runControl('resume');
         }}
+      />
+      {pendingQuestions > 0 ? (
+        <div role="status" data-testid="session-questions-banner" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <span className="flex min-w-0 items-center gap-2">
+            <MessageCircleQuestionMark className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+            <span><span className="tabular-nums">{String(pendingQuestions)}</span>{pendingQuestions === 1 ? ' question waits for your answer' : ' questions wait for your answer'}</span>
+          </span>
+          <Button variant="ghost" size="sm" testId="session-questions-go-first" onClick={goToFirstQuestion} className="h-6 shrink-0">Go to the first</Button>
+        </div>
+      ) : null}
+      <SessionRoundsBar
+        session={session}
+        busy={controlBusy}
+        onStartNow={() => { runRoundControl(effectiveClient?.startRoundNow); }}
+        onStop={handleStopRounds}
       />
       {controlError !== null ? (
         <p role="alert" data-testid="session-control-error" title={controlError} className="mx-4 mt-1 truncate text-xs text-status-error">
@@ -997,8 +1141,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         })}
       </nav>
 
-      {/* Active View Panel */}
-      <main className={diffExpanded ? 'flex min-h-0 flex-1 flex-col' : 'flex-1'}>
+      {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
+      <div className="flex min-h-0 flex-1">
+      <AnswerContext value={answerContext}>
+      <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}>
             <Suspense fallback={<SessionViewFallback />}>
@@ -1017,6 +1163,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>
+      </AnswerContext>
+      {chatOpen && chatClient !== undefined ? (
+        // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
+        // takes the focus of a click inside on no control, so a `c` typed next is no shortcut.
+        <div data-testid={CHAT_SLOT_TEST_ID} tabIndex={-1} className="flex shrink-0 outline-none max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
+          <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} focusKey={chatFocusKey} onClose={closeChat} />
+        </div>
+      ) : null}
+      </div>
 
       {copyDialogOpen ? (
         <CopyToProjectModal
@@ -1056,14 +1211,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {inspectedInvocationId !== null ? (
         <div className="fixed inset-y-0 right-0 z-40 flex">
-          <Suspense fallback={null}>
-            <LazyInvocationInspectorDrawer
-              key={inspectedInvocationId} invocationId={inspectedInvocationId}
-              loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation}
-              onClose={(): void => { setInspectedInvocation(null); }}
-            />
-          </Suspense>
+          <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
+            {(live) => (
+              <Suspense fallback={null}>
+                <LazyInvocationInspectorDrawer
+                  key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                  loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
+                  inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
+                  onClose={(): void => { setInspectedInvocation(null); }}
+                />
+              </Suspense>
+            )}
+          </LiveActivityScope>
         </div>
       ) : null}
     </div>

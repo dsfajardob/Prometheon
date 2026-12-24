@@ -4,7 +4,8 @@
   "harness_class": "ClaudeCodeHarness",
   "display_name": "Claude Code",
   "binary_name": "claude",
-  "checked_versions": "2.1.345",
+  "checked_versions": "2.1.352",
+  "sub_agent_token_accounting": "included_in_parent",
   "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "estimate_defaults": {
@@ -14,6 +15,17 @@
     "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
     "cache_read_ratio": 0.95
   },
+  "login_env_names": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
+  "billing_env_vars": [
+    { "name": "ANTHROPIC_API_KEY", "effect": "Claude Code then uses this Anthropic API key and bills that account per use instead of the plan you signed in with." }
+  ],
+  "isolation_limits": [
+    "Settings your organization manages for Claude Code still apply: a clean run turns off your user, project and local settings files, not those.",
+    "Whether CLAUDE.md files in the working folder and the folders above it are read is not confirmed: Claude Code's help names only --bare and --safe-mode for that, and --bare does not use your plan sign-in.",
+    "Claude Code's own memory is switched off with a variable its help does not list, so this cannot be confirmed."
+  ],
   "commands": [
     {
       "command": "/status",

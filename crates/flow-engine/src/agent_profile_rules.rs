@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use flow_contracts::{
+    DATA_FIELD_DESCRIPTION_MAX_CHARS, DATA_FIELD_NAME_MAX_CHARS, DATA_FIELDS_MAX,
     FieldValidationError, OutputContract,
     projects_agents::{DataFieldDef, LoopGuardConfig, MIN_LOOP_GUARD_REPEAT_THRESHOLD},
 };
@@ -36,7 +37,10 @@ fn is_valid_env_name(name: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn is_valid_data_field_name(name: &str) -> bool {
+/// Whether `name` has the shape of a data field's name: a small letter, then small letters,
+/// digits and `_`. A part of a name of the flow context has the same shape.
+#[must_use]
+pub fn is_valid_data_field_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     let Some(first) = bytes.next() else {
         return false;
@@ -91,14 +95,29 @@ pub fn validate_env_names(names: &[String]) -> Vec<FieldValidationError> {
     errors
 }
 
+/// What is wrong with a list of data fields: at most one finding for the list, or one for each
+/// name and each description. The TypeScript twin (`validateDataFields`) gives the same
+/// sentences; both run `tests/fixtures/data-field-cases.json`.
 #[must_use]
 pub fn validate_data_fields(fields: &[DataFieldDef]) -> Vec<FieldValidationError> {
-    if fields.is_empty() {
-        return vec![FieldValidationError {
+    let list_error = |code: &str, message: String| {
+        vec![FieldValidationError {
             field: "output_contract.fields".to_owned(),
-            code: "data_fields_empty".to_owned(),
-            message: "Data output contract must declare at least one field.".to_owned(),
-        }];
+            code: code.to_owned(),
+            message,
+        }]
+    };
+    if fields.is_empty() {
+        return list_error(
+            "data_fields_empty",
+            "Data output contract must declare at least one field.".to_owned(),
+        );
+    }
+    if fields.len() > DATA_FIELDS_MAX {
+        return list_error(
+            "data_fields_too_many",
+            format!("A data output has at most {DATA_FIELDS_MAX} fields."),
+        );
     }
 
     let mut errors = Vec::new();
@@ -111,6 +130,16 @@ pub fn validate_data_fields(fields: &[DataFieldDef]) -> Vec<FieldValidationError
                 code: "invalid_data_field_name".to_owned(),
                 message: format!(
                     "Data field name '{}' must start with a lowercase letter and contain only lowercase letters, digits, and underscores.",
+                    field_def.name
+                ),
+            });
+        } else if field_def.name.len() > DATA_FIELD_NAME_MAX_CHARS {
+            // A name of that shape is ASCII: its bytes are its characters.
+            errors.push(FieldValidationError {
+                field: format!("output_contract.fields[{index}].name"),
+                code: "data_field_name_too_long".to_owned(),
+                message: format!(
+                    "Field name '{}' is longer than {DATA_FIELD_NAME_MAX_CHARS} characters.",
                     field_def.name
                 ),
             });
@@ -131,13 +160,28 @@ pub fn validate_data_fields(fields: &[DataFieldDef]) -> Vec<FieldValidationError
             });
         }
 
-        if let Some(description) = &field_def.description
-            && description.contains(['\n', '\r'])
-        {
+        let description = field_def.description.as_deref().unwrap_or_default();
+        let description_error = if description.contains(['\n', '\r']) {
+            Some((
+                "data_field_description_multiline",
+                "Data field description must be a single line.".to_owned(),
+            ))
+        } else if description.chars().count() > DATA_FIELD_DESCRIPTION_MAX_CHARS {
+            Some((
+                "data_field_description_too_long",
+                format!(
+                    "The description of field '{}' is longer than {DATA_FIELD_DESCRIPTION_MAX_CHARS} characters.",
+                    field_def.name
+                ),
+            ))
+        } else {
+            None
+        };
+        if let Some((code, message)) = description_error {
             errors.push(FieldValidationError {
                 field: format!("output_contract.fields[{index}].description"),
-                code: "data_field_description_multiline".to_owned(),
-                message: "Data field description must be a single line.".to_owned(),
+                code: code.to_owned(),
+                message,
             });
         }
     }
@@ -245,67 +289,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validate_data_fields_table() {
-        let reserved: Vec<DataFieldDef> = RESERVED_DATA_FIELD_NAMES
-            .iter()
-            .map(|n| field(n, None))
-            .collect();
-        let reserved_exp: Vec<(String, String)> = (0..RESERVED_DATA_FIELD_NAMES.len())
-            .map(|i| {
-                (
-                    format!("output_contract.fields[{i}].name"),
-                    "reserved_data_field_name".to_owned(),
-                )
-            })
-            .collect();
-        assert_eq!(pairs(validate_data_fields(&reserved)), reserved_exp);
+    /// `tests/fixtures/data-field-cases.json`, which the TypeScript twin reads too.
+    #[derive(serde::Deserialize)]
+    struct DataFieldCases {
+        limits: DataFieldLimits,
+        cases: Vec<DataFieldCase>,
+    }
 
-        let cases: Vec<(Vec<DataFieldDef>, &[ExpectedError<'_>])> = vec![
-            (vec![], &[("output_contract.fields", "data_fields_empty")]),
+    #[derive(serde::Deserialize)]
+    struct DataFieldLimits {
+        fields: usize,
+        name_chars: usize,
+        description_chars: usize,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DataFieldCase {
+        label: String,
+        fields: Vec<DataFieldDef>,
+        errors: Vec<FieldValidationError>,
+    }
+
+    #[test]
+    fn every_shared_data_field_case_holds() -> Result<(), serde_json::Error> {
+        let shared: DataFieldCases = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/data-field-cases.json"
+        ))?;
+        assert_eq!(
             (
-                vec![
-                    field("score_1", Some("Single line")),
-                    field("is_valid", None),
-                ],
-                &[],
+                shared.limits.fields,
+                shared.limits.name_chars,
+                shared.limits.description_chars
             ),
             (
-                vec![
-                    field("Score", None),
-                    field("_lead", None),
-                    field("a-b", None),
-                ],
-                &[
-                    ("output_contract.fields[0].name", "invalid_data_field_name"),
-                    ("output_contract.fields[1].name", "invalid_data_field_name"),
-                    ("output_contract.fields[2].name", "invalid_data_field_name"),
-                ],
-            ),
-            (
-                vec![field("summary", None), field("summary", Some("a\nb"))],
-                &[
-                    (
-                        "output_contract.fields[1].name",
-                        "duplicate_data_field_name",
-                    ),
-                    (
-                        "output_contract.fields[1].description",
-                        "data_field_description_multiline",
-                    ),
-                ],
-            ),
-            (
-                vec![field("note", Some("a\rb"))],
-                &[(
-                    "output_contract.fields[0].description",
-                    "data_field_description_multiline",
-                )],
-            ),
-        ];
-        for (fields, exp) in cases {
-            assert_eq!(pairs(validate_data_fields(&fields)), expected(exp));
+                DATA_FIELDS_MAX,
+                DATA_FIELD_NAME_MAX_CHARS,
+                DATA_FIELD_DESCRIPTION_MAX_CHARS
+            )
+        );
+        assert!(shared.cases.len() > 10);
+        for case in shared.cases {
+            assert_eq!(
+                validate_data_fields(&case.fields),
+                case.errors,
+                "{}",
+                case.label
+            );
         }
+        Ok(())
     }
 
     #[test]

@@ -3,9 +3,15 @@ import type { ReactElement } from 'react';
 import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, PromptPartOrigin, PromptPartRecord, PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
+import { LiveActivitySection } from './LiveActivitySection';
+import type { LiveActivityView } from './LiveActivitySection';
+import { InsideTabPanel } from './InsideTabPanel';
+import type { InsideTabSource } from './InsideTabPanel';
+
+export type InspectorTab = 'run' | 'inside';
 
 export interface InvocationInspectorDrawerProps {
   readonly invocationId?: string | null | undefined;
@@ -14,6 +20,14 @@ export interface InvocationInspectorDrawerProps {
   readonly onLoadBlobText?: ((blob: InspectableBlobRef) => Promise<string>) | undefined;
   readonly apiBaseUrl: string;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+  /** The live picture while the invocation runs: it has no record yet, so the detail loads when it ends. */
+  readonly live?: LiveActivityView | null | undefined;
+  /** Whether this run asked the person something: it ends as a cancelled run and is shown as "Asked a question", never as failed or stopped. */
+  readonly asked?: boolean | undefined;
+  /** What the Inside tab reads and its two loaders; without it the drawer shows the run alone, with no tabs. */
+  readonly inside?: InsideTabSource | undefined;
+  /** The tab it opens on (a link's `?tab=inside`); another run always opens on "Run". */
+  readonly initialTab?: InspectorTab | undefined;
   readonly onClose: () => void;
 }
 
@@ -25,6 +39,19 @@ const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTon
   HandoffBrief: ['Handoff brief', 'success'], CardContext: ['Card context', 'neutral'],
   PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
 };
+
+type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
+/** Why a variable was not given to the process, in the words the inspector shows. */
+function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string {
+  switch (reason) {
+    case 'secret_name': return 'Looks like a secret';
+    case 'password_url': return 'Holds an address with a password';
+    case 'billing': return 'Changes who pays';
+    case 'strict': return 'Not on the strict list';
+    case 'project_rule': return 'Held back by this project';
+    default: return reason satisfies never;
+  }
+}
 
 const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
 const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
@@ -103,26 +130,38 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, onClose } = props;
+  const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
   const [loaded, setLoaded] = useState<DetailLoadState>({ kind: 'idle' });
+  // A run that just ended has a record now: forget the answer read while it ran and read it again.
+  const [wasRunning, setWasRunning] = useState<boolean>(running);
+  if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
+  // The tab is kept while the drawer stays on the same run; another run opens on "Run".
+  const [tabOf, setTabOf] = useState<{ readonly forId: string | null; readonly tab: InspectorTab }>({ forId: targetId, tab: initialTab ?? 'run' });
+  const showInside = inside !== undefined && targetId !== null;
+  const tab: InspectorTab = showInside && tabOf.forId === targetId ? tabOf.tab : 'run';
 
   useEffect(() => {
-    if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined) return undefined;
+    if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
     let live = true;
     loadInvocationDetail(targetId).then(
       (detail) => { if (live) setLoaded({ kind: 'ready', forId: targetId, detail }); },
       (err: unknown) => { if (live) setLoaded({ kind: 'error', forId: targetId, message: err instanceof Error ? err.message : String(err) }); },
     );
     return (): void => { live = false; };
-  }, [hasMatchingProp, targetId, loadInvocationDetail]);
+  }, [hasMatchingProp, targetId, loadInvocationDetail, running]);
 
   const detail = hasMatchingProp ? givenDetail : loaded.kind === 'ready' && loaded.forId === targetId ? loaded.detail : null;
   const loadError = !hasMatchingProp && loaded.kind === 'error' && loaded.forId === targetId ? loaded.message : null;
   const isLoading = !hasMatchingProp && detail === null && loadError === null && targetId !== null && loadInvocationDetail !== undefined;
+  // Mirror of `TelemetryReportingState::at_end`: a count is shown only when usage was reported, and it is incomplete when the run was cut.
+  const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
+  const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? 'Invocation' : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
+  const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
   const subtitle = detail === null ? (targetId ?? undefined) : (snap?.role ? `${snap.role} · ${detail.id}` : detail.id);
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];
@@ -161,11 +200,30 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         <>
           {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">Consult</Badge> : null}
           {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
-          <Badge tone={detail.succeeded ? 'success' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : 'Failed'}</Badge>
+          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={`${askedRun ? 'Asked a question' : 'Stopped'} before the end: the counts are what was collected until then`} testId="invocation-incomplete-badge">Incomplete</Badge> : null}
+          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : askedRun ? 'Asked a question' : 'Failed'}</Badge>
         </>
-      ) : undefined}
+      ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
-      {isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
+      <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
+      {showInside ? (
+        <TabsList ariaLabel="Inspector views" className="self-start" testId="invocation-inspector-tabs">
+          <TabsTrigger value="run" testId="invocation-tab-run">Run</TabsTrigger>
+          <TabsTrigger value="inside" testId="invocation-tab-inside">Inside</TabsTrigger>
+        </TabsList>
+      ) : null}
+      {showInside ? (
+        <TabsContent value="inside">
+          <InsideTabPanel
+            key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
+            runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
+            runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
+          />
+        </TabsContent>
+      ) : null}
+      <TabsContent value="run">
+      {liveActivity != null ? <LiveActivitySection live={liveActivity} />
+        : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
         : loadError !== null ? <ErrorBanner title="Failed to load invocation" messages={[loadError]} testId="invocation-inspector-error" />
           : detail === null ? <p className="text-xs text-muted-foreground">No invocation selected.</p> : (
             <div className="space-y-4">
@@ -179,12 +237,12 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{`Iteration ${String(detail.iteration)}`}</Badge>
                     <span data-testid="invocation-duration" className="font-mono tabular-nums text-muted-foreground">{formatDuration(detail.duration_ms)}</span>
-                    <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" />
+                    {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">Tokens not reported</span>}
                     {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{`$${detail.cost_usd.toFixed(4)}`}</span> : null}
                   </div>
                   {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
                   {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">Inspect parent invocation</Button> : null}
-                  {detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
+                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
                 </div>
               </Panel>
               <Panel title="Prompt parts" testId="invocation-prompt-parts-panel">
@@ -267,9 +325,45 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   ) : detail.log_blob == null ? <p className="text-muted-foreground">No CAS logs or artifacts attached.</p> : null}
                 </div>
               </Panel>
+              {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
             </div>
           )}
+      </TabsContent>
+      </Tabs>
     </DrawerShell>
+  );
+}
+
+/** The names of the user's variables the process was given and those held back, with why; never a value. */
+function EnvironmentAuditPanel(props: { readonly audit: EnvAudit }): ReactElement {
+  const { audit } = props;
+  const [open, setOpen] = useState<boolean>(false);
+  const billing = new Set(audit.billing_passed ?? []);
+  return (
+    <Panel
+      title="Environment" testId="invocation-env-panel"
+      headerRight={<Button variant="secondary" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{open ? 'Hide names' : 'Show names'}</Button>}
+    >
+      <p data-testid="invocation-env-counts" className="text-xs text-muted-foreground">
+        <span className="tabular-nums">{audit.passed.length}</span>{' passed on · '}<span className="tabular-nums">{audit.held_back.length}</span>{' held back'}{audit.strict_mode ? ' · strict' : ''}
+      </p>
+      {open ? (
+        <div className="mt-2.5 grid grid-cols-2 gap-4 text-xs">
+          <div className="space-y-1">
+            <h4 className="font-medium text-muted-foreground">Passed on</h4>
+            <ul data-testid="invocation-env-passed" className="space-y-0.5">
+              {audit.passed.map((name) => <li key={name} className="font-mono text-foreground">{name}{billing.has(name) ? <span className="font-sans text-muted-foreground"> · changes who pays</span> : null}</li>)}
+            </ul>
+          </div>
+          <div className="space-y-1">
+            <h4 className="font-medium text-muted-foreground">Held back</h4>
+            <ul data-testid="invocation-env-held-back" className="space-y-0.5">
+              {audit.held_back.map((h) => <li key={h.name}><span className="font-mono text-foreground">{h.name}</span><span className="text-muted-foreground">{` · ${heldBackWords(h.reason)}`}</span></li>)}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </Panel>
   );
 }
 

@@ -5,6 +5,7 @@ import type { PluginsApiClient } from '@prometheon/domain';
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
 export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general', label: 'After a restart', keywords: ['restart', 'resume', 'paused', 'interrupted sessions'] },
+  { id: 'kept-rounds', label: 'Rounds kept in full', keywords: ['rounds', 'kept', 'repeat', 'history', 'old rounds'] },
   { id: 'models', label: 'Models', keywords: ['model list', 'catalog', 'labels', 'refresh'] },
   { id: 'local-models', label: 'Local model server', keywords: ['local', 'server', 'address', 'url', 'openai-compatible'] },
   { id: 'stall-guard', label: 'Stall guard', keywords: ['stall', 'warn', 'stop', 'minutes', 'quiet', 'limits'] },
@@ -35,6 +36,24 @@ export const defaultsSectionPlugin: SettingsSectionPlugin = {
   loadComponent: () => import('./DefaultsSection'),
   isAvailable: (context) => context.hasDaemon,
   searchEntries: () => DEFAULTS_SEARCH_ENTRIES,
+};
+
+/** The rows of Orchestrator the search finds: who answers a session's plain chat messages. */
+export const ORCHESTRATOR_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'orchestrator-agent', label: 'Agent', keywords: ['orchestrator', 'coordinator', 'chat', 'answers', 'messages', 'commands'] },
+  { id: 'orchestrator-cli', label: 'CLI', keywords: ['orchestrator', 'coordinator', 'chat', 'harness'] },
+  { id: 'orchestrator-model', label: 'Model', keywords: ['orchestrator', 'coordinator', 'chat', 'model'] },
+  { id: 'orchestrator-effort', label: 'Effort', keywords: ['orchestrator', 'coordinator', 'chat', 'effort', 'reasoning'] },
+  { id: 'orchestrator-fallbacks', label: 'Fallbacks', keywords: ['orchestrator', 'coordinator', 'chat', 'fallback', 'quota', 'limit'] },
+];
+
+export const orchestratorSectionPlugin: SettingsSectionPlugin = {
+  id: 'orchestrator',
+  label: 'Orchestrator',
+  order: 25,
+  loadComponent: () => import('./OrchestratorSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => ORCHESTRATOR_SEARCH_ENTRIES,
 };
 
 /** The rows of Personal the search finds. */
@@ -172,4 +191,5 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   pluginsSectionPlugin,
   dataStorageSectionPlugin,
   aboutSectionPlugin,
+  orchestratorSectionPlugin,
 ];

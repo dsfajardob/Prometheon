@@ -332,6 +332,7 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     };
 
     let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
@@ -668,6 +669,7 @@ async fn runner_pipes_stdin_prompt_and_fast_fails_when_a_tool_server_does_not_at
             fork_session: None,
             stdin_prompt: Some("Piped stdin prompt".to_owned()),
             workspace_root: None,
+            sub_agents: None,
         };
         let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
         command_line.program = claude_bin.to_string_lossy().into_owned();
@@ -803,6 +805,7 @@ async fn antigravity_executes_against_fake_cli_rejecting_allowed_tools()
         stdin_prompt: None,
         read_only_dirs: None,
         workspace_root: None,
+        sub_agents: None,
     };
     let mut command_line = AntigravityHarness.build_invocation(&invocation);
     command_line.program = agy_bin.to_string_lossy().into_owned();

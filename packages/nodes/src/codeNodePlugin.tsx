@@ -9,7 +9,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
+import { Badge, formatDataFieldsMark } from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
@@ -39,6 +39,8 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
   const code = node.kind.Code;
   const isUnreviewed = code.reviewed === false;
   const outputStyle = getOutputKindBadgeStyle(code.output_kind);
+  const dataFieldsMark =
+    code.output_kind === 'Data' ? formatDataFieldsMark(code.data_fields) : null;
   const languageBadge = (
     <Badge tone="info" testId={`code-node-language-badge-${node.id}`} className="px-1.5 py-0 font-mono text-[11px]">
       {code.language}
@@ -53,6 +55,20 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
       {code.output_kind.toLowerCase()}
     </span>
   );
+  const outputHeaderGroup = (
+    <span className="inline-flex items-center gap-1">
+      {outputPill}
+      {dataFieldsMark !== null ? (
+        <span
+          data-testid={`code-node-data-fields-mark-${node.id}`}
+          {...(dataFieldsMark.title !== undefined ? { title: dataFieldsMark.title } : {})}
+          className="text-[11px] leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
+        >
+          {dataFieldsMark.label}
+        </span>
+      ) : null}
+    </span>
+  );
 
   return (
     <NodeCardShell
@@ -60,7 +76,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
       accentClass={CODE_ACCENT_CLASS} icon={CODE_GLYPH_ICON} selected={selected} runtime={runtime}
       disabled={isNodeCardDisabled(node) || isUnreviewed} zoomTier={zoomTier}
       inputs={ports.inputs} outputs={ports.outputs} widthClass="w-[216px]" minHeightClass="min-h-[82px]"
-      headerRight={outputPill}
+      headerRight={outputHeaderGroup}
       middleSlot={<div className="flex flex-wrap items-center gap-1">{languageBadge}{outputPill}</div>}
     >
       <div className="flex flex-wrap items-center gap-1.5">

@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 753 | 532 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 303 | 181 | 60% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 844 | 575 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011`; `QUESTIONS` 12/13 (`d3daf752`); `INSIDE` 17/25 (`1edbbada`) | — |
+| **Line A** | 394 | 224 | 57% | `QUESTIONS-04B` merged (`d3daf752`); `QUESTIONS-05` (`1ee275db`) fast-gated `exit 0` — paused at 98% weekly quota | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,16 +43,16 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
-| 014 Prompt Lab | 17 | 16 | 94% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
-| 018 Local trust | 39 | 22 | 56% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
+| 014 Prompt Lab | 19 | 19 | 100% | Done: COACH on `dev` (`4e3b4228`, schema 42, 2026-12-24) after the epic gate |
+| 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 72 | 35 | 49% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 44 | 27 | 61% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
+| 012 Run visibility | 72 | 43 | 60% | `PINS`, `EVENTS`, `INSPECT`, `LIVE`, `INSIDE` (21/25; 06E, 08, 08B, 08C wait for Line B) on `dev` (`e95da540`, schema 43, H6) |
+| 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 52 | 6 | 12% | KEYS and CUSTOM: both contracts merged, six rows each; the CUSTOM contract is being merged into the KEYS branch (KEYS-02 calls it); then KEYS-02, 02B and CUSTOM-02, 03
+| 006 Custom and composite | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7, and `CONTEXT` 8/8 (`21/21`) browser-checked, full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next |
 | 016 Workspace navigation | 22 | 0 | 0% | — |
-| 015 Asset production | 41 | 0 | 0% | — |
+| 015 Asset production | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ART`, `MEDIA`, `STUDIO` rows synced |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
 
 ## 3. Line A features
@@ -74,15 +74,15 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 8 | 100% | browser check of the whole feature: FIX (nothing live through the dev server, the Graph lost its nodes while open, text twice, six look findings); fix round running; then a fast gate, a second look, and the merges into the epic branch, INSIDE and QUESTIONS | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-05, 04B) | 6 | 6 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`82511e31`) after three full gates, two feature reviews and three browser checks with their fix rounds | `feature/EPC-011-CHAT` | 2026-12-21 |
-| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 05B) | 12 | 6 | 50% | 04 and 04C: last fix round in (`28dcfc7f`, `f8603495`); fix-only review running, then one gate each and the merge; then 03C, 04B, 03B, 07 | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
-| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 9 | 69% | 01, 02, 02B, 03, 03B, 06, 06B, 07B, 08 merged; 04 needs ORCHESTRATOR-04 and LIVE in the branch | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
-| A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 6 | 75% | 02 merged (`2485cdb7`; review FIX applied, the orchestrator read the fix); 02B (one attention.changed frame for every tab; a project unreadable for a moment keeps its rows) implementing; then 02C and the feature gate with a browser check | `feature/EPC-011-ATTENTION` | 2026-12-21 |
-| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 13 | 52% | 01, 02, 02B, 03, 04, 05, 05B, 05C, 06, 06B, 07, 07B, 07C merged; 03B, 03C, 06C, 06D, 04B wait for LIVE in the branch | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 7 | 70% | 06 built, gate PASS, security review FIX (small): fix round running (the filter is told the CLI that really runs; a CLI with no list is held to every declared key); then the new 06B (the Builder's app-level tick, the limit check gets the ticked key), 07 and the feature gate | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
-| A6 | 018 | MASKING (new, 7 rows) | 7 | 0 | 0% | 01 (the mask function) built, gate PASS, security review running; 02 to 06 need LIVE in the branch; 07 last | `feature/EPC-018-MASKING` | 2026-12-21 |
-| A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 6 | 86% | 04 built, gate PASS, Fable review FIX (2 small: hidden characters in an accepted text; nothing changes when the record cannot be written): fix round running; then the feature gate and review | `feature/EPC-014-COACH` | 2026-12-21 |
-| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 52 | 6 | 12% | KEYS-02 and 02B merged; KEYS-03: review FIX small, applied, tests being added; CUSTOM-02: one more required fix in work; new row CUSTOM-02C (a step's value is its last node's); CONTEXT: pre-build check done, eight rows in the plan, the contract task starting | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
-| A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 41 | 0 | 0% | ASSET: pre-build check done, 23 rows in the plan, the contract task starting; the others queued | — | |
+| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 04C, 05B) | 12 | 12 | 100% | DONE: merged into `epic/EPC-011-human-coordination` (`5d63050f`) after whole-feature reviews `SHIP`, 4-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ORCHESTRATOR` | 2026-12-22 |
+| A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 12 | 92% | `QUESTIONS-04B` merged (`d3daf752`); `QUESTIONS-05` (`1ee275db`) built & fast-gated `exit 0` (paused before review at 98% weekly quota) | `feature/EPC-011-QUESTIONS` | 2026-12-22 |
+| A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 8 | 100% | DONE: merged into `epic/EPC-011-human-coordination` after whole-feature reviews `SHIP`, 6-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ATTENTION` | 2026-12-22 |
+| A5 | 012 | INSIDE (H6; 25 rows) | 25 | 17 | 68% | `LIVE` merged; 17 rows merged (`1edbbada`, `06C` & `06D` done); `04B, 06F, 06G, 07D` remain for H6 cut | `feature/EPC-012-INSIDE` | 2026-12-22 |
+| A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 10 | 100% | on `dev` (`e7397636`, schema 38; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS) | — | 2026-12-22 |
+| A6 | 018 | MASKING (new, 7 rows) | 7 | 6 | 86% | `01..06` merged (`37b5ec08`); only `MASKING-07` remains | `feature/EPC-018-MASKING` | 2026-12-22 |
+| A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 9 | 100% | On `dev` (`4e3b4228`; the merge message says H5 by mistake: it is the COACH part of EPC-014, no handoff) | `dev` | 2026-12-24 |
+| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7 & `CONTEXT` 8/8 (`21/21`) full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next | `epic/EPC-006-custom-and-composite-work` | 2026-12-22 |
+| A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ASSETPATH-01`, `ASSET-02..08`, `ART-01` unblocked | `feature/EPC-015-ASSET` | 2026-12-22 |
 
 When a feature starts, A8 and A9 get split into one line per feature.
 
@@ -114,9 +114,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | H1 | A → B | EPC-014 on `dev` | delivered | 2026-12-19 |
 | H2 | A → B | 008 COMMENT, INTEGRATION | delivered (`ff6bede5`) | 2026-12-20 |
 | H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | delivered (`45c6b6da`) | 2026-12-21 |
-| H4 | A → B | 011 ORCHESTRATOR, ATTENTION | waiting | |
+| H4 | A → B | 011 ORCHESTRATOR, ATTENTION | delivered (`51a698eb`, schema 41) | 2026-12-24 |
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
-| H6 | A → B | 012 INSIDE | waiting | |
+| H6 | A → B | 012 INSIDE | delivered (`e95da540`, schema 43) | 2026-12-24 |
 | H7 | B → A | 012 PINS, 013 USAGE, PRICING | waiting | |
 | H8 | A → B | 006 ROUND | waiting | |
 | H9 | A → B | all of 006 | waiting | |
@@ -171,7 +171,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | INSIDE-02 | A | merged (`def28178`) | PASS (fast, +539 non-test); the fix checked by clippy and 13 unit tests | FIX (Fable; 5 required), all applied (+70), the fix read by the orchestrator | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-06 | A | merged (`b57e05e3`; schema 38 on its branch) | fast: every step ok but one flaky test (3 of 3 on rerun) | SHIP (Fable); three polish changes applied | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-07 | A | merged (`39799ba7`) | PASS (fast, +506 non-test) | SHIP (orchestrator) | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| ORCHESTRATOR-04 | A | final commit `28dcfc7f` | gate on the final commit running | FIX (Fable; 6 required), applied; fix-only reviews: FIX (3 small), applied, then SHIP | `task/ORCHESTRATOR-04` | 2026-12-21 |
+| ORCHESTRATOR-04 | A | merged (`85d54d9a`) | PASS (fast) on the final commit (+905 non-test, size accepted) | FIX (Fable; 6 required), applied; fix-only reviews: FIX (3 small), applied, then SHIP | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | ATTENTION-01B | A | merged (`6344bd67`) | PASS (fast); the follow-up by fmt, clippy and its tests | SHIP (Fable); five polish items applied | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | ATTENTION-03 | A | merged (`6b658310`) | PASS (fast, 951 UI tests) | orchestrator look; one fix (overlapping reads) applied | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | INSIDE-02B | A | merged (`3735a15f`) | PASS (fast, +155 non-test) | SHIP (orchestrator) | `feature/EPC-012-INSIDE` | 2026-12-21 |
@@ -186,21 +186,25 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | KEYS-02 | A | merged (`5ed6854f`) | PASS (fast) twice | FIX (Fable; 3 small) plus five rulings, applied; fix-only review SHIP | `feature/EPC-006-KEYS` | 2026-12-21 |
 | CUSTOM-03 | A | merged (`01751378`) | PASS (fast, 1370 UI tests) | orchestrator look; the name rule ruled | `feature/EPC-006-CUSTOM` | 2026-12-21 |
 | ATTENTION-02 | A | merged (`2485cdb7`) | PASS (fast) twice | FIX (Fable; 2 small) plus rulings, applied; the fix read by the orchestrator | `feature/EPC-011-ATTENTION` | 2026-12-21 |
-| MASKING-01 | A | built (`eac2450f`), fix round `04d1b0fb` | PASS (fast) twice | FIX (Fable security; 4 small, two leaks of a key body), applied; fix-only review running | `task/MASKING-01` | 2026-12-21 |
+| MASKING-01 | A | merged (`9ee0543b`) | PASS (fast, +557 non-test) | SHIP (independent security & engine review) | `feature/EPC-018-MASKING` | 2026-12-22 |
 | CUSTOM-03B | A | merged (`c5f274cd`) | PASS (fast, 541 UI tests) | orchestrator look; browser check with the feature | `feature/EPC-006-CUSTOM` | 2026-12-21 |
 | INSIDE-05C | A | merged (`50b83205`) | PASS (fast) three times | FIX twice (Fable security; one leak shown by running each time), applied; the last fix read by the orchestrator | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-05B | A | merged (`a0752856`) | PASS (fast) three times | FIX (Fable; 2 required), applied; fix-only review SHIP | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| ENVIRONMENT-06 | A | built (`7c089a94`); fix round running with the rulings | PASS (fast) on the first commit | FIX (Fable security review; small) plus rulings | `task/ENVIRONMENT-06` | 2026-12-21 |
+| ENVIRONMENT-06 | A | merged (`f2e850f6`) | PASS (fast) on the fix round | FIX (Fable), applied; fix-only review SHIP | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | ENVIRONMENT-06B | A | new row (the Builder's app-level tick and the limit check, routed to 06 by an earlier ruling and not in its brief) | — | Fable review before its merge | after 06 | 2026-12-21 |
-| CUSTOM-02 | A | built (`cc2c0d30`), fix round `1823368f`; one more required fix in work (a moved entry merges with the step's own) | PASS (fast) twice | FIX (Fable; 2 required), applied; fix-only review FIX (1 required) | `task/CUSTOM-02` | 2026-12-21 |
-| COACH-04 | A | built (`cbd760ca`), fix round `103d475e` read by the orchestrator | PASS (fast); second running | FIX (Fable; 2 small) plus rulings, applied | `task/COACH-04` | 2026-12-21 |
+| CUSTOM-02 | A | merged (`87a261b7`) | PASS (fast) three times | FIX (Fable; 2 required), applied; fix-only review FIX (1 required), applied and read by the orchestrator | `feature/EPC-006-CUSTOM` | 2026-12-21 |
+| COACH-04 | A | merged (`7bdfb534`) | PASS (fast) twice (+608 non-test) | FIX (Fable; 2 small) plus rulings, applied and read by the orchestrator | `feature/EPC-014-COACH` | 2026-12-21 |
 | KEYS-02B | A | merged (`b749da6c`) | PASS (fast) | orchestrator (one correction of its own: the step's name, no false alarm while a code node gives the value) | `feature/EPC-006-KEYS` | 2026-12-21 |
-| KEYS-03 | A | built (`a83da15d`), two one-line review fixes by the orchestrator (`ab607466`), tests being added | PASS (fast) on the first commit | FIX small (Fable), applied | `task/KEYS-03` | 2026-12-21 |
+| KEYS-03 | A | merged (`c7248c6f`) | PASS (fast) twice (+273 non-test) | FIX small (Fable), applied by the orchestrator, tests by the implementer | `feature/EPC-006-KEYS` | 2026-12-21 |
 | ATTENTION-02B | A | built (`37d6d7be`, +436 non-test) | fast gate running | Fable review running | `task/ATTENTION-02B` | 2026-12-21 |
 | INSIDE-04 | A | merged (`67f92436`) | PASS (fast) | orchestrator (two contract rulings); Fable at the feature review | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-07B | A | merged (`dc7f9f36`) | PASS (fast, +254 non-test) | orchestrator look; feature review and browser check | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | INSIDE-07C | A | merged (`832a03b3`) | PASS (fast, +391 non-test) | orchestrator look; feature review and browser check | `feature/EPC-012-INSIDE` | 2026-12-21 |
 | QUESTIONS-06B | A | merged (`7c12351b`) | PASS (fast, +317 non-test) | orchestrator look; feature review and browser check | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
+| CONTEXT-02B | A | merged (`d6356021`) | PASS (fast, +122 non-test) | SHIP (orchestrator; 3 rulings accepted) | `feature/EPC-006-CONTEXT` | 2026-12-22 |
+| CONTEXT-03 | A | merged (`a71fd5d1`) | PASS (fast, 1425 UI tests) | SHIP (orchestrator) | `feature/EPC-006-CONTEXT` | 2026-12-22 |
+| KEYS-03C | A | merged (`fd08cb01`) | PASS (fast, +175 non-test) | SHIP (independent security & engine review) | `feature/EPC-006-KEYS` | 2026-12-22 |
+| ASSET-01 | A | merged (`5ad6f192`) | PASS (fast, +809 non-test, `GATE_ALLOW_LARGE=1`) | FIX (path-safety hardening `1e100c0b`), fix-only review SHIP | `feature/EPC-015-ASSET` | 2026-12-22 |
 
 ## 7. Waiting on the user
 

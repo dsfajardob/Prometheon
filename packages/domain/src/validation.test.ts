@@ -5,14 +5,20 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  DashboardPinSource,
+  DataFieldDef,
+  FlowDefaultPinDef,
   FlowEdge,
   FlowGraph,
   FlowNode,
+  FlowRepeat,
   FlowTurnDef,
   NodeId,
   NodeKind,
   OutputContract,
+  OutputKind,
   ValidateFlowResponse,
+  ValidationDiagnostic,
 } from '@prometheon/contracts';
 import { createFlowApiClient } from './apiClient';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -627,5 +633,194 @@ describe('validateFlowDiagnostics semantic checks', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+// The step rules say what `crates/flow-engine/src/custom_turns.rs::step_problems` says, word for word.
+describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problems)', () => {
+  const STEP_CODES = new Set(['step_name_invalid', 'step_name_taken', 'step_id_invalid', 'turn_missing_active_node', 'step_input_duplicate', 'step_input_no_fields', 'step_input_unused', 'step_takes_later_output']);
+  const agentIn = (id: string, step: string): FlowNode => makeAgentNode(id, 'writer', step, id);
+  const forward = (from: string, to: string, kind: FlowEdge['kind'] = 'Forward'): FlowEdge => ({
+    id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind,
+  });
+  const flow = (turns: FlowTurnDef[], nodes: FlowNode[], edges: FlowEdge[] = []): FlowGraph => ({
+    id: 'f', name: 'F', description: '', nodes: [makeNode('start', 'Start', { Start: {} }), ...nodes], edges, ui_meta: { is_template: false, turns },
+  });
+  const steps = (pairs: ReadonlyArray<readonly [string, string]>): FlowTurnDef[] => pairs.map(([id, title], i) => makeTurn(id, i + 1, { title }));
+  const found = (graph: FlowGraph, disabledNodes: ReadonlySet<NodeId> = new Set()): { errors: string[][]; warnings: string[][] } => {
+    const res = validateFlowDiagnostics(graph, { disabledNodes });
+    const pick = (list: readonly ValidationDiagnostic[]): string[][] => list.filter((d) => STEP_CODES.has(d.code)).map((d) => [d.code, d.turn_id ?? '', d.message]);
+    return { errors: pick(res.errors), warnings: pick(res.warnings) };
+  };
+
+  it('gives each of the seven codes with the sentence and the severity of the engine', () => {
+    const turns = [
+      ...steps([['turn_1', 'A & B'], ['turn_2', 'a & b'], ['end', 'Finish'], ['1st', 'First']]),
+      makeTurn('turn_5', 5, { title: 'Narrow', inputs: [{ mode: 'selected_fields', source: 'a', fields: [] }, { mode: 'whole', source: 'a' }, { mode: 'whole', source: 'elsewhere' }] }),
+    ];
+    const graph = flow(turns, [agentIn('a', 'turn_1'), agentIn('b', 'turn_2'), agentIn('c', 'end'), agentIn('d', 'turn_5')], [forward('a', 'd')]);
+    expect(found(graph)).toEqual({
+      errors: [
+        ['step_name_taken', 'turn_2', "Two steps are named 'a & b'"],
+        ['step_id_invalid', 'end', "Step 'Finish': 'end' is a reserved name, not a step id"],
+        ['step_id_invalid', '1st', "Step 'First': its id '1st' must start with a letter"],
+        ['turn_missing_active_node', '1st', "Step 'First' has no enabled agent that returns something"],
+        ['step_input_no_fields', 'turn_5', "Step 'Narrow' takes some fields of 'a': name them"],
+        ['step_input_duplicate', 'turn_5', "Step 'Narrow' narrows 'a' twice"],
+      ],
+      warnings: [
+        ['step_name_invalid', 'turn_1', "A step name uses letters, digits, spaces, _ and - only, not '&' (step 'A & B')"],
+        ['step_name_invalid', 'turn_2', "A step name uses letters, digits, spaces, _ and - only, not '&' (step 'a & b')"],
+        ['step_input_unused', 'turn_5', "Step 'Narrow' narrows 'elsewhere', which nothing hands to it"],
+      ],
+    });
+  });
+
+  it('refuses a step that takes the output of a step that runs after it, as the engine does', () => {
+    const nodes = [agentIn('a', 'analyse'), agentIn('r', 'risk'), agentIn('x', 'order')];
+    const edges = [forward('a', 'r'), forward('r', 'x'), { ...forward('x', 'a'), interaction: 'NextRound' as const }, forward('x', 'r', 'LoopBack')];
+    const ordered = (orders: readonly number[]): FlowTurnDef[] => [['analyse', 'Analyse'], ['risk', 'Check risk'], ['order', 'Place order']].map(([id = '', title = ''], i) => makeTurn(id, orders[i] ?? 0, { title }));
+    expect(found(flow(ordered([1, 2, 3]), nodes, edges))).toEqual({ errors: [], warnings: [] });
+    expect(found(flow(ordered([1, 3, 2]), nodes, edges)).errors).toEqual([
+      ['step_takes_later_output', 'order', "Step 'Place order' takes the output of step 'Check risk', which runs after it"],
+    ]);
+    expect(found(flow(ordered([1, 3, 2]), nodes, edges), new Set(['r'])).errors.map(([code]) => code)).toEqual(['turn_missing_active_node']);
+  });
+
+  it('keeps a flow whose step name breaks the rule valid, with a warning', () => {
+    const graph = flow(steps([['turn_2_impl', '2 Implement & Verify']]), [agentIn('dev', 'turn_2_impl')]);
+    const res = validateFlowDiagnostics(graph);
+    expect(res.errors).toEqual([]);
+    expect(res.valid).toBe(true);
+    expect(res.warnings.map((w) => w.code)).toEqual(['step_name_invalid']);
+  });
+
+  it('keeps an id through a rename and never lets two steps share a name', () => {
+    const named = (first: string): FlowGraph => flow(steps([['turn_1', first], ['turn_2', 'Report']]), [agentIn('a', 'turn_1'), agentIn('b', 'turn_2')]);
+    expect(found(named('Research'))).toEqual({ errors: [], warnings: [] });
+    expect(found(named('Ingest market'))).toEqual({ errors: [], warnings: [] });
+    expect(found(named(' report ')).errors).toEqual([['step_name_taken', 'turn_2', "Two steps are named 'Report'"]]);
+    const bad = found(flow(steps([['end', 'A & B']]), [agentIn('a', 'end')]));
+    expect([...bad.warnings, ...bad.errors].map(([code]) => code)).toEqual(['step_name_invalid', 'step_id_invalid']);
+    expect(found(flow(steps([['turn_1', '   ']]), [agentIn('a', 'turn_1')])).warnings).toEqual([['step_name_invalid', 'turn_1', "A step needs a name (step 'turn_1')"]]);
+  });
+
+  it('wants a node that returns something in every step, declared output or not', () => {
+    const missing = (graph: FlowGraph, off?: ReadonlySet<NodeId>): string[] => found(graph, off).errors.filter(([code]) => code === 'turn_missing_active_node').map(([, id]) => id ?? '');
+    const s = steps([['s', 'S']]);
+    expect(missing(flow(s, []))).toEqual(['s']);
+    const routerOnly = makeNode('r', 'Router', { Router: { routes: [] } });
+    routerOnly.ui_meta = { turn_id: 's' };
+    expect(missing(flow(s, [routerOnly]))).toEqual(['s']);
+    const looped = flow(s, [agentIn('dev', 's'), agentIn('qa', 's')], [forward('dev', 'qa'), forward('qa', 'dev', 'LoopBack')]);
+    expect(missing(looped)).toEqual([]);
+    expect(missing(looped, new Set(['dev', 'qa']))).toEqual(['s']);
+    const code = makeNode('c', 'Code', { Code: { language: 'Python', script: 'print(1)', output_kind: 'Text' } });
+    code.ui_meta = { turn_id: 's' };
+    expect(missing(flow(s, [code]))).toEqual([]);
+  });
+
+  it('narrows only what a step names once and has in its reach', () => {
+    const narrowed = (inputs: NonNullable<FlowTurnDef['inputs']>): string[] => {
+      const turns = [makeTurn('one', 1, { title: 'One' }), makeTurn('two', 2, { title: 'Two', inputs })];
+      const res = found(flow(turns, [agentIn('a', 'one'), agentIn('b', 'two')], [forward('a', 'b')]));
+      return [...res.errors, ...res.warnings].map(([code]) => code ?? '');
+    };
+    expect(narrowed([{ mode: 'none', source: 'input' }, { mode: 'selected_fields', source: 'a', fields: ['price'] }])).toEqual([]);
+    expect(narrowed([{ mode: 'selected_fields', source: 'a', fields: [' '] }])).toEqual(['step_input_no_fields']);
+    expect(narrowed([{ mode: 'whole', source: 'b' }])).toEqual(['step_input_unused']);
+  });
+});
+
+// The names of values say what `crates/flow-engine/src/flow_context.rs::context_problems` says, word for word.
+describe('validateFlowDiagnostics names of values (twin of flow_context::context_problems)', () => {
+  const CONTEXT_CODES = new Set(['step_input_field_unknown', 'step_input_field_unchecked', 'step_input_not_data', 'pin_field_unknown', 'code_fields_without_data', 'code_fields_invalid', 'agent_fields_invalid', 'context_name_shadowed']);
+
+  it('gives each of the eight codes with the sentence, the severity and the place of the engine', () => {
+    const fields: DataFieldDef[] = [{ name: 'total_eur', field_type: 'number' }];
+    const agents = [
+      makeAgentProfile('agt_pricer', 'Pricer', 'ClaudeCode', { kind: 'data', fields }),
+      makeAgentProfile('agt_scout', 'Scout', 'ClaudeCode', { kind: 'data' }),
+      makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' }),
+      makeAgentProfile('agt_bad', 'Bad', 'ClaudeCode', { kind: 'data', fields: [] }),
+    ];
+    const code = (id: string, kind: OutputKind, data_fields: DataFieldDef[]): FlowNode => ({
+      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, data_fields } }), ui_meta: { turn_id: 'one' },
+    });
+    const pin = (name: string, source: DashboardPinSource): FlowDefaultPinDef => ({ name, source });
+    const res = validateFlowDiagnostics({
+      id: 'f', name: 'F', description: '',
+      nodes: [
+        makeNode('start', 'Start', { Start: {} }),
+        makeAgentNode('pricer', 'agt_pricer', 'one'), makeAgentNode('scout', 'agt_scout', 'one'), makeAgentNode('qa', 'agt_qa', 'one'),
+        makeAgentNode('input', 'agt_bad', 'one'), makeAgentNode('reader', 'agt_pricer', 'two'), makeAgentNode('off', 'agt_bad', 'two'),
+        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]),
+      ],
+      edges: [],
+      ui_meta: {
+        is_template: false,
+        turns: [makeTurn('one', 1, { title: 'One' }), makeTurn('two', 2, {
+          title: 'Two',
+          inputs: [
+            { mode: 'selected_fields', source: 'pricer', fields: ['total_eur', 'vat'] }, { mode: 'selected_fields', source: 'scout', fields: ['x'] },
+            { mode: 'selected_fields', source: 'qa', fields: ['verdict'] }, { mode: 'selected_fields', source: 'input', fields: ['x'] },
+          ],
+        })],
+        default_pins: [
+          pin('vat', { kind: 'node_output', node_id: 'pricer', field_path: 'vat' }), pin('total', { kind: 'step_output', step_id: 'two', field_path: 'total_eur' }),
+          pin('tax', { kind: 'step_output', step_id: 'two', field_path: '/tax/0' }), pin('any', { kind: 'node_output', node_id: 'scout', field_path: 'x' }),
+        ],
+      },
+    }, { agents, disabledNodes: new Set(['off']) });
+    const pick = (list: readonly ValidationDiagnostic[]): string[][] => list.filter((d) => CONTEXT_CODES.has(d.code)).map((d) => [d.code, d.turn_id ?? '', d.node_id ?? '', d.message]);
+    expect({ errors: pick(res.errors), warnings: pick(res.warnings) }).toEqual({
+      errors: [
+        ['step_input_field_unknown', 'two', '', "Step 'Two' takes the field 'vat' of 'pricer', which 'pricer' does not declare"],
+        ['code_fields_without_data', '', 'calc', "The code node 'calc' lists fields but does not return data"],
+        ['code_fields_invalid', '', 'sum', "Code node 'sum': Data field name 'Total' must start with a lowercase letter and contain only lowercase letters, digits, and underscores."],
+      ],
+      warnings: [
+        ['step_input_field_unchecked', 'two', '', "Step 'Two' takes some fields of 'scout', which declares no fields: their names are not checked"],
+        ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'qa', which returns a verdict: nothing will be handed"],
+        ['pin_field_unknown', '', 'pricer', "The pin 'vat' reads the field 'vat', which no node it reads from declares"],
+        ['pin_field_unknown', 'two', '', "The pin 'tax' reads the field 'tax', which no node it reads from declares"],
+        ['agent_fields_invalid', '', 'input', "Agent 'Bad': Data output contract must declare at least one field."],
+        ['context_name_shadowed', '', 'input', "The node id 'input' is also a reserved name, so nothing can read its output by name"],
+      ],
+    });
+  });
+});
+
+// How a flow repeats says what `flow_engine::session_engine::rounds::repeat_problems` and `break_rules` say.
+describe('validateFlowDiagnostics repeat (twin of repeat_problems and break_rule_problems)', () => {
+  const graph = (repeat: FlowRepeat, stepMode?: FlowTurnDef['step_mode']): FlowGraph => ({
+    id: 'f', name: 'F', description: '',
+    nodes: [makeNode('start', 'Start', { Start: {} }), makeAgentNode('risk', 'agt_qa', 'one')],
+    edges: [],
+    ui_meta: { is_template: false, turns: [makeTurn('one', 1, { title: 'One', ...(stepMode !== undefined ? { step_mode: stepMode } : {}) })], repeat },
+  });
+  const agents = [makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' })];
+  const codes = (res: ValidateFlowResponse): string[][] =>
+    [...res.errors, ...res.warnings].filter((d) => d.code.startsWith('repeat_') || d.code.startsWith('break_rule')).map((d) => [d.severity, d.code, d.message]);
+
+  it('reports each problem of the repeat as an error with its sentence, and nothing for a good one', () => {
+    expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, rules: [{ when: 'risk.verdict == "fail"', ends: 'round' }] }), { agents }))).toEqual([]);
+    const bad = validateFlowDiagnostics(graph({ mode: { kind: 'rounds', count: 10_001 }, delay_secs: 86_401, max_tokens: 0 }, 'per_card_loop'), { agents });
+    expect(bad.valid).toBe(false);
+    expect(codes(bad)).toEqual([
+      ['error', 'repeat_rounds_too_many', 'A flow repeats at most 10,000 rounds.'],
+      ['error', 'repeat_delay_too_long', 'The wait between rounds is at most 24 hours.'],
+      ['error', 'repeat_limit_zero', 'A limit of 0 would stop the session before it starts. Leave it empty for no limit.'],
+      ['error', 'repeat_with_cards', 'A flow with a step that runs once per card cannot repeat: its rounds already go on while cards are left.'],
+    ]);
+  });
+
+  it('refuses a break rule that names a node the flow does not have', () => {
+    const res = validateFlowDiagnostics(graph({ mode: { kind: 'rounds', count: 3 }, rules: [{ when: 'round >= 2', ends: 'session' }, { when: 'trader.verdict == "fail"', ends: 'round' }] }), { agents });
+    expect(res.valid).toBe(false);
+    expect(codes(res)).toEqual([['error', 'break_rule_name', "Rule 2: No agent or code node 'trader' is in this flow, or it is switched off"]]);
+    // A node that is switched off gives no value either.
+    expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'once' }, rules: [{ when: 'risk.verdict == "fail"', ends: 'session' }] }), { agents, disabledNodes: new Set(['risk']) })))
+      .toEqual([['error', 'break_rule_name', "Rule 1: No agent or code node 'risk' is in this flow, or it is switched off"]]);
   });
 });

@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { validateDataFields } from '@prometheon/contracts';
 import type {
-  AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, FlowGraph,
+  AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
   FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn } from '@prometheon/ui';
+import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn } from '@prometheon/ui';
 import { Lock, Play, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 
@@ -115,7 +116,14 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const brainWrite = brainWriteOverridden ? overridePatch.brain_write === true : false;
   const knowledgeOverridden = overridePatch?.knowledge_enabled !== undefined && overridePatch?.knowledge_enabled !== null;
   const knowledgeEnabled = knowledgeOverridden ? overridePatch.knowledge_enabled === true : true;
-  const updateCode = (patch: Partial<CodeKindPayload>): void => { onUpdateNode?.({ ...node, kind: { Code: { ...code, ...patch } } }); };
+  const dataFields: readonly DataFieldDef[] = code.data_fields ?? [];
+  const liveDataErrors: Record<string, string> =
+    code.output_kind === 'Data' && dataFields.length > 0 ? validateDataFields(dataFields) : {};
+  const updateCode = (patch: Partial<CodeKindPayload>): void => {
+    const nextCode: CodeKindPayload = { ...code, ...patch };
+    if (nextCode.data_fields === null || nextCode.data_fields === undefined) delete nextCode.data_fields;
+    onUpdateNode?.({ ...node, kind: { Code: nextCode } });
+  };
   const updateGrantOverride = (patch: Partial<Pick<AgentOverride, 'brain_write' | 'knowledge_enabled'>>): void => {
     const nextPatch: AgentOverride = { ...(node.ui_meta?.override_patch ?? {}) };
     if ('brain_write' in patch) {
@@ -203,10 +211,27 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             <label className="space-y-1">
               <span className="block font-medium text-muted-foreground">Output kind</span>
               <select aria-label="Output kind" data-testid="code-node-output-kind-select" value={code.output_kind}
-                onChange={(e): void => { const next = CODE_OUTPUT_KINDS.find((k) => k === e.currentTarget.value); if (next !== undefined) updateCode({ output_kind: next }); }}
+                onChange={(e): void => {
+                  const next = CODE_OUTPUT_KINDS.find((k) => k === e.currentTarget.value);
+                  if (next !== undefined) updateCode(next === 'Data' ? { output_kind: next } : { output_kind: next, data_fields: null });
+                }}
                 className={cn(FIELD_CLASS, 'w-full')}
               >{CODE_OUTPUT_KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}</select>
             </label>
+            {code.output_kind === 'Data' ? (
+              <div className="col-span-2">
+                <DataFieldsEditor
+                  fields={dataFields}
+                  submitting={false}
+                  emptyHint="No fields listed — any JSON object passes."
+                  getFieldError={(field): string | undefined => liveDataErrors[field]}
+                  clearLocalErrors={(): void => undefined}
+                  onChange={(nextFields): void => {
+                    updateCode({ data_fields: nextFields.length > 0 ? nextFields.map((item) => ({ ...item })) : null });
+                  }}
+                />
+              </div>
+            ) : null}
             <label className="space-y-1">
               <span className="block font-medium text-muted-foreground">Timeout (secs)</span>
               <input type="number" min={1} max={86400} aria-label="Timeout seconds" data-testid="code-node-timeout-input" value={timeoutSecs}

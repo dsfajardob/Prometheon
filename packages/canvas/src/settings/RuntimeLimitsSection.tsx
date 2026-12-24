@@ -77,7 +77,7 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
   return (
     <div className="flex flex-col gap-10">
       {spec003Client !== undefined ? (
-        <PanelSlot id="general" focused={focusedEntryId === 'general'}><SettingsGeneralPanel client={spec003Client} harnesses={resolvedHarnesses} settingsClient={workerClient ?? undefined} /></PanelSlot>
+        <PanelSlot id="general" focused={focusedEntryId === 'general' || focusedEntryId === 'kept-rounds'}><SettingsGeneralPanel client={spec003Client} harnesses={resolvedHarnesses} settingsClient={workerClient ?? undefined} /></PanelSlot>
       ) : null}
       <PanelSlot id="models" focused={focusedEntryId === 'models'}>
         <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={onModelsDirty} />

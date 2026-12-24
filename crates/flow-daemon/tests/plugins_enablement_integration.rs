@@ -260,12 +260,8 @@ impl Env {
         Ok(started.run_id)
     }
 
-    /// Waits for the run to succeed; returns what each node's CLI received.
-    async fn finish(
-        &self,
-        run_id: &RunId,
-        nodes: &[(&str, &str)],
-    ) -> TestResult<(RunId, Vec<String>)> {
+    /// Waits (at most 30 s) for the run to end; returns its body and its status.
+    async fn ended(&self, run_id: &RunId) -> TestResult<(Value, String)> {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let (_, body) = self
@@ -276,13 +272,21 @@ impl Env {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if matches!(status.as_str(), "Queued" | "Running") && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
+            if !matches!(status.as_str(), "Queued" | "Running") || Instant::now() >= deadline {
+                return Ok((body, status));
             }
-            assert_eq!(status, "Succeeded", "{body}");
-            break;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Waits for the run to succeed; returns what each node's CLI received.
+    async fn finish(
+        &self,
+        run_id: &RunId,
+        nodes: &[(&str, &str)],
+    ) -> TestResult<(RunId, Vec<String>)> {
+        let (body, status) = self.ended(run_id).await?;
+        assert_eq!(status, "Succeeded", "{body}");
         let mut got = Vec::new();
         for (node, _) in nodes {
             let rec = self.tmp.path().join(format!("rec.{node}"));
@@ -527,6 +531,8 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         { "agent_id": "__all__", "changes": { "plugins": { ID: { "enabled": false } } } },
         { "agent_id": kept, "changes": on }, { "agent_id": imported, "changes": on }
     ]);
+    // The project holds HOME back: a plugin's server never brings it back as a kept name.
+    ps["environment"] = json!({ "hold_back": ["HOME"] });
     std::fs::write(&settings, ps.to_string())?;
 
     let nodes = [
@@ -557,6 +563,8 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         got[0].contains("server.mjs") && !got[1].contains("server.mjs"),
         "{got:?}"
     );
+    let home = |rec: &String| rec.lines().any(|l| l.starts_with("HOME="));
+    assert!(!got.iter().any(home), "HOME reached a CLI: {got:?}");
     // The agent file's permission setting is kept at its safe value.
     let safe = r#"PROMETHEON_PLUGIN_SETTINGS_JSON={"limit":7,"write":false}"#;
     assert!(got[2].lines().any(|l| l == safe), "{}", got[2]);
@@ -567,16 +575,27 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         .await?;
     assert!(other.iter().all(|r| !r.contains("server.mjs")), "{other:?}");
 
-    // A settings file that cannot be read: no plugin for the run, even one the app has on (read
-    // as an empty project layer, the app layer alone would turn it on).
+    // A settings file that cannot be read refuses the run before anything starts, even with the
+    // plugin on for the app: no CLI call, so no plugin server (only the CLI starts it). The
+    // error names the file and holds none of its text.
     assert_eq!(
         e.enable(ID, json!({ "kind": "app" })).await?.0,
         StatusCode::NO_CONTENT
     );
     let saved = std::fs::read_to_string(&settings)?;
     std::fs::write(&settings, "{ not json")?;
-    let (_, unread) = e.run(&on_ws, &[("dropped", &dropped)]).await?;
-    assert!(!unread[0].contains("server.mjs"), "{}", unread[0]);
+    let refused = e.start(&on_ws, &[("dropped", &dropped)], false).await?;
+    let (body, status) = e.ended(&refused).await?;
+    assert_eq!(status, "Failed", "{body}");
+    let node = (body["nodes"].as_array().into_iter().flatten()).find(|n| n["node_id"] == "dropped");
+    let error = node.and_then(|n| n["error"].as_str()).unwrap_or_default();
+    let named = format!(
+        "{} could not be read (it is not valid JSON",
+        settings.display()
+    );
+    let said = error.contains(&named) && error.contains("Fix or remove it; it is left as it is.");
+    assert!(said && !error.contains("not json"), "{error}");
+    assert!(!e.tmp.path().join("rec.dropped").exists(), "a CLI started");
     std::fs::write(&settings, saved)?;
     let off = json!({ "scope": { "kind": "app" }, "enabled": false });
     let enablement = format!("/api/plugins/{ID}/enablement");

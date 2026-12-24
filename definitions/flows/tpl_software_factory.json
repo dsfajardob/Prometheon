@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 5,
+  "definition_version": 6,
   "flow_id": "tpl_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
@@ -8,6 +8,7 @@
   "is_template": true,
   "template_badge": "5 Steps · Card Rounds",
   "engine_class": "TurnRoundFlowEngine",
+  "question_policy": "when_unclear",
   "prerequisites": [
     "Git repository workspace",
     "At least one installed CLI harness"

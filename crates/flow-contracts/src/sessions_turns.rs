@@ -5,9 +5,10 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, DashboardValueKind, FlowConfigFile, FlowId,
-    FlowInputBindingDef, FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind,
-    OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId,
-    TokenUsage, generate_prefixed_ulid,
+    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, OutputFinding,
+    OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId,
+    SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -133,11 +134,16 @@ pub enum SessionStatus {
     /// Pause was asked for; CLI runs already started finish before the session is `Paused`.
     Pausing,
     Paused,
+    /// A session that repeats, waiting for its next round: no run is going and the next round
+    /// starts at `repeat_state.next_round_at_utc_ms`. It has not ended.
+    BetweenRounds,
     Completed,
     Failed,
     /// The user ended the session at a gate ("Stop here"); it does not go on.
     Stopped,
-    /// The session ended because a step reached its round limit.
+    /// The session reached its own round limit (`max_rounds`) with cards still left; with
+    /// rounds that repeat, also a limit of its `repeat` (rounds, time, tokens). It asks nothing.
+    /// `Session::stop` says which limit when it is set.
     StoppedAtLimit,
     /// The user cancelled the session; it does not go on.
     Cancelled,
@@ -453,6 +459,16 @@ pub struct SessionCard {
     /// when the session is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_for_round: Option<bool>,
+    /// Created by the chat coordinator and waiting on the Backlog until a person clicks
+    /// Accept; excluded from waves, preselection, selection gates, YOLO, and the session
+    /// driver until accepted (`None`). Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
+    /// Comment (possibly empty) from a chat `return_card_to_backlog` request on a running
+    /// card, awaiting user confirmation on the Board before cutting running work. Kept in
+    /// the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_chat_return: Option<String>,
 }
 
 /// The commits of a card's work in one linked folder of its session
@@ -671,6 +687,9 @@ pub struct SessionLaunchSnapshot {
     pub yolo: Option<YoloConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<NonZeroU32>,
+    /// The repeat the start chose; `None` means the flow's (`flow.repeat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_by: Option<CardsBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -840,6 +859,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub appetite_warned_at_utc_ms: Option<i64>,
+    /// What changes while the session repeats its rounds; missing on a session that does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_state: Option<SessionRepeatState>,
+    /// Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<SessionStop>,
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
@@ -855,13 +880,23 @@ pub struct Session {
 
 // ─── 5. HOME "NEEDS YOU" ATTENTION & SESSION MUTATION REQUESTS ──────────────
 
+/// What an item of "Needs you" is about. One kind per record that says "this waits for the
+/// person"; a kind is added with the feature that builds its record, never before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum AttentionKind {
+    /// An open gate waits for a decision: cards to select, a card or an output to review,
+    /// a fix or a delivery to approve. Which one is `AttentionItem::gate`'s `kind`; a card
+    /// in Human review that no gate holds is of this kind too.
     HumanReviewGate,
+    /// A turn waits for the person and no gate, question or failed check says why.
     TurnWaitingForYou,
     BlockedCard,
+    /// A turn failed, or its check failed with no retry left.
     FailedTurn,
+    /// Agents asked the person: one item per card that waits for answers, and one per turn
+    /// for the questions that belong to no card, however many questions wait there.
     AgentQuestion,
+    /// A quota window kept on an agent is nearly used up. It informs and waits for nothing.
     QuotaWarning,
     /// An agent's model is no longer listed by its harness catalog (no session attached).
     ModelRemoved,
@@ -871,12 +906,30 @@ pub enum AttentionKind {
     BlockedTrigger,
     /// A session's active work went past its appetite. Work goes on; the user is told once.
     AppetiteExceeded,
+    /// A session is paused (by the person, a restart, a stop of everything, a limit or a
+    /// failure) and goes on only when the person resumes it.
+    SessionPaused,
+    /// The latest delivery of a session's work into a folder's target branch did not go
+    /// through (a conflict, or a refusal with its reason): the work waits on the session's
+    /// branch.
+    DeliveryWaiting,
+    /// A CLI is held in a project (out of quota, down or logged out): the work that needs
+    /// it waits until it answers again or the person gives that work another model.
+    QuotaExhausted,
+    /// A custom agent's program was never read and approved by the person, or changed since.
+    UnreadProgram,
+    /// A flow holds code nodes whose script the person has not read and approved.
+    UnreadCodeNode,
 }
 
+/// One row of "Needs you". Derived, never stored: it is there while its record waits and gone
+/// when that record is settled.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AttentionItem {
+    /// Stable while the same thing waits, and unique across every workspace.
     pub id: String,
     pub kind: AttentionKind,
+    /// Empty when the item belongs to no session (a trigger, an agent, a flow, a held CLI).
     pub session_id: SessionId,
     pub session_title: String,
     pub project_id: Option<ProjectId>,
@@ -898,6 +951,22 @@ pub struct AttentionItem {
     /// inspector without reading the item's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint_id: Option<crate::session_runtime::BreakpointId>,
+    /// Why it waits, in words a person understands, when `sentence` does not say it: the
+    /// failure, the refusal, the first question, the check that held a trigger back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The card the item is about (`card_code` is what the person reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The agent to open for `ModelRemoved`, `UnreadProgram` and `QuotaWarning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    /// The CLI of a `QuotaExhausted` or `ModelRemoved` item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<crate::HarnessId>,
+    /// The flow to open for `UnreadCodeNode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -939,9 +1008,13 @@ pub struct CreateSessionRequest {
     pub folder_bindings: Option<Vec<SessionFolderBinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
-    /// Rounds the session may run before it stops and asks; `None` keeps the flow's limit.
+    /// The most rounds a session with a per-card step runs while cards are left; at the cap it
+    /// ends `StoppedAtLimit` and asks nothing. `None` keeps the flow's limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<NonZeroU32>,
+    /// How this session repeats, in place of the flow's whole `repeat`; `None` keeps the flow's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_by: Option<CardsBy>,
     /// The brief is a finished spec, so steps `skippable_when` `input_is_spec` are left out.
@@ -1025,6 +1098,8 @@ pub struct CreateSessionCardRequest {
     pub author_name: Option<String>,
     pub round: Option<u32>,
     pub size: Option<CardSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1051,6 +1126,12 @@ pub struct UpdateSessionCardRequest {
     /// Ticks (`true`) or unticks (`false`) the card in advance at the next selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preselected: Option<bool>,
+    /// Accepts a chat draft card (`false` clears `card.chat_draft = None`) or marks it (`true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_draft: Option<bool>,
+    /// Clears `card.pending_chat_return` (`true`) without stopping the card's running work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismiss_chat_return: Option<bool>,
 }
 
 // ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────
@@ -1321,6 +1402,7 @@ mod tests {
         for (status, wire) in [
             (SessionStatus::Pausing, "\"Pausing\""),
             (SessionStatus::Cancelled, "\"Cancelled\""),
+            (SessionStatus::BetweenRounds, "\"BetweenRounds\""),
         ] {
             assert_eq!(serde_json::to_string(&status)?, wire);
             assert_eq!(serde_json::from_str::<SessionStatus>(wire)?, status);
@@ -1415,13 +1497,28 @@ mod tests {
                 SessionCard {
                     later: Some(true),
                     preselected: Some(false),
-                    ..card
+                    ..card.clone()
                 },
                 Some("\"later\":true,\"preselected\":false"),
             ),
+            (
+                SessionCard {
+                    chat_draft: Some(true),
+                    pending_chat_return: Some("Hold on".to_owned()),
+                    ..card
+                },
+                Some("\"chat_draft\":true,\"pending_chat_return\":\"Hold on\""),
+            ),
         ] {
             let json = serde_json::to_string(&card)?;
-            let optional = ["auto_approved", "qa_passed", "later", "preselected"];
+            let optional = [
+                "auto_approved",
+                "qa_passed",
+                "later",
+                "preselected",
+                "chat_draft",
+                "pending_chat_return",
+            ];
             assert_eq!(wire.is_none(), optional.iter().all(|k| !json.contains(k)));
             assert!(wire.is_none_or(|w| json.contains(w)));
             assert_eq!(serde_json::from_str::<SessionCard>(&json)?, card);

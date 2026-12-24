@@ -13,10 +13,10 @@ use flow_contracts::{
     AgentId, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AssetStore, BackupContentCounts,
     Blake3Hash, BreakReason, CardId, CommitAuthorMode, ComposedSystemPrompt, ContractError,
     ContractResult, DeliveryPolicy, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue,
-    LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult,
-    PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch,
-    RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind, TokenUsage,
-    TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
+    LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
+    TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -97,11 +97,20 @@ CREATE INDEX IF NOT EXISTS idx_events_invocation_id ON events(invocation_id, seq
 ALTER TABLE invocations ADD COLUMN final_text TEXT; \
 ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
 const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
+const MIGRATION_EPC018_ENV_AUDIT: &str = include_str!("../migrations/epc018_env_audit.sql");
+const MIGRATION_EPC011_SESSION_CHATS: &str = include_str!("../migrations/epc011_session_chats.sql");
+const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_questions.sql");
+const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
+    include_str!("../migrations/epc011_events_kind_index.sql");
+const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_runs.sql");
+const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
+const MIGRATION_EPC006_SESSION_ROUNDS: &str =
+    include_str!("../migrations/epc006_session_rounds.sql");
 const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_asset_work.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 38;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 48;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -392,6 +401,55 @@ impl DaemonDb {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Created flows with unreviewed `NodeKind::Code` scripts (`reviewed: false`), with how many
+    /// such scripts each holds and when the flow was last updated.
+    pub async fn flows_with_unread_code(
+        &self,
+    ) -> Result<Vec<flow_engine::attention::UnreadCodeFact>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, name, updated_at_ms, graph_json FROM flows
+             WHERE graph_json LIKE '%\"reviewed\":false%'
+             ORDER BY updated_at_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut facts = Vec::new();
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let graph_json: String = row.try_get("graph_json")?;
+            let graph = match flow_engine::authored_graph_from_json(&graph_json) {
+                Ok(graph) => graph,
+                Err(err) => {
+                    tracing::warn!(flow = %id, error = %err, "unreadable flow skipped in Needs you");
+                    continue;
+                }
+            };
+            let count = graph
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(
+                        n.kind,
+                        NodeKind::Code {
+                            reviewed: false,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            let Some(unread) = std::num::NonZeroU32::new(usize_to_u32(count)) else {
+                continue;
+            };
+            facts.push(flow_engine::attention::UnreadCodeFact {
+                flow_id: FlowId::new(id),
+                flow_name: row.try_get("name")?,
+                unread,
+                since_utc_ms: row.try_get("updated_at_ms")?,
+            });
+        }
+        Ok(facts)
     }
 }
 
@@ -953,6 +1011,20 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Marks a trial as the one run of a Prompt Lab review.
+    pub async fn set_trial_review(
+        &self,
+        id: &RunId,
+        review: &LabReviewId,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE trial_runs SET review_id = ?1 WHERE run_id = ?2")
+            .bind(review.as_str())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_trial_output_check(
         &self,
         id: &RunId,
@@ -991,24 +1063,25 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row6 = (
+        type Row7 = (
             String,
             String,
             i64,
             Option<i64>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let sql =
-            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json
-                   FROM trial_runs t JOIN runs r ON r.id = t.run_id
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json,
+                   t.review_id FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row6> = sqlx::query_as(sql)
+        let rows: Vec<Row7> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw, lab)| {
+            .map(|(rid, st, started, finished, raw, lab, review)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -1020,6 +1093,7 @@ impl WorkspaceDb {
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
                     lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
+                    review: review.map(LabReviewId::new),
                 })
             })
             .collect()
@@ -1305,7 +1379,28 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
     // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
     apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
-    // Asset tries and picture requests (step 38; the number is settled at the feature's merge).
+    // The environment audit of each invocation, names only (EPC-018 FTR-ENVIRONMENT, step 38).
+    apply_additive_migration(pool, MIGRATION_EPC018_ENV_AUDIT).await?;
+    // A session's chat threads and messages (EPC-011 FTR-CHAT, step 39).
+    apply_additive_migration(pool, MIGRATION_EPC011_SESSION_CHATS).await?;
+    // The questions agents ask the person and their answers (EPC-011 FTR-QUESTIONS, step 40).
+    apply_additive_migration(pool, MIGRATION_EPC011_QUESTIONS).await?;
+    // Indexes for Needs you and What happened reads (EPC-011 FTR-ATTENTION, step 41).
+    apply_additive_migration(pool, MIGRATION_EPC011_EVENTS_KIND_INDEX).await?;
+    // The Prompt Lab review a trial ran for (`TrialRunSummary::review`) (step 42; written as 38
+    // on the EPC-014 branch while `dev` took 38 to 41 for EPC-018 and EPC-011).
+    apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN review_id TEXT").await?;
+    // The sub-agents a CLI started inside one invocation and the processes kept below a run
+    // (EPC-012 FTR-INSIDE, step 43; written as 38 on its own branch).
+    apply_additive_migration(pool, MIGRATION_EPC012_SUB_RUNS).await?;
+    // The run key and the handoff hash of a recorded node (EPC-006 FTR-KEYS, step 44; written
+    // as 38 on the epic branch while `dev` took 38 to 43).
+    apply_additive_migration(pool, MIGRATION_EPC006_REPLAY_KEYS).await?;
+    // One row per round of a session (EPC-006 FTR-ROUND, step 45; written as 39 on the epic
+    // branch).
+    apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
+    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 48; written as 38 on its
+    // feature branch; 46 and 47 are taken by EPC-018 MASKING and EPC-007 CHANGES).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1486,7 +1581,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
     }
 }
 
-fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
+pub(crate) fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
     let node_id: String = row.try_get("node_id")?;
     let status_raw: String = row.try_get("status")?;
     let iteration: i64 = row.try_get("iteration")?;
@@ -2732,7 +2827,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (38, 38));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2780,6 +2875,93 @@ mod tests {
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
+        Ok(())
+    }
+
+    /// A store at 38 gets `user_questions` (unique per session and dedup key, two indexes) and
+    /// no table of decisions; a second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_38_upgrades_with_user_questions() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE user_questions; PRAGMA user_version = 38")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
+             ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected = [
+            "idx_user_questions_session_answered",
+            "idx_user_questions_session_card",
+            "sqlite_autoindex_user_questions_1",
+            "sqlite_autoindex_user_questions_2",
+            "user_questions",
+        ];
+        assert_eq!(names, expected);
+        let unique: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_index_info('sqlite_autoindex_user_questions_2') ORDER BY seqno",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(unique, ["session_id", "dedup_key"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_39_upgrades_with_attention_indexes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP INDEX idx_events_kind_seq;
+             DROP INDEX idx_sessions_waiting_updated;
+             DROP INDEX idx_session_gates_open;
+             DROP INDEX idx_trigger_runs_outcome_fired;
+             PRAGMA user_version = 39",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                'idx_events_kind_seq', 'idx_sessions_waiting_updated',
+                'idx_session_gates_open', 'idx_trigger_runs_outcome_fired'
+             ) ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_events_kind_seq",
+                "idx_session_gates_open",
+                "idx_sessions_waiting_updated",
+                "idx_trigger_runs_outcome_fired",
+            ]
+        );
         Ok(())
     }
 
@@ -2938,6 +3120,142 @@ mod tests {
         )
         .execute(ws_db.pool())
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_43_gains_the_replay_key_columns() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use flow_contracts::{RunKeyScope, SessionId, TurnId};
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        // A store as schema 43 left it, with a node recorded before run keys existed.
+        sqlx::raw_sql(
+            "DROP INDEX idx_node_runs_run_key;
+             ALTER TABLE node_runs DROP COLUMN handoff_hash;
+             ALTER TABLE node_runs DROP COLUMN run_key;
+             INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json, outputs_json)
+             VALUES ('run_old', 'writer', 'succeeded', 1, '{}', '{}');
+             PRAGMA user_version = 43",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let old: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT run_key, handoff_hash FROM node_runs WHERE run_id = 'run_old'")
+                .fetch_one(upgraded.pool())
+                .await?;
+        assert_eq!(
+            old,
+            (None, None),
+            "an earlier row has no key and is never reused"
+        );
+
+        // The rows of a unit's work are read by the bounds of its scope, whatever run wrote them.
+        let scope = |turn: &str| RunKeyScope {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            turn_id: TurnId::new(turn),
+            card_id: None,
+            revision: std::num::NonZeroU32::MIN,
+        };
+        let node = flow_contracts::NodeId::from("writer");
+        for (run, turn) in [
+            ("run_a", "trn_build"),
+            ("run_b", "trn_build"),
+            ("run_c", "trn_b"),
+        ] {
+            sqlx::query(
+                "INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json,
+                    outputs_json, run_key, handoff_hash)
+                 VALUES (?1, 'writer', 'succeeded', 1, '{}', '{}', ?2, 'h1')",
+            )
+            .bind(run)
+            .bind(scope(turn).node_key(&node, 1).to_string())
+            .execute(upgraded.pool())
+            .await?;
+        }
+        let (from, before) = scope("trn_build").key_range();
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM node_runs WHERE run_key >= ?1 AND run_key < ?2 ORDER BY run_id",
+        )
+        .bind(from)
+        .bind(before)
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(runs, ["run_a", "run_b"]);
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%run_key%' OR name = 'node_runs'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: run keys live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_44_gains_the_session_rounds_table() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // `apply_additive_migration` splits on `;`, so no comment may hold one.
+        let commented = MIGRATION_EPC006_SESSION_ROUNDS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE session_rounds; PRAGMA user_version = 44")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Twice: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('session_rounds') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(key, ["session_id", "number"]);
+        let insert = "INSERT INTO session_rounds (session_id, number, started_at_utc_ms)
+                      VALUES ('ses_1', 1, 10)";
+        sqlx::query(insert).execute(upgraded.pool()).await?;
+        assert!(sqlx::query(insert).execute(upgraded.pool()).await.is_err());
+
+        let in_state_db: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'session_rounds'")
+                .fetch_one(daemon_db.pool())
+                .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: rounds live only in the workspace store"
+        );
         Ok(())
     }
 }

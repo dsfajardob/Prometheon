@@ -368,6 +368,9 @@ c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|acces
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
+if grep -q -- '--self-test' scripts/sync-definitions.mjs; then
+  node scripts/sync-definitions.mjs --self-test > "$tmp.synct" 2>&1 && echo "== definitions self-test ok" || { fail=1; echo "== definitions self-test FAILED"; tail -10 "$tmp.synct"; }
+fi
 
 # 4. Rust verification: full workspace (--rust) vs targeted crate fast path (--fast).
 if [ "$mode" = "rust" ]; then

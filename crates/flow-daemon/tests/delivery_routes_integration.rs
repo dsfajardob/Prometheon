@@ -1239,7 +1239,7 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let mut gate = None;
     for _ in 0..300 {
         let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
-        gate = (items.as_array().into_iter().flatten())
+        gate = (items["items"].as_array().into_iter().flatten())
             .find(|i| i["session_id"] == json!(sid) && i["gate"].is_object())
             .map(|i| i["gate"].clone());
         if gate.is_some() {

@@ -164,7 +164,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         std::fs::canonicalize(fake)?.display().to_string(),
     );
     let shim = format!(
-        "#!/bin/sh\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  printf '%s\\n' \"$@\" >> '{r}'/\"$FLOW_NODE_ID\".args\n  export FAKE_CLI_TOOL_CALLS='{r}'/\"$FLOW_NODE_ID\".calls\nfi\nPATH='{h}':\"$PATH\" exec node '{f}' --provider codex \"$@\"\n"
+        "#!/bin/sh\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  printf '%s\\n' \"$@\" >> '{r}'/\"$FLOW_NODE_ID\".args\n  export FAKE_CLI_HELPER_CALLS_FILE='{r}'/\"$FLOW_NODE_ID\".calls\nfi\nPATH='{h}':\"$PATH\" exec node '{f}' --provider codex \"$@\"\n"
     );
     write_exe(&bin.join("codex"), &shim)?;
     let detector =
@@ -299,6 +299,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         appetite: None,
         no_appetite: Default::default(),
         node_kinds: Default::default(),
+        key_scope: None,
     };
     let launch = RunLaunch::Graph {
         flow,
@@ -340,12 +341,16 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         Ok(runs.map(|run| run.map(out)).collect::<Result<_, _>>()?)
     };
     let no = "\"TOOL_NOT_GRANTED\"".to_owned();
+    // Every ticket is also offered the live activity tools, after the granted ones.
+    let listed = |granted: &str| {
+        format!(r#"[{granted},"task_progress","task_sub_started","task_sub_ended"]"#)
+    };
     // (1) A plain CLI agent on a talk line: only ask_agent, and each asset tool is 403.
     let plain = answers("plain_node")?;
     assert_eq!(
         plain[0][..6],
         [
-            r#"["ask_agent"]"#.to_owned(),
+            listed(r#""ask_agent""#),
             no.clone(),
             no.clone(),
             no.clone(),
@@ -361,7 +366,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         .ok_or("no work run")?;
     assert_eq!(
         work[0],
-        r#"["ask_agent","list_templates","fill_template","save_asset"]"#
+        listed(r#""ask_agent","list_templates","fill_template","save_asset""#)
     );
     assert!(
         work[1].contains(r#""id":"badge""#) && work[1].contains(r#""id":"icon""#),
@@ -411,12 +416,16 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
             consult[2].as_str(),
             consult[3].as_str()
         ),
-        (r#"["list_templates"]"#, no.as_str(), no.as_str())
+        (
+            listed(r#""list_templates""#).as_str(),
+            no.as_str(),
+            no.as_str()
+        )
     );
     // (7) A step whose app_tools leave fill_template out: 403.
     assert_eq!(
         answers("narrow_node")?,
-        [vec![r#"["list_templates"]"#.to_owned(), no.clone()]]
+        [vec![listed(r#""list_templates""#), no.clone()]]
     );
     // (9) The words come exactly with a granted tool, and name only the granted ones.
     let args =

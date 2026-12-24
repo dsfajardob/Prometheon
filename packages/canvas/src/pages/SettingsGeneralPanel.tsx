@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { DEFAULT_KEPT_ROUNDS } from '@prometheon/contracts';
 import type { AfterRestartPolicy, ConcurrencySettings, HarnessOverview } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import type { Spec003ApiClient, WorkerApiClient } from '@prometheon/domain';
@@ -134,7 +135,7 @@ const CHOICES: readonly { readonly value: AfterRestartPolicy; readonly label: st
 
 /**
  * Settings > General: what sessions a restart interrupted do once the app is back (saved on
- * choice), and how many agents run at once.
+ * choice), how many rounds of a session keep their details, and how many agents run at once.
  */
 export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactElement {
   const { client, harnesses, settingsClient } = props;
@@ -157,10 +158,13 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
   // Keep this machine awake while a session runs: off until the stored choice says otherwise.
   const [awake, setAwake] = useState<boolean>(false);
   const [awakeReady, setAwakeReady] = useState<boolean>(false);
+  // Rounds kept in full: the stored number, `null` when the settings leave it to the default; `undefined` until read.
+  const [kept, setKept] = useState<number | null | undefined>(undefined);
+  const [keptDraft, setKeptDraft] = useState<string | null>(null);
   useEffect((): (() => void) => {
     let cancelled = false;
     settingsClient?.getSettings()
-      .then((s): void => { if (!cancelled) { setAwake(s.keep_awake_while_running === true); setAwakeReady(true); } })
+      .then((s): void => { if (!cancelled) { setAwake(s.keep_awake_while_running === true); setAwakeReady(true); setKept(s.kept_rounds ?? null); } })
       .catch((): void => { if (!cancelled) setError('The settings could not be read.'); });
     return (): void => { cancelled = true; };
   }, [settingsClient]);
@@ -174,6 +178,24 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
       .then((s): void => { setAwake(s.keep_awake_while_running === true); })
       .catch((): void => { setAwake(!on); setError('The choice could not be saved.'); })
       .finally((): void => { setAwakeReady(true); });
+  };
+
+  const keptText = kept === undefined ? '' : String(kept ?? DEFAULT_KEPT_ROUNDS);
+  const saveKept = (): void => {
+    const text = keptDraft;
+    setKeptDraft(null);
+    if (settingsClient === undefined || kept === undefined || text === null || text === keptText) return;
+    // An empty field goes back to the default; 0 or a fraction is refused here, as the daemon refuses it.
+    const rounds = readCap(text);
+    if (rounds === undefined) {
+      setError('Rounds kept in full is a whole number of 1 or more.');
+      return;
+    }
+    setError(null);
+    setKept(rounds);
+    settingsClient.patchSettings({ kept_rounds: rounds })
+      .then((s): void => { setKept(s.kept_rounds ?? null); })
+      .catch((): void => { setKept(kept); setError('The number could not be saved.'); });
   };
 
   const choose = (next: string): void => {
@@ -219,6 +241,26 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
         <span>Keep this machine awake while a session runs</span>
         <span className="text-muted-foreground">Triggers start sessions while you are away.</span>
       </label>
+      {settingsClient !== undefined ? (
+        <label className="flex items-center gap-2 text-xs text-foreground">
+          <span className="w-32">Rounds kept in full</span>
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            value={keptDraft ?? keptText}
+            placeholder={String(DEFAULT_KEPT_ROUNDS)}
+            disabled={kept === undefined}
+            ariaLabel="Rounds kept in full"
+            testId="settings-kept-rounds"
+            className="w-20 tabular-nums"
+            onChange={(e): void => { setKeptDraft(e.target.value); }}
+            onBlur={saveKept}
+            onKeyDown={(e): void => { if (e.key === 'Enter') saveKept(); }}
+          />
+          <span className="text-muted-foreground">Older rounds of a session keep one line.</span>
+        </label>
+      ) : null}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
       <ConcurrencyCaps client={client} harnesses={harnesses} />
     </div>

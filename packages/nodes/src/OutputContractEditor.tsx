@@ -7,10 +7,9 @@ import {
   validateDataFields,
 } from '@prometheon/contracts';
 import type { DataFieldDef, OutputKind } from '@prometheon/contracts';
-import { FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { DataFieldsEditor, FieldErrorText, NativeSelect } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
-import { DataFieldsEditor } from './agentForm/DataFieldsEditor';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 
 const KIND_DESCRIPTIONS: Readonly<Record<OutputKind, string>> = {

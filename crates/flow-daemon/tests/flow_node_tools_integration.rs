@@ -434,6 +434,7 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         appetite: None,
         no_appetite: std::collections::BTreeSet::new(),
         node_kinds: std::collections::BTreeMap::new(),
+        key_scope: None,
     };
     let started = daemon
         .state()
@@ -543,6 +544,7 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
             brief: "Try it.".to_owned(),
             agent: None,
             lab: None,
+            review: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;

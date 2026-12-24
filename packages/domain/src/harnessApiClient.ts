@@ -52,6 +52,7 @@ import {
   parseFallbackEntry,
   parseFlowDefaultPinDef,
   parseFlowGraph,
+  parseFlowRepeat,
   parseFlowInputMediaKind,
   parseFlowNodeTurnTask,
   parseFlowRoundDef,
@@ -63,6 +64,7 @@ import {
   parseNodePosition,
   parseNullableFlowGateRole,
   parsePluginOverrides,
+  parseQuestionAskingPolicy,
   parseRouterBranchRule,
   parseYoloConfig,
 } from './apiClient';
@@ -72,6 +74,8 @@ import {
   parseAgentProfile,
   parseAssetWorkerConfig,
   parseContextMode,
+  parseCoordinatorCommands,
+  parseDataFieldDef,
   parseHarnessId,
   parseInvocationBudgets,
   parseLoopGuard,
@@ -314,6 +318,10 @@ function parseHarnessCapabilities(
       rec['live_tool_events'],
       `${field}.live_tool_events`,
     ),
+    holds_tool_limits: parseOptionalCapability(
+      rec['holds_tool_limits'],
+      `${field}.holds_tool_limits`,
+    ),
   };
 }
 
@@ -536,6 +544,7 @@ export function parseAgentConfigFile(
     ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
     ...(rec['asset_worker'] !== undefined ? { asset_worker: orNull(rec['asset_worker'], `${field}.asset_worker`, parseAssetWorkerConfig) } : {}),
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
+    ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
   };
 }
 
@@ -913,6 +922,9 @@ function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBinding
     ...(rec['timeout_secs'] !== undefined ? { timeout_secs: expectNumber(rec['timeout_secs'], `${field}.timeout_secs`) } : {}),
     ...(rec['env_names'] !== undefined ? { env_names: expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
     ...(rec['reviewed'] !== undefined ? { reviewed: expectBoolean(rec['reviewed'], `${field}.reviewed`) } : {}),
+    ...(rec['data_fields'] !== undefined && rec['data_fields'] !== null
+      ? { data_fields: expectArray(rec['data_fields'], `${field}.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.data_fields[${String(idx)}]`)) }
+      : {}),
     ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
     ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
     ...(rec['parent_loop_id'] !== undefined
@@ -946,6 +958,7 @@ export function parseFlowConfigFile(
   const rawSettings = rec['settings'];
   const rawAppetite = rec['appetite'];
   const rawDefaultPins = rec['default_pins'];
+  const rawRepeat = rec['repeat'];
   const rawCodeNodes = rec['code_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
@@ -1018,6 +1031,15 @@ export function parseFlowConfigFile(
     ...(rec['definition_version'] !== undefined
       ? { definition_version: expectNullableNumber(rec['definition_version'], `${field}.definition_version`) }
       : {}),
+    ...(rec['default_responder_agent_id'] !== undefined
+      ? { default_responder_agent_id: expectNullableString(rec['default_responder_agent_id'], `${field}.default_responder_agent_id`) }
+      : {}),
+    ...(rec['question_policy'] !== undefined
+      ? { question_policy: parseQuestionAskingPolicy(rec['question_policy'], `${field}.question_policy`) }
+      : {}),
+    ...(rec['max_questions_per_asking'] !== undefined
+      ? { max_questions_per_asking: expectNullableNumber(rec['max_questions_per_asking'], `${field}.max_questions_per_asking`) }
+      : {}),
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined
       ? { appetite: rawAppetite === null ? null : parseFlowFileAppetite(rawAppetite, `${field}.appetite`) }
@@ -1031,6 +1053,9 @@ export function parseFlowConfigFile(
                   parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
                 ),
         }
+      : {}),
+    ...(rawRepeat !== undefined
+      ? { repeat: rawRepeat === null ? null : parseFlowRepeat(rawRepeat, `${field}.repeat`) }
       : {}),
   };
 }

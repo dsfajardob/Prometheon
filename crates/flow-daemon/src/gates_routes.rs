@@ -352,6 +352,21 @@ fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
         .iter()
         .filter_map(|id| cards.iter().find(|c| &c.id.0 == id));
     for card in chosen {
+        if card.chat_draft == Some(true) {
+            return Some(format!(
+                "Accept draft card {} on the Board before choosing it",
+                card.code
+            ));
+        }
+        let unaccepted_prereq = transitive_prerequisites(cards, &card.code)
+            .into_iter()
+            .find_map(|code| by_code(&code).filter(|c| c.chat_draft == Some(true)));
+        if let Some(draft) = unaccepted_prereq {
+            return Some(format!(
+                "Accept draft card {} on the Board before choosing {}",
+                draft.code, card.code
+            ));
+        }
         if later.contains(&card.code) {
             return Some(format!(
                 "Card {} is put off for later: put it back in the plan before choosing it",

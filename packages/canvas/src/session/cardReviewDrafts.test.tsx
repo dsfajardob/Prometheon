@@ -65,10 +65,10 @@ function setup(comments: ReviewComment[], decideReply: { status: number; body: u
     if (url.includes('/comments') && (req?.method === undefined || req.method === 'GET')) return Promise.resolve(json(comments));
     if (url.includes('/diff')) return Promise.resolve(json(DIFF));
     if (url.endsWith('/api/attention')) {
-      return Promise.resolve(json(gates.map((g) => ({
-        id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: session.title,
-        project_name: 'demo', turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
-      }))));
+      return Promise.resolve(json({ items: gates.map((g) => ({
+        id: `att_gate_${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: session.title,
+        project_name: 'demo', turn_id: g.turn_id, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
+      })), notices: [], activity: [] }));
     }
     if (url.includes('/decide') && req?.method === 'POST') {
       decides.push({ url, body: JSON.parse(typeof req.body === 'string' ? req.body : 'null') });

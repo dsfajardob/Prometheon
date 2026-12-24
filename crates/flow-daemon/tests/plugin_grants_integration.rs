@@ -507,6 +507,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
                 case_id: LabCaseId::new("case_1"),
                 arm: LabArm::Baseline,
             }),
+            review: None,
         })
         .await
         .map_err(|e| format!("{e:?}"))?
@@ -686,6 +687,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         appetite: None,
         no_appetite: std::collections::BTreeSet::new(),
         node_kinds: std::collections::BTreeMap::new(),
+        key_scope: None,
         node_overrides: std::collections::BTreeMap::from([(
             NodeId::from("sess_node"),
             flow_contracts::AgentOverride {

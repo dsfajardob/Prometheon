@@ -310,9 +310,15 @@ async fn builder_end_to_end_draft_revert_hand_edit_conflicts_and_atomic_save() -
         {
             use std::os::unix::fs::PermissionsExt;
             let wrapper = bin_dir.join("claude");
+            // Set by the fake CLI itself: a name like `*TOKEN*` is held back from what a CLI
+            // inherits (ENVIRONMENT-04B).
             std::fs::write(
                 &wrapper,
-                format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display()),
+                format!(
+                    "#!/bin/sh\nFAKE_BUILDER_RECORD_TOKEN_FILE=\"{}\" exec node \"{}\" \"$@\"\n",
+                    token_file.display(),
+                    script.display()
+                ),
             )?;
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
         }

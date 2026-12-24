@@ -467,7 +467,8 @@ pub fn asset_worker_instructions(
             | AgentToolName::OpenContext
             | AgentToolName::ReportKpi
             | AgentToolName::HostModuleTool
-            | AgentToolName::PluginTool => continue,
+            | AgentToolName::PluginTool
+            | AgentToolName::CoordinatorCommand => continue,
         };
         let _ = write!(content, "\n- {line}");
     }
