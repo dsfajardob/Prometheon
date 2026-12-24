@@ -614,7 +614,11 @@ export type AssetHandle = {
 	producer_node: NodeId,
 };
 
-export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary";
+/**
+ *  What a kept file is. New names are added at the end. A name this build does not know is read
+ *  as `Binary`.
+ */
+export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary" | "Audio" | "Font" | "Scene" | "Data";
 
 /**  How a try was asked for. The way is read from it ([`AssetSource::way`]), never stored twice. */
 export type AssetSource = { from: "template"; template_id: AssetTemplateId; values: { [key in string]: string } } | { from: "picture"; prompt: string; size?: PictureSize | null; seed?: string | null; references?: AssetHandle[] } | { from: "by_hand"; request_id: PictureRequestId } | { from: "code" } | { from: "tool" };

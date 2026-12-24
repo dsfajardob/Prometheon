@@ -301,7 +301,9 @@ pub enum EdgeKind {
     LoopBack,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// What a kept file is. New names are added at the end. A name this build does not know is read
+/// as `Binary`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 pub enum AssetKind {
     Text,
     Code,
@@ -310,6 +312,60 @@ pub enum AssetKind {
     Model3d,
     Log,
     Binary,
+    Audio,
+    Font,
+    Scene,
+    Data,
+}
+
+impl AssetKind {
+    pub const ALL: [AssetKind; 11] = [
+        Self::Text,
+        Self::Code,
+        Self::Image,
+        Self::Video,
+        Self::Model3d,
+        Self::Log,
+        Self::Binary,
+        Self::Audio,
+        Self::Font,
+        Self::Scene,
+        Self::Data,
+    ];
+
+    /// The wire name, which is also the text the store keeps.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Code => "Code",
+            Self::Image => "Image",
+            Self::Video => "Video",
+            Self::Model3d => "Model3d",
+            Self::Log => "Log",
+            Self::Binary => "Binary",
+            Self::Audio => "Audio",
+            Self::Font => "Font",
+            Self::Scene => "Scene",
+            Self::Data => "Data",
+        }
+    }
+
+    /// The kind with this wire name; any other text is `Binary`.
+    #[must_use]
+    pub fn from_name(raw: &str) -> AssetKind {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
+            .unwrap_or(Self::Binary)
+    }
+}
+
+impl<'de> Deserialize<'de> for AssetKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&raw))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

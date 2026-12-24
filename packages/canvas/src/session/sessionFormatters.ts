@@ -353,6 +353,14 @@ export function formatAssetKindLabel(kind: AssetKind): string {
       return 'Log';
     case 'Binary':
       return 'Binary';
+    case 'Audio':
+      return 'Sound';
+    case 'Font':
+      return 'Font';
+    case 'Scene':
+      return 'Scene';
+    case 'Data':
+      return 'Data';
     default: {
       const unreachable: never = kind;
       return unreachable;

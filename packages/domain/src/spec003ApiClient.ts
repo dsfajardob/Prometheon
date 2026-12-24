@@ -7,7 +7,6 @@ import type {
   GitIdentitySource,
   AfterRestartPolicy,
   AppetiteChoice,
-  AssetKind,
   AttemptEnd,
   AttentionItem,
   AttentionKind,
@@ -128,6 +127,7 @@ import type {
   ViewedFile,
   Weekday,
 } from '@prometheon/contracts';
+import { readAssetKind } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
@@ -872,21 +872,6 @@ function parseTimelineSpanKind(
   }
 }
 
-function parseAssetKind(value: unknown, field: string): AssetKind {
-  switch (value) {
-    case 'Text':
-    case 'Code':
-    case 'Image':
-    case 'Video':
-    case 'Model3d':
-    case 'Log':
-    case 'Binary':
-      return value;
-    default:
-      throw new Error(`Invalid AssetKind for ${field}`);
-  }
-}
-
 function parseAttentionKind(value: unknown, field: string): AttentionKind {
   switch (value) {
     case 'HumanReviewGate':
@@ -1351,7 +1336,7 @@ function parseSessionAssetRecord(
   return {
     id: expectString(rec['id'], `${field}.id`),
     filename: expectString(rec['filename'], `${field}.filename`),
-    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    kind: readAssetKind(rec['kind']),
     mime: expectString(rec['mime'], `${field}.mime`),
     size_bytes: expectNumber(rec['size_bytes'], `${field}.size_bytes`),
     turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
@@ -1514,7 +1499,7 @@ function parseSessionAttachment(value: unknown, field: string): SessionAttachmen
   return {
     name: expectString(rec['name'], `${field}.name`),
     path: expectString(rec['path'], `${field}.path`),
-    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    kind: readAssetKind(rec['kind']),
     ...(rec['hash'] !== undefined ? { hash: expectNullableString(rec['hash'], `${field}.hash`) } : {}),
   };
 }

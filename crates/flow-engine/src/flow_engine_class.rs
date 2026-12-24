@@ -78,8 +78,13 @@ fn infer_media_kind(value: &FlowValue) -> FlowInputMediaKind {
         FlowValue::Asset(handle) => match handle.kind {
             AssetKind::Video => FlowInputMediaKind::Video,
             AssetKind::Code => FlowInputMediaKind::Code,
-            AssetKind::Text | AssetKind::Log => FlowInputMediaKind::Text,
-            AssetKind::Image | AssetKind::Model3d | AssetKind::Binary => FlowInputMediaKind::Image,
+            AssetKind::Text | AssetKind::Log | AssetKind::Data => FlowInputMediaKind::Text,
+            AssetKind::Image
+            | AssetKind::Model3d
+            | AssetKind::Binary
+            | AssetKind::Audio
+            | AssetKind::Font
+            | AssetKind::Scene => FlowInputMediaKind::Image,
         },
         FlowValue::Text(_) | FlowValue::Json(_) | FlowValue::Skip => FlowInputMediaKind::Text,
     }
