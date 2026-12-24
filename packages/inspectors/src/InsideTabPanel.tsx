@@ -1,11 +1,11 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessKind, RunProcessRecord,
-  SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
+  InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessCommandLineRequest, ProcessCommandLineResponse,
+  ProcessKind, RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
-import { Badge, Button, cn } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
+import { Badge, Button, Popover, PopoverContent, cn } from '@prometheon/ui';
+import { Check, ChevronRight, Copy } from 'lucide-react';
 
 // The Inside tab of a run's inspector: the sub-agents the run started, the questions it asked and
 // the processes it left behind. This package never reads the domain: the host passes the read, the
@@ -36,8 +36,12 @@ export interface InsideTreeNode {
   /** Sub-agents below it past the depth bound: counted, not nested. */
   readonly hiddenBelow: number;
 }
+/** One read of a running process's full command: kept in its popover's state only, dropped when it closes. */
+export type InsideCommandRead =
+  | { readonly status: 'shown'; readonly command: ProcessCommandLineResponse }
+  | { readonly status: 'refused'; readonly sentence: string };
 
-/** What the host gives the tab: the read and the live picture it keeps, and the two loaders. */
+/** What the host gives the tab: the read and the live picture it keeps, and the loaders. */
 export interface InsideTabSource {
   /** `undefined`: not watched yet. */
   readonly read: InsideReadState | undefined;
@@ -47,6 +51,8 @@ export interface InsideTabSource {
   readonly loadSubRun: (subRunId: string) => Promise<InsideSubRunDetail>;
   /** The domain's tree of the flat list with the live picture laid over it, nested at most `maxDepth` levels. */
   readonly buildTree: (subRuns: readonly InsideSubRun[], working: readonly SubRunLive[], maxDepth: number) => readonly InsideTreeNode[];
+  /** Asks the daemon, at that moment, for the command of one process of the run; never throws. */
+  readonly readCommand: (invocationId: string, request: ProcessCommandLineRequest) => Promise<InsideCommandRead>;
 }
 
 export interface InsideTabPanelProps {
@@ -78,6 +84,11 @@ const CLIP_LINES = 12;
 const NOT_REPORTED = "Sub-agents' tokens not reported";
 const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 const NUMBER = new Intl.NumberFormat('en-US');
+const HOVER_OPEN_MS = 500;
+const HOVER_CLOSE_MS = 150;
+const ENDED_COMMAND = 'The command of a process that has ended is not kept.';
+const UNREAD_COMMAND = 'The command of this process could not be read.';
+const COMMAND_FOOT = 'Read just now and kept nowhere. Known keys and NAME=value values at its end are hidden.';
 
 const count = (n: number): string => NUMBER.format(n);
 const indent = (level: number): string => INDENT[Math.min(level, INDENT.length) - 1] ?? '';
@@ -258,9 +269,95 @@ function processEnd(p: InsideProcess): readonly [string, string] | null {
   return null;
 }
 
-/** The processes worth keeping, folded: program name and kind only, nothing else of a command. */
-function ProcessList(props: { readonly processes: readonly InsideProcess[]; readonly more: number; readonly running: boolean }): ReactElement {
-  const { processes, more, running } = props;
+type CommandState = { readonly status: 'reading' } | { readonly status: 'ended' } | InsideCommandRead;
+
+/** An argument as a shell would take it back: bare when it is plain, else single-quoted. */
+const shellWord = (arg: string): string => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`);
+
+function CommandBody(props: { readonly state: CommandState; readonly testId: string }): ReactElement {
+  const { state, testId } = props;
+  const [copied, setCopied] = useState<boolean>(false);
+  if (state.status !== 'shown') {
+    const sentence = state.status === 'reading' ? 'Reading its command…' : state.status === 'ended' ? ENDED_COMMAND : state.sentence;
+    return <p data-testid={`${testId}-sentence`} className={state.status === 'reading' ? 'text-muted-foreground' : 'text-foreground'}>{sentence}</p>;
+  }
+  const { arguments: args, cut, more } = state.command;
+  const facts = [cut ? 'Cut at its end' : null, more > 0 ? `${count(more)} more not shown` : null].filter(present);
+  const copy = (): void => { navigator.clipboard?.writeText(args.map(shellWord).join(' ')).then(() => { setCopied(true); }, () => undefined); };
+  return (
+    <>
+      <div className="flex min-w-0 items-start gap-1">
+        {/* Each argument is its own token: an argument can hold spaces. */}
+        <p data-testid={`${testId}-text`} className="line-clamp-4 min-w-0 flex-1 break-all font-mono leading-5 text-foreground">
+          {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 rounded-sm bg-muted px-1">{arg}</span>)}
+        </p>
+        <Button variant="ghost" size="icon-sm" ariaLabel={copied ? 'Copied' : 'Copy command'} onClick={copy} testId={`${testId}-copy`}>
+          {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
+        </Button>
+      </div>
+      {facts.length > 0 ? <p className="tabular-nums text-muted-foreground">{facts.join(' · ')}</p> : null}
+      <p className="text-muted-foreground">{COMMAND_FOOT}</p>
+    </>
+  );
+}
+
+/**
+ * The program name as the trigger of one small popover with its full command, asked for at each
+ * opening and held in this state only: closing drops it. Rest on it half a second, click it, or
+ * Enter on it; an ended process asks nothing.
+ */
+function ProcessCommand(props: { readonly process: InsideProcess; readonly ended: boolean; readonly read: () => Promise<InsideCommandRead> }): ReactElement {
+  const { process: p, ended, read } = props;
+  const [opened, setOpened] = useState<'hover' | 'click' | null>(null);
+  const [state, setState] = useState<CommandState>({ status: 'reading' });
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const opening = useRef<number>(0);
+  useEffect(() => (): void => { clearTimeout(timer.current); opening.current += 1; }, []);
+  const open = (how: 'hover' | 'click'): void => {
+    clearTimeout(timer.current);
+    const n = ++opening.current;
+    setOpened(how);
+    if (ended) { setState({ status: 'ended' }); return; }
+    setState({ status: 'reading' });
+    const settle = (next: CommandState): void => { if (opening.current === n) setState(next); };
+    read().then(settle, () => { settle({ status: 'refused', sentence: UNREAD_COMMAND }); });
+  };
+  const close = (): void => { clearTimeout(timer.current); opening.current += 1; setOpened(null); setState({ status: 'reading' }); };
+  // A click pins a popover the pointer opened; Enter does the same as a click, and nothing twice.
+  const toggle = (): void => { if (opened === null) open('click'); else if (opened === 'hover') setOpened('click'); else close(); };
+  const testId = `inside-process-${String(p.pid)}`;
+  return (
+    <span
+      className="flex min-w-0"
+      onPointerEnter={(): void => { clearTimeout(timer.current); if (opened === null) timer.current = setTimeout(() => { open('hover'); }, HOVER_OPEN_MS); }}
+      onPointerLeave={(): void => { clearTimeout(timer.current); if (opened === 'hover') timer.current = setTimeout(close, HOVER_CLOSE_MS); }}
+    >
+      <Popover open={opened !== null} onOpenChange={(next): void => { if (!next) close(); }} className="min-w-0">
+        <button
+          type="button" aria-expanded={opened !== null} data-testid={`${testId}-program`}
+          onClick={toggle} onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); toggle(); } }}
+          className="block max-w-full truncate rounded-sm font-mono text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+        >
+          {p.command.length > 0 ? p.command : 'Unnamed program'}
+        </button>
+        <PopoverContent className="w-80 space-y-1.5" testId={`${testId}-command`}>
+          <CommandBody state={state} testId={`${testId}-command`} />
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
+}
+
+interface ProcessListProps {
+  readonly processes: readonly InsideProcess[];
+  readonly more: number;
+  readonly running: boolean;
+  readonly readCommand: (request: ProcessCommandLineRequest) => Promise<InsideCommandRead>;
+}
+
+/** The processes worth keeping, folded: program name and kind only; a process's command only in its popover. */
+function ProcessList(props: ProcessListProps): ReactElement {
+  const { processes, more, running, readCommand } = props;
   const [open, setOpen] = useState<boolean>(false);
   const left = running ? 0 : processes.filter((p) => processEnd(p) === null).length;
   return (
@@ -277,8 +374,10 @@ function ProcessList(props: { readonly processes: readonly InsideProcess[]; read
             const end = running ? null : processEnd(p);
             return (
               <li key={`${String(p.pid)}-${String(p.first_seen_utc_ms)}`} data-testid={`inside-process-${String(p.pid)}`} className="flex min-w-0 items-center gap-2 py-1">
-                {/* The program name alone; INSIDE-07D makes it the trigger of the running command's popover. */}
-                <span data-testid={`inside-process-${String(p.pid)}-program`} title={p.command} className="min-w-0 truncate font-mono text-foreground">{p.command.length > 0 ? p.command : 'Unnamed program'}</span>
+                <ProcessCommand
+                  process={p} ended={p.ended_by != null || (!running && !p.left_running)}
+                  read={(): Promise<InsideCommandRead> => readCommand({ pid: p.pid, first_seen_utc_ms: p.first_seen_utc_ms })}
+                />
                 {p.kind !== null ? <span className="shrink-0 text-muted-foreground">{KIND_WORDS[p.kind]}</span> : null}
                 <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{duration(p.last_seen_utc_ms - p.first_seen_utc_ms)}</span>
                 {running ? null : end === null
@@ -295,7 +394,7 @@ function ProcessList(props: { readonly processes: readonly InsideProcess[]; read
 }
 
 function InsideContent(props: InsideTabPanelProps & { readonly inside: InsideRead }): ReactElement {
-  const { inside, source, agentName, runTokens, running, onInspectInvocation } = props;
+  const { invocationId, inside, source, agentName, runTokens, running, onInspectInvocation } = props;
   const subRuns = inside.sub_runs ?? [], processes = inside.processes ?? [];
   const questions = inside.consult_invocation_ids ?? [];
   const total = Math.max(inside.usage?.sub_agents ?? 0, subRuns.length);
@@ -326,7 +425,9 @@ function InsideContent(props: InsideTabPanelProps & { readonly inside: InsideRea
           ))}
         </div>
       ) : null}
-      {inside.recorded && processes.length + inside.processes_more > 0 ? <ProcessList processes={processes} more={inside.processes_more} running={running} /> : null}
+      {inside.recorded && processes.length + inside.processes_more > 0 ? (
+        <ProcessList processes={processes} more={inside.processes_more} running={running} readCommand={(request) => source.readCommand(invocationId, request)} />
+      ) : null}
     </div>
   );
 }
