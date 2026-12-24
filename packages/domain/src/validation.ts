@@ -1,6 +1,6 @@
 import {
-  CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, stepIdProblem, stepLastNodes, stepNameError,
-  stepNameTakenError, trimStepText, validateDataFields,
+  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, repeatProblems,
+  repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
@@ -566,6 +566,12 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   };
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
   for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
+  // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
+  const repeat = graph.ui_meta?.repeat;
+  if (repeat != null) {
+    for (const p of repeatProblems(repeat, turns.some((t) => t.step_mode === 'per_card_loop'))) push('error', p.code, repeatProblemText(p));
+    for (const d of breakRuleProblems(repeat.rules ?? [], nodeContracts(graph, agentMap, off))) (d.severity === 'error' ? errors : warnings).push(d);
+  }
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;
