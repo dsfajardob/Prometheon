@@ -54,6 +54,8 @@ function contract(value: unknown): OutputContract {
   switch (item['kind']) {
     case 'verdict':
       return { kind: 'verdict' };
+    case 'code':
+      return { kind: 'code', check_command: null };
     case 'text':
       return { kind: 'text', expected_files: list(item['expected_files']).map(text) };
     case 'data':
@@ -73,7 +75,7 @@ const CHECK = list(SHARED['check']).map(record);
 describe('names of the flow context (twin of flow_engine::flow_context)', () => {
   it('keeps the limit of the shared cases', () => {
     expect(SHARED['name_max_chars']).toBe(CONTEXT_NAME_MAX_CHARS);
-    expect([PARSE.length, CONTRACTS.size, CHECK.length]).toEqual([22, 4, 14]);
+    expect([PARSE.length, CONTRACTS.size, CHECK.length]).toEqual([22, 5, 21]);
   });
 
   it.each(PARSE)('reads $text', (item) => {

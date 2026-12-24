@@ -1821,13 +1821,21 @@ export type ContextNodeValue =
 /**  `verdict` reads as `pass` or `fail`; `findings` as the reasons, one per line. */
 { kind: "verdict"; passed: boolean; findings: string[] } | 
 /**  Any other kind: what the node said. */
-{ kind: "text"; text: string };
+{ kind: "text"; text: string } | 
+/**
+ *  Code: what the node's newest change set put on the session branch. `summary` is the
+ *  subject of its newest commit, `files` the paths it lists (at most
+ *  `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
+ *  ended at. A node that changed nothing has no value.
+ */
+{ kind: "changes"; summary: string; files: string[]; lines: number; commit: string };
 
 /**
  *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
  *  `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
  *  Which parts a node has follows from the kind it returns: data has its fields, a verdict
- *  has `verdict` and `findings`, every other kind has `text`.
+ *  has `verdict` and `findings`, code has `summary`, `files`, `lines` and `commit`, every other
+ *  kind has `text`.
  */
 export type ContextRef = 
 /**  What the session was asked. */

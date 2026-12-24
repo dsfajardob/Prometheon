@@ -28,7 +28,8 @@
     "agent-qa": {"kind":"verdict"},
     "writer": {"kind":"text","expected_files":[]},
     "pricer": {"kind":"data","json_schema":null,"fields":[{"name":"total_eur","field_type":"number","required":true,"description":"The total in euros"},{"name":"text","field_type":"text","required":false}]},
-    "scout": {"kind":"data","json_schema":null}
+    "scout": {"kind":"data","json_schema":null},
+    "builder": {"kind":"code","check_command":null}
   },
   "check": [
     {"text":"input","check":"known"},
@@ -44,13 +45,21 @@
     {"text":"agent-qa.text","check":"refused","problem":{"code":"no_such_part","node_id":"agent-qa","part":"text","kind":"Verdict"},"error":"'agent-qa' returns a verdict: it has verdict and findings, not 'text'"},
     {"text":"writer.verdict","check":"refused","problem":{"code":"no_such_part","node_id":"writer","part":"verdict","kind":"Text"},"error":"'writer' returns text: it has text, not 'verdict'"},
     {"text":"pricer.verdict","check":"refused","problem":{"code":"undeclared_field","node_id":"pricer","field":"verdict"},"error":"'pricer' does not declare a field 'verdict'"},
-    {"text":"previous.pricer.vat","check":"refused","problem":{"code":"undeclared_field","node_id":"pricer","field":"vat"},"error":"'pricer' does not declare a field 'vat'"}
+    {"text":"previous.pricer.vat","check":"refused","problem":{"code":"undeclared_field","node_id":"pricer","field":"vat"},"error":"'pricer' does not declare a field 'vat'"},
+    {"text":"builder.summary","check":"known"},
+    {"text":"builder.files","check":"known"},
+    {"text":"builder.lines","check":"known"},
+    {"text":"builder.commit","check":"known"},
+    {"text":"previous.builder.files","check":"known"},
+    {"text":"builder.text","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"text","kind":"Code"},"error":"'builder' returns code: it has summary, files, lines and commit, not 'text'"},
+    {"text":"previous.builder.diff","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"diff","kind":"Code"},"error":"'builder' returns code: it has summary, files, lines and commit, not 'diff'"}
   ],
   "snapshot": {
     "input": "Price the order and review it",
     "round": 2,
     "nodes": {
       "agent-qa": {"kind":"verdict","passed":false,"findings":["No test covers a refund","The total leaves out VAT"]},
+      "builder": {"kind":"changes","summary":"Add the parser","files":["src/parse.rs","README.md"],"lines":12,"commit":"0123456789abcdef0123456789abcdef01234567"},
       "pricer": {"kind":"data","fields":{"note":["net","gross"],"total_eur":41.5}},
       "writer": {"kind":"text","text":"The order comes to 41.50 euros."}
     },
@@ -71,6 +80,12 @@
     {"text":"previous.pricer.total_eur","value":39},
     {"text":"pricer.vat"},
     {"text":"previous.writer.text"},
-    {"text":"ghost.text"}
+    {"text":"ghost.text"},
+    {"text":"builder.summary","value":"Add the parser"},
+    {"text":"builder.files","value":["src/parse.rs","README.md"]},
+    {"text":"builder.lines","value":12},
+    {"text":"builder.commit","value":"0123456789abcdef0123456789abcdef01234567"},
+    {"text":"builder.text"},
+    {"text":"previous.builder.files"}
   ]
 }

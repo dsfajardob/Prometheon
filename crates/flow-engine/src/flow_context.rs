@@ -9,10 +9,10 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
-    AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, CONTEXT_ROOT_PREVIOUS, CONTEXT_ROOT_ROUND,
-    ContextNodeValue, ContextRef, DashboardPinSource, FLOW_INPUT_SOURCE, FlowContextSnapshot,
-    FlowGraph, FlowNode, FlowValue, NodeId, NodeKind, OutputContract, OutputKind, StepId,
-    StepInputDef, ValidationDiagnostic, ValidationSeverity,
+    AgentId, AgentProfile, CHANGE_SET_MAX_FILES, CONTEXT_NAME_MAX_CHARS, CONTEXT_ROOT_PREVIOUS,
+    CONTEXT_ROOT_ROUND, ChangeSetRecord, ContextNodeValue, ContextRef, DashboardPinSource,
+    FLOW_INPUT_SOURCE, FlowContextSnapshot, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
+    OutputContract, OutputKind, StepId, StepInputDef, ValidationDiagnostic, ValidationSeverity,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -35,6 +35,8 @@ const ROOTS: [&str; 4] = [
     CONTEXT_ROOT_PREVIOUS,
     GIVEN,
 ];
+/// The parts of what a node that returns code changed ([`ContextNodeValue::Changes`]).
+const CHANGES_PARTS: [&str; 4] = ["summary", "files", "lines", "commit"];
 
 /// Why a name of the flow context is refused. Serialized as `tests/fixtures/context-name-cases.json`
 /// writes it (`code` and the fields).
@@ -61,7 +63,7 @@ pub enum ContextRefProblem {
     UnknownNode {
         node_id: NodeId,
     },
-    /// The node returns a verdict or text, which has no such part.
+    /// The node returns a verdict, code or text, which has no such part.
     NoSuchPart {
         node_id: NodeId,
         part: String,
@@ -121,6 +123,10 @@ pub fn context_ref_problem_text(problem: &ContextRefProblem, text: &str) -> Stri
             let (node, part) = (shown(node_id.as_str()), shown(part));
             if *kind == OutputKind::Verdict {
                 format!("'{node}' returns a verdict: it has verdict and findings, not '{part}'")
+            } else if *kind == OutputKind::Code {
+                format!(
+                    "'{node}' returns code: it has summary, files, lines and commit, not '{part}'"
+                )
             } else {
                 format!("'{node}' returns text: it has text, not '{part}'")
             }
@@ -299,7 +305,8 @@ pub fn node_contracts(
 }
 
 /// Whether `name` points at a part the node behind it has. Data has its declared fields (any
-/// field when it declares none), a verdict `verdict` and `findings`, every other kind `text`.
+/// field when it declares none), a verdict `verdict` and `findings`, code `summary`, `files`,
+/// `lines` and `commit`, every other kind `text`.
 #[must_use]
 pub fn check_context_ref(
     name: &ContextRef,
@@ -328,9 +335,9 @@ pub fn check_context_ref(
             return ContextRefCheck::Refused(ContextRefProblem::UndeclaredField { node_id, field });
         }
         OutputContract::Verdict => matches!(part.as_str(), "verdict" | "findings"),
+        OutputContract::Code { .. } => CHANGES_PARTS.contains(&part.as_str()),
         OutputContract::Any
         | OutputContract::Text { .. }
-        | OutputContract::Code { .. }
         | OutputContract::Asset { .. }
         | OutputContract::Cards { .. } => part == "text",
     };
@@ -547,6 +554,21 @@ pub fn context_value(sample: &RoundOutputSample) -> Option<ContextNodeValue> {
     }
 }
 
+/// What a change set of a node that returns code gives as its value: the subject of its newest
+/// commit (empty when it lists none), the paths it lists, its lines added plus removed and the
+/// commit it ended at.
+#[must_use]
+pub fn changes_value(record: &ChangeSetRecord) -> ContextNodeValue {
+    let summary = record.commits.first().map(|c| c.subject.clone());
+    let files = record.summary.files.iter().take(CHANGE_SET_MAX_FILES);
+    ContextNodeValue::Changes {
+        summary: summary.unwrap_or_default(),
+        files: files.map(|f| f.path.clone()).collect(),
+        lines: (record.summary.insertions).saturating_add(record.summary.deletions),
+        commit: record.head_sha.clone(),
+    }
+}
+
 /// The values one round holds: what the session was asked, the round's number, and by node
 /// what it returned in this round (`now`) and in the round before (`before`, never read in
 /// round 1). A later sample of one node replaces an earlier one, also when it cannot be read.
@@ -580,7 +602,7 @@ pub fn context_snapshot(
 }
 
 /// The value behind `name`, or `None` when it does not exist (yet): a verdict reads as `pass`
-/// or `fail`, its findings as one per line.
+/// or `fail`, its findings as one per line; the files a node changed as a list.
 #[must_use]
 pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) -> Option<Value> {
     let (values, node_id, part) = match name {
@@ -598,7 +620,18 @@ pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) ->
             Some(Value::from(findings.join("\n")))
         }
         (ContextNodeValue::Text { text }, "text") => Some(Value::from(text.as_str())),
-        (ContextNodeValue::Verdict { .. } | ContextNodeValue::Text { .. }, _) => None,
+        (ContextNodeValue::Changes { summary, .. }, "summary") => {
+            Some(Value::from(summary.as_str()))
+        }
+        (ContextNodeValue::Changes { files, .. }, "files") => Some(Value::from(files.clone())),
+        (ContextNodeValue::Changes { lines, .. }, "lines") => Some(Value::from(*lines)),
+        (ContextNodeValue::Changes { commit, .. }, "commit") => Some(Value::from(commit.as_str())),
+        (
+            ContextNodeValue::Verdict { .. }
+            | ContextNodeValue::Text { .. }
+            | ContextNodeValue::Changes { .. },
+            _,
+        ) => None,
     }
 }
 
@@ -658,6 +691,34 @@ mod tests {
     fn priced() -> Value {
         json!({ "kind": "data", "json_schema": null,
             "fields": [{ "name": "total_eur", "field_type": "number" }] })
+    }
+
+    /// The commit the change sets of these tests end at, as the shared cases name it.
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A change set whose commits have `subjects`, newest first, and whose files have `paths`.
+    fn change_set(
+        subjects: &[&str],
+        paths: &[&str],
+        (added, removed): (u32, u32),
+    ) -> TestResult<ChangeSetRecord> {
+        let commits: Vec<Value> = (subjects.iter())
+            .map(
+                |s| json!({ "sha": HEAD, "subject": s, "author": "Ada", "committed_at_utc_ms": 4 }),
+            )
+            .collect();
+        let files: Vec<Value> = (paths.iter())
+            .map(|p| json!({ "path": p, "status": "modified", "insertions": 1, "deletions": 0 }))
+            .collect();
+        Ok(serde_json::from_value(json!({
+            "id": "chs_1", "session_id": "ses_1", "turn_id": "trn_build", "round": 2,
+            "attempt": 1, "run_id": "run_1", "folder_id": "fld_1",
+            "branch": "prometheon/session-0a1b2c3d", "base_sha": "a".repeat(40),
+            "head_sha": HEAD, "review_base_sha": "a".repeat(40), "node_ids": ["builder"],
+            "last_node_id": "builder", "commits": commits, "commit_count": subjects.len(),
+            "summary": { "files": files, "insertions": added, "deletions": removed },
+            "diff": "stored", "recorded_at_utc_ms": 5,
+        }))?)
     }
 
     /// Agents named after the contract they return.
@@ -1004,6 +1065,42 @@ mod tests {
     }
 
     #[test]
+    fn a_change_set_gives_its_newest_subject_its_paths_its_lines_and_its_head() -> TestResult {
+        let many: Vec<String> = (0..=CHANGE_SET_MAX_FILES)
+            .map(|n| format!("f{n}.rs"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let parser = ["src/parse.rs", "README.md"];
+        type Case<'a> = (&'a [&'a str], &'a [&'a str], (u32, u32));
+        type Want<'a> = (&'a str, &'a [&'a str], u32);
+        let cases: [(Case, Want); 3] = [
+            (
+                (&["Add the parser", "Start the parser"], &parser, (9, 3)),
+                ("Add the parser", &parser, 12),
+            ),
+            ((&[], &[], (0, 0)), ("", &[], 0)),
+            (
+                (&["Rename every file"], &many, (u32::MAX, 1)),
+                ("Rename every file", &many[..CHANGE_SET_MAX_FILES], u32::MAX),
+            ),
+        ];
+        for ((subjects, paths, lines), (summary, files, total)) in cases {
+            let value = changes_value(&change_set(subjects, paths, lines)?);
+            let files = files.iter().map(|&p| p.to_owned()).collect();
+            let summary = summary.to_owned();
+            let (lines, commit) = (total, HEAD.to_owned());
+            let expected = ContextNodeValue::Changes {
+                summary,
+                files,
+                lines,
+                commit,
+            };
+            assert_eq!(value, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_round_s_values_resolve_by_name() -> TestResult {
         let cases = cases()?;
         let sample = |node: Option<&str>, contract: Value, value: Value| -> TestResult<_> {
@@ -1047,7 +1144,15 @@ mod tests {
         ];
         let round = |n| NonZeroU32::new(n).ok_or("round 0");
         let input = cases["snapshot"]["input"].as_str().ok_or("input")?;
-        let second = context_snapshot(input, round(2)?, &now, &before);
+        let mut second = context_snapshot(input, round(2)?, &now, &before);
+        let parser = change_set(
+            &["Add the parser", "Start the parser"],
+            &["src/parse.rs", "README.md"],
+            (9, 3),
+        )?;
+        second
+            .nodes
+            .insert(NodeId::from("builder"), changes_value(&parser));
         assert_eq!(serde_json::to_value(&second)?, cases["snapshot"]);
         for case in group(&cases, "resolve")? {
             let text = case["text"].as_str().ok_or("text")?;
