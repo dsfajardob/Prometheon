@@ -1,8 +1,8 @@
 //! Pure redaction for what leaves the machine: a session export and a shareable report
 //! (EPC-012 FTR-EXPORT). No filesystem, database or network I/O.
 //!
-//! [`redact_text`] removes, in this order: the values of the run's environment variables that
-//! the caller holds in memory (never stored or logged, HC2), the host's home folders, and the
+//! [`redact_text`] removes, in this order: the host's home folders, the values of the run's
+//! environment variables that the caller holds in memory (never stored or logged, HC2), and the
 //! key-shaped values [`crate::mask_secrets`] finds. It works on any text (plain text, JSON text,
 //! a diff, HTML), since every mark is ASCII without a quote, a backslash, `<`, `>` or `&`.
 //! [`redact_json`] does the same to every string and key of a JSON value.
@@ -36,19 +36,21 @@ pub struct RedactionContext<'a> {
 /// Redacts `text`; borrows when nothing was removed.
 #[must_use]
 pub fn redact_text<'t>(text: &'t str, ctx: &RedactionContext<'_>) -> Cow<'t, str> {
-    let mut out = Cow::Borrowed(text);
+    let homes: Vec<&str> = longest_first(ctx.home_dirs, MIN_HOME_LEN)
+        .into_iter()
+        .map(|h| h.trim_end_matches(['/', '\\']))
+        .collect();
+    let mut out = strip_homes(Cow::Borrowed(text), &homes);
+    // Home folders go first, so an environment value is matched as it now reads (`~/…`); a
+    // value that is only a home folder already became `~`.
     for value in longest_first(ctx.env_values, MIN_ENV_VALUE_LEN) {
-        for form in written_forms(value) {
+        let value = strip_homes(Cow::Borrowed(value), &homes);
+        if value.trim().chars().count() < MIN_ENV_VALUE_LEN {
+            continue;
+        }
+        for form in written_forms(&value) {
             if out.contains(form.as_str()) {
                 out = Cow::Owned(out.replace(form.as_str(), ENV_VALUE_MARK));
-            }
-        }
-    }
-    for home in longest_first(ctx.home_dirs, MIN_HOME_LEN) {
-        let home = home.trim_end_matches(['/', '\\']);
-        for form in written_forms(home) {
-            if let Some(replaced) = replace_path_prefix(&out, &form) {
-                out = Cow::Owned(replaced);
             }
         }
     }
@@ -110,6 +112,18 @@ fn counted_suffix(name: &str) -> Option<(&str, u64)> {
         .filter(|v| *v >= 2 && v.to_string() == n)?;
     let base = base.trim_end();
     (!base.is_empty()).then_some((base, parsed.saturating_add(1)))
+}
+
+/// Replaces each home folder of `homes` (longest first) that is a whole path prefix.
+fn strip_homes<'t>(mut text: Cow<'t, str>, homes: &[&str]) -> Cow<'t, str> {
+    for home in homes {
+        for form in written_forms(home) {
+            if let Some(replaced) = replace_path_prefix(&text, &form) {
+                text = Cow::Owned(replaced);
+            }
+        }
+    }
+    text
 }
 
 /// Non-empty values of at least `min` characters, longest first so a value that holds another
