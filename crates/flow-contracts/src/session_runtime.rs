@@ -2575,6 +2575,9 @@ pub struct InvocationDetailResponse {
     /// process. Stored as `invocations.env_audit_json` in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_audit: Option<crate::environment::EnvAuditSummary>,
+    /// As [`crate::InvocationRecord::sub_agent_count`]: the detail holds what its record holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agent_count: Option<u32>,
 }
 
 #[cfg(test)]

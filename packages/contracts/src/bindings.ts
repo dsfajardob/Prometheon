@@ -4165,6 +4165,8 @@ export type InvocationDetailResponse = {
 	 *  process. Stored as `invocations.env_audit_json` in the workspace store.
 	 */
 	env_audit?: EnvAuditSummary | null,
+	/**  As [`crate::InvocationRecord::sub_agent_count`]: the detail holds what its record holds. */
+	sub_agent_count?: number | null,
 };
 
 /**  The inside of one invocation (`GET /api/invocations/{id}/inside`). */
