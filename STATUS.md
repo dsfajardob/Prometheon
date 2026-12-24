@@ -48,5 +48,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-602 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+603 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012, 015, 018.
