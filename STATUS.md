@@ -15,8 +15,8 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 - **H8 DELIVERED:** EPC-006 KEYS, CUSTOM, CONTEXT, ROUND on `dev` (`181a8533`, **schema 45**). Epic gate: full gate
   green, review R1-R2 and browser check R1-R7 fixed (`_orchestration/captures/EPC-006/REPORT.md`). Epic fast-forwarded to dev.
 - **MASKING complete** (7/7 on feature/EPC-018-MASKING, dev synced in; its migration 44 renumbers at EPC-018 close).
-- **Building:** dev merged into feature/EPC-006-CHANGES (change sets -> step 46) and feature/EPC-015-ASSET/-ASSETPATH
-  (-> 47/48); `MIXED-01` (contract, feature/EPC-006-MIXED).
+- **Building:** dev merged into feature/EPC-006-CHANGES (change sets -> step 47) and feature/EPC-015-ASSET/-ASSETPATH
+  (-> 48/49); `MIXED-01` (contract, feature/EPC-006-MIXED).
 - **Then:** CHANGES-04 (needs MASKING-01: merge the MASKING feature or wait for EPC-018 on dev), ASSET-04C/04D,
   NESTED-01, HANDOVER, TREE; ASSETPATH-02 (FTR-OVERRIDES, FTR-FOLDER).
 
