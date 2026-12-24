@@ -32,7 +32,7 @@ import {
   NodeStatusBadge,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
-import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
+import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
 import { AssetWayBadges } from './AgentCard';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -487,6 +487,13 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const rosterAgent = rosterAgents?.find((a) => a.id === described.agentId);
   const isAssetWorker =
     rosterAgent !== undefined && agentKindOf(rosterAgent.runtime) === 'asset_worker';
+  const workerBlock =
+    rosterAgent?.runtime.runtime_kind === 'cli_harness' ? rosterAgent.runtime.asset_worker : undefined;
+  // An asset worker's path: the node's own replacement first, then the worker's.
+  const assetOutputPath =
+    workerBlock != null
+      ? (('Agent' in node.kind ? node.kind.Agent.overrides?.asset_output_path : null) ?? workerBlock.output_path)
+      : null;
   const outputGlobs =
     'Agent' in node.kind
       ? node.kind.Agent.output_globs
@@ -579,6 +586,17 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             testId={`agent-node-asset-ways-${node.id}`}
             className="pt-0.5"
           />
+        ) : null}
+
+        {assetOutputPath !== null ? (
+          <p
+            data-testid={`agent-node-output-path-${node.id}`}
+            title={`Saves files in ${assetOutputPath}`}
+            className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground"
+          >
+            <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate font-mono">{assetOutputPath}</span>
+          </p>
         ) : null}
 
         {runtime === undefined && promptPreviewText !== null ? (

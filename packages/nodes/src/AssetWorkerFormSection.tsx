@@ -8,12 +8,13 @@ import {
   ASSET_WAYS,
   assetFolderProblem,
   assetWayBlockers,
+  effectiveAssetPaths,
 } from '@prometheon/contracts';
-import type { AssetWay, AssetWorkerConfig, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
+import type { AssetWay, AssetWorkerConfig, FolderAssetRules, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
 import { Button, FieldErrorText, FolderPickerModal, NativeSelect } from '@prometheon/ui';
 import type { FolderPickerModalProps } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
-import { INPUT_BASE_CLASS } from './agentForm/shared';
+import { OutputPathField } from './OutputPathField';
 
 /** What the Assets section needs from the project the agent is opened in; the canvas passes it. */
 export interface AssetFolderHost {
@@ -22,6 +23,10 @@ export interface AssetFolderHost {
   /** The project's own folder for assets, proposed to a new asset worker. */
   readonly assetSubdir?: string | undefined;
   readonly onBrowse: FolderPickerModalProps['onBrowse'];
+  /** The asset rules of the project's folder; left out or null means the default asset paths. */
+  readonly assetRules?: FolderAssetRules | null | undefined;
+  /** Adds a pattern to that folder's asset paths. */
+  readonly onAddAssetPath?: ((pattern: string) => void) | undefined;
 }
 
 export interface AssetWorkerFormSectionProps {
@@ -159,21 +164,19 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         <FieldErrorText id="asset-ways-error" testId="asset-ways-error" message={problemOf(`${FIELD}.ways`)} />
       </fieldset>
 
-      <div className="grid grid-cols-3 gap-3">
-        <div className="flex flex-col gap-1">
-          <label htmlFor="asset-output-path" className="text-xs font-medium text-foreground">Save files in</label>
-          <input
-            id="asset-output-path"
-            data-testid="asset-output-path"
-            type="text"
-            disabled={submitting}
-            value={block.output_path}
-            aria-invalid={problemOf(`${FIELD}.output_path`) !== undefined}
-            onChange={(event): void => { onChange({ ...block, output_path: event.currentTarget.value }); }}
-            className={joinClassNames(INPUT_BASE_CLASS, 'font-mono', problemOf(`${FIELD}.output_path`) !== undefined ? 'border-status-error/70' : 'border-input hover:border-border-strong')}
-          />
-          <FieldErrorText id="asset-output-path-error" message={problemOf(`${FIELD}.output_path`)} />
-        </div>
+      <OutputPathField
+        id="asset-output-path"
+        label="Save files in"
+        value={block.output_path}
+        disabled={submitting}
+        error={problemOf(`${FIELD}.output_path`)}
+        assetPaths={folderHost !== undefined ? effectiveAssetPaths(folderHost.assetRules) : undefined}
+        onAddAssetPath={folderHost?.onAddAssetPath}
+        exampleWay={block.ways[0]}
+        onChange={(next): void => { onChange({ ...block, output_path: next }); }}
+      />
+
+      <div className="grid grid-cols-2 gap-3">
         <NativeSelect
           id="asset-max-tries"
           testId="asset-max-tries"
