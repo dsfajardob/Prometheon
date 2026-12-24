@@ -37,6 +37,7 @@ use flow_contracts::{
 use flow_contracts::{
     BreakRule, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
 };
+use flow_contracts::{ChangeSetId, ChangeSetRecord};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     break_rules::eval_break_rules,
@@ -53,6 +54,7 @@ use flow_engine::{
         cards::{
             CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
         },
+        change_sets::{delivered_change_sets, review_holding_delivery},
         custom_turns::{missing_fields, step_brief, step_input},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
@@ -3239,8 +3241,9 @@ impl Driver {
         let db = self.store.db();
         let records = db.list_session_deliveries(&self.sid).await?;
         let last = last_outcomes(db, &self.sid).await?;
+        let steps = step_work(db, &self.sid).await?;
         let completing = triggers.contains(&DeliveryTrigger::SessionCompleted);
-        let view = delivery_view(session, &records, &last, folder_id, completing);
+        let view = delivery_view(session, &records, &last, &steps, folder_id, completing);
         Ok((triggers.iter()).any(|t| decide_delivery(&view, *t) == DeliveryDecision::Deliver))
     }
 
@@ -3886,14 +3889,26 @@ impl Driver {
     /// Delivers the folder's session branch into the target branch it was launched with. A
     /// target that moved is always logged (`DeliveryFinished`) before anything else; a record
     /// that cannot be kept is noted and does not undo it. With the project's tidy-up on, a
-    /// delivery is followed by one.
+    /// delivery is followed by one. While a step of this round with a change in the folder
+    /// waits for its review, the folder is refused before anything is logged.
     async fn deliver_folder(
         &mut self,
         delivery_id: DeliveryId,
         folder_id: &str,
     ) -> Result<FolderDeliveryResult, DaemonError> {
         let session = self.session().await?;
-        let folder = match delivery_folder(&self.store, &session, folder_id).await? {
+        let (changes, gates) = step_work(self.store.db(), &self.sid).await?;
+        let found = delivery_folder(&self.store, &session, folder_id).await?;
+        let held = |f: &DeliveryFolder| {
+            let turn = review_holding_delivery(&gates, &changes, &f.id, session.current_round)?;
+            let step = session.turns.iter().find(|t| t.id == turn);
+            let title = step.map_or(turn.as_str(), |t| t.title.as_str());
+            Some(format!(
+                "{} was not delivered: '{title}' waits for your review",
+                f.label
+            ))
+        };
+        let folder = match found.and_then(|f| held(&f).map_or(Ok(f), Err)) {
             Ok(folder) => folder,
             Err(reason) => {
                 return Ok(FolderDeliveryResult {
@@ -3972,7 +3987,9 @@ impl Driver {
     }
 
     /// Keeps the delivery, made at `at` with the identity from `identity_source`, with the
-    /// folder's `Done` cards whose merged work it brought.
+    /// folder's `Done` cards whose merged work it brought and the folder's change sets recorded
+    /// by then that no earlier delivery brought: a delivery takes the whole session branch, and
+    /// a squash leaves no ancestry to read this from later.
     async fn keep_delivery(
         &self,
         delivery: &GitDeliveryDriver,
@@ -4000,6 +4017,11 @@ impl Driver {
                 cards.push(card.id.clone());
             }
         }
+        let db = self.store.db();
+        let mut changes = db.list_change_sets(&self.sid).await?;
+        changes.retain(|c| c.recorded_at_utc_ms <= at);
+        let records = db.list_session_deliveries(&self.sid).await?;
+        let carried = undelivered_change_sets(&changes, &records, &folder.id);
         let record = DeliveryRecord {
             delivery_id: delivery_id.clone(),
             repo: folder.repo.clone(),
@@ -4010,7 +4032,7 @@ impl Driver {
             session_id: Some(self.sid.clone()),
             folder_id: Some(folder.id.clone()),
             cards: Some(cards),
-            change_sets: None,
+            change_sets: (!carried.is_empty()).then_some(carried),
             identity_source,
             taken_back: None,
         };
@@ -4147,6 +4169,7 @@ impl Driver {
                 (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder_id);
             let folder = DeliveryFolder {
                 id: folder_id,
+                label: found.label.clone(),
                 repo: found.path.clone(),
                 target,
                 session_branch: (binding.and_then(|b| b.session_branch.clone()))
@@ -4612,8 +4635,10 @@ impl Driver {
     /// (`TargetBroughtIn`), then does what the pure rules say follows: deliver again when the
     /// timing calls for it, or, on a conflict, add a Backlog card that fixes it, selected. A
     /// `Completed` session with a selection gate is reopened with one more round, in which the
-    /// card runs once that gate is decided again; without one it is blocked on that card. A
-    /// session that ended any other way is refused before any Git work.
+    /// card runs once that gate is decided again; without one it is blocked on that card. When
+    /// no step of the session takes cards, no card is added and the session stays as it was: the
+    /// turn says to settle the files in Git on the session branch. A session that ended any
+    /// other way is refused before any Git work.
     async fn bring_target_in(&mut self, folder_id: &str) -> Result<MergeOutcome, DaemonError> {
         let session = self.session().await?;
         if let Some(why) = bring_target_refusal(session.status) {
@@ -4638,16 +4663,17 @@ impl Driver {
             outcome: outcome.clone(),
         };
         self.event(brought, None).await?;
+        let takes_cards = self.state.turns.iter().any(PlannedTurn::per_card);
         let (card_id, code) = match &outcome {
-            MergeOutcome::Conflict { files } => {
+            MergeOutcome::Conflict { files } if takes_cards => {
                 let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
                 // The fix card is new work: the estimate takes it in.
                 Box::pin(self.refresh_estimate()).await;
                 added
             }
-            MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
-                (CardId::generate(), String::new())
-            }
+            MergeOutcome::Conflict { .. }
+            | MergeOutcome::Merged { .. }
+            | MergeOutcome::NothingToMerge => (CardId::generate(), String::new()),
         };
         let status = session.status;
         let stepped = engine_bring_target_in(
@@ -4656,7 +4682,7 @@ impl Driver {
             status,
             card_id.clone(),
             code,
-            true,
+            takes_cards,
         );
         let (state, step) = stepped.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
         self.state = state;
@@ -4690,8 +4716,16 @@ impl Driver {
                 })
                 .await?;
             }
-            BringTargetStep::FixConflicts { reopen: None, .. }
-            | BringTargetStep::SettleByHand { .. } => {}
+            BringTargetStep::SettleByHand { files } => {
+                let (target, branch) = (&folder.target, &folder.session_branch);
+                let files = files.join(", ");
+                self.note(format!(
+                    "{target} conflicts with {branch} in {files}. No step of this flow takes \
+                     cards, so no card was added. Settle it in Git on {branch}, then deliver again."
+                ))
+                .await;
+            }
+            BringTargetStep::FixConflicts { reopen: None, .. } => {}
         }
         Ok(outcome)
     }
@@ -9517,6 +9551,7 @@ fn settle_running(session: &mut Session) {
 /// target branch the session was launched with, the only branch its work is delivered to.
 struct DeliveryFolder {
     id: String,
+    label: String,
     repo: PathBuf,
     target: String,
     session_branch: String,
@@ -9603,6 +9638,7 @@ async fn delivery_folder(
     Ok(match (session_branch, target) {
         (Some(session_branch), Some(target)) if why.is_empty() => Ok(DeliveryFolder {
             id: folder.id,
+            label: folder.label,
             repo: folder.path,
             target,
             session_branch,
@@ -9642,12 +9678,16 @@ pub(crate) fn take_back_branch(
 /// What the delivery rules see of one folder of the session: its `Done` cards not taken back,
 /// which of them a delivery not taken back brought into the target, and how the folder's last
 /// delivery ended. The session counts as completed once it is, or while it is completing.
-/// Until the flows have an Integration step, no card is a regression or verified. The driver
-/// decides with it and the delivery status bar's read shows it, so the two never disagree.
+/// Until the flows have an Integration step, no card is a regression or verified. The change
+/// sets of steps without a card count as undelivered work until a delivery brings them, and a
+/// step of this round with a change in the folder whose review is open holds the folder back.
+/// The driver decides with it and the delivery status bar's read shows it, so the two never
+/// disagree.
 pub(crate) fn delivery_view(
     session: &Session,
     records: &[DeliveryRecord],
     last: &BTreeMap<String, DeliveryOutcome>,
+    (changes, open_gates): &(Vec<ChangeSetRecord>, Vec<OpenGate>),
     folder_id: &str,
     completing: bool,
 ) -> DeliveryView {
@@ -9706,9 +9746,44 @@ pub(crate) fn delivery_view(
         last_outcome: last.get(folder_id).cloned(),
         has_integration,
         completed: completing || session.status == SessionStatus::Completed,
-        undelivered_changes: 0,
-        review_waits: None,
+        undelivered_changes: u32::try_from(
+            undelivered_change_sets(changes, records, folder_id).len(),
+        )
+        .unwrap_or(u32::MAX),
+        review_waits: review_holding_delivery(
+            open_gates,
+            changes,
+            folder_id,
+            session.current_round,
+        ),
     }
+}
+
+/// What the delivery rules read of a session's steps: its change sets, oldest first, and its
+/// gates still open. Read from the store alone.
+pub(crate) async fn step_work(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+) -> Result<(Vec<ChangeSetRecord>, Vec<OpenGate>), DaemonError> {
+    let gates = db.list_gates(Some(sid)).await?.into_iter();
+    let open = gates
+        .filter_map(|(gate, open)| open.then_some(gate))
+        .collect();
+    Ok((db.list_change_sets(sid).await?, open))
+}
+
+/// The folder's change sets that no delivery brought. One whose delivery was taken back is not
+/// waiting either: the take-back took its work off the session branch.
+pub(crate) fn undelivered_change_sets(
+    changes: &[ChangeSetRecord],
+    records: &[DeliveryRecord],
+    folder_id: &str,
+) -> Vec<ChangeSetId> {
+    let brought = delivered_change_sets(records, folder_id);
+    (changes.iter())
+        .filter(|c| c.folder_id == folder_id && !brought.contains_key(&c.id))
+        .map(|c| c.id.clone())
+        .collect()
 }
 
 fn carries_merged_work(card: &SessionCard) -> bool {
@@ -9772,8 +9847,8 @@ pub(crate) async fn last_outcomes(
 }
 
 /// Deletes the session's app branches of the folder that are proven merged into its target
-/// and that the session no longer works on (while it is not `Completed`: its session branch
-/// and open cards), logs `BranchesTidied` and returns them.
+/// and that the session no longer works on (until it has ended, completed, stopped or
+/// otherwise: its session branch and open cards), logs `BranchesTidied` and returns them.
 async fn tidy_folder(
     db: &WorkspaceDb,
     delivery: &GitDeliveryDriver,
@@ -9784,7 +9859,7 @@ async fn tidy_folder(
         .filter(|c| c.column != BoardColumn::Done)
         .map(|c| c.code.as_str())
         .collect();
-    let in_use = if session.status == SessionStatus::Completed {
+    let in_use = if is_ended(session.status) {
         BTreeSet::new()
     } else {
         branches_in_use(&session.id, &open)
