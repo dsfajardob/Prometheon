@@ -84,6 +84,35 @@ impl Rig {
 
     /// [`Self::boot`] with `gate` on the step `two`.
     async fn boot_with(root: &Path, extra: &[(&str, String)], gate: Value) -> TestResult<Self> {
+        let more = |node: &str| {
+            let mine = extra.iter().filter(|(n, _)| n == &node);
+            mine.map(|(_, e)| e.as_str()).collect::<Vec<_>>().join("\n")
+        };
+        let any = json!({"kind": "any"});
+        let team = [("a", "one"), ("b", "two"), ("c", "two")]
+            .map(|(node, step)| (node, step, any.clone(), more(node)));
+        let steps = json!([{"id": "one", "order_index": 1, "title": "one", "description": ""},
+            {"id": "two", "order_index": 2, "title": "two", "description": "", "gate": gate}]);
+        let links = [
+            ("start.out", "a.prompt", "OutputHandoff"),
+            ("start.out", "b.prompt", "OutputHandoff"),
+            ("b.text", "c.prompt", "OutputHandoff"),
+            ("c.text", "a.feedback", "NextRound"),
+        ];
+        let repeat = json!({"mode": {"kind": "rounds", "count": 3}});
+        Self::boot_flow(root, &team, steps, &links, repeat).await
+    }
+
+    /// The daemon over `<root>/ws` and the flow `flw_rounds` of `team` (node, step, output
+    /// contract, what its prompt adds), `steps`, `links` (`node.port` to `node.port`, how) and
+    /// `repeat`. A node a `feedback` link reaches is handed it in its prompt.
+    async fn boot_flow(
+        root: &Path,
+        team: &[(&str, &str, Value, String)],
+        steps: Value,
+        links: &[(&str, &str, &str)],
+        repeat: Value,
+    ) -> TestResult<Self> {
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
         let fake = std::fs::canonicalize(fake.join("fake-rounds-team.mjs"))?;
         let cli = root.join("claude");
@@ -95,43 +124,37 @@ impl Rig {
         let req = json!({"name": "P", "description": "", "root_path": root.join("ws")});
         let (_, project) = send(&d, Method::POST, "/api/projects", req).await?;
         let mut agents = Vec::new();
-        for (i, (node, step)) in [("a", "one"), ("b", "two"), ("c", "two")]
-            .iter()
-            .enumerate()
-        {
-            let more = (extra.iter().filter(|(n, _)| n == node)).map(|(_, e)| e.as_str());
+        for (i, (node, step, contract, more)) in team.iter().enumerate() {
             let log = root.join("calls.log");
-            let feedback = if *node == "a" { "\n{{feedback}}" } else { "" };
+            let fed = links.iter().any(|l| l.1 == format!("{node}.feedback"));
+            let feedback = if fed { "\n{{feedback}}" } else { "" };
             let prompt = format!(
-                "{{{{prompt}}}}{feedback}\nLOG_CALLS {}\n{}",
-                log.display(),
-                more.collect::<Vec<_>>().join("\n")
+                "{{{{prompt}}}}{feedback}\nLOG_CALLS {}\n{more}",
+                log.display()
             );
             let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
             let profile = json!({"project_id": null, "name": format!("Round {node}"), "role": "Worker", "avatar_cas_hash": null,
                 "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-opus-4-6", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
-                "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 90, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+                "output_contract": contract, "budgets": {"timeout_secs": 90, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
             let (status, body) = send(&d, Method::POST, "/api/agents", profile).await?;
             assert_eq!(status, StatusCode::CREATED, "{body}");
             agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "position": {"x": i + 1, "y": 0}}));
         }
-        let link = |from: (&str, &str), to: (&str, &str), interaction: &str| {
-            json!({"id": format!("{}-{}", from.0, to.0), "from_node": from.0, "from_port": from.1, "to_node": to.0,
-                "to_port": to.1, "kind": "Forward", "interaction": interaction})
-        };
+        let connections: Vec<Value> = (links.iter())
+            .map(|(from, to, interaction)| {
+                let (from, to) = (from.split_once('.'), to.split_once('.'));
+                let ((fn_, fp), (tn, tp)) = (from.unwrap_or_default(), to.unwrap_or_default());
+                json!({"id": format!("{fn_}-{tn}"), "from_node": fn_, "from_port": fp, "to_node": tn,
+                    "to_port": tp, "kind": "Forward", "interaction": interaction})
+            })
+            .collect();
         let flow: FlowConfigFile = serde_json::from_value(json!({
             "schema_version": 1, "flow_id": "flw_rounds", "name": "rounds", "description": "", "is_template": false,
             "engine_class": "TurnRoundFlowEngine",
             "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
             "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-            "turns": [{"id": "one", "order_index": 1, "title": "one", "description": ""},
-                {"id": "two", "order_index": 2, "title": "two", "description": "", "gate": gate}],
-            "agents": agents, "inputs": [], "loops": [],
-            "connections": [link(("start", "out"), ("a", "prompt"), "OutputHandoff"),
-                link(("start", "out"), ("b", "prompt"), "OutputHandoff"),
-                link(("b", "text"), ("c", "prompt"), "OutputHandoff"),
-                link(("c", "text"), ("a", "feedback"), "NextRound")],
-            "repeat": {"mode": {"kind": "rounds", "count": 3}},
+            "turns": steps, "agents": agents, "inputs": [], "loops": [],
+            "connections": connections, "repeat": repeat,
         }))?;
         let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
         let (status, body) = send(&d, Method::POST, "/api/flows", graph).await?;
@@ -792,6 +815,218 @@ async fn stop_here_at_a_gate_says_where_the_session_stopped() -> TestResult {
             &json!("Stopped at 'two'.")
         )
     );
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+/// The trading example (ROUND-03C): `analyst`, `risk` (a verdict) and `execution` (data with
+/// `stocks` and `fill_price`) in three steps, the execution's answer handed to the next round's
+/// analyst (which hands nothing on: a Next round edge may not close a cycle). It sells one of three units a round; risk rejects round 2. `risk_more` adds to risk's
+/// prompt.
+async fn trading(root: &Path, risk_more: &str) -> TestResult<Rig> {
+    let answer = |r: u32, text: &str| format!("ANSWER_IN_ROUND {r} {text}");
+    let pass = r#"{"verdict": "pass"}"#;
+    let fail = r#"{"verdict": "fail", "findings": ["Price below the floor"]}"#;
+    let risk = [(1, pass), (2, fail), (3, pass), (4, pass)].map(|(r, t)| answer(r, t));
+    let sold = [(1, 2, 101), (3, 1, 103), (4, 0, 104)].map(|(r, stocks, price)| {
+        let fill = json!({"stocks": stocks, "fill_price": price, "note": format!("fill@{price}")});
+        answer(r, &fill.to_string())
+    });
+    let number = |name: &str| json!({"name": name, "field_type": "number"});
+    let data = json!({"kind": "data", "json_schema": null, "fields": [number("stocks"), number("fill_price")]});
+    let team = [
+        ("analyst", "alpha", json!({"kind": "any"}), String::new()),
+        (
+            "risk",
+            "judge",
+            json!({"kind": "verdict"}),
+            format!("{}\n{risk_more}", risk.join("\n")),
+        ),
+        ("execution", "order", data, sold.join("\n")),
+    ];
+    let step =
+        |id: &str, n: u32| json!({"id": id, "order_index": n, "title": id, "description": ""});
+    let steps = json!([step("alpha", 1), step("judge", 2), step("order", 3)]);
+    let links = [
+        ("start.out", "analyst.prompt", "OutputHandoff"),
+        ("start.out", "risk.prompt", "OutputHandoff"),
+        ("risk.text", "execution.prompt", "OutputHandoff"),
+        ("execution.text", "analyst.feedback", "NextRound"),
+    ];
+    let repeat = json!({"mode": {"kind": "until_stopped", "max_rounds": 20}, "rules": [
+        {"when": "risk.verdict == \"fail\"", "ends": "round", "reason": "Rejected: {risk.findings}"},
+        {"when": "execution.stocks <= 0", "ends": "session", "reason": "Nothing left to sell."}]});
+    Rig::boot_flow(root, &team, steps, &links, repeat).await
+}
+
+#[tokio::test]
+async fn the_trading_rules_end_round_two_and_then_the_session_also_across_a_restart() -> TestResult
+{
+    // (the daemon stops right after risk's step of round 2 ended, before the rules were read)
+    for restart in [false, true] {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let hold = root.join("hold_risk");
+        let rig = trading(&root, &format!("HOLD_IN_ROUND 2 WHILE {}", hold.display())).await?;
+        if restart {
+            std::fs::write(&hold, "")?;
+        }
+        let sid = started(&rig, Value::Null).await?;
+        let rig = if restart {
+            wait_for_file(&root.join("hold_risk.held")).await?;
+            let (code, body) = post(&rig, &sid, "pause", json!({})).await?;
+            assert!(code.is_success(), "{body}");
+            std::fs::remove_file(&hold)?;
+            rig.wait(&sid, |s| s.status == SessionStatus::Paused)
+                .await?;
+            let Rig { d, root, project } = rig;
+            d.shutdown().await;
+            let rig = Rig {
+                d: daemon(&root).await?,
+                root,
+                project,
+            };
+            rig.wait(&sid, |s| s.status == SessionStatus::Paused)
+                .await?;
+            let (code, body) = post(&rig, &sid, "resume", json!({})).await?;
+            assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+            rig
+        } else {
+            rig
+        };
+        let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+        assert_eq!(s.status, SessionStatus::Stopped, "restart {restart}");
+        let stop = serde_json::to_value(&s.stop)?;
+        assert_eq!(
+            (&stop["cause"], &stop["round"], &stop["reason"]),
+            (
+                &json!({"cause": "rule", "index": 1}),
+                &json!(4),
+                &json!("Nothing left to sell.")
+            )
+        );
+        let rounds = rig.get(&format!("/api/sessions/{sid}/rounds")).await?;
+        let (by_rule, done) = (json!("ended_by_rule"), json!("completed"));
+        let endings_now = endings(&rounds);
+        assert_eq!(
+            endings_now,
+            [&done, &by_rule, &done, &by_rule].map(Value::clone)
+        );
+        let reasons: Vec<&Value> = (1..=3).map(|i| &rounds["rounds"][i]["reason"]).collect();
+        let rejected = json!("Rejected: Price below the floor");
+        assert_eq!(
+            reasons,
+            [&rejected, &Value::Null, &json!("Nothing left to sell.")]
+        );
+        // No order in round 2; round 3 is not ended by round 2's verdict (not read in round 3).
+        let orders: Vec<usize> = (1..=4).map(|r| rig.calls("execution", r)).collect();
+        assert_eq!(orders, [1, 0, 1, 1]);
+        // The analyst is handed the fill price of the last round that sold.
+        for (round, fill) in [(3, "fill@101"), (4, "fill@103")] {
+            let a = rig.value(&s, "analyst", round).await?;
+            assert!(a.contains(fill), "round {round}: {a}");
+        }
+        rig.d.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limit_or_a_rule_after_a_step_ends_the_session_and_its_reason_is_stored_masked()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let hold = root.join("hold_a");
+    let extra = [(
+        "a",
+        format!(
+            "HOLD_IN_ROUND 1 WHILE {}\nANSWER_IN_ROUND 1 sold KEY_SHAPED",
+            hold.display()
+        ),
+    )];
+    let rig = Rig::boot(&root, &extra).await?;
+    let until = json!({"kind": "until_stopped", "max_rounds": 5});
+    let rule = json!([{"when": "a.text != \"\"", "ends": "session", "reason": "Rule 1: {a.text}"}]);
+    let limit = |kind: &str| json!({"cause": "limit", "kind": kind});
+    // (the repeat, `a` ends while the session pauses, the status, the cause, the reason, the
+    // round's ending); each answer uses 15 tokens, and every case ends after the step `one`.
+    let cases = [
+        (
+            json!({"mode": until, "max_duration_ms": 2000}),
+            true,
+            SessionStatus::StoppedAtLimit,
+            limit("wall_clock"),
+            "Time limit of 2 seconds reached.",
+            "stopped",
+        ),
+        (
+            json!({"mode": until, "max_tokens": 10}),
+            false,
+            SessionStatus::StoppedAtLimit,
+            limit("token_budget"),
+            "Limit of 10 tokens reached.",
+            "stopped",
+        ),
+        // A rule and a limit both hold after `one`: the rule decides.
+        (
+            json!({"mode": until, "max_tokens": 10, "rules": rule}),
+            false,
+            SessionStatus::Stopped,
+            json!({"cause": "rule", "index": 0}),
+            "Rule 1: sold [secret removed]",
+            "ended_by_rule",
+        ),
+    ];
+    for (repeat, paused, status, cause, reason, ending) in cases {
+        let _ = std::fs::remove_file(root.join("hold_a.held"));
+        if paused {
+            std::fs::write(&hold, "")?;
+        }
+        let sid = started(&rig, repeat.clone()).await?;
+        if paused {
+            // The time counts from the session's start, the pause included.
+            wait_for_file(&root.join("hold_a.held")).await?;
+            let (code, body) = post(&rig, &sid, "pause", json!({})).await?;
+            assert!(code.is_success(), "{body}");
+            std::fs::remove_file(&hold)?;
+            rig.wait(&sid, |s| s.status == SessionStatus::Paused)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+            let (code, body) = post(&rig, &sid, "resume", json!({})).await?;
+            assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+        }
+        let s = rig.wait(&sid, |s| s.status.is_ended_like()).await?;
+        assert_eq!(s.status, status, "{repeat}");
+        // No step starts after the one the session ended at.
+        assert_eq!((rig.calls("b", 1), rig.calls("c", 1)), (0, 0), "{repeat}");
+        // The reason, masked where it quotes a key, in the event, the session and the round's row.
+        let stop = serde_json::to_value(&s.stop)?;
+        assert_eq!((&stop["cause"], &stop["reason"]), (&cause, &json!(reason)));
+        let logged: Vec<_> = (rig.events(&s).await?.into_iter())
+            .filter_map(|e| {
+                let SessionEvent::RoundEnded { reason, .. } = e else {
+                    return None;
+                };
+                Some(reason)
+            })
+            .collect();
+        assert_eq!(logged, [Some(reason.to_owned())]);
+        let rounds = rig.get(&format!("/api/sessions/{sid}/rounds")).await?;
+        let row = &rounds["rounds"][0];
+        assert_eq!(
+            (&row["ending"], &row["reason"]),
+            (&json!(ending), &json!(reason))
+        );
+        let store = rig.store().await?;
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_rounds WHERE session_id = ?1
+             AND (reason LIKE '%sk-ant-%' OR summary_json LIKE '%sk-ant-%')",
+        )
+        .bind(sid.as_str())
+        .fetch_one(store.db().pool())
+        .await?;
+        assert_eq!(leaked, 0);
+    }
     rig.d.shutdown().await;
     Ok(())
 }
