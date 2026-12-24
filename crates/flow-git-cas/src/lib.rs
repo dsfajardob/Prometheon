@@ -32,8 +32,8 @@ pub use leases::{
     upsert_lease,
 };
 pub use repo_inspect::{
-    RepoPreflightFacts, confirm_git_init, inspect_repo_facts, list_branches, preview_git_init,
-    require_git_identity,
+    RepoPreflightFacts, confirm_git_init, inspect_repo_facts, lfs_tracked_paths, list_branches,
+    preview_git_init, require_git_identity,
 };
 pub use worktree::{
     DEFAULT_LEASE_TTL_MS, GitWorktreeDriver, SharedRepoLocks, parse_producer_node_from_ref,
