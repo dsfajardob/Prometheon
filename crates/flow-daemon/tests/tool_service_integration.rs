@@ -357,20 +357,18 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
     Ok(())
 }
 
-/// The asset tools not served yet are offered to no run, not even one granted all five, and a
-/// call to one is answered with a refusal; the two template tools are offered.
+/// The asset tool not served yet (`ask_for_picture`) is offered to no run, not even one granted
+/// all five, and a call to it is answered with a refusal; the other four are offered.
 #[tokio::test]
 async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused() -> TestResult {
     let f = fixture().await?;
-    let asset_tools = [
-        (AgentToolName::MakePicture, "make_picture"),
-        (AgentToolName::AskForPicture, "ask_for_picture"),
-        (AgentToolName::SaveAsset, "save_asset"),
-    ];
+    let asset_tools = [(AgentToolName::AskForPicture, "ask_for_picture")];
     let mut granted = vec![
         AgentToolName::GetArtifact,
         AgentToolName::ListTemplates,
         AgentToolName::FillTemplate,
+        AgentToolName::MakePicture,
+        AgentToolName::SaveAsset,
     ];
     granted.extend(asset_tools.iter().map(|(tool, _)| *tool));
     let t = issue(&f, granted, &[], Duration::from_secs(60));
@@ -381,7 +379,13 @@ async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused(
     let listed: Vec<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         listed,
-        ["get_artifact", "list_templates", "fill_template"],
+        [
+            "get_artifact",
+            "list_templates",
+            "fill_template",
+            "make_picture",
+            "save_asset"
+        ],
         "{body}"
     );
     for (_, name) in asset_tools {
