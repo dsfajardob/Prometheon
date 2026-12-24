@@ -100,10 +100,11 @@ const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_in
 const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
 const MIGRATION_EPC006_SESSION_ROUNDS: &str =
     include_str!("../migrations/epc006_session_rounds.sql");
+const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 39;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 40;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1311,6 +1312,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC006_REPLAY_KEYS).await?;
     // One row per round of a session (step 39).
     apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
+    // Change sets of steps without a card, and step comments' turn and round (step 40).
+    apply_additive_migration(pool, MIGRATION_EPC006_CHANGE_SETS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2736,7 +2739,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (39, 39));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (40, 40));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2755,6 +2758,7 @@ mod tests {
             names,
             [
                 "idx_review_comments_session_card_state",
+                "idx_review_comments_step",
                 "review_comments",
                 "sqlite_autoindex_review_comments_1",
             ]
@@ -2781,6 +2785,8 @@ mod tests {
             ("anchor_status", 0),
             ("created_at_ms", 0),
             ("updated_at_ms", 0),
+            ("turn_id", 0),
+            ("round", 0),
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
@@ -3077,6 +3083,88 @@ mod tests {
         assert_eq!(
             in_state_db, 0,
             "HC8: rounds live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_39_gains_the_change_sets_table() -> Result<(), Box<dyn std::error::Error>> {
+        // `apply_additive_migration` splits on `;`, so no comment may hold one.
+        let commented = MIGRATION_EPC006_CHANGE_SETS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
+             ALTER TABLE review_comments DROP COLUMN turn_id;
+             ALTER TABLE review_comments DROP COLUMN round; PRAGMA user_version = 39",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let schema = "SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master
+                      ORDER BY name";
+        let once: Vec<String> = sqlx::query_scalar(schema)
+            .fetch_all(upgraded.pool())
+            .await?;
+        // A second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let twice: Vec<String> = sqlx::query_scalar(schema)
+            .fetch_all(upgraded.pool())
+            .await?;
+        assert_eq!(once, twice);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name IN
+                ('idx_change_sets_turn', 'idx_review_comments_step') ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            indexes,
+            ["idx_change_sets_turn", "idx_review_comments_step"]
+        );
+        let added: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('review_comments')
+             WHERE name IN ('turn_id', 'round') ORDER BY cid",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(added, ["turn_id", "round"]);
+        let insert = |id: &'static str| {
+            sqlx::query(
+                "INSERT INTO change_sets (id, session_id, turn_id, round, attempt, folder_id,
+                    head_sha, recorded_at_utc_ms, record_json)
+                 VALUES (?1, 'ses_1', 'trn_build', 1, 1, 'fld_1', 'b2', 10, '{}')",
+            )
+            .bind(id)
+        };
+        insert("chs_1").execute(upgraded.pool()).await?;
+        // The same head of the same folder is one change set.
+        assert!(insert("chs_2").execute(upgraded.pool()).await.is_err());
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%change_sets%'
+                OR name = 'idx_review_comments_step'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: change sets live only in the workspace store"
         );
         Ok(())
     }

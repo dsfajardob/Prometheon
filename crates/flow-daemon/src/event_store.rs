@@ -83,6 +83,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::QuestionAsked { .. } => "session.question_asked",
             SessionEvent::QuestionRouted { .. } => "session.question_routed",
             SessionEvent::QuestionAnswered { .. } => "session.question_answered",
+            SessionEvent::ChangeSetRecorded { .. } => "session.change_set_recorded",
             SessionEvent::DeliveryStarted { .. } => "session.delivery_started",
             SessionEvent::DeliveryFinished { .. } => "session.delivery_finished",
             SessionEvent::DeliveryTakeBackStarted { .. } => "session.delivery_take_back_started",
@@ -986,6 +987,17 @@ mod tests {
                     finding: "failed".to_owned(),
                 },
                 "session.card_became_regression",
+            ),
+            (
+                SessionEvent::ChangeSetRecorded {
+                    change_set_id: flow_contracts::ChangeSetId::new("chs_1"),
+                    turn_id: TurnId::new("trn_build"),
+                    folder_id: "fld_1".to_owned(),
+                    files: 1,
+                    insertions: 2,
+                    deletions: 0,
+                },
+                "session.change_set_recorded",
             ),
         ];
         for (event, want) in cases {

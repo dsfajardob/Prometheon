@@ -1406,6 +1406,7 @@ function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo 
     case 'conflict': return { wait, files: expectStringArray(rec['files'], `${field}.files`) };
     case 'refused': return { wait, reason: expectString(rec['reason'], `${field}.reason`), files: expectStringArray(rec['files'], `${field}.files`) };
     case 'due': case 'round_integration': case 'final_turn': case 'you': return { wait };
+    case 'review': return { wait, turn_id: expectString(rec['turn_id'], `${field}.turn_id`) };
     default: throw new Error(`${field}.wait is not a known delivery wait`);
   }
 }

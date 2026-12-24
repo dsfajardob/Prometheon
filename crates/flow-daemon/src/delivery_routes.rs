@@ -344,6 +344,7 @@ async fn delivery_status(
                         folder_id: folder.id,
                         delivered: s.delivered,
                         undelivered: s.undelivered,
+                        undelivered_change_sets: None,
                         waiting: s.waiting.map(|w| match w {
                             DeliveryWait::Conflict { files } => {
                                 DeliveryWaitInfo::Conflict { files }
