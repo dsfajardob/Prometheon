@@ -541,6 +541,9 @@ pub struct SessionRunContext {
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// What the round (or, at the session's end, the session) finished and delivered, told
+    /// only to the agents of an after step; `None` for every other run.
+    pub round_report: Option<ComposedPromptPart>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -569,11 +572,12 @@ pub struct BridgeSession {
     pub card_id: Option<CardId>,
 }
 
-/// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
-/// every planned agent node of `flow`, through the invocation prompt composer: each node's
-/// bundle gets them as parts, and its template slots and session context value carry them to
-/// the CLI. A node's pinned plugin context opens those parts and its warnings go on its bundle.
-/// Returns what the bridge needs for the session's invocations.
+/// Puts the session's brief, card, consultable peers, an after step's round report, send-back
+/// feedback and repair message into the prompt of every planned agent node of `flow`, through
+/// the invocation prompt composer: each node's bundle gets them as parts, and its template
+/// slots and session context value carry them to the CLI. A node's pinned plugin context opens
+/// those parts and its warnings go on its bundle. Returns what the bridge needs for the
+/// session's invocations.
 pub fn apply_session_context(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
@@ -699,6 +703,7 @@ pub fn apply_session_context_with_answers(
                 .clone()
                 .filter(|_| !ctx.no_appetite.contains(&node.id)),
         );
+        extra.extend(ctx.round_report.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         extra.extend(
