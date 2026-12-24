@@ -209,7 +209,8 @@ pub(crate) fn coordinator_tool_name(name: &str) -> String {
     }
 }
 
-const SECRET_MARK: &str = "[withheld: it looked like a secret]";
+/// What stands for arguments withheld whole: the same mark as every masked text.
+const SECRET_MARK: &str = flow_engine::SECRET_REMOVED_MARK;
 
 fn is_hidden_char(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))

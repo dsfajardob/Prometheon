@@ -1147,6 +1147,25 @@ mod tests {
             )),
             "Added 2 draft cards from Planner Bot to the Backlog (accept them on the Board to run): C-2, C-3."
         );
+        // A sentence with "Bearer" is kept whole; a token after it is masked in place.
+        let title = "Add Bearer authentication to the API";
+        let added =
+            "Added draft card C-1 to the Backlog from the chat (accept it on the Board to run)";
+        assert_eq!(
+            stored(note_card_added("C-1", title)),
+            format!("{added}: {title}")
+        );
+        let token = format!("{}{}", "abcdefghijklmnop", 7 * 11);
+        assert_eq!(
+            stored(note_card_added(
+                "C-1",
+                &format!("{title} with Bearer {token}")
+            )),
+            format!(
+                "{added}: {title} with Bearer {}",
+                flow_engine::SECRET_REMOVED_MARK
+            )
+        );
     }
 
     #[test]

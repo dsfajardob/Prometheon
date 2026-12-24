@@ -44,7 +44,7 @@ import type {
 } from '@prometheon/contracts';
 import { parseContractInput, parseContractOutput } from './customAgentsClient';
 import { parseFlowAppetitePolicy } from './estimateApiClient';
-import { findSecretPatternMatches } from './secretScan';
+import { findSecretPatternMatches, hasBearerToken } from './secretScan';
 import {
   parseAgentOverride,
   parseEdgeInteraction,
@@ -1058,8 +1058,6 @@ export function parseFlowConfigFile(
   };
 }
 
-const BEARER_TOKEN_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/;
-
 function collectSecretWarningsForText(
   location: string,
   text: string | null | undefined,
@@ -1067,7 +1065,7 @@ function collectSecretWarningsForText(
 ): void {
   if (text === undefined || text === null || text.length === 0) return;
   const patterns = [...findSecretPatternMatches(text)];
-  if (BEARER_TOKEN_REGEX.test(text) && !patterns.includes('bearer-token')) {
+  if (hasBearerToken(text) && !patterns.includes('bearer-token')) {
     patterns.push('bearer-token');
   }
   for (const patternId of patterns) {

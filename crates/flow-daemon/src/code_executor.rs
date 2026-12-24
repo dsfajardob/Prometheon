@@ -77,6 +77,12 @@ pub(crate) fn parse_and_check_code_output(
     Ok(parsed)
 }
 
+/// A code node's stdout masked before it is read: a JSON answer stays JSON (a number after a
+/// key name becomes the string mark), anything else is masked as text.
+fn masked_stdout(raw: &str) -> std::borrow::Cow<'_, str> {
+    flow_engine::mask_json_text(raw)
+}
+
 /// [`NodeExecutor`] for deterministic `NodeKind::Code` nodes (`Python` via `uv`, `Shell` via host shell).
 pub struct CodeExecutor {
     worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
@@ -393,7 +399,7 @@ impl NodeExecutor for CodeExecutor {
         }
 
         let (code, timed_out, cancelled, wait_err, raw_stdout, stderr) = child_res?;
-        let stdout = flow_engine::mask_secrets(&raw_stdout);
+        let stdout = masked_stdout(&raw_stdout);
         let log_asset = seal_stderr(
             self.asset_store.as_ref(),
             self.event_sink.as_ref(),
@@ -1002,6 +1008,23 @@ mod tests {
         };
         assert_eq!(run_key_of(Some(&key)), Some(key.to_string().into()));
         assert_eq!(run_key_of(None), None);
+        Ok(())
+    }
+
+    /// A Data answer with a long number after a key variable's name still passes its check.
+    #[test]
+    fn a_data_answer_with_a_number_after_a_key_name_stays_json() -> Result<(), String> {
+        let name = "DEPLOY_TOKEN";
+        let raw = format!("{{\"{name}\": {}, \"count\": 3}}\n", "1234567890".repeat(2));
+        let fields = [DataFieldDef {
+            name: "count".to_owned(),
+            field_type: flow_contracts::projects_agents::DataFieldType::Number,
+            required: true,
+            description: None,
+        }];
+        let parsed =
+            parse_and_check_code_output(&masked_stdout(&raw), OutputKind::Data, Some(&fields))?;
+        assert_eq!(parsed.json[name], flow_engine::SECRET_REMOVED_MARK);
         Ok(())
     }
 

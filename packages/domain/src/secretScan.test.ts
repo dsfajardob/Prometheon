@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { findSecretPatternMatches } from './secretScan';
+import { findSecretPatternMatches, hasBearerToken } from './secretScan';
 import { BUNDLED_SECRET_PATTERNS } from './generatedDefinitions';
 import {
   expectArray,
@@ -57,6 +57,23 @@ describe('shared secret pattern scanner', () => {
       expect(firstHit, `case text=${JSON.stringify(row.text)}`).toBe(
         row.expected,
       );
+    }
+  });
+});
+
+describe('Bearer token rule', () => {
+  it('keeps a sentence with Bearer and flags a word that looks like a token, as the daemon does', () => {
+    for (const text of [
+      'Add Bearer authentication to the API',
+      'We use Bearer authentication.',
+      'Bearer authentication... or Bearer authorization-)',
+      'Bearer abcdefghijk=',
+    ]) {
+      expect(hasBearerToken(text), text).toBe(false);
+    }
+    const letters = 'abcdefghijklmnop';
+    for (const token of [`${letters}${String(7 * 11)}`, `${letters}.${letters}`, `${letters}==`]) {
+      expect(hasBearerToken(`Authorization: Bearer ${token}`), token).toBe(true);
     }
   });
 });

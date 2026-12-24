@@ -94,6 +94,15 @@ pub async fn run(pool: &SqlitePool, store_db: &Path, fresh: bool, stop: ScrubSto
     }
 }
 
+/// Whether the store open as `pool` (read-only will do) still has old texts to clean: its
+/// cleaning began and is not done. A store without the cleaning's row has none.
+pub async fn pending(pool: &SqlitePool) -> bool {
+    let state = sqlx::query_scalar::<_, String>("SELECT state FROM old_text_scrub WHERE id = 1")
+        .fetch_optional(pool)
+        .await;
+    matches!(state, Ok(Some(state)) if state != "done")
+}
+
 async fn clean(
     pool: &SqlitePool,
     store_db: &Path,

@@ -253,11 +253,24 @@ fn has_bearer_token(text: &str) -> bool {
             .iter()
             .take_while(|&&b| is_bearer_byte(b))
             .count();
-        if token_len >= MIN_BEARER_TOKEN_LEN {
+        let token = &bytes[token_start..token_start + token_len];
+        if token_len >= MIN_BEARER_TOKEN_LEN
+            && (bytes.get(token_start + token_len) == Some(&b'=') || has_token_sign(token))
+        {
             return true;
         }
     }
     false
+}
+
+/// Whether the word after `Bearer` looks like a token, not English ("Bearer authentication"):
+/// a digit, or one of `-._~+/` with a letter or digit after it (a sentence's last `.` is no
+/// sign). An `=` right after the word is one too (`has_bearer_token`). The mask reads the same.
+fn has_token_sign(token: &[u8]) -> bool {
+    token.iter().any(u8::is_ascii_digit)
+        || token
+            .windows(2)
+            .any(|w| !w[0].is_ascii_alphanumeric() && w[1].is_ascii_alphanumeric())
 }
 
 pub(crate) fn is_secret_var_suffix(name: &str) -> bool {

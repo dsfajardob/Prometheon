@@ -18,7 +18,9 @@ use flow_contracts::{
     TelemetryReportingState, TokenUsage, TrackedProcessRecord, TrackedProcessState, UsageScope,
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
-use flow_engine::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
+use flow_engine::{
+    MaskedStream, SECRET_REMOVED_MARK, mask_json_value, mask_secrets, mend_masked_json,
+};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{
@@ -1323,38 +1325,31 @@ pub(crate) fn system_chunk(node_id: &NodeId, text: &str) -> RawLogChunk {
     }
 }
 
-fn mask_json_strings(value: &mut Value) {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        Value::String(text) => {
-            if let Cow::Owned(masked) = mask_secrets(text) {
-                *text = masked;
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                mask_json_strings(item);
-            }
-        }
-        Value::Object(map) => {
-            let entries = std::mem::take(map);
-            for (key, mut val) in entries {
-                mask_json_strings(&mut val);
-                map.insert(mask_secrets(&key).into_owned(), val);
-            }
-        }
-    }
+/// The answer as the step reads it: masked, and JSON again where the stream's mask, which runs
+/// before the answer is parsed, left a bare mark in a JSON answer ([`mend_masked_json`]).
+fn masked_answer_text(text: &str) -> String {
+    let masked = mask_secrets(text);
+    mend_masked_json(&masked).into_owned()
 }
 
-fn mask_json_value(mut value: Value) -> Value {
-    mask_json_strings(&mut value);
-    let Ok(serialized) = serde_json::to_string(&value) else {
-        return value;
-    };
-    match mask_secrets(&serialized) {
-        Cow::Borrowed(_) => value,
-        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or(Value::String(masked)),
+/// The CLI's result object masked value by value ([`mask_json_value`]), each string that holds
+/// a JSON answer mended as [`masked_answer_text`] mends the answer.
+fn masked_result_json(value: Value) -> Value {
+    fn mend(value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if let Cow::Owned(mended) = mend_masked_json(text) {
+                    *text = mended;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(mend),
+            Value::Object(map) => map.values_mut().for_each(mend),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
     }
+    let mut value = mask_json_value(value);
+    mend(&mut value);
+    value
 }
 
 fn mask_quota_status(status: QuotaStatus) -> QuotaStatus {
@@ -1913,8 +1908,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             exit_code,
             token_usage: summary.token_usage,
             quota_status: mask_quota_status(summary.quota_status),
-            stdout_json: stdout_json.map(mask_json_value),
-            stdout_text: mask_secrets(&stdout_text).into_owned(),
+            stdout_json: stdout_json.map(masked_result_json),
+            stdout_text: masked_answer_text(&stdout_text),
             captured_files,
         })
     }

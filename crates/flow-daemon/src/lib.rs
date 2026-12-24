@@ -211,6 +211,11 @@ pub struct RunningDaemon {
     /// The start-up pass over card branches ([`card_git::spawn_boot_refresh`]) and its stop.
     card_git_boot: JoinHandle<()>,
     card_git_stop: CancellationToken,
+    /// The start-up pass that upgrades older workspace stores
+    /// ([`WorkspaceStores::upgrade_at_boot`]), its stop, and the token it cancels when done.
+    store_upgrade_boot: JoinHandle<()>,
+    store_upgrade_stop: CancellationToken,
+    store_upgrade_done: CancellationToken,
     /// Periodic 60-second workspace orphan reaper task and its cancellation token.
     orphan_reaper_task: JoinHandle<()>,
     orphan_reaper_stop: CancellationToken,
@@ -240,6 +245,11 @@ impl RunningDaemon {
         self.router.clone()
     }
 
+    /// Waits until the start-up pass that upgrades older workspace stores is over.
+    pub async fn boot_upgrades_done(&self) {
+        self.store_upgrade_done.cancelled().await;
+    }
+
     /// Returns a reference to the live [`AppState`] (SQLite DB, directory lock, and [`RunManager`]).
     #[must_use]
     pub fn state(&self) -> &AppState {
@@ -251,6 +261,11 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // The pass over older stores ends after the workspace it is upgrading.
+        self.store_upgrade_stop.cancel();
+        if let Err(err) = self.store_upgrade_boot.await {
+            tracing::warn!(error = %err, "the start-up store upgrade panicked or was aborted");
+        }
         // The start-up pass over card branches stops with the git it runs.
         self.card_git_stop.cancel();
         if let Err(err) = self.card_git_boot.await {
@@ -599,6 +614,27 @@ async fn start_daemon_inner(
             .await
     });
 
+    // A store older than this Prometheon reads as unavailable until a write upgrades it, so the
+    // workspaces known at start are upgraded in the background, one at a time (a GET never
+    // writes). Workspaces added later upgrade at their first write.
+    let known = state.db.list_workspaces().await.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "could not list workspaces to upgrade at start");
+        Vec::new()
+    });
+    let (store_upgrade_stop, store_upgrade_done) =
+        (CancellationToken::new(), CancellationToken::new());
+    let store_upgrade_boot = {
+        let (stores, stop, done) = (
+            Arc::clone(&state.workspaces),
+            store_upgrade_stop.clone(),
+            store_upgrade_done.clone(),
+        );
+        tokio::spawn(async move {
+            let _done = done.drop_guard();
+            stores.upgrade_at_boot(known, &stop).await;
+        })
+    };
+
     // Card branches changed while the daemon was off are stored in the background (a GET
     // only reads them); start-up never waits for Git.
     let card_git_stop = CancellationToken::new();
@@ -632,6 +668,9 @@ async fn start_daemon_inner(
         trigger_stop,
         card_git_boot,
         card_git_stop,
+        store_upgrade_boot,
+        store_upgrade_stop,
+        store_upgrade_done,
         orphan_reaper_task,
         orphan_reaper_stop,
         daily_backup_task,

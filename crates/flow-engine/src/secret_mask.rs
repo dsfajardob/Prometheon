@@ -259,7 +259,10 @@ enum Class {
     Value,
 }
 
-/// A run that is a key at a length (and a digit) or after `HOLD_LIMIT` bytes undecided.
+/// A run that is a key at a length (and a digit) or after `HOLD_LIMIT` bytes undecided. A
+/// Bearer token's "digit" is any sign the scan's `has_token_sign` reads: a digit, a mark of
+/// `-._~+/` with a letter or digit after it (`punct`: the last byte was such a mark), or an `=`
+/// right after a word long enough.
 #[derive(Default)]
 struct Run {
     start: usize,
@@ -267,6 +270,7 @@ struct Run {
     min: usize,
     digit: bool,
     need_digit: bool,
+    punct: bool,
     hit: bool,
     class: Class,
 }
@@ -289,12 +293,25 @@ impl Run {
         let takes = match self.class {
             Class::Shape(charset) if !self.hit => matches_charset(byte, charset),
             Class::Shape(_) => is_key_byte(byte),
-            Class::Bearer => is_bearer_byte(byte) || (self.hit && byte == b'='),
+            Class::Bearer => {
+                is_bearer_byte(byte) || (byte == b'=' && (self.hit || self.len >= self.min))
+            }
             Class::Value if self.hit => byte.is_ascii_graphic() && !VALUE_ENDS.contains(&byte),
             Class::Value => is_value_byte(byte),
         };
         if takes && !self.hit {
-            (self.len, self.digit) = (self.len + 1, self.digit || byte.is_ascii_digit());
+            let sign = match self.class {
+                Class::Bearer => {
+                    let after_mark = std::mem::replace(
+                        &mut self.punct,
+                        !byte.is_ascii_alphanumeric() && byte != b'=',
+                    );
+                    byte == b'=' || (after_mark && byte.is_ascii_alphanumeric())
+                }
+                Class::Shape(_) | Class::Value => false,
+            };
+            self.len += 1;
+            self.digit = self.digit || sign || byte.is_ascii_digit();
             return self.decide(pos);
         }
         if takes { Fed::Drop(pos) } else { Fed::Dead }
@@ -379,7 +396,7 @@ impl Cand {
                 At::BeforeSep if matches!(byte, b' ' | b'\t') => (At::BeforeSep, true),
                 At::Gap(_) if matches!(byte, b' ' | b'\t') => (At::Gap(true), true),
                 At::Gap(true) if is_bearer_byte(byte) => {
-                    self.run = Some(Run::new(pos, Class::Bearer, MIN_BEARER_TOKEN_LEN, false));
+                    self.run = Some(Run::new(pos, Class::Bearer, MIN_BEARER_TOKEN_LEN, true));
                     (At::Run, false)
                 }
                 At::Pre(..) if is_value_byte(byte) => {
@@ -680,6 +697,62 @@ mod tests {
             ] {
                 assert_eq!(checked(&text), want);
             }
+        }
+    }
+
+    /// A word after `Bearer` is a token only when it looks like one (a digit, an inner mark of
+    /// `-._~+/`, or `=` after it): the sentence stays whole, however it is cut; a token goes.
+    #[test]
+    fn a_bearer_token_needs_a_sign_so_a_sentence_stays_whole() {
+        const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        for text in [
+            "Add Bearer authentication to the API",
+            "We use Bearer authentication.",
+            "Bearer authentication... or Bearer authorization-)",
+            "{\"title\":\"Add Bearer authentication to the API\"}",
+        ] {
+            assert_eq!(checked(text), text);
+            assert!(collect_secret_pattern_hits(text).is_empty(), "{text}");
+            let bytes = text.as_bytes();
+            for i in 0..=bytes.len() {
+                assert_eq!(stream(&[&bytes[..i], &bytes[i..]]).0, bytes, "cut at {i}");
+            }
+        }
+        let mut g = Gen(9);
+        let digit = format!("{}{}", g.text(LETTERS, 16), g.value(LOWER, 4));
+        let dotted = format!("{}.{}", g.text(LETTERS, 10), g.text(LETTERS, 10));
+        let padded = format!("{}==", g.text(LETTERS, 16));
+        for token in [&digit, &dotted, &padded] {
+            assert_eq!(
+                checked(&format!("Use Bearer {token} for it.")),
+                format!("Use Bearer {MARK} for it.")
+            );
+        }
+        // Too short for a token, even with a sign.
+        let short = format!("Bearer {}=", g.text(LETTERS, 11));
+        assert_eq!(checked(&short), short);
+        // The mask and the scan agree on words and signs put together at random.
+        let atoms = [
+            "Bearer ",
+            "authentication",
+            "abcdef",
+            ".",
+            "-",
+            "/",
+            "=",
+            "7",
+            " ",
+            "\n",
+        ];
+        for _ in 0..3000 {
+            let text: String = (0..1 + g.below(10))
+                .map(|_| atoms[g.below(atoms.len())])
+                .collect();
+            let masked = checked(&text);
+            assert_eq!(masked != text, hit(&text) > 0, "{text:?} -> {masked:?}");
+            let bytes = text.as_bytes();
+            let i = g.below(bytes.len() + 1);
+            assert_eq!(stream(&[&bytes[..i], &bytes[i..]]).0, masked.as_bytes());
         }
     }
 

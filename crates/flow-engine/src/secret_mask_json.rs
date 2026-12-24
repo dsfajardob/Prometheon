@@ -49,6 +49,51 @@ pub fn mask_json_value(value: Value) -> Value {
     }
 }
 
+/// A JSON text that was masked as plain text before it was read (a CLI's stream is masked as it
+/// arrives, and its answer is JSON inside a JSON string) made JSON again: a bare mark where a
+/// value stood after a key name (`"NAME": [secret removed]`, a number the mask removed for its
+/// name) becomes the string mark, as [`mask_json_text`] gives it. Borrows when that is not the
+/// case or the text then still is no JSON object or array.
+#[must_use]
+pub fn mend_masked_json(text: &str) -> Cow<'_, str> {
+    let lead = text.trim_start().as_bytes().first();
+    if !text.contains(SECRET_REMOVED_MARK) || !matches!(lead, Some(b'{' | b'[')) || parses(text) {
+        return Cow::Borrowed(text);
+    }
+    let (bytes, mark) = (text.as_bytes(), SECRET_REMOVED_MARK.as_bytes());
+    let (mut out, mut i, mut in_string, mut escaped) = (Vec::new(), 0, false, false);
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let after_name = || {
+            let before = out.iter().rev().find(|b: &&u8| !b.is_ascii_whitespace());
+            before == Some(&b':')
+        };
+        if !in_string && bytes[i..].starts_with(mark) && after_name() {
+            out.push(b'"');
+            out.extend_from_slice(mark);
+            out.push(b'"');
+            i += mark.len();
+            continue;
+        }
+        (in_string, escaped) = match (in_string, escaped, byte) {
+            (true, false, b'\\') => (true, true),
+            (true, false, b'"') | (false, _, b'"') => (!in_string, false),
+            (state, _, _) => (state, false),
+        };
+        out.push(byte);
+        i += 1;
+    }
+    match String::from_utf8(out) {
+        Ok(mended)
+            if serde_json::from_str::<Value>(&mended)
+                .is_ok_and(|value| value.is_object() || value.is_array()) =>
+        {
+            Cow::Owned(mended)
+        }
+        Ok(_) | Err(_) => Cow::Borrowed(text),
+    }
+}
+
 fn parses(text: &str) -> bool {
     serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
 }
@@ -146,6 +191,37 @@ mod tests {
         assert_eq!(back["env"][name.as_str()], MARK);
         assert_eq!(back["rows"][0]["SERVICE_TOKEN"], MARK);
         assert_eq!(mask_json_value(doc), back);
+    }
+
+    #[test]
+    fn a_json_answer_masked_as_text_reads_as_json_again() {
+        let (key, name) = key_and_name();
+        let number = "1234567890".repeat(2);
+        let answer =
+            format!("{{\"{name}\": {number},\n \"note\": \"use {key} : x\", \"count\": 3}}");
+        // The stream masks the CLI's line, the answer is a JSON string in it.
+        let line = json!({ "result": answer }).to_string();
+        let masked = mask_secrets(&line);
+        let read = parsed(&masked)["result"].as_str().map(str::to_owned);
+        let Some(read) = read else {
+            panic!("the line still parses: {masked}")
+        };
+        assert!(!parses(&read), "the plain mask breaks the answer: {read}");
+        let back = parsed(&mend_masked_json(&read));
+        assert_eq!(
+            back,
+            json!({ name.as_str(): MARK, "note": format!("use {MARK} : x"), "count": 3 })
+        );
+        assert_eq!(back, parsed(&mask_json_text(&answer)));
+        // Text that is JSON already, or that is no JSON object, comes back as it was.
+        for kept in [
+            "{\"a\": 1}",
+            "[secret removed]",
+            "note: [secret removed]",
+            "{ A: [secret removed] }",
+        ] {
+            assert!(matches!(mend_masked_json(kept), Cow::Borrowed(_)), "{kept}");
+        }
     }
 
     #[test]

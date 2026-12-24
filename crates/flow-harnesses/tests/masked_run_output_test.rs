@@ -644,3 +644,90 @@ async fn preserves_key_free_stream_byte_for_byte_including_unterminated_final_li
     assert_eq!(outcome.stdout_text, expected);
     Ok(())
 }
+
+/// EPC-018 epic gate R2: a Data answer with a long number after a key variable's name. The stream
+/// masks the CLI's line before it is read, and the answer is JSON inside that line's `result`
+/// string: it still reads as a JSON object, passes the Data check, and holds the mark there.
+#[tokio::test]
+async fn a_data_answer_with_a_number_after_a_key_name_still_reads_as_json() -> TestResult {
+    use flow_contracts::projects_agents::{DataFieldDef, DataFieldType};
+    let secrets = build_runtime_secrets()?;
+    let tmp = TempDir::new()?;
+    let (name, number) = (&secrets.var_name, "1234567890".repeat(2));
+    let answer = format!(
+        "{{\"{name}\": {number}, \"note\": \"use {}\", \"count\": 3}}",
+        secrets.single_key
+    );
+    let line = json!({ "type": "result", "result": answer, "usage": { "input_tokens": 3, "output_tokens": 2 } });
+    let (req, log_file) = make_request(
+        &tmp.path().join("ws"),
+        "run_data_01",
+        Some(HarnessId::new("ClaudeCode")),
+        &[line.to_string()],
+        Vec::new(),
+    )?;
+    let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);
+    let outcome = HeadlessHarnessAdapter::default()
+        .execute(req, log_tx, CancellationToken::new())
+        .await?;
+    while log_rx.recv().await.is_some() {}
+
+    let value: Value = serde_json::from_str(&outcome.stdout_text)?;
+    let field = |name: &str, field_type| DataFieldDef {
+        name: name.to_owned(),
+        field_type,
+        required: true,
+        description: None,
+    };
+    let fields = [
+        field("count", DataFieldType::Number),
+        field("note", DataFieldType::Text),
+    ];
+    let findings = flow_engine::output_checks::data_field_findings(&fields, &value);
+    assert!(findings.is_empty(), "{findings:?}");
+    let note = format!("use {SECRET_REMOVED_MARK}");
+    let want = json!({ name.as_str(): SECRET_REMOVED_MARK, "note": note, "count": 3 });
+    assert_eq!(value, want);
+    let result = (outcome.stdout_json.as_ref()).and_then(|j| j["result"].as_str());
+    assert_eq!(
+        serde_json::from_str::<Value>(result.ok_or("no result")?)?,
+        want
+    );
+    let log = std::fs::read_to_string(&log_file)?;
+    assert_clean("run log file", &log, &secrets, true);
+    assert!(!log.contains(&number) && !outcome.stdout_text.contains(&number));
+    Ok(())
+}
+
+/// EPC-018 epic gate R1: "Bearer" and a plain word is a sentence and stays whole in the run log
+/// and the answer; a token after "Bearer" (built here, with a digit) is masked.
+#[tokio::test]
+async fn a_bearer_sentence_stays_whole_in_the_run_log_and_a_bearer_token_goes() -> TestResult {
+    let tmp = TempDir::new()?;
+    let token = format!("{}{}", "abcdefghijklmnop", 7 * 11);
+    let sentence = "Add Bearer authentication to the API";
+    let said = format!("{sentence}; send Bearer {token}");
+    let script = [
+        json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": said }] } })
+            .to_string(),
+        json!({ "type": "result", "result": sentence }).to_string(),
+    ];
+    let (req, log_file) = make_request(
+        &tmp.path().join("ws"),
+        "run_bearer_01",
+        Some(HarnessId::new("ClaudeCode")),
+        &script,
+        Vec::new(),
+    )?;
+    let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);
+    let outcome = HeadlessHarnessAdapter::default()
+        .execute(req, log_tx, CancellationToken::new())
+        .await?;
+    while log_rx.recv().await.is_some() {}
+    let log = std::fs::read_to_string(&log_file)?;
+    let kept = format!("{sentence}; send Bearer {SECRET_REMOVED_MARK}");
+    assert!(log.contains(&kept) && !log.contains(&token), "{log}");
+    assert!(log.contains(&format!("\"result\":\"{sentence}\"")), "{log}");
+    assert_eq!(outcome.stdout_text, sentence);
+    Ok(())
+}

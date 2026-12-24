@@ -234,8 +234,9 @@ program can print:
   embedded in a URL; PGP private key blocks; dotted tokens assigned to a key variable whose head
   before the first dot is shorter than 16 characters (or has no digit); keys or assignments split
   across an ANSI color code or a line break; and private-key body lines that sit behind a line
-  prefix.
-- **Accepted false positives:** `Bearer` followed by a 12-letter (or longer) ordinary word, and
-  any 16-character (or longer) alphanumeric identifier containing a digit when assigned to an
-  upper-case `*_KEY` (or `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_PASS`, `*_AUTH`,
-  `*_CREDENTIAL`) variable, are masked as `[secret removed]`.
+  prefix; a `Bearer` token of letters only (a token must hold a digit, one of `-._~+/` with a
+  letter or digit after it, or end in `=`, so "Bearer authentication" stays a sentence).
+- **Accepted false positives:** a 12-character (or longer) word with such a sign after `Bearer`
+  (`Bearer self-signed-certificates`), and any 16-character (or longer) alphanumeric identifier
+  containing a digit when assigned to an upper-case `*_KEY` (or `*_TOKEN`, `*_SECRET`,
+  `*_PASSWORD`, `*_PASS`, `*_AUTH`, `*_CREDENTIAL`) variable, are masked as `[secret removed]`.
