@@ -69,6 +69,7 @@ pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod sub_runs;
+pub mod subflow_validation;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;

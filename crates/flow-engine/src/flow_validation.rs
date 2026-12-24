@@ -18,6 +18,7 @@ use crate::{
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
     flow_context::node_contracts,
     session_engine::rounds::{repeat_problem_text, repeat_problems},
+    subflow_validation::TALK_LINE_INTO_SUBFLOW,
     validator::validate_flow,
 };
 
@@ -339,9 +340,14 @@ impl<'a> V<'a> {
         let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
             self.disabled(n)
         });
+        let flow_steps =
+            crate::subflow_validation::subflow_node_problems(self.graph, self.ctx.agents, &|n| {
+                self.disabled(n)
+            });
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
             .chain(named)
+            .chain(flow_steps)
         {
             match found.severity {
                 ValidationSeverity::Error => self.errors.push(found),
@@ -710,12 +716,16 @@ impl<'a> V<'a> {
             }
             let mut ok = true;
             for ep in [from, to] {
-                if !self
-                    .nodes
-                    .get(ep)
-                    .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }) && !self.disabled(n))
-                {
-                    ok = false;
+                let kind = (self.nodes.get(ep).copied())
+                    .filter(|n| !self.disabled(n))
+                    .map(|n| &n.kind);
+                if matches!(kind, Some(NodeKind::Agent { .. })) {
+                    continue;
+                }
+                ok = false;
+                if ep == to && matches!(kind, Some(NodeKind::SubFlow { .. })) {
+                    err!(self, "talk_line_into_subflow", TALK_LINE_INTO_SUBFLOW, edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
+                } else {
                     err!(self, "invalid_talk_line_endpoint", format!("Bad '{ep}'"), edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
                 }
             }
