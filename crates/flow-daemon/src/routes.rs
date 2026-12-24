@@ -637,6 +637,8 @@ pub fn build_router(
         .merge(crate::artifacts_routes::artifacts_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
+        .merge(crate::inside_routes::inside_router())
+        .merge(crate::process_command_routes::process_command_router())
         .merge(crate::conversations_routes::conversations_router())
         .merge(crate::limits_routes::limits_router())
         .merge(crate::session_ws_routes::session_ws_router())

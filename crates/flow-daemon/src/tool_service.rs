@@ -27,8 +27,9 @@ use flow_contracts::{
     AssetStore, Blake3Hash, CardId, DashboardPointRecord, FlowAgentBindingDef, GetArtifactToolArgs,
     NodeId, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
     PluginToolOutcome, ReportKpiToolArgs, RunId, RunTicket, SaveArtifactToolArgs, SessionId,
-    SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
-    WORKSPACE_DIR_NAME, WorkspacePaths, is_safe_relative_path, now_utc_ms,
+    SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs,
+    ToolCallRecord, ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, WorkspacePaths,
+    is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
 };
@@ -406,9 +407,53 @@ impl AgentToolService {
         if let Some(why) = refusal(&args) {
             return Ok(refused(why));
         }
-        let live = self.live_of(raw_ticket);
-        let sent = live.map(|tx| tx.try_send(LiveInput::Report(cleaned(args))));
-        Ok(match sent {
+        Ok(self.send_live(raw_ticket, LiveInput::Report(cleaned(args))))
+    }
+
+    /// `task_sub_started`, offered to every ticket as `task_progress` is: the agent names a
+    /// sub-agent of its own run ([`SubAgentStart`]).
+    pub fn task_sub_started(
+        &self,
+        raw_ticket: &str,
+        args: Value,
+    ) -> Result<ToolReply, ToolCallError> {
+        self.task_sub(raw_ticket, parse(args).map(SubAgentStreamEvent::Started))
+    }
+
+    /// `task_sub_ended`: the agent says that a sub-agent of its own run ended ([`SubAgentEnd`]).
+    pub fn task_sub_ended(
+        &self,
+        raw_ticket: &str,
+        args: Value,
+    ) -> Result<ToolReply, ToolCallError> {
+        self.task_sub(raw_ticket, parse(args).map(SubAgentStreamEvent::Ended))
+    }
+
+    /// The event goes to the inside fold of the ticket's attempt, which takes it as it takes a
+    /// line of the CLI: the `sub_runs` row first, then its session event. No tool call row.
+    fn task_sub(
+        &self,
+        raw_ticket: &str,
+        event: Result<SubAgentStreamEvent, ToolReply>,
+    ) -> Result<ToolReply, ToolCallError> {
+        self.context(raw_ticket)
+            .ok_or(ToolCallError::Unauthorized)?;
+        let event = match event {
+            Ok(event) => event,
+            Err(reply) => return Ok(reply),
+        };
+        let (SubAgentStreamEvent::Started(SubAgentStart { cli_ref, .. })
+        | SubAgentStreamEvent::Ended(SubAgentEnd { cli_ref, .. })
+        | SubAgentStreamEvent::Activity { cli_ref, .. }) = &event;
+        if cli_ref.trim().is_empty() {
+            return Ok(refused("cli_ref names the sub-agent and cannot be empty."));
+        }
+        Ok(self.send_live(raw_ticket, LiveInput::SubAgent(Box::new(event))))
+    }
+
+    /// Hands `input` to the running attempt of the ticket; a full channel drops it.
+    fn send_live(&self, raw_ticket: &str, input: LiveInput) -> ToolReply {
+        match self.live_of(raw_ticket).map(|tx| tx.try_send(input)) {
             Some(Ok(())) => reply(&AgentToolResult::Accepted { note: None }, false),
             Some(Err(TrySendError::Full(_))) => {
                 refused("Too many reports at once; this one was dropped.")
@@ -416,7 +461,7 @@ impl AgentToolService {
             Some(Err(TrySendError::Closed(_))) | None => {
                 refused("This run shows no live activity now.")
             }
-        })
+        }
     }
 
     /// Drops the ticket (the run's process exited), cancels the plugin calls still running for

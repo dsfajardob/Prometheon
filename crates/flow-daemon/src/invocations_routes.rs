@@ -207,7 +207,7 @@ async fn invocations_everywhere(
     Ok(known.then_some(out))
 }
 
-fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
+pub(crate) fn blob_ref(hash: String, size_bytes: u64, mime: &str) -> InspectableBlobRef {
     InspectableBlobRef {
         download_url: format!("/api/assets/{hash}"),
         blake3_hash: Blake3Hash::new(hash),

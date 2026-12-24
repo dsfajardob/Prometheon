@@ -1,0 +1,5 @@
+This is a short test of your tools. Do exactly this and nothing else:
+1. Start two sub-agents (use your sub-agent, task or delegation tool). The first one gets this task: "Read the file notes.txt and reply with its first line." Start this one in the background if your tool allows it. The second one gets this task: "Count the files in this folder, hidden ones left out, and reply with the number."
+2. While they work, run this shell command yourself and wait for it to finish: sleep 10 && echo slept
+3. When both sub-agents have replied and the command has finished, reply with one line: done, then the first line of notes.txt, then the file count.
+If you have no way to start a sub-agent, say so in one line, then do the two tasks and step 2 yourself.

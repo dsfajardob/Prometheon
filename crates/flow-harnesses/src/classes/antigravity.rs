@@ -1,7 +1,8 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    ReportMeter, ReportTone, StreamSource, TelemetryReportingState, UsageScope,
+    ReportMeter, ReportTone, StreamSource, SubAgentStart, SubAgentStreamEvent,
+    TelemetryReportingState, UsageScope, live_line,
 };
 use serde_json::{Map, Value};
 
@@ -17,6 +18,13 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// Read-only folders (`read_only_dirs`) are not passed: `agy --help` shows no write-deny form at the
 /// checked version, so the class does not advertise read-only folders. Even with one, a shell tool
 /// could still write there.
+///
+/// An agent run asks for `--output-format stream-json`, which `agy --help` lists at the checked
+/// version (1.6.1): it prints the run's steps, its sub-agents among them, and ends with the
+/// object `--output-format json` prints alone (`tests/fixtures/subagents/README.md`). The class
+/// offers no sub-agent switch (`sub_agents` stays false in [`HarnessCapabilities`]): agy starts
+/// sub-agents with its `invoke_subagent` tool and the class knows no flag of 1.6.1 that takes
+/// that tool away, so a run asks it nothing about them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AntigravityHarness;
 
@@ -59,7 +67,7 @@ impl_cli_harness_backend! {
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
-            let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
+            let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
             // `agy 1.6.1 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
             // not forwarded as a CLI option.
@@ -81,11 +89,22 @@ impl_cli_harness_backend! {
             parse_structured_or_text_line(line, source, parse_antigravity_json)
         }
 
-        /// `--output-format json` prints one object when the run ends: nothing is known before it.
-        /// That its usage is summed over the run's responses (`num_turns` of them) is assumed, not
-        /// checked against the CLI.
+        /// The tokens come once, as the last `result` line's total. In the recording it is the
+        /// sum of the run's `agent_response` steps, every count of it; the `usage` of those steps
+        /// is not read, so no token counts before the end or twice.
         fn live_usage_reporting(&self) -> TelemetryReportingState {
             TelemetryReportingState::NotReportedUntilEnd
+        }
+
+        fn reports_sub_agents(&self) -> bool {
+            true
+        }
+
+        fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+                return Vec::new();
+            };
+            antigravity_sub_agent_event(&map).into_iter().collect()
         }
 
         fn output_parsers(&self) -> &'static [&'static str] {
@@ -317,7 +336,41 @@ fn parse_antigravity_json(
             other => ev_unknown_event(other, trimmed),
         };
     }
+    if let Some(kind) = map.get("event").and_then(Value::as_str) {
+        return parse_antigravity_stream_line(kind, map, trimmed, source);
+    }
+    parse_antigravity_object(map, trimmed, source)
+}
 
+/// One line of `--output-format stream-json` (1.6.1). `init` names the conversation. `result`
+/// holds the object `--output-format json` prints alone, with the same keys, and is read as that
+/// object. A `step_update` gives the run nothing: the `usage` of an `agent_response` step is
+/// inside the result's total, its `text_delta` pieces make the result's `response`, and a
+/// sub-agent's step is read by [`antigravity_sub_agent_event`].
+fn parse_antigravity_stream_line(
+    kind: &str,
+    map: &Map<String, Value>,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    match kind {
+        "init" => ev_session_started(first_non_empty_str(map, &["conversation_id"]), None),
+        "step_update" => Vec::new(),
+        "result" => match map.get("result").and_then(Value::as_object) {
+            Some(result) => parse_antigravity_object(result, trimmed, source),
+            None => ev_unknown_event(kind, trimmed),
+        },
+        other => ev_unknown_event(other, trimmed),
+    }
+}
+
+/// The run's answer, usage and status: the one object `--output-format json` prints when the
+/// run ends, or the `result` of the stream's last line.
+fn parse_antigravity_object(
+    map: &Map<String, Value>,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
     if !map.contains_key("status")
         && !map.contains_key("response")
         && !map.contains_key("conversation_id")
@@ -364,13 +417,54 @@ fn parse_antigravity_json(
     events
 }
 
+/// What one line says about a sub-agent, as 1.6.1 prints it with `--output-format stream-json`
+/// (`tests/fixtures/subagents/agy-first.stdout.jsonl`). A `step_update` of `step_type`
+/// `subagent` (an `invoke_subagent` call) is one sub-agent, known by its `step_index` in the
+/// run's `conversation_id`. `ACTIVE` starts it with the `type_name`, `role` and `initial_prompt`
+/// of its `subagent_info.subagents` entry (read only when there is exactly one). Nothing ends
+/// it: the step's `DONE` (0.97 s and 0.75 s in the recording, while the run went on) is the
+/// return of the call that started it, not the end of its work, which the stream never states;
+/// the fold closes it when the run ends. It works in a conversation of its own whose steps the
+/// stream does not print, so nothing of its activity and none of its tokens are known here.
+fn antigravity_sub_agent_event(map: &Map<String, Value>) -> Option<SubAgentStreamEvent> {
+    if map.get("event").and_then(Value::as_str) != Some("step_update") {
+        return None;
+    }
+    let step = map.get("step_update")?.as_object()?;
+    let field = |key: &str| step.get(key).and_then(Value::as_str);
+    if field("step_type") != Some("subagent") || field("state") != Some("ACTIVE") {
+        return None;
+    }
+    let cli_ref = live_line(&format!(
+        "{}#{}",
+        first_non_empty_str(step, &["conversation_id"])?,
+        step.get("step_index")?.as_u64()?
+    ));
+    let only = step
+        .get("subagent_info")
+        .and_then(|info| info.get("subagents"))
+        .and_then(Value::as_array)
+        .and_then(|list| match list.as_slice() {
+            [only] => only.as_object(),
+            _ => None,
+        });
+    let text = |key: &str| only.and_then(|entry| first_non_empty_str(entry, &[key]));
+    Some(SubAgentStreamEvent::Started(SubAgentStart {
+        cli_ref,
+        kind: text("type_name").map(live_line),
+        name: text("role").map(live_line),
+        prompt: text("initial_prompt").map(str::to_owned),
+        ..SubAgentStart::default()
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use flow_contracts::{
-        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessStreamEvent,
-        StreamSource, TokenUsage, ToolPermissions, UsageScope,
+        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessCommandSpec,
+        HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions, UsageScope,
     };
 
     use super::AntigravityHarness;
@@ -400,6 +494,7 @@ mod tests {
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         };
         let cmd = AntigravityHarness.build_invocation(&invocation);
         assert_eq!(cmd.program, "agy");
@@ -412,7 +507,7 @@ mod tests {
             cmd.args,
             vec![
                 "--output-format",
-                "json",
+                "stream-json",
                 "--model",
                 "gemini-4-neon",
                 "--effort",
@@ -420,6 +515,22 @@ mod tests {
                 "--prompt=sys\n\n-dash",
             ]
         );
+        // Only the agent run changed: a command runs as its definition says, and there is
+        // still no sign-in probe.
+        let usage = HarnessCommandSpec {
+            command: "/usage".to_owned(),
+            label: String::new(),
+            description: String::new(),
+            cli_args_preview: String::new(),
+            args: Some(vec!["usage".to_owned()]),
+            output_parser: Some("usage".to_owned()),
+        };
+        let run = AntigravityHarness.command_invocation(&usage, &[]);
+        assert_eq!(
+            run.map(|c| (c.program, c.args)),
+            Some(("agy".to_owned(), vec!["usage".to_owned()]))
+        );
+        assert!(AntigravityHarness.login_probe().is_none());
     }
 
     #[test]

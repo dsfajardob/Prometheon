@@ -80,7 +80,8 @@ pub struct HarnessCapabilities {
     pub reasoning_stream: bool,
     /// Accepts per-run MCP servers (the transport for agent tools).
     pub mcp: bool,
-    /// Can start its own sub-agents.
+    /// Offers the switch for its CLI's own sub-agents: a run with the switch off cannot start
+    /// them. Whether they can be read is `CliHarnessBackend::reports_sub_agents`.
     pub sub_agents: bool,
     /// Has a command that reports subscription plan windows.
     pub plan_windows: bool,
@@ -184,6 +185,10 @@ pub struct AgentInvocation {
     /// nowhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    /// The agent's switch for its CLI's own sub-agents as its layers resolve it. `None`: no
+    /// layer set it, and the CLI class's default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<bool>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts

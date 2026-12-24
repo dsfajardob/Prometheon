@@ -57,6 +57,9 @@ pub mod gates_routes;
 pub mod git_identity_cache;
 pub mod git_identity_routes;
 pub mod git_init_routes;
+pub mod inside_db;
+pub mod inside_fold;
+pub mod inside_routes;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -80,6 +83,7 @@ pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod process_command_routes;
 pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;
@@ -110,7 +114,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
 use flow_contracts::{
-    CliProviderDetector, HarnessAdapter, HarnessRegistry, traits::ProcessRegistrySink,
+    CliProviderDetector, HarnessAdapter, HarnessRegistry, ProcessWatchPolicy,
+    traits::ProcessRegistrySink,
 };
 use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -129,6 +134,7 @@ pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
     inspect_folder_for_field, probe_existing_folder_status,
 };
+pub use inside_fold::DaemonProcessWatchPolicy;
 pub use invocation_runner::{InvocationRequest, InvocationRunner};
 pub use lock::{
     DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOrigin, LockOwner,
@@ -384,6 +390,15 @@ async fn start_daemon_inner(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>),
     );
+    let process_watch_policy: Arc<dyn ProcessWatchPolicy> =
+        Arc::new(inside_fold::DaemonProcessWatchPolicy::new(
+            settings::load_live_process_watch_settings(&config.data_dir).await,
+        ));
+    let watched_harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
+        HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>)
+            .with_process_watch(process_watch_policy),
+    );
 
     let listener = TcpListener::bind((bind_ip, config.port)).await?;
     let addr = listener.local_addr()?;
@@ -413,7 +428,7 @@ async fn start_daemon_inner(
         holds: Some(limit_holds.clone()),
         detection: Some(detection_cache.clone()),
         harnesses: Arc::clone(&harness_registry),
-        adapter: Arc::clone(&harness_adapter),
+        adapter: watched_harness_adapter,
         tools: tool_service.clone(),
         endpoint: flow_contracts::ToolEndpoint {
             base_url: format!("http://{addr}"),

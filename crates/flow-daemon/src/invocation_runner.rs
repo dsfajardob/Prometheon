@@ -28,6 +28,7 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
+    SubRunChange,
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
         FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
@@ -50,6 +51,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
     event_store::WorkspaceEventStore,
+    inside_db::InvocationInsideColumns,
+    inside_fold::{InsidePersistContext, InsideTracker, inside_note, new_sub_run_id},
     limit_holds::{LimitHoldScheduler, Resume},
     live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
@@ -122,6 +125,19 @@ struct Trace {
     reset_at: Option<i64>,
     /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
     live: Box<LiveProgress>,
+    /// The sub-agents of the invocation across attempts (FTR-INSIDE).
+    inside: Box<InsideTracker>,
+}
+
+/// How an incoming usage entry replaces earlier entries of the current attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageReplace {
+    /// Append as a delta (`UsageScope::Delta` and reconciled sub-agent deltas).
+    None,
+    /// Replace current-attempt entries of `entry.model` (`UsageScope::Total` naming a model).
+    Model,
+    /// Replace all current-attempt entries (`UsageScope::Total` with no model name).
+    Attempt,
 }
 
 /// The monotonic clock (ms) of the live picture's 500 ms rule; the wall clock only stamps frames.
@@ -132,7 +148,7 @@ fn live_now() -> u64 {
 }
 
 /// What the guard makes of one stream event.
-fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
+pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
     use HarnessStreamEvent as E;
     match event {
         E::ToolCall {
@@ -175,6 +191,9 @@ fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
 /// The live loop and stall guard of one attempt, and where its warnings go.
 struct Watch {
     tracker: LoopGuardTracker,
+    guard_settings: LoopGuardSettings,
+    db: crate::WorkspaceDb,
+    assets_dir: PathBuf,
     events: Arc<WorkspaceEventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
     scope: (Option<TurnId>, Option<CardId>),
@@ -285,6 +304,76 @@ impl Watch {
         }
     }
 
+    /// Sends `inside.changed` when the live sub-agent picture differs and 500 ms have passed.
+    fn inside_progress(&self, trace: &mut Trace) {
+        let now = live_now();
+        if trace.inside.due(now) {
+            let frame = EphemeralPayload::InsideChanged(trace.inside.frame(now));
+            self.publish_ephemeral(frame);
+        }
+    }
+
+    async fn persist_inside(&self, inside: &InsideTracker, changes: &[SubRunChange]) {
+        if changes.is_empty() {
+            return;
+        }
+        let (run_id, node_id, inv_id, sid) = &self.plan;
+        let ctx = InsidePersistContext {
+            run_id,
+            node_id,
+            invocation_id: inv_id,
+            session_id: sid.as_ref(),
+            turn_id: self.scope.0.as_ref(),
+            card_id: self.scope.1.as_ref(),
+        };
+        inside
+            .persist_changes(
+                &self.db,
+                &self.assets_dir,
+                self.events.as_ref(),
+                &ctx,
+                changes,
+            )
+            .await;
+    }
+
+    async fn observe_sub_events(&mut self, trace: &mut Trace, events: Vec<SubAgentStreamEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let (now_utc, guard_now) = (now_utc_ms(), self.now());
+        let mut changes = Vec::new();
+        for event in events {
+            changes.extend(trace.inside.observe(
+                event,
+                now_utc,
+                guard_now,
+                &mut self.tracker,
+                &mut new_sub_run_id,
+            ));
+        }
+        self.persist_inside(&trace.inside, &changes).await;
+        self.inside_progress(trace);
+    }
+
+    /// One input of the attempt's ticket: a sub-agent its agent named goes to the inside fold,
+    /// as a line of its CLI would; the rest to the live picture.
+    async fn input(&mut self, trace: &mut Trace, input: LiveInput) {
+        if let LiveInput::SubAgent(event) = input {
+            self.observe_sub_events(trace, vec![*event]).await;
+        } else {
+            trace.live.input(input);
+        }
+    }
+
+    async fn observe_inside_note(&mut self, trace: &mut Trace, note: HarnessInsideNote) {
+        self.observe_sub_events(trace, note.sub_agents).await;
+        trace
+            .inside
+            .observe_processes(&self.db, &self.plan.2, note.processes, note.processes_more)
+            .await;
+    }
+
     fn publish_stream(&self, event: &HarnessStreamEvent) {
         use HarnessStreamEvent as E;
         if let E::Text { text } | E::TextDelta { text } = event
@@ -300,14 +389,18 @@ impl Watch {
 }
 
 impl Trace {
-    /// A Total report replaces what the current attempt said for that model, never what an
-    /// earlier attempt (repair, hinted retry, retry after a wait) used.
-    fn record_usage(&mut self, entry: InvocationModelUsage, total: bool) {
-        if total {
-            let from = self.attempt_usage_from.min(self.usage.len());
-            let mut current = self.usage.split_off(from);
-            current.retain(|u| u.model != entry.model);
-            self.usage.extend(current);
+    /// A Total report replaces what the current attempt said (for that model when named, or for
+    /// the whole attempt when unnamed), never what an earlier attempt used.
+    fn record_usage(&mut self, entry: InvocationModelUsage, replace: UsageReplace) {
+        let from = self.attempt_usage_from.min(self.usage.len());
+        match replace {
+            UsageReplace::None => {}
+            UsageReplace::Model => {
+                let mut current = self.usage.split_off(from);
+                current.retain(|u| u.model != entry.model);
+                self.usage.extend(current);
+            }
+            UsageReplace::Attempt => self.usage.truncate(from),
         }
         self.usage.push(entry);
     }
@@ -354,7 +447,12 @@ impl Trace {
                     reasoning_tokens: reasoning_tokens.unwrap_or(0),
                     cost_usd: *cost_usd,
                 };
-                self.record_usage(entry, matches!(scope, UsageScope::Total));
+                let replace = match (scope, reported.is_some()) {
+                    (UsageScope::Delta, _) => UsageReplace::None,
+                    (UsageScope::Total, true) => UsageReplace::Model,
+                    (UsageScope::Total, false) => UsageReplace::Attempt,
+                };
+                self.record_usage(entry, replace);
             } else if let E::SessionStarted { session_id: id, .. } = event {
                 self.session_id = Some(id.clone());
             } else if let E::Conversation { conversation_id } = event {
@@ -376,16 +474,23 @@ async fn consume(
     backend: Arc<dyn CliHarnessBackend>,
     max_turns: Option<NonZeroU32>,
     cancel: CancellationToken,
-    model: String,
+    (model, declared_accounting): (String, SubAgentTokenAccounting),
     (mut trace, mut watch): (Trace, Watch),
 ) -> Trace {
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     trace.live.begin(live_now(), backend.live_usage_reporting());
+    trace
+        .inside
+        .begin_attempt(&watch.plan.2, watch.guard_settings.clone());
     watch.progress(&mut trace);
     loop {
-        let wait = trace.live.wait_ms(live_now());
+        let now = live_now();
+        let wait = match (trace.live.wait_ms(now), trace.inside.wait_ms(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let chunk = tokio::select! {
             chunk = rx.recv() => match chunk {
                 Some(chunk) => chunk,
@@ -393,22 +498,30 @@ async fn consume(
             },
             _ = tick.tick() => {
                 watch.check(&mut trace, &cancel).await;
+                watch.inside_progress(&mut trace);
                 watch.progress(&mut trace);
                 continue;
             }
             Some(input) = watch.live.recv() => {
-                trace.live.input(input);
+                watch.input(&mut trace, input).await;
                 watch.progress(&mut trace);
                 continue;
             }
             () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
+                watch.inside_progress(&mut trace);
                 watch.progress(&mut trace);
                 continue;
             }
         };
-        // A note feeds the live picture only, never the sealed log.
+        // Telemetry and inside notes feed live state only, never the sealed log.
         if let Some(note) = telemetry_note(&chunk) {
             trace.live.observe_note(&note);
+            watch.progress(&mut trace);
+            continue;
+        }
+        if let Some(note) = inside_note(&chunk) {
+            watch.observe_inside_note(&mut trace, note).await;
+            watch.check(&mut trace, &cancel).await;
             watch.progress(&mut trace);
             continue;
         }
@@ -424,6 +537,8 @@ async fn consume(
         while let Some(pos) = pending.find('\n') {
             let line: String = pending.drain(..=pos).collect();
             trace.line(backend.as_ref(), &line, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(line.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
         watch.check(&mut trace, &cancel).await;
         if max_turns.is_some_and(|cap| trace.turns > cap.get()) && !trace.turns_exceeded {
@@ -432,18 +547,51 @@ async fn consume(
         }
         watch.progress(&mut trace);
     }
+    // A sub-agent named in a call answered before the CLI ended is in the channel by now.
+    while let Ok(input) = watch.live.try_recv() {
+        if let LiveInput::SubAgent(event) = input {
+            watch.observe_sub_events(&mut trace, vec![*event]).await;
+        }
+    }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
             trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(rest.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
     }
     if watch.checks && !cancel.is_cancelled() {
         trace.live.checking();
     }
     if let Some(interim) = trace.live.take_interim(&model) {
-        trace.record_usage(interim, true);
+        trace.record_usage(interim, UsageReplace::Model);
     }
+    let run_was_cut = cancel.is_cancelled()
+        || trace.turns_exceeded
+        || trace.stuck.is_some()
+        || matches!(trace.summary.quota_status, QuotaStatus::Exhausted { .. });
+    let (ended, sub_deltas) =
+        trace
+            .inside
+            .finish_attempt(run_was_cut, now_utc_ms(), declared_accounting, &model);
+    watch.persist_inside(&trace.inside, &ended).await;
+    for delta in sub_deltas {
+        trace.record_usage(delta, UsageReplace::None);
+    }
+    watch.inside_progress(&mut trace);
     watch.progress(&mut trace);
+    if let Some(wait) = trace.inside.wait_ms(live_now()) {
+        let inside = trace.inside.frame(live_now().saturating_add(wait));
+        let (mut frame, events) = (
+            watch.ephemeral(EphemeralPayload::InsideChanged(inside)),
+            Arc::clone(&watch.events),
+        );
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
+    }
     // The newest picture still goes out when it is due, unless the invocation has ended first.
     if let Some(wait) = trace.live.wait_ms(live_now()) {
         let frame = watch.live_frame(&mut trace, wait);
@@ -703,7 +851,37 @@ impl InvocationRunner {
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
-        let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
+        let inside_ctx = InsidePersistContext {
+            run_id: &plan.run_id,
+            node_id: &plan.node_id,
+            invocation_id: &plan.invocation_id,
+            session_id: plan.session_id.as_ref(),
+            turn_id: plan.turn_id.as_ref(),
+            card_id: plan.card_id.as_ref(),
+        };
+        trace
+            .inside
+            .emit_left_running_events(events, &inside_ctx)
+            .await;
+        let inside_usage = trace
+            .inside
+            .usage_or_default(self.harnesses.sub_agent_token_accounting(harness_id));
+        let inside_columns = InvocationInsideColumns {
+            sub_agent_count: Some(inside_usage.sub_agents),
+            accounting: Some(inside_usage.accounting),
+            sub_agents_setting: plan.invocation.sub_agents,
+            processes_more: trace.inside.processes_more(),
+        };
+        let mut stored = persist(
+            store,
+            events,
+            &req,
+            contract.as_ref(),
+            &result,
+            &trace.raw,
+            &inside_columns,
+        )
+        .await;
         if let Some(payload) = &output
             && let Err(err) = store
                 .db()
@@ -928,6 +1106,14 @@ impl InvocationRunner {
         }
         let mut invocation = plan.invocation.clone();
         invocation.permissions = effective_tool_permissions(plan.kind, &invocation.permissions);
+        let desired_sub_agents = match plan.kind {
+            InvocationKind::Consult => Some(false),
+            InvocationKind::Work => invocation.sub_agents,
+        };
+        invocation.sub_agents = flow_engine::invocation_sub_agents(
+            desired_sub_agents,
+            backend.harness_capabilities().sub_agents,
+        );
         if let Some(message) = repair {
             invocation.prompt = match trace.session_id.clone() {
                 Some(conversation_id) => {
@@ -988,12 +1174,13 @@ impl InvocationRunner {
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
         let model = model.unwrap_or_else(|| plan.agent_snapshot.model.clone());
+        let declared_accounting = self.harnesses.sub_agent_token_accounting(provider);
         let consumer = tokio::spawn(consume(
             log_rx,
             Arc::clone(&backend),
             budgets.max_turns,
             cancel.clone(),
-            model,
+            (model, declared_accounting),
             (std::mem::take(trace), watch),
         ));
         let harness_req = HarnessRequest {
@@ -1084,7 +1271,10 @@ impl InvocationRunner {
         let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
         self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
-            tracker: LoopGuardTracker::new(settings, 0),
+            tracker: LoopGuardTracker::new(settings.clone(), 0),
+            guard_settings: settings,
+            db: store.db().clone(),
+            assets_dir: store.paths().assets.clone(),
             events: Arc::clone(store.db().event_store()),
             plan: (
                 plan.run_id.clone(),
@@ -1337,6 +1527,7 @@ async fn persist(
     contract: Option<&OutputContract>,
     result: &InvocationResult,
     raw_log: &[u8],
+    inside_columns: &InvocationInsideColumns,
 ) -> Result<(), String> {
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
@@ -1371,6 +1562,17 @@ async fn persist(
         .await
     {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
+    }
+    if let Err(err) = store
+        .db()
+        .record_invocation_inside(&plan.invocation_id, inside_columns)
+        .await
+    {
+        tracing::warn!(
+            invocation_id = %plan.invocation_id,
+            error = %err,
+            "invocation inside columns not recorded"
+        );
     }
     let a_store = (sealed_log.is_none() && (session.is_some() || req.publish_node_events))
         .then(|| (store.asset_store().as_ref() as &dyn AssetStore, node_id));
@@ -1540,8 +1742,8 @@ mod tests {
 
     #[test]
     fn a_total_usage_report_keeps_earlier_attempts_usage() {
-        let total = |input_tokens| InvocationModelUsage {
-            model: "m".to_owned(),
+        let entry = |model: &str, input_tokens| InvocationModelUsage {
+            model: model.to_owned(),
             usage: TokenUsage {
                 input_tokens,
                 output_tokens: 1,
@@ -1552,12 +1754,13 @@ mod tests {
             cost_usd: None,
         };
         let mut trace = Trace::default();
-        trace.record_usage(total(5), true);
-        trace.record_usage(total(10), true);
-        // The second attempt starts here.
+        trace.record_usage(entry("m", 5), UsageReplace::Model);
+        trace.record_usage(entry("m", 10), UsageReplace::Model);
+        // The second attempt starts here: an unnamed whole-attempt Total replaces all models
+        // of the second attempt without touching the first attempt.
         trace.attempt_usage_from = trace.usage.len();
-        trace.record_usage(total(20), true);
-        trace.record_usage(total(30), true);
+        trace.record_usage(entry("m-sub", 20), UsageReplace::None);
+        trace.record_usage(entry("m", 30), UsageReplace::Attempt);
         let sum: u64 = trace.usage.iter().map(|u| u.usage.input_tokens).sum();
         assert_eq!(sum, 40);
     }

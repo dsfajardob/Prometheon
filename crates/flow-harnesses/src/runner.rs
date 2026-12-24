@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsString,
     fmt,
     path::{Path, PathBuf},
@@ -10,11 +10,12 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
-    HarnessRegistry, HarnessRequest, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
-    QuotaStatus, RawLogChunk, ScratchFile, StreamSource, TelemetryReportingState, TokenUsage,
-    TrackedProcessRecord, TrackedProcessState, UsageScope, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
+    CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter,
+    HarnessCommandLine, HarnessCommandOutput, HarnessInsideNote, HarnessOutcome, HarnessRegistry,
+    HarnessRequest, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
+    ProcessWatchPolicy, QuotaStatus, RawLogChunk, ScratchFile, StreamSource, SubAgentStreamEvent,
+    TelemetryReportingState, TokenUsage, TrackedProcessRecord, TrackedProcessState, UsageScope,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -34,6 +35,7 @@ use crate::{
         ProcessTreeGuard, configure_process_group, extract_basename, inspect_process_identity,
         terminate_process_tree,
     },
+    process_watch::ProcessWatch,
     registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
 
@@ -42,6 +44,12 @@ pub const DEFAULT_GRACE_PERIOD_MS: u64 = 1_500;
 
 /// Bounded drain window for stdout/stderr readers after the child exits or is terminated.
 pub(crate) const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Total wall-clock budget for post-run sub-agent export commands after the parent CLI exits.
+pub const DEFAULT_SUB_AGENT_EXPORT_TIMEOUT: Duration = Duration::from_secs(5);
+const SUB_AGENT_EXPORT_GRACE_MS: u64 = 200;
+const MAX_SUB_AGENT_EXPORTS: usize = 32;
+const MAX_EXPORT_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 const READ_BUFFER_BYTES: usize = 4096;
 
@@ -192,8 +200,10 @@ impl From<HarnessError> for ContractError {
 #[derive(Clone)]
 pub struct HeadlessHarnessAdapter {
     grace_period_ms: u64,
+    sub_agent_export_timeout: Duration,
     registry: Arc<dyn HarnessRegistry>,
     process_registry: Option<Arc<dyn ProcessRegistrySink>>,
+    process_watch: Option<Arc<dyn ProcessWatchPolicy>>,
 }
 
 impl fmt::Debug for HeadlessHarnessAdapter {
@@ -215,8 +225,10 @@ impl HeadlessHarnessAdapter {
     pub fn new(grace_period_ms: u64) -> Self {
         Self {
             grace_period_ms,
+            sub_agent_export_timeout: DEFAULT_SUB_AGENT_EXPORT_TIMEOUT,
             registry: Arc::new(DefaultHarnessRegistry::default()),
             process_registry: None,
+            process_watch: None,
         }
     }
 
@@ -224,14 +236,31 @@ impl HeadlessHarnessAdapter {
     pub fn with_registry(registry: Arc<dyn HarnessRegistry>) -> Self {
         Self {
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
+            sub_agent_export_timeout: DEFAULT_SUB_AGENT_EXPORT_TIMEOUT,
             registry,
             process_registry: None,
+            process_watch: None,
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    fn with_sub_agent_export_timeout(mut self, timeout: Duration) -> Self {
+        self.sub_agent_export_timeout = timeout;
+        self
     }
 
     #[must_use]
     pub fn with_process_registry(mut self, sink: Arc<dyn ProcessRegistrySink>) -> Self {
         self.process_registry = Some(sink);
+        self
+    }
+
+    /// Watches each run's processes under `policy` and sends the long ones and those left
+    /// running as `HarnessInsideNote` lines. Without it: no task, no listing, no note.
+    #[must_use]
+    pub fn with_process_watch(mut self, policy: Arc<dyn ProcessWatchPolicy>) -> Self {
+        self.process_watch = Some(policy);
         self
     }
 
@@ -270,9 +299,19 @@ pub struct StreamSummary {
     any_usage: bool,
     /// The session id of the first `SessionStarted`, for the session record follower.
     session_id: Option<String>,
+    /// Distinct child sub-agent refs observed on the stream, in first-seen order.
+    sub_agent_refs: Vec<String>,
 }
 
 impl StreamSummary {
+    fn record_sub_agent_ref(&mut self, cli_ref: String) {
+        if !cli_ref.is_empty()
+            && self.sub_agent_refs.len() < MAX_SUB_AGENT_EXPORTS
+            && !self.sub_agent_refs.contains(&cli_ref)
+        {
+            self.sub_agent_refs.push(cli_ref);
+        }
+    }
     pub fn fold_events(&mut self, source: StreamSource, events: Vec<HarnessStreamEvent>) {
         for event in events {
             let is_result = matches!(event, HarnessStreamEvent::Result { .. });
@@ -370,6 +409,9 @@ impl StreamSummary {
             .unknown_event_samples
             .extend(stderr.unknown_event_samples.into_iter().take(room));
         stdout.tool_server_failure = stdout.tool_server_failure.or(stderr.tool_server_failure);
+        for sub_ref in stderr.sub_agent_refs {
+            stdout.record_sub_agent_ref(sub_ref);
+        }
         stdout
     }
 
@@ -588,6 +630,18 @@ fn process_parsed_line(
         );
     }
     acc.fold_events(source, events);
+    if let Some(backend) = harness
+        && backend.reports_sub_agents()
+    {
+        for sub_event in backend.parse_sub_agent_line(clean_line, source) {
+            let cli_ref = match sub_event {
+                SubAgentStreamEvent::Started(s) => s.cli_ref,
+                SubAgentStreamEvent::Activity { cli_ref, .. } => cli_ref,
+                SubAgentStreamEvent::Ended(e) => e.cli_ref,
+            };
+            acc.record_sub_agent_ref(cli_ref);
+        }
+    }
     if detect_tool_failure && acc.tool_server_failure.is_none() {
         acc.tool_server_failure = detect_tool_server_failure(clean_line, source);
         return acc.tool_server_failure.is_some();
@@ -733,6 +787,153 @@ async fn write_system_line(
         let _ = file.flush().await;
     }
     let _ = log_tx.send(chunk).await;
+}
+
+async fn read_pipe_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
+    let (mut out, mut buf) = (Vec::new(), [0_u8; READ_BUFFER_BYTES]);
+    while let Ok(n) = reader.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n.min(limit.saturating_sub(out.len()))]);
+    }
+    out
+}
+
+async fn collect_export_reader(task: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    let Some(mut task) = task else {
+        return Vec::new();
+    };
+    if let Ok(Ok(bytes)) = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task).await {
+        return bytes;
+    }
+    task.abort();
+    let _ = task.await;
+    Vec::new()
+}
+
+struct ExportRunContext<'a> {
+    backend: &'a dyn CliHarnessBackend,
+    parent_program: &'a str,
+    workdir: &'a Path,
+    scratch_dir: &'a Path,
+    parent_env: &'a EnvChanges,
+}
+
+impl HeadlessHarnessAdapter {
+    async fn run_sub_agent_export_once(
+        &self,
+        ctx: &ExportRunContext<'_>,
+        export_cmd: &HarnessCommandLine,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> Option<HarnessCommandOutput> {
+        let bin = if export_cmd.program == ctx.backend.binary_name() {
+            ctx.parent_program
+        } else {
+            export_cmd.program.as_str()
+        };
+        let mut cmd = Command::new(bin);
+        cmd.args(&export_cmd.args)
+            .current_dir(ctx.workdir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("TMPDIR", ctx.scratch_dir)
+            .env("TEMP", ctx.scratch_dir)
+            .env("TMP", ctx.scratch_dir);
+        let mut path = std::env::var_os("PATH");
+        for env in [
+            &ctx.backend.clean_run_env(),
+            ctx.parent_env,
+            &export_cmd.env,
+        ] {
+            apply_env_changes(&mut cmd, &mut path, env).ok()?;
+        }
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().ok()?;
+        let Ok(mut guard) = ProcessTreeGuard::attach(&child) else {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return None;
+        };
+        let out_task = child
+            .stdout
+            .take()
+            .map(|r| tokio::spawn(read_pipe_bounded(r, MAX_EXPORT_OUTPUT_BYTES)));
+        let err_task = child
+            .stderr
+            .take()
+            .map(|r| tokio::spawn(read_pipe_bounded(r, MAX_EXPORT_OUTPUT_BYTES)));
+        let wait_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            res = tokio::time::timeout_at(deadline, child.wait()) => Some(res),
+        };
+        let grace = self.grace_period_ms.min(SUB_AGENT_EXPORT_GRACE_MS);
+        terminate_process_tree(&mut child, &mut guard, grace).await;
+        let (stdout, stderr) = tokio::join!(
+            collect_export_reader(out_task),
+            collect_export_reader(err_task)
+        );
+        let (exit_code, timed_out) = match wait_res? {
+            Ok(Ok(status)) => (status.code(), false),
+            Ok(Err(_)) => return None,
+            Err(_) => (None, true),
+        };
+        Some(HarnessCommandOutput {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            timed_out,
+        })
+    }
+
+    async fn collect_post_run_sub_agent_exports(
+        &self,
+        ctx: &ExportRunContext<'_>,
+        parent_session_id: Option<&str>,
+        sub_agent_refs: &[String],
+        cancel: &CancellationToken,
+    ) -> Vec<SubAgentStreamEvent> {
+        let mut visited: BTreeSet<String> =
+            parent_session_id.map(str::to_owned).into_iter().collect();
+        let mut queue = VecDeque::new();
+        for sub_ref in sub_agent_refs {
+            if visited.len() < MAX_SUB_AGENT_EXPORTS && visited.insert(sub_ref.clone()) {
+                queue.push_back(sub_ref.clone());
+            }
+        }
+        let deadline = tokio::time::Instant::now() + self.sub_agent_export_timeout;
+        let mut collected = Vec::new();
+        while let Some(sub_ref) = queue.pop_front() {
+            if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some(cmd) = ctx.backend.sub_agent_export_command(&sub_ref) else {
+                continue;
+            };
+            let Some(out) = self
+                .run_sub_agent_export_once(ctx, &cmd, deadline, cancel)
+                .await
+            else {
+                continue;
+            };
+            let events = ctx
+                .backend
+                .parse_sub_agent_export(&sub_ref, parent_session_id, &out);
+            for ev in &events {
+                if let SubAgentStreamEvent::Started(s) = ev
+                    && visited.len() < MAX_SUB_AGENT_EXPORTS
+                    && visited.insert(s.cli_ref.clone())
+                {
+                    queue.push_back(s.cli_ref.clone());
+                }
+            }
+            collected.extend(events);
+        }
+        collected
+    }
 }
 
 /// One runner line (`text` has no line end) as a chunk of the live log channel's System stream.
@@ -960,6 +1161,12 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
         }
 
+        // The run is marked running: its process watch starts, when the adapter has a policy.
+        // Its looks share the guard on a blocking thread; the run still ends the group itself.
+        let guard = Arc::new(guard);
+        let mut watch = (self.process_watch.clone())
+            .map(|policy| ProcessWatch::start(policy, &guard, &child, &log_tx, &req.node_id));
+
         let stdin_task = child
             .stdin
             .take()
@@ -1052,27 +1259,36 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             armed: true,
         };
 
-        // `None` means the run was stopped early because a tool server did not attach.
-        let wait_outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => Err(ContractError::Cancelled),
-            Some(()) = tool_failure_rx.recv() => Ok(None),
-            wait_res = child.wait() => wait_res.map(Some).map_err(ContractError::from),
+        // `None` means the run was stopped early because a tool server did not attach. The
+        // process watch steps last, so the run's end and its cancellation always come first.
+        let wait_outcome = loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break Err(ContractError::Cancelled),
+                Some(()) = tool_failure_rx.recv() => break Ok(None),
+                wait_res = child.wait() => break wait_res.map(Some).map_err(ContractError::from),
+                () = ProcessWatch::step(watch.as_mut()) => {}
+            }
         };
+        // Its last look, before the group is cleaned up: bounded, and only when the CLI ended by
+        // itself. A stopped or cancelled run looks no more and is ended at once, as without it.
+        if let Some(watch) = watch.as_mut() {
+            watch.last_look(matches!(wait_outcome, Ok(Some(_)))).await;
+        }
 
         if let Some(task) = stdin_task {
             task.abort();
             let _ = task.await;
         }
 
-        let (stdout_cut_off, stderr_cut_off) = cleanup_process_group_and_drain(
-            &mut child,
-            &mut guard,
-            self.grace_period_ms,
-            stdout_task,
-            stderr_task,
-        )
-        .await;
+        guard.end_tree(&mut child, self.grace_period_ms).await;
+        let (stdout_cut_off, stderr_cut_off) = tokio::join!(
+            drain_optional_reader(stdout_task),
+            drain_optional_reader(stderr_task)
+        );
+        if let Some(watch) = watch.take() {
+            watch.send_last_note().await;
+        }
         self.remove_tracked_row(tracked_record.as_ref()).await;
 
         let cut_streams = match (stdout_cut_off, stderr_cut_off) {
@@ -1212,6 +1428,38 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
             Some(_) | None => (exit_code, summary.result_json, summary.text),
         };
+
+        if exit_status.is_some()
+            && !cancel.is_cancelled()
+            && !summary.sub_agent_refs.is_empty()
+            && let Some(backend) = harness.as_deref()
+        {
+            let ctx = ExportRunContext {
+                backend,
+                parent_program: &program,
+                workdir: &req.workdir,
+                scratch_dir: &req.scratch_dir,
+                parent_env: &req.command_line.env,
+            };
+            let sub_agents = self
+                .collect_post_run_sub_agent_exports(
+                    &ctx,
+                    summary.session_id.as_deref(),
+                    &summary.sub_agent_refs,
+                    &cancel,
+                )
+                .await;
+            if !sub_agents.is_empty() {
+                let note = HarnessInsideNote {
+                    sub_agents,
+                    ..HarnessInsideNote::default()
+                };
+                if let Some(line) = note.to_log_line() {
+                    let chunk = system_chunk(&req.node_id, &line);
+                    let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, log_tx.send(chunk)).await;
+                }
+            }
+        }
 
         Ok(HarnessOutcome {
             exit_code,
@@ -1797,6 +2045,235 @@ mod tests {
             "open registry row must be removed on cancellation"
         );
         assert!(!crate::platform::is_process_alive(active_pid));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn post_run_sub_agent_export_emits_one_inside_note_and_isolates_failed_or_slow_exports()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{HARNESS_INSIDE_LINE_PREFIX, HarnessId, SubAgentEnd, SubRunTokens};
+        use std::os::unix::fs::PermissionsExt;
+
+        struct KillPidOnDrop(Option<u32>);
+        impl Drop for KillPidOnDrop {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0.filter(|&p| crate::platform::is_process_alive(p)) {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &pid.to_string()])
+                        .status();
+                }
+            }
+        }
+
+        let tmp = tempfile::TempDir::new()?;
+        let (bin_dir, workdir) = (tmp.path().join("bin"), tmp.path().join("workdir"));
+        std::fs::create_dir_all(&bin_dir)?;
+        std::fs::create_dir_all(&workdir)?;
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let subagents_dir = manifest
+            .join("../../tests/fixtures/subagents")
+            .canonicalize()?;
+        let stream_file = subagents_dir.join("opencode-first.stdout.jsonl");
+        let child_1_file = subagents_dir.join("opencode-session-export-child-1.json");
+        let child_2_file = subagents_dir.join("opencode-session-export-child-2.json");
+
+        let shim_path = bin_dir.join("opencode");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"run\" ]; then\n\
+               cat '{}'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"export\" ]; then\n\
+               stdin_bytes=$(wc -c | tr -d ' ')\n\
+               if [ \"$stdin_bytes\" != \"0\" ]; then exit 9; fi\n\
+               case \"$FAKE_EXPORT_MODE\" in\n\
+                 ok)\n\
+                   if [ \"$3\" = \"ses_d64e6f4bbffe11XAXOtcimcFM2\" ]; then cat '{}'; exit 0; fi\n\
+                   if [ \"$3\" = \"ses_d64e6f4bbffdqcaA2x4TzAkJdB\" ]; then cat '{}'; exit 0; fi\n\
+                   exit 2\n\
+                   ;;\n\
+                 fail)\n\
+                   if [ \"$3\" = \"ses_d64e6f4bbffe11XAXOtcimcFM2\" ]; then echo 'export error' >&2; exit 1; fi\n\
+                   printf '{{invalid-json'\n\
+                   exit 0\n\
+                   ;;\n\
+                 slow)\n\
+                   sleep 30 </dev/null >/dev/null 2>&1 &\n\
+                   echo $! > \"$FAKE_GRANDCHILD_PID_FILE\"\n\
+                   sleep 30\n\
+                   exit 0\n\
+                   ;;\n\
+               esac\n\
+             fi\n\
+             exit 3\n",
+            stream_file.display(),
+            child_2_file.display(),
+            child_1_file.display(),
+        );
+        std::fs::write(&shim_path, script)?;
+        std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755))?;
+
+        let run_case = |mode: &str, pid_file: Option<&Path>| {
+            let mut env = EnvChanges::default();
+            env.set
+                .insert("FAKE_EXPORT_MODE".to_owned(), mode.to_owned());
+            if let Some(pf) = pid_file {
+                env.set.insert(
+                    "FAKE_GRANDCHILD_PID_FILE".to_owned(),
+                    pf.to_string_lossy().into_owned(),
+                );
+            }
+            let log_file = tmp.path().join(format!("logs/oc-{mode}.log"));
+            let req = HarnessRequest {
+                run_id: RunId::from(format!("run-oc-{mode}")),
+                node_id: NodeId::from("oc-node"),
+                iteration: 1,
+                harness_id: Some(HarnessId::new("OpenCode")),
+                command_line: HarnessCommandLine {
+                    program: shim_path.to_string_lossy().into_owned(),
+                    args: vec![
+                        "run".to_owned(),
+                        "--format".to_owned(),
+                        "json".to_owned(),
+                        "--".to_owned(),
+                        "Go".to_owned(),
+                    ],
+                    env,
+                    ..HarnessCommandLine::default()
+                },
+                output_globs: Vec::new(),
+                workdir: workdir.clone(),
+                scratch_dir: tmp.path().join(format!("scratch-{mode}")),
+                log_file: log_file.clone(),
+                inputs: BTreeMap::new(),
+                tool_access: None,
+            };
+            (req, log_file)
+        };
+
+        let collect_inside_notes = async |mut rx: mpsc::Receiver<RawLogChunk>| {
+            let mut notes = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                if chunk.stream == LogStream::System {
+                    for line in String::from_utf8_lossy(&chunk.bytes).lines() {
+                        if let Some(note) = HarnessInsideNote::from_log_line(line) {
+                            notes.push(note);
+                        }
+                    }
+                }
+            }
+            notes
+        };
+
+        // 1. Successful export: emits ONE HarnessInsideNote carrying both children's tokens,
+        // and never writes the inside note into the on-disk log file.
+        let (req_ok, log_ok) = run_case("ok", None);
+        let (tx_ok, rx_ok) = mpsc::channel(64);
+        let outcome_ok = HeadlessHarnessAdapter::new(100)
+            .execute(req_ok, tx_ok, CancellationToken::new())
+            .await?;
+        assert_eq!(outcome_ok.exit_code, 0);
+        assert_eq!(
+            outcome_ok.token_usage,
+            TokenUsage {
+                input_tokens: 4305,
+                output_tokens: 198,
+            }
+        );
+        assert!(
+            outcome_ok
+                .stdout_text
+                .contains("done, first line of the notes, 3")
+        );
+        assert!(!std::fs::read_to_string(&log_ok)?.contains(HARNESS_INSIDE_LINE_PREFIX));
+
+        let notes_ok = collect_inside_notes(rx_ok).await;
+        assert_eq!(
+            notes_ok.len(),
+            1,
+            "expected one HarnessInsideNote, got {notes_ok:?}"
+        );
+        let ended_tokens: Vec<(&str, Option<SubRunTokens>)> = notes_ok[0]
+            .sub_agents
+            .iter()
+            .filter_map(|ev| match ev {
+                SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref, tokens, ..
+                }) => Some((cli_ref.as_str(), *tokens)),
+                SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            ended_tokens,
+            vec![
+                (
+                    "ses_d64e6f4bbffe11XAXOtcimcFM2",
+                    Some(SubRunTokens {
+                        input_tokens: Some(891),
+                        output_tokens: Some(45),
+                        cached_input_tokens: Some(2048),
+                        cache_write_tokens: Some(0),
+                        reasoning_tokens: Some(109),
+                        total_tokens: None,
+                        cost_usd: Some(0.0),
+                    }),
+                ),
+                (
+                    "ses_d64e6f4bbffdqcaA2x4TzAkJdB",
+                    Some(SubRunTokens {
+                        input_tokens: Some(888),
+                        output_tokens: Some(41),
+                        cached_input_tokens: Some(2048),
+                        cache_write_tokens: Some(0),
+                        reasoning_tokens: Some(399),
+                        total_tokens: None,
+                        cost_usd: Some(0.0),
+                    }),
+                ),
+            ]
+        );
+
+        // 2. Failed export (exit 1 + invalid JSON): parent outcome untouched, no tokens reported.
+        let (req_fail, _) = run_case("fail", None);
+        let (tx_fail, rx_fail) = mpsc::channel(64);
+        let outcome_fail = HeadlessHarnessAdapter::new(100)
+            .execute(req_fail, tx_fail, CancellationToken::new())
+            .await?;
+        assert_eq!(outcome_fail.exit_code, outcome_ok.exit_code);
+        assert_eq!(outcome_fail.token_usage, outcome_ok.token_usage);
+        assert_eq!(outcome_fail.stdout_text, outcome_ok.stdout_text);
+        let notes_fail = collect_inside_notes(rx_fail).await;
+        assert!(
+            notes_fail.is_empty(),
+            "expected no inside note on failed export, got {notes_fail:?}"
+        );
+
+        // 3. Slow export (timed out with a sleeping background grandchild): cleans up the
+        // export's process group, leaves parent outcome untouched, and leaves tokens None.
+        let pid_file = tmp.path().join("grandchild.pid");
+        let (req_slow, _) = run_case("slow", Some(&pid_file));
+        let (tx_slow, rx_slow) = mpsc::channel(64);
+        let outcome_slow = HeadlessHarnessAdapter::new(100)
+            .with_sub_agent_export_timeout(Duration::from_millis(300))
+            .execute(req_slow, tx_slow, CancellationToken::new())
+            .await?;
+        let grandchild_pid: u32 = std::fs::read_to_string(&pid_file)?.trim().parse()?;
+        let _safety_kill = KillPidOnDrop(Some(grandchild_pid));
+        assert!(
+            !crate::platform::is_process_alive(grandchild_pid),
+            "timed-out export grandchild pid {grandchild_pid} must be terminated with its group"
+        );
+        assert_eq!(outcome_slow.exit_code, outcome_ok.exit_code);
+        assert_eq!(outcome_slow.token_usage, outcome_ok.token_usage);
+        assert_eq!(outcome_slow.stdout_text, outcome_ok.stdout_text);
+        let notes_slow = collect_inside_notes(rx_slow).await;
+        assert!(
+            notes_slow.is_empty(),
+            "expected no inside note on timed-out export, got {notes_slow:?}"
+        );
         Ok(())
     }
 }

@@ -55,9 +55,11 @@ pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
 pub mod review_comments;
+pub mod run_processes;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
+pub mod sub_runs;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -66,7 +68,7 @@ pub mod version_diff;
 
 pub use agent_binding::{
     authored_graph, authored_graph_from_json, bind_agent_nodes, detected_binaries, detected_binary,
-    resolve_agent,
+    invocation_sub_agents, resolve_agent,
 };
 pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
@@ -209,6 +211,7 @@ pub use prompt_lab::{
     resolve_variant_agent, unblind_judge_verdict,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
+pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
 };
@@ -225,6 +228,11 @@ pub use spec_rules::{
 pub use storage_compat::{
     PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
     evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
+};
+pub use sub_runs::{
+    SUB_RUN_MAX_DEPTH, SUB_RUN_TEXT_MAX_BYTES, SUB_RUN_TOOL_CALLS_KEPT,
+    SUB_RUNS_MAX_PER_INVOCATION, SubAgentReconciliation, SubRunChange, SubRunFold,
+    join_sub_agent_usage, reconcile_sub_agent_usage, started_while_off,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

@@ -235,6 +235,7 @@ pub fn preview_invocation(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     }
 }
 
@@ -531,7 +532,7 @@ mod tests {
                 prompt: "Generate hero banner.",
                 expected_full_args: &[
                     "--output-format",
-                    "json",
+                    "stream-json",
                     "--model",
                     "model-a",
                     "--effort",
@@ -540,7 +541,7 @@ mod tests {
                 ],
                 expected_minimal_args: &[
                     "--output-format",
-                    "json",
+                    "stream-json",
                     "--prompt=Generate hero banner.",
                 ],
                 expected_stdin: None,
@@ -1253,8 +1254,10 @@ mod tests {
                     .scratch_files
                     .iter()
                     .any(|f| f.relative_path == "mcp.json"),
-            // Constant false: no sub-agent stream event exists yet, so this cannot catch drift.
-            sub_agents: false,
+            // A class offers the switch for its CLI's sub-agents (a run with it off starts none)
+            // only when it reads them; one that reads them but cannot keep its CLI from starting
+            // them offers no switch.
+            sub_agents: actual.sub_agents && h.reports_sub_agents(),
             plan_windows: has_meters,
             list_models: h.output_parsers().iter().any(|p| p.contains("model")),
             asset_generation: evs

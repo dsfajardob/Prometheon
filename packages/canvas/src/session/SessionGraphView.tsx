@@ -24,6 +24,7 @@ import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocatio
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
+import { InsideNodeMark } from './InsideNodeFrame';
 import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -821,6 +822,8 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const liveInvocationId = data.live?.invocations[agentKey];
       // The run that runs now comes from the store's one list: the graph may have opened after its start.
       const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
+      // Its sub-agents: of the run that runs now, else of its last run in this turn.
+      const insideInvocationId = agentInvocationId;
       return (
         <div
           key={agentKey}
@@ -866,11 +869,14 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               renderAgentStatusIndicator(exec.status)
             )}
           </div>
-          <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[9px] text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">
             {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
+            </span>
+            {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={`${exec.agent_name} in ${turn.title}`} testId={`graph-inside-${turn.id}-${agentKey}`} /> : null}
           </div>
           {offRound ? (
             <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-[9px] text-muted-foreground">No card this round</span>

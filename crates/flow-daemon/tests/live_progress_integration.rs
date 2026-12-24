@@ -305,6 +305,7 @@ fn plan(ws: &Path, id: &str, tools: Vec<AgentToolName>) -> TestResult<Invocation
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
