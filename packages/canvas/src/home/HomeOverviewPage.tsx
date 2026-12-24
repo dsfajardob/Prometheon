@@ -59,6 +59,7 @@ import {
   StatTile,
 } from '@prometheon/ui';
 import { SpecCheckActions } from '../session/SpecChecksPanel';
+import { formatSessionStop } from '../session/sessionFormatters';
 import {
   Folder,
   FolderOpen,
@@ -1091,7 +1092,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {displayedSessions.map((session) => {
-                const standSummary = describeSessionStand(session);
+                // A stopped session says where and why in place of where it stands.
+                const standSummary = formatSessionStop(session) ?? describeSessionStand(session);
 
                 return (
                   <li
