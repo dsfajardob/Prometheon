@@ -4623,8 +4623,9 @@ export type LabReviewPreflight = {
 	 */
 	preflight_hash: Blake3Hash,
 	/**
-	 *  One plain sentence when the review's CLI does not keep to the tool limits a run is given:
-	 *  it can still read the project's files. `None` where the review runs with no file tools.
+	 *  One plain sentence when the review's CLI can still read the project's files: its class
+	 *  does not keep to the tool limits a run is given, or it cannot turn reading off. `None`
+	 *  where the review runs with no file tools.
 	 */
 	file_access?: string | null,
 };

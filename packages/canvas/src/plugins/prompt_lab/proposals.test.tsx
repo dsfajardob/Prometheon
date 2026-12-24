@@ -160,6 +160,17 @@ describe('Coach proposals (1440x900)', () => {
     expect(screen.queryByTestId('review-preflight')).toBeNull();
   });
 
+  it('a preflight whose CLI can still read the project says so instead of claiming it reads only the record', async () => {
+    const files = "Codex can still read this project's files during the review: its reading cannot be turned off.";
+    const client = proposalsClient([answer([])], { requestReview: vi.fn(() => Promise.resolve({ ...PREFLIGHT, file_access: files })) });
+    mount(client);
+    fireEvent.click(await screen.findByTestId('coach-review'));
+    expect(await screen.findByTestId('review-preflight')).toBeTruthy();
+    expect(text('review-preflight-files')).toBe(files);
+    expect(text('review-preflight')).toContain('It is given this session\u2019s record and changes nothing');
+    expect(text('review-preflight')).not.toContain('It reads this session');
+  });
+
   const CHANGED = 'Files in this project changed while the review ran.';
   it.each([
     ['unset coach', answer([], { coach: { trigger: 'offer_after_session' } }), 'coach-unset', false, null],

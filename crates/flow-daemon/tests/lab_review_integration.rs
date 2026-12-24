@@ -11,8 +11,9 @@
 //! changes; a write in the project or a definition during the run is said beside the kept
 //! proposals; a reply that does not parse, a run cancel and the plugin turned off keep nothing;
 //! the GET the panel polls starts nothing. A Coach on a CLI that cannot be held to reading, a
-//! project whose state cannot be read and a held CLI start nothing. Where the CLI keeps to its
-//! tool limits the review runs with no file tools, so it cannot quote a file of the project.
+//! project whose state cannot be read and a held CLI start nothing. Where the CLI's class turns
+//! reading off the review runs with no file tools, so it cannot quote a file of the project;
+//! where it cannot (Codex's read-only sandbox, OpenCode), the preflight says so.
 
 mod support;
 
@@ -46,7 +47,7 @@ struct Fake(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for Fake {
-    /// `claude`, `agy` and `opencode` on the same script, so a start of any is logged.
+    /// `claude`, `agy`, `opencode` and `codex` on the same script, so a start of any is logged.
     async fn detect(&self) -> Vec<HarnessDetection> {
         let found = |id: &str| HarnessDetection {
             harness_id: HarnessId::new(id),
@@ -57,7 +58,12 @@ impl CliProviderDetector for Fake {
             checked_versions: None,
             checked_version_notice: None,
         };
-        vec![found("ClaudeCode"), found("Antigravity"), found("OpenCode")]
+        vec![
+            found("ClaudeCode"),
+            found("Antigravity"),
+            found("OpenCode"),
+            found("Codex"),
+        ]
     }
 }
 
@@ -706,7 +712,7 @@ async fn a_review_is_stopped_when_its_plugin_is_turned_off_and_nothing_is_kept_a
 }
 
 #[tokio::test]
-async fn a_review_runs_with_no_file_tools_where_its_cli_keeps_to_its_tool_limits() -> TestResult {
+async fn a_review_runs_with_no_file_tools_where_its_cli_can_turn_reading_off() -> TestResult {
     let tmp = TempDir::new()?;
     let b = boot(tmp.path()).await?;
     let ses = json!({"kind": "session", "session_id": "ses_done"});
@@ -717,7 +723,7 @@ async fn a_review_runs_with_no_file_tools_where_its_cli_keeps_to_its_tool_limits
         "proposed": "Fix it, then run the tests.", "reason": "notes.txt says @FILE@", "run_ids": []}]});
     answer(tmp.path(), &reply.to_string())?;
 
-    // Claude Code keeps to its limits: no sentence, and the run gets no tool at all.
+    // Claude Code turns reading off: no sentence, and the run gets no tool at all.
     set_coach(&b, &b.coach).await?;
     let (s, pre) = b.review(json!({"source": ses})).await?;
     assert_eq!((s, pre.get("file_access")), (200, None), "{pre}");
@@ -730,19 +736,32 @@ async fn a_review_runs_with_no_file_tools_where_its_cli_keeps_to_its_tool_limits
     assert_eq!(reason, "notes.txt says no file tool", "{done}");
     assert!(!done.to_string().contains(quoted), "{done}");
 
-    // OpenCode does not: the preflight says it in one sentence and the review still starts.
+    // Codex holds its limits, yet its read-only sandbox still reads (its command line is the same
+    // with reading off), and OpenCode does not keep to them: each preflight says it in one
+    // sentence, and the review still runs.
     let all =
         json!({"read": true, "edit": true, "shell": true, "web": true, "library_item_ids": []});
-    let open = json!({"name": "Open", "role": "Engineer", "output_contract": {"kind": "any"},
-        "runtime": {"runtime_kind": "cli_harness", "provider": "OpenCode", "model": "opencode-default",
-            "system_prompt": "s", "main_prompt": "m", "tools": all}, "budgets": {"timeout_secs": 60}});
-    let (s, open) = call(&b.d, Method::POST, "/api/agents", open).await?;
-    assert_eq!(s, 201, "{open}");
-    set_coach(&b, open["id"].as_str().ok_or("agent id")?).await?;
-    let (s, pre) = b.review(json!({"source": ses})).await?;
-    let said = "OpenCode can still read this project's files during the review: it does not keep \
-                to the tool limits a run is given.";
-    assert_eq!((s, pre["file_access"].as_str()), (200, Some(said)), "{pre}");
+    let mut pres = Vec::new();
+    for (cli, model) in [("Codex", "gpt-5.4"), ("OpenCode", "opencode-default")] {
+        let agent = json!({"name": format!("{cli} coach"), "role": "Engineer", "output_contract": {"kind": "any"},
+            "runtime": {"runtime_kind": "cli_harness", "provider": cli, "model": model,
+                "system_prompt": "s", "main_prompt": "m", "tools": all}, "budgets": {"timeout_secs": 60}});
+        let (s, agent) = call(&b.d, Method::POST, "/api/agents", agent).await?;
+        assert_eq!(s, 201, "{agent}");
+        set_coach(&b, agent["id"].as_str().ok_or("agent id")?).await?;
+        let (s, pre) = b.review(json!({"source": ses})).await?;
+        let said = format!(
+            "{cli} can still read this project's files during the review: its reading cannot be \
+             turned off."
+        );
+        assert_eq!(
+            (s, pre["file_access"].as_str()),
+            (200, Some(said.as_str())),
+            "{pre}"
+        );
+        pres.push(pre);
+    }
+    let pre = pres.pop().ok_or("OpenCode preflight")?;
     let before = starts(tmp.path());
     next(tmp.path());
     let confirm = json!({"source": ses, "confirmed_preflight_hash": pre["preflight_hash"]});

@@ -216,6 +216,7 @@ function ReviewPreflight(props: {
   const { offer: { preflight: p, changed }, busy, agentName } = props;
   const t = p.estimated_tokens;
   const who = agentName === undefined ? p.agent_id : agentName(p.agent_id);
+  const given = p.source.kind === 'experiment' ? 'this experiment\u2019s results' : 'this session\u2019s record';
   return (
     <Card testId="review-preflight">
       <CardHeader><CardTitle>Before the review runs</CardTitle></CardHeader>
@@ -227,11 +228,14 @@ function ReviewPreflight(props: {
         </p>
         <p className="tabular-nums">{`Estimated tokens: ${t.input_tokens.toLocaleString()} in, ${t.output_tokens.toLocaleString()} out (an estimate)`}</p>
         <p className="tabular-nums">{p.estimated_cost_usd == null ? 'Estimated cost: unknown, the model has no catalog price' : `Estimated cost: $${p.estimated_cost_usd.toFixed(4)} (an estimate)`}</p>
-        <p className="text-muted-foreground">
-          {p.source.kind === 'experiment'
-            ? 'It reads this experiment\u2019s results and changes nothing; each proposal waits for you.'
-            : 'It reads this session\u2019s record and changes nothing; each proposal waits for you.'}
-        </p>
+        {p.file_access == null
+          ? <p className="text-muted-foreground">{`It reads ${given} and changes nothing; each proposal waits for you.`}</p>
+          : (
+            <>
+              <p role="note" className="text-status-warning" data-testid="review-preflight-files">{p.file_access}</p>
+              <p className="text-muted-foreground">{`It is given ${given} and changes nothing; each proposal waits for you.`}</p>
+            </>
+          )}
       </CardContent>
       <CardFooter className="justify-end gap-2">
         <Button variant="ghost" onClick={props.onBack}>Back</Button>
