@@ -52,6 +52,7 @@ import {
   parseFallbackEntry,
   parseFlowDefaultPinDef,
   parseFlowGraph,
+  parseFlowRepeat,
   parseFlowInputMediaKind,
   parseFlowNodeTurnTask,
   parseFlowRoundDef,
@@ -948,6 +949,7 @@ export function parseFlowConfigFile(
   const rawSettings = rec['settings'];
   const rawAppetite = rec['appetite'];
   const rawDefaultPins = rec['default_pins'];
+  const rawRepeat = rec['repeat'];
   const rawCodeNodes = rec['code_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
@@ -1033,6 +1035,9 @@ export function parseFlowConfigFile(
                   parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
                 ),
         }
+      : {}),
+    ...(rawRepeat !== undefined
+      ? { repeat: rawRepeat === null ? null : parseFlowRepeat(rawRepeat, `${field}.repeat`) }
       : {}),
   };
 }
