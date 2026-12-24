@@ -4375,8 +4375,14 @@ impl Driver {
             }
         };
         let status = session.status;
-        let stepped =
-            engine_bring_target_in(self.state.clone(), &outcome, status, card_id.clone(), code);
+        let stepped = engine_bring_target_in(
+            self.state.clone(),
+            &outcome,
+            status,
+            card_id.clone(),
+            code,
+            true,
+        );
         let (state, step) = stepped.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
         self.state = state;
         match step {
@@ -4409,7 +4415,8 @@ impl Driver {
                 })
                 .await?;
             }
-            BringTargetStep::FixConflicts { reopen: None, .. } => {}
+            BringTargetStep::FixConflicts { reopen: None, .. }
+            | BringTargetStep::SettleByHand { .. } => {}
         }
         Ok(outcome)
     }
@@ -9136,6 +9143,8 @@ pub(crate) fn delivery_view(
         last_outcome: last.get(folder_id).cloned(),
         has_integration,
         completed: completing || session.status == SessionStatus::Completed,
+        undelivered_changes: 0,
+        review_waits: None,
     }
 }
 
