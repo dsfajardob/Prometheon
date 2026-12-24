@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
-import { stepWaitsForMe } from '@prometheon/contracts';
-import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
+import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
+import type { FlowTurnDef, GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
@@ -13,9 +13,24 @@ export interface SessionTurnLineProps {
   readonly onSelectTurn: (turnId: TurnId) => void;
 }
 
+/** The step of the launched flow that a turn runs, if it came from one. */
+export function launchedStep(session: Session, turn: SessionTurn): FlowTurnDef | undefined {
+  return session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+}
+
+/** When a step runs against the card rounds: once before them, in them, after each one or once at the end. */
+export type StepPlace = 'before' | 'main' | 'each_round' | 'session_end';
+
+/** Where a step runs; no step, no mark or a card step means with the rounds (`mixedFlowRules.ts`). */
+export function stepPlace(step: FlowTurnDef | undefined): StepPlace {
+  if (step === undefined || isCardWorkStep(step)) return 'main';
+  const segment = stepSegment(step);
+  return segment === 'after' ? (stepAfterCadence(step) ?? 'each_round') : segment;
+}
+
 /** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
 export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
-  const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+  const step = launchedStep(session, turn);
   if (step !== undefined && stepWaitsForMe(step)) return 'pre_turn_wait_for_me';
   return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
 }
@@ -121,8 +136,40 @@ function getTurnSubtitle(turn: SessionTurn, session: Session): string {
 }
 
 interface TurnGroup {
-  readonly roundGroup: number | null;
+  readonly label: string | null;
   readonly entries: readonly { readonly turn: SessionTurn; readonly index: number }[];
+}
+
+const PLACE_ORDER: readonly StepPlace[] = ['before', 'main', 'each_round', 'session_end'];
+
+/** The group heading of each place; the rounds are headed by the session's round. */
+function placeLabel(place: StepPlace, round: number): string {
+  switch (place) {
+    case 'before':
+      return 'Before';
+    case 'main':
+      return `Round ${String(round)}`;
+    case 'each_round':
+      return 'After each round';
+    case 'session_end':
+      return 'At end';
+    default:
+      return place satisfies never;
+  }
+}
+
+/**
+ * The turns of a flow with steps marked before or after the card rounds, one group per place, in
+ * the order they run; `null` when the launched flow marks no step.
+ */
+function groupTurnsByPlace(session: Session): readonly TurnGroup[] | null {
+  const steps = session.launch_snapshot?.flow.turns ?? [];
+  if (!steps.some((step) => stepPlace(step) !== 'main')) return null;
+  const round = Math.max(1, session.current_round);
+  return PLACE_ORDER.flatMap((place) => {
+    const entries = session.turns.flatMap((turn, index) => (stepPlace(launchedStep(session, turn)) === place ? [{ turn, index }] : []));
+    return entries.length > 0 ? [{ label: placeLabel(place, round), entries }] : [];
+  });
 }
 
 /**
@@ -131,7 +178,7 @@ interface TurnGroup {
  */
 function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: number | null): readonly TurnGroup[] {
   if (repeatingRound !== null) {
-    return turns.length > 0 ? [{ roundGroup: repeatingRound, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
+    return turns.length > 0 ? [{ label: `Round ${String(repeatingRound)}`, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
   }
   const maxRound = turns.reduce((acc, t) => Math.max(acc, t.round), 0);
   const roundCounts = new Map<number, number>();
@@ -141,7 +188,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
     }
   }
 
-  const groups: TurnGroup[] = [];
+  const groups: { roundGroup: number | null; entries: TurnGroup['entries'] }[] = [];
   for (let i = 0; i < turns.length; i += 1) {
     const turn = turns[i];
     if (turn === undefined) {
@@ -169,12 +216,12 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
       });
     }
   }
-  return groups;
+  return groups.map((group) => ({ label: group.roundGroup === null ? null : `Round ${String(group.roundGroup)}`, entries: group.entries }));
 }
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn } = props;
-  const groups = groupTurnsForDisplay(session.turns, sessionRepeat(session) !== null ? Math.max(1, session.current_round) : null);
+  const groups = groupTurnsByPlace(session) ?? groupTurnsForDisplay(session.turns, sessionRepeat(session) !== null ? Math.max(1, session.current_round) : null);
   const yolo = useLiveYolo(session);
   const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
     const kind = gateBetween(session, prev, next);
@@ -233,16 +280,16 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           const prevTurn = groups[groupIndex - 1]?.entries.at(-1)?.turn;
           const lead = groupIndex > 0 && first !== undefined ? connector(prevTurn, first.turn) : null;
 
-          if (group.roundGroup !== null) {
+          if (group.label !== null) {
             return (
               <div
                 key={`grp-${String(groupIndex)}`}
                 className="flex shrink-0 items-center"
               >
                 {lead}
-                <div className="flex items-center gap-1">
+                <div role="group" aria-label={group.label} className="flex items-center gap-1">
                   <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
-                    Round {String(group.roundGroup)}
+                    {group.label}
                   </span>
                   {group.entries.map((entry, innerIdx) => (
                     <div key={entry.turn.id} className="flex items-center gap-1">
