@@ -1,11 +1,17 @@
 import {
+  ASSET_CANDIDATES_DEFAULT,
+  ASSET_TRIES_DEFAULT,
+  agentKindOf,
   buildAgentOutputContract,
+  defaultAssetFolder,
   validateAgentFields,
+  validateAssetWorker,
   validateDataFields,
   validateEnvNames,
 } from '@prometheon/contracts';
 import type {
   AgentId,
+  AgentKind,
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
@@ -110,6 +116,8 @@ export const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
 export function isKnownInlineErrorField(field: string): boolean {
   return (
     KNOWN_INLINE_ERROR_FIELDS.has(field) ||
+    field.startsWith('runtime.asset_worker.') ||
+    field === 'output_contract.kind' ||
     /^(?:ui_meta\.)?env_names\[\d+\]$/.test(field) ||
     /^output_contract\.fields\[\d+\]\.(?:name|description|field_type)$/.test(field)
   );
@@ -209,7 +217,7 @@ export function createInitialFormValues(
     };
   }
 
-  let agentKind: 'cli_harness' | 'custom_program' = 'cli_harness';
+  let agentKind: AgentKind = 'cli_harness';
   let customSourcePath = '';
   let customRecognizedFramework = 'Python';
   let customEnabled = false;
@@ -228,7 +236,7 @@ export function createInitialFormValues(
   const runtime = initialAgent.runtime;
   switch (runtime.runtime_kind) {
     case 'cli_harness': {
-      agentKind = 'cli_harness';
+      agentKind = agentKindOf(runtime);
       provider = runtime.provider;
       const models = getCatalogModelsForProvider(harnesses, runtime.provider);
       const matchedCatalog = models.find((item) => item.id === runtime.model);
@@ -380,6 +388,29 @@ export function createInitialFormValues(
   };
 }
 
+/** The form after a kind is chosen. An asset worker starts with no way, the proposed folder, 3 tries, 1 candidate and an Asset output. */
+export function withAgentKind(prev: AgentFormValues, kind: AgentKind, projectAssetSubdir: string | undefined): AgentFormValues {
+  if (kind !== 'asset_worker') return { ...prev, agentKind: kind };
+  const assetWorker: AssetWorkerConfig = prev.assetWorker ?? {
+    ways: [],
+    output_path: defaultAssetFolder(projectAssetSubdir ?? ''),
+    max_tries: ASSET_TRIES_DEFAULT,
+    candidate_count: ASSET_CANDIDATES_DEFAULT,
+  };
+  return { ...prev, agentKind: kind, outputKind: 'Asset', assetWorker };
+}
+
+/** What keeps an asset worker from being saved, by field; empty for the other kinds. */
+export function assetWorkerProblems(values: AgentFormValues, harnesses: readonly HarnessOverview[]): Record<string, string> {
+  if (values.agentKind !== 'asset_worker' || values.assetWorker === undefined) return {};
+  const capabilities = values.provider !== '' ? (findHarnessOverview(harnesses, values.provider)?.descriptor.capabilities ?? null) : null;
+  const problems: Record<string, string> = {};
+  for (const error of validateAssetWorker(values.assetWorker, values.tools, buildAgentOutputContract(values), capabilities)) {
+    problems[error.field] ??= error.message;
+  }
+  return problems;
+}
+
 export function getEffectiveModel(values: AgentFormValues): string {
   return values.isCustomModel ? values.customModel : values.catalogModelId;
 }
@@ -407,7 +438,7 @@ export function validateFormValues(
     projectId: effectiveProjectId,
     name: values.name,
     role: values.role,
-    agentKind: values.agentKind,
+    agentKind: values.agentKind === 'custom_program' ? 'custom_program' : 'cli_harness',
     provider: values.provider,
     providerInstalled: detected !== undefined && detected.detection.installed,
     model: trimmedModel,
@@ -428,6 +459,7 @@ export function validateFormValues(
 
   return {
     ...errors,
+    ...assetWorkerProblems(values, harnesses),
     ...validateEnvNames(values.envNames),
     ...(values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)
       ? validateDataFields(values.dataFields)
@@ -469,7 +501,7 @@ export function buildRuntimePayload(
       web: values.tools.web,
       library_item_ids: [...values.tools.library_item_ids],
     },
-    ...(values.assetWorker !== undefined
+    ...(values.agentKind === 'asset_worker' && values.assetWorker !== undefined
       ? { asset_worker: { ...values.assetWorker, ways: [...values.assetWorker.ways] } }
       : {}),
   };
