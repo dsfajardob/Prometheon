@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InsideChangedEvent, InvocationDetailResponse } from '@prometheon/contracts';
 import { InvocationInspectorDrawer } from './InvocationInspectorDrawer';
-import type { InsideProcess, InsideRead, InsideReadState, InsideSubRun, InsideSubRunDetail, InsideTabSource, InsideTreeNode } from './InsideTabPanel';
+import type { InsideCommandRead, InsideProcess, InsideRead, InsideReadState, InsideSubRun, InsideSubRunDetail, InsideTabSource, InsideTreeNode } from './InsideTabPanel';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const T0 = 1_700_000_000_000;
 const TOKEN_VIOLATION = /#[0-9a-fA-F]{3,8}\b|transition-all|(bg|text|border)-(zinc|slate|gray|neutral|black|white)\b|dark:/;
@@ -20,6 +20,8 @@ const inside = (over: Partial<InsideRead> = {}): InsideReadState => ({
   status: 'ready',
   inside: { invocation_id: 'inv_1', recorded: true, cli_reports_sub_agents: true, started_while_off: false, sub_runs: [], usage: null, consult_invocation_ids: [], processes: [], processes_more: 0, ...over },
 });
+const ARGS = ['node', 'server.js', '--port', '3000', 'my notes.txt'];
+const shown: InsideCommandRead = { status: 'shown', command: { arguments: ARGS, cut: false, more: 2 } };
 const node = (subRun: InsideSubRun, children: readonly InsideTreeNode[] = [], hiddenBelow = 0): InsideTreeNode => ({ subRun, live: null, children, hiddenBelow });
 const flatTree: InsideTabSource['buildTree'] = (subRuns, working) =>
   subRuns.map((r) => ({ ...node(r), live: working.find((w) => w.sub_run_id === r.id) ?? null }));
@@ -28,7 +30,8 @@ function makeSource(over: Partial<InsideTabSource> = {}): InsideTabSource & { re
   const release = vi.fn();
   return {
     read: inside(), live: undefined, watch: vi.fn((): (() => void) => release),
-    loadSubRun: vi.fn(async (id: string): Promise<InsideSubRunDetail> => ({ sub_run: sub(id) })), buildTree: flatTree, release, ...over,
+    loadSubRun: vi.fn(async (id: string): Promise<InsideSubRunDetail> => ({ sub_run: sub(id) })), buildTree: flatTree,
+    readCommand: vi.fn(async (): Promise<InsideCommandRead> => shown), release, ...over,
   };
 }
 
@@ -186,5 +189,74 @@ describe('Inside tab of the run inspector (1440x900)', () => {
     const { container } = openInside(makeSource({ read: inside({ sub_runs: [sub('s1', { name: '<b>bold</b>' })] }) }));
     expect(screen.getByTestId('inside-sub-run-s1').textContent).toContain('<b>bold</b>');
     expect(container.querySelector('b')).toBeNull();
+  });
+
+  describe('the command of a process, on demand', () => {
+    const running = proc(12, { kind: 'server', command: 'node', left_running: true });
+    function openProcesses(over: Partial<InsideTabSource> = {}, processes: readonly InsideProcess[] = [running]): InsideTabSource {
+      const source = makeSource({ read: inside({ processes: [...processes] }), ...over });
+      openInside(source);
+      fireEvent.click(screen.getByTestId('inside-processes-toggle'));
+      return source;
+    }
+
+    it('opens when the pointer rests half a second, asks then, shows each argument as a monospace token with copy, and closes on leaving', async () => {
+      vi.useFakeTimers();
+      const source = openProcesses();
+      const trigger = screen.getByTestId('inside-process-12-program');
+      fireEvent.pointerEnter(trigger);
+      act(() => { vi.advanceTimersByTime(499); });
+      expect(source.readCommand).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(1); await Promise.resolve(); });
+      expect(source.readCommand).toHaveBeenCalledWith('inv_1', { pid: 12, first_seen_utc_ms: T0 });
+      const text = screen.getByTestId('inside-process-12-command-text');
+      expect(Array.from(text.children, (el) => el.textContent)).toEqual(ARGS);
+      expect(text.className).toContain('font-mono');
+      expect(text.className).toContain('line-clamp-4');
+      expect(screen.getByTestId('inside-process-12-command').textContent).toContain('2 more not shown');
+      expect(screen.getByRole('button', { name: 'Copy command' })).toBeTruthy();
+      expect(TOKEN_VIOLATION.test(screen.getByTestId('inside-process-12-command').outerHTML)).toBe(false);
+      fireEvent.pointerLeave(trigger);
+      act(() => { vi.advanceTimersByTime(150); });
+      expect(screen.queryByTestId('inside-process-12-command')).toBeNull();
+    });
+
+    it('opens on Enter and on click, asks again at each opening, and keeps nothing after closing', async () => {
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      const href = window.location.href;
+      const source = openProcesses();
+      const trigger = screen.getByTestId('inside-process-12-program');
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      await screen.findByTestId('inside-process-12-command-text');
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+      expect(screen.queryByTestId('inside-process-12-command')).toBeNull();
+      expect(document.body.textContent).not.toContain('server.js');
+      expect(setItem).not.toHaveBeenCalled();
+      expect(window.location.href).toBe(href);
+      fireEvent.click(trigger);
+      await screen.findByTestId('inside-process-12-command-text');
+      expect(source.readCommand).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['ended by the cleanup', proc(13, { left_running: true, ended_by: 'orphan_cleanup' })],
+      ['ended during its run', proc(13, { left_running: false })],
+    ] as const)('says a process %s keeps no command, and asks the daemon nothing', (_, ended) => {
+      const source = openProcesses({}, [ended]);
+      fireEvent.click(screen.getByTestId('inside-process-13-program'));
+      expect(screen.getByTestId('inside-process-13-command-sentence').textContent).toBe('The command of a process that has ended is not kept.');
+      expect(source.readCommand).not.toHaveBeenCalled();
+    });
+
+    it('says a refusal in one sentence inside the floating popover, so the row keeps its place', async () => {
+      const sentence = 'The command of this process is never shown.';
+      openProcesses({ readCommand: vi.fn(async (): Promise<InsideCommandRead> => ({ status: 'refused', sentence })) });
+      fireEvent.click(screen.getByTestId('inside-process-12-program'));
+      await waitFor(() => { expect(screen.getByTestId('inside-process-12-command-sentence').textContent).toBe(sentence); });
+      expect(screen.getByTestId('inside-process-12-command').className).toContain('absolute');
+      expect(screen.queryByRole('button', { name: 'Copy command' })).toBeNull();
+    });
   });
 });

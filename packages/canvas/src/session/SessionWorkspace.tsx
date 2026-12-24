@@ -41,7 +41,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { buildSubRunTree, computeAttentionItems, parseInvocationRecord, selectInvocationInside, selectLiveInside, selectLiveUnreachable, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { buildSubRunTree, computeAttentionItems, createInsideApiClient, parseInvocationRecord, selectInvocationInside, selectLiveInside, selectLiveUnreachable, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
@@ -424,6 +424,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
+  // The command of a running process is read on demand and handed to its popover; nothing here keeps it.
+  const readProcessCommand = useMemo(() => createInsideApiClient(resolvedApiBaseUrl).readProcessCommand, [resolvedApiBaseUrl]);
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
@@ -1039,7 +1041,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   key={inspectedInvocationId} invocationId={inspectedInvocationId}
                   loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                   apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live}
-                  inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree }}
+                  inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
                   onClose={(): void => { setInspectedInvocation(null); }}
                 />
               </Suspense>
