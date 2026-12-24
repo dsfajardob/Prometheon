@@ -110,6 +110,7 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
+    round_compaction::{compact_old_rounds, trim_turn_items},
     round_outputs::load_checked_round_samples,
     rounds_db::round_tokens,
     run_manager::{PickUp, RunLaunch, RunManager},
@@ -2579,7 +2580,30 @@ impl Driver {
             db.open_session_round(&self.sid, number, now_utc_ms())
                 .await?;
         }
-        self.event(SessionEvent::RoundStarted { round }, None).await
+        self.event(SessionEvent::RoundStarted { round }, None)
+            .await?;
+        Box::pin(self.compact_rounds(round)).await
+    }
+
+    /// In a session that repeats, old rounds keep one line and the session the turn items of
+    /// its last rounds only ([`crate::round_compaction`]). A compaction that fails is done again
+    /// when the next round starts.
+    async fn compact_rounds(&self, round: u32) -> Result<(), DaemonError> {
+        if self.state.repeating().is_none() {
+            return Ok(());
+        }
+        let compacted = compact_old_rounds(&self.store, self.runs.data_dir(), &self.sid, round);
+        match Box::pin(compacted).await {
+            Ok(Some(before)) => {
+                (self.try_edit(|s| Ok(trim_turn_items(&mut s.turns, before)))).await
+            }
+            Ok(None) => Ok(()),
+            Err(err) => {
+                tracing::warn!(session = %self.sid, round, error = %err,
+                    "old rounds were not compacted; the next round tries again");
+                Ok(())
+            }
+        }
     }
 
     /// Ends `round`, the current one, as the state says it ended ([`Self::close_round`]).
