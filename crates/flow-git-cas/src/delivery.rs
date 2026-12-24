@@ -935,6 +935,34 @@ pub(crate) async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<
     })
 }
 
+/// `commit` when it is the full lowercase id of a commit in `repo` (`<id>^{commit}` is itself),
+/// else a sentence: never a branch, a symbolic ref, a short id, a tag or an option.
+async fn commit_in(repo: &Path, commit: &str) -> ContractResult<String> {
+    let full_id = matches!(commit.len(), 40 | 64)
+        && commit
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !full_id {
+        return Err(ContractError::InvalidInput(
+            "a session inside starts at the full id of a commit, not at a branch or a name"
+                .to_owned(),
+        ));
+    }
+    let spec = format!("{commit}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
+    let found = git_bytes_capped(repo, args, &[], 128).await?;
+    match found {
+        Some(out)
+            if out.code == Some(0) && String::from_utf8_lossy(&out.stdout).trim() == commit =>
+        {
+            Ok(commit.to_owned())
+        }
+        Some(_) | None => Err(ContractError::InvalidInput(format!(
+            "commit {commit} is not in this repository"
+        ))),
+    }
+}
+
 async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bool> {
     let out = git_raw(repo, ["merge-base", "--is-ancestor", ancestor, of]).await?;
     Ok(out.code == Some(0))
@@ -1376,6 +1404,43 @@ impl DeliveryDriver for GitDeliveryDriver {
             head_commit,
             base_branch,
         })
+    }
+
+    /// A child session has no branch of the user to start from or deliver to: `base_branch` is
+    /// empty, which `deliver` and `bring_target_in` refuse as a branch name.
+    async fn ensure_session_branch_at(
+        &self,
+        repo: &Path,
+        session_id: &SessionId,
+        base_commit: &str,
+        known: Option<&str>,
+    ) -> ContractResult<SessionBranch> {
+        let name = session_branch_name(session_id);
+        let full = validate_branch_ref(&name)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+
+        let base = commit_in(repo, base_commit).await?;
+        refuse_symbolic(repo, &full).await?;
+        let branch = |head_commit: String| SessionBranch {
+            name: name.clone(),
+            head_commit,
+            base_branch: String::new(),
+        };
+        if let Some(head_commit) = ref_head(repo, &full).await? {
+            // Its folder binding names it, or a start that stopped before writing the binding
+            // made it and it holds nothing yet.
+            if known.map(str::trim) == Some(name.as_str()) || head_commit == base {
+                return Ok(branch(head_commit));
+            }
+            return Err(ContractError::InvalidInput(format!(
+                "branch {name} already exists at another commit and is not this session's; \
+                 delete it to start again"
+            )));
+        }
+        // An empty old value makes Git refuse when the branch appeared meanwhile.
+        git(repo, ["update-ref", "--no-deref", &full, &base, ""]).await?;
+        Ok(branch(base))
     }
 
     async fn card_worktree(
