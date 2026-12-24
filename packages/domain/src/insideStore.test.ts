@@ -153,6 +153,20 @@ describe('useRunTelemetryStore inside of a run', () => {
     expect(getInvocationInside).toHaveBeenCalledTimes(2);
   });
 
+  it('reads a followed, watched inside again when a frame counts more kept processes than its answer holds', async () => {
+    const { watchLiveInvocation, watchInvocationInside } = useRunTelemetryStore.getState();
+    keep(watchLiveInvocation(SESSION, 'inv_a'));
+    keep(watchInvocationInside(SESSION, 'inv_a'));
+    at(0).open();
+    reads[0]?.resolve({ ...answer('inv_a', []), processes: [PROCESS] });
+    await flush();
+    at(0).emit(frame('inv_a', { active_subagents: 0, processes_kept: 1 }));
+    expect(getInvocationInside).toHaveBeenCalledTimes(1);
+    at(0).emit(frame('inv_a', { active_subagents: 0, processes_kept: 2 }));
+    expect(getInvocationInside).toHaveBeenCalledTimes(2);
+    expect(useRunTelemetryStore.getState().liveInsideByInvocationId['inv_a']).toEqual({ active_subagents: 0, working: [], processes_kept: 2 });
+  });
+
   it('reads again after a lag, drops the older read, lays what came since over the new answer, and reads once more at the end', async () => {
     keep(useRunTelemetryStore.getState().watchInvocationInside(SESSION, 'inv_a'));
     at(0).open();

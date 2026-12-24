@@ -14,8 +14,8 @@ import { formatDurationCompact, formatTokensCompact } from './sessionFormatters'
 
 // The sub-agents of one run on an agent of the session Graph (FTR-INSIDE): a count beside the live
 // badge and a read-only frame drawn over the canvas. The count reads only what the store already
-// holds (the live frames of a followed run, or a read another view keeps), so a Graph of many nodes
-// starts no read; the tree is read while the frame is open, and its watch ends when it closes.
+// holds (the live frames of a followed run, a read another view keeps, or the count a finished
+// run's record carries), so a Graph of many nodes starts no read; the tree is read while the frame is open, and its watch ends when it closes.
 
 /** Dots shown before the count is written as a number. */
 const MAX_DOTS = 5;
@@ -43,9 +43,13 @@ function toneOf(state: SubRunState | null): SubAgentTone {
   }
 }
 
-/** One tone per sub-agent known now: each one of a read the store holds, else those at work in the live frames. */
-function subAgentTones(read: InsideReadState | undefined, live: InsideChangedEvent | undefined): readonly SubAgentTone[] {
+/**
+ * One tone per sub-agent known now: each one of a read the store holds, else those at work in the
+ * live frames, else the count a finished run's record holds (their states are read with the frame).
+ */
+function subAgentTones(read: InsideReadState | undefined, live: InsideChangedEvent | undefined, recorded: number | null): readonly SubAgentTone[] {
   if (read?.status === 'ready') return (read.inside.sub_runs ?? []).map((r) => toneOf(r.state));
+  if (live === undefined && recorded !== null) return Array.from({ length: recorded }, (): SubAgentTone => 'other');
   return Array.from({ length: live?.active_subagents ?? 0 }, (): SubAgentTone => 'working');
 }
 
@@ -200,14 +204,16 @@ export interface InsideNodeMarkProps {
   /** Which node, in the chevron's name and the frame's title ("Architect in 1 Build"). */
   readonly nodeLabel: string;
   readonly testId: string;
+  /** The count its finished run's record holds; `null`: not recorded, or the run still goes. */
+  readonly recordedCount?: number | null | undefined;
 }
 
 /** The count of a run's sub-agents (hidden at 0; dots up to 5, then a number) and the chevron that opens its frame. */
 export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement {
-  const { sessionId, invocationId, nodeLabel, testId } = props;
+  const { sessionId, invocationId, nodeLabel, testId, recordedCount } = props;
   const read = useRunTelemetryStore(selectInvocationInside(invocationId));
   const live = useRunTelemetryStore(selectLiveInside(invocationId));
-  const tones = subAgentTones(read, live);
+  const tones = subAgentTones(read, live, recordedCount ?? null);
   const [open, setOpen] = useState(false);
   const chevron = useRef<HTMLButtonElement>(null);
   const close = useCallback((returnFocus: boolean): void => {

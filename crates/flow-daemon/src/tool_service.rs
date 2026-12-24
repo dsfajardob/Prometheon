@@ -713,6 +713,13 @@ impl AgentToolService {
         Some((ctx, scope?))
     }
 
+    /// Whether `raw_ticket` is a live ticket of any run, a worker's or a coordinator's (a chat
+    /// reply's): what a mask hides.
+    #[must_use]
+    pub fn is_live_ticket(&self, raw_ticket: &str) -> bool {
+        self.live_scoped(raw_ticket).is_some()
+    }
+
     /// [`Self::live_scoped`] for a worker's ticket only.
     fn live(&self, raw_ticket: &str) -> Option<LiveTicket> {
         let (live, scope) = self.live_scoped(raw_ticket)?;
@@ -2055,7 +2062,12 @@ mod tests {
             );
         }
         let ticket = service.issue_coordinator(ctx(Some("ses_a")), scope(), ttl);
-        assert!(ticket.is_some_and(|t| service.coordinator_context(t.expose()).is_some()));
+        assert!(ticket.as_ref().is_some_and(|t| {
+            service.coordinator_context(t.expose()).is_some() && service.is_live_ticket(t.expose())
+        }));
+        let worker = service.issue(ctx(None), ttl);
+        assert!(service.is_live_ticket(worker.expose()));
+        assert!(!service.is_live_ticket("ptk_unknown"));
     }
 
     #[test]

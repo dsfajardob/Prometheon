@@ -462,6 +462,10 @@ pub struct InsideChangedEvent {
     /// [`INSIDE_LIVE_WINDOW`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub working: Vec<SubRunLive>,
+    /// How many of the run's processes are kept so far; a page of processes that holds fewer
+    /// reads the inside again. `None`: none is kept, or a sender older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes_kept: Option<u32>,
 }
 
 /// The inside of one invocation (`GET /api/invocations/{id}/inside`).
@@ -723,6 +727,7 @@ mod tests {
                 },
                 last_action: Some("Read src/lib.rs".to_owned()),
             }],
+            processes_kept: Some(2),
         });
         let json = serde_json::to_value(&frame)?;
         assert_eq!(json["working"][0]["state"]["tool_name"], "Read");

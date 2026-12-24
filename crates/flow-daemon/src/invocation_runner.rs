@@ -403,6 +403,8 @@ impl Watch {
             .inside
             .observe_processes(&self.db, &self.plan.2, note.processes, note.processes_more)
             .await;
+        // A newly kept process changes the live picture's count: a page of processes reads again.
+        self.inside_progress(trace);
     }
 
     fn publish_stream(&self, event: &HarnessStreamEvent) {
@@ -661,6 +663,21 @@ async fn consume(
         });
     }
     trace
+}
+
+/// The sub-agents setting a run's CLI is sent, and so the one its record keeps: a consult (a
+/// question or a chat reply) asks for none, a work run what its layers say; either only when the
+/// CLI offers the switch, else nothing is asked (`None`).
+const fn sent_sub_agents(
+    kind: InvocationKind,
+    layers_say: Option<bool>,
+    cli_offers_switch: bool,
+) -> Option<bool> {
+    let desired = match kind {
+        InvocationKind::Consult => Some(false),
+        InvocationKind::Work => layers_say,
+    };
+    flow_engine::invocation_sub_agents(desired, cli_offers_switch)
 }
 
 /// The agent's own contract when it is of the expected kind, else the plain one of that kind.
@@ -929,7 +946,13 @@ impl InvocationRunner {
         let inside_columns = InvocationInsideColumns {
             sub_agent_count: Some(inside_usage.sub_agents),
             accounting: Some(inside_usage.accounting),
-            sub_agents_setting: plan.invocation.sub_agents,
+            // What the CLI was asked, not the raw plan: a CLI with no switch was asked nothing.
+            sub_agents_setting: sent_sub_agents(
+                plan.kind,
+                plan.invocation.sub_agents,
+                (self.harnesses.get(harness_id))
+                    .is_some_and(|b| b.harness_capabilities().sub_agents),
+            ),
             processes_more: trace.inside.processes_more(),
         };
         let traced = (trace.raw.as_slice(), trace.env_audit.as_ref());
@@ -1205,12 +1228,9 @@ impl InvocationRunner {
         }
         let mut invocation = plan.invocation.clone();
         invocation.permissions = effective_tool_permissions(plan.kind, &invocation.permissions);
-        let desired_sub_agents = match plan.kind {
-            InvocationKind::Consult => Some(false),
-            InvocationKind::Work => invocation.sub_agents,
-        };
-        invocation.sub_agents = flow_engine::invocation_sub_agents(
-            desired_sub_agents,
+        invocation.sub_agents = sent_sub_agents(
+            plan.kind,
+            invocation.sub_agents,
             backend.harness_capabilities().sub_agents,
         );
         if let Some(message) = repair {

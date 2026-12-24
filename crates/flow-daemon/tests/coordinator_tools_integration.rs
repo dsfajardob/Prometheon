@@ -1260,10 +1260,12 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             std::fs::canonicalize(pwd)?,
             std::fs::canonicalize(f.ws.path())?
         );
+        // A deny rule (`--disallowedTools=Bash`, kept from every sub-agent) is no allowance.
         for forbidden_tool in ["Bash", "Edit", "WebFetch"] {
             assert!(
-                !rec.lines()
-                    .any(|l| l.starts_with("ARG") && l.contains(forbidden_tool)),
+                !rec.lines().any(|l| l.starts_with("ARG")
+                    && !l.starts_with("ARG --disallowedTools=")
+                    && l.contains(forbidden_tool)),
                 "{forbidden_tool} allowed in {rec}"
             );
         }

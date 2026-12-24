@@ -820,6 +820,10 @@ async fn start_cards_step(
             }
         });
     }
+    // The binder's rule: a CLI that offers no switch is asked nothing.
+    let offers_switch =
+        (reg.get(&resolved.provider)).is_some_and(|b| b.harness_capabilities().sub_agents);
+    let sub_agents = flow_engine::invocation_sub_agents(sub_agents, offers_switch);
     let snap_err = || format!("{name} cannot run on a CLI, so nothing was started.");
     let mut snapshot = export_agent_config_file(profile, reg).ok_or_else(snap_err)?;
     if let Some(b) = reg.get(&resolved.provider) {
