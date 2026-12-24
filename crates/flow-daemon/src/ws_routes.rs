@@ -20,8 +20,8 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::{Router, response::Response, routing::get};
 use flow_contracts::{
-    AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EventFilter, EventPayload,
-    EventStore, SessionEvent, SessionId, StoredEvent, WsClientCommand, now_utc_ms,
+    AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EphemeralPayload, EventFilter,
+    EventPayload, EventStore, SessionEvent, SessionId, StoredEvent, WsClientCommand, now_utc_ms,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -371,6 +371,14 @@ where
                 }
             }
             cursor = cursor.max(watermark);
+            // Once, after the last replayed event: the running read covers every start before it.
+            let done = EphemeralEvent {
+                session_id: Some(sid.clone()),
+                ..EphemeralEvent::new(now_utc_ms(), String::new(), EphemeralPayload::ReplayDone)
+            };
+            if !send_json(&mut ws_tx, &done).await {
+                return;
+            }
         }
         SingleStoreMode::Invocation { id, has_inv_row } => {
             let (saw_any, saw_fin) = if sub.tail {
@@ -839,6 +847,24 @@ mod tests {
             serde_json::from_str::<StoredEvent>(first_txt.as_str())?.seq,
             2
         );
+        // The replay is over: said once, before any live event.
+        let Some(Message::Text(done_txt)) = out_rx.recv().await else {
+            return Err("expected the end of the replay".into());
+        };
+        let done: EphemeralEvent = serde_json::from_str(done_txt.as_str())?;
+        assert_eq!(
+            (
+                done.seq,
+                done.invocation_id.as_str(),
+                done.session_id.as_ref()
+            ),
+            (0, "", Some(&sid))
+        );
+        assert_eq!(done.payload, EphemeralPayload::ReplayDone);
+        assert_eq!(
+            serde_json::from_str::<Value>(done_txt.as_str())?["payload"],
+            serde_json::json!({"type": "replay_done"})
+        );
 
         let mut hidden = EphemeralEvent::new(
             101,
@@ -874,9 +900,10 @@ mod tests {
         };
         let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
         assert_eq!(catchup.seq, 0);
+        // The answer to a follow says it is the whole text so far; the live delta below does not.
         assert_eq!(
             catchup.payload,
-            EphemeralPayload::TextDelta {
+            EphemeralPayload::TextSoFar {
                 text: "buffered still_hidden ".to_owned()
             }
         );
@@ -931,6 +958,35 @@ mod tests {
 
         drop(in_tx);
         driver.await?;
+
+        // A subscriber that tails replays nothing and hears at once that the replay is over.
+        let (tail_tx, mut tail_rx) = mpsc::unbounded_channel();
+        let (tail_in_tx, tail_in_rx) = mpsc::unbounded_channel::<Message>();
+        let tail_sub = SingleStoreSub {
+            mode: SingleStoreMode::Session(sid.clone()),
+            since_seq: 0,
+            tail: true,
+            snap: None,
+            durable_rx: store.subscribe_lag_aware(),
+            ephemeral_rx: store.subscribe_ephemeral(),
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        let tail_driver = tokio::spawn(drive_single_store_stream(
+            ChannelSink(tail_tx),
+            ChannelStream(tail_in_rx),
+            tail_sub,
+        ));
+        let Some(Message::Text(tail_first)) = tail_rx.recv().await else {
+            return Err("expected the end of the replay at once".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<EphemeralEvent>(tail_first.as_str())?.payload,
+            EphemeralPayload::ReplayDone
+        );
+        drop(tail_in_tx);
+        tail_driver.await?;
 
         let mut tx = ws_db.pool().begin().await?;
         for _ in 0..10_005 {
@@ -1008,6 +1064,11 @@ mod tests {
             event_store: Arc::clone(&store),
         };
         drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub).await;
+        // The store holds nothing to replay: the end of the replay comes at once, then the lag.
+        let Some(Message::Text(done)) = out_rx.recv().await else {
+            return Err("expected the end of the replay".into());
+        };
+        assert!(done.as_str().contains(r#""type":"replay_done""#), "{done}");
         let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
             return Err("expected live 1013 close frame".into());
         };

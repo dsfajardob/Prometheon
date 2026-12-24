@@ -28,10 +28,12 @@ use flow_engine::{
     agent_binding::with_handed_text_slot,
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
+    effective_question_policy,
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
+    is_ask_user_enabled,
     prompt_composer::node_output_contract,
-    resolve_agent,
+    question_instructions, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
 };
 use tokio::sync::mpsc;
@@ -40,6 +42,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
+    live_progress::telemetry_note,
     plugin_context::{PinnedContext, plugin_still_allowed},
 };
 
@@ -302,13 +305,50 @@ pub fn grant_talk_lines(
         if ask_agents.is_empty() || !may_consult(&node.snapshot.budgets, 0) {
             return false;
         }
-        node.grants = ToolGrantSet {
-            tools: vec![AgentToolName::AskAgent],
-            ask_agents,
-            writable_paths: Vec::new(),
-        };
+        if !node.grants.tools.contains(&AgentToolName::AskAgent) {
+            node.grants.tools.push(AgentToolName::AskAgent);
+        }
+        node.grants.ask_agents = ask_agents;
         true
     });
+}
+
+/// Grants `ask_user` to each planned work node of `authored_flow` where
+/// [`is_ask_user_enabled`] holds, and returns each node's `(work, consult)` runtime question
+/// prompt parts from that exact same decision so grant and prompt instructions never disagree.
+pub fn grant_question_asking(
+    authored_flow: &FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, (ComposedPromptPart, ComposedPromptPart)> {
+    let ui = authored_flow.ui_meta.as_ref();
+    let flow_policy = ui.and_then(|m| m.question_policy);
+    let steps = ui.map_or(&[][..], |m| m.turns.as_slice());
+    let mut out = BTreeMap::new();
+    for (node_id, plan) in planned.iter_mut() {
+        let node = authored_flow.nodes.iter().find(|n| &n.id == node_id);
+        let step = node
+            .and_then(|n| n.ui_meta.as_ref()?.turn_id.as_ref())
+            .and_then(|id| steps.iter().find(|s| &s.id == id));
+        let (policy, work_offered, consult_offered) = match (node, step) {
+            (Some(node), Some(step)) => (
+                effective_question_policy(flow_policy, step.question_policy),
+                is_ask_user_enabled(authored_flow, step, node, InvocationKind::Work),
+                is_ask_user_enabled(authored_flow, step, node, InvocationKind::Consult),
+            ),
+            _ => (effective_question_policy(flow_policy, None), false, false),
+        };
+        if work_offered && !plan.grants.tools.contains(&AgentToolName::AskUser) {
+            plan.grants.tools.push(AgentToolName::AskUser);
+        }
+        out.insert(
+            node_id.clone(),
+            (
+                question_instructions(policy, work_offered),
+                question_instructions(policy, consult_offered),
+            ),
+        );
+    }
+    out
 }
 
 /// The nodes whose prompt port has an incoming edge.
@@ -480,6 +520,31 @@ pub fn apply_session_context_with_peers(
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     pinned: &BTreeMap<NodeId, PinnedContext>,
 ) -> BridgeSession {
+    apply_session_context_with_answers(
+        flow,
+        planned,
+        answer_only_peers,
+        ctx,
+        project,
+        talk,
+        pinned,
+        &BTreeMap::new(),
+    )
+}
+
+/// [`apply_session_context_with_peers`] with each node's previously answered questions for this
+/// card or turn scope appended as a fenced untrusted `RuntimeFooter` part.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_session_context_with_answers(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
+) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
@@ -554,6 +619,11 @@ pub fn apply_session_context_with_peers(
         );
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
+        extra.extend(
+            answered_questions
+                .get(&node.id)
+                .and_then(|rows| flow_engine::answers_part(rows)),
+        );
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -607,6 +677,8 @@ pub struct InvocationBridge {
     submit_commits: bool,
     /// The plugin MCP server each node's command line carries, checked again at every launch.
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
+    /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
+    event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
 }
 
 impl InvocationBridge {
@@ -626,7 +698,15 @@ impl InvocationBridge {
             read_only: Vec::new(),
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
+            event_sink: None,
         }
+    }
+
+    /// Attaches the run's event sink so cancelled asking invocations emit their token telemetry.
+    #[must_use]
+    pub fn with_event_sink(mut self, sink: Arc<crate::run_manager::DaemonEventSink>) -> Self {
+        self.event_sink = Some(sink);
+        self
     }
 
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
@@ -871,7 +951,39 @@ impl HarnessAdapter for InvocationBridge {
         let result = runner.run(&self.store, request).await;
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
         match (result.error_class, outcome) {
-            (Some(Class::Cancelled), _) => Err(ContractError::Cancelled),
+            (Some(Class::Cancelled), _) => {
+                if crate::invocation_runner::invocation_asked(
+                    self.store.db(),
+                    &result.invocation_id,
+                )
+                .await
+                {
+                    let used = result
+                        .usage
+                        .iter()
+                        .fold(TokenUsage::default(), |acc, u| acc.saturating_add(&u.usage));
+                    if let Some(sink) = &self.event_sink {
+                        sink.record_cancelled_node_tokens(&run_id, &node_id, iteration, used)
+                            .await;
+                    }
+                    if self.submit_commits {
+                        let runs = self.store.paths().worktrees.join("runs");
+                        let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        let driver = self.store.worktree_driver().as_ref();
+                        if let Err(err) =
+                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        {
+                            tracing::warn!(
+                                %run_id,
+                                %node_id,
+                                error = %err,
+                                "pre-ask worktree snapshot not saved"
+                            );
+                        }
+                    }
+                }
+                Err(ContractError::Cancelled)
+            }
             // Its CLI is held for its quota: nothing ran, and the engine takes the quota break
             // (and its rollback) as for a quota signal from the CLI itself.
             (Some(Class::RateLimit), None) => Ok(HarnessOutcome {
@@ -943,7 +1055,10 @@ impl HarnessAdapter for PreparedRun {
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
             while let Some(chunk) = rx.recv().await {
-                let _ = live.send(chunk.clone()).await;
+                // A telemetry note is for the live picture, never for the node's stored log.
+                if telemetry_note(&chunk).is_none() {
+                    let _ = live.send(chunk.clone()).await;
+                }
                 let _ = log_tx.send(chunk).await;
             }
         });
@@ -1088,5 +1203,81 @@ mod tests {
             );
             assert!(cmd.args.is_empty(), "{tokens:?}");
         }
+    }
+
+    /// Writes one line of its CLI and one telemetry note of its own, then ends.
+    struct LineAndNote;
+
+    #[async_trait]
+    impl HarnessAdapter for LineAndNote {
+        async fn execute(
+            &self,
+            req: HarnessRequest,
+            log_tx: mpsc::Sender<RawLogChunk>,
+            _: CancellationToken,
+        ) -> ContractResult<HarnessOutcome> {
+            let note = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":9,"output_tokens":1},"scope":"total"}]}"#;
+            for (stream, text) in [
+                (LogStream::Stdout, "Half done.\n".to_owned()),
+                (LogStream::System, format!("{note}\n")),
+            ] {
+                let chunk = RawLogChunk {
+                    node_id: req.node_id.clone(),
+                    stream,
+                    bytes: text.into_bytes(),
+                    timestamp_unix_ms: 0,
+                };
+                let _ = log_tx.send(chunk).await;
+            }
+            Ok(HarnessOutcome {
+                exit_code: 0,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Healthy,
+                stdout_json: None,
+                stdout_text: String::new(),
+                captured_files: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_telemetry_note_reaches_the_runner_but_never_the_flow_log() -> ContractResult<()> {
+        let dir = PathBuf::from("/nonexistent/prepared");
+        let request = HarnessRequest {
+            run_id: RunId::from("run_tee"),
+            node_id: NodeId::from("node_tee"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine::default(),
+            output_globs: Vec::new(),
+            workdir: dir.clone(),
+            scratch_dir: dir.join("scratch"),
+            log_file: dir.join("run.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (live_log, mut flow_log) = mpsc::channel(8);
+        let prepared = PreparedRun {
+            inner: Arc::new(LineAndNote),
+            wired: false,
+            request: request.clone(),
+            live_log,
+            outcome: Mutex::new(None),
+        };
+        let (runner_tx, mut runner_log) = mpsc::channel(8);
+        prepared
+            .execute(request, runner_tx, CancellationToken::new())
+            .await?;
+        let streams = |rx: &mut mpsc::Receiver<RawLogChunk>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|chunk| chunk.stream)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(streams(&mut flow_log), [LogStream::Stdout]);
+        assert_eq!(
+            streams(&mut runner_log),
+            [LogStream::Stdout, LogStream::System]
+        );
+        Ok(())
     }
 }

@@ -2565,7 +2565,29 @@ export type EphemeralEvent = {
 };
 
 /**  High-frequency live payloads sent over WebSocket without being written to SQLite. */
-export type EphemeralPayload = { type: "text_delta"; text: string } | { type: "reasoning_delta"; text: string } | { type: "log"; stream: LogStream; line: string } | { type: "progress"; last_action?: string | null; elapsed_ms: number } | { type: "inside_changed"; active_subagents: number };
+export type EphemeralPayload = ({ type: "text_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "reasoning_delta"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | ({ type: "log"; stream: LogStream; line: string }) & { active_subagents?: never; text?: never } | 
+/**
+ *  The live picture of the invocation (the spec's `invocation.progress`): at most two a
+ *  second per invocation, never stored. On the wire its fields sit next to `type`, so a
+ *  frame that holds only `last_action` and `elapsed_ms` still decodes.
+ */
+{
+	type: "progress",
+} & InvocationProgressEvent | ({ type: "inside_changed"; active_subagents: number }) & { line?: never; stream?: never; text?: never } | 
+/**
+ *  Sent once on a session stream, after its last replayed event (at once to a subscriber
+ *  that tails). Its `invocation_id` is empty. Every start before it is covered by
+ *  `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+ *  that read and from the starts and ends that come after this frame.
+ */
+({ type: "replay_done" }) & { active_subagents?: never; line?: never; stream?: never; text?: never } | 
+/**
+ *  The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+ *  text a client holds, where a `text_delta` adds to it.
+ */
+({ type: "text_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never } | 
+/**  The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer. */
+({ type: "reasoning_so_far"; text: string }) & { active_subagents?: never; line?: never; stream?: never };
 
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
@@ -3987,6 +4009,56 @@ export type InvocationPreviewRequest = {
 	prompt: string,
 };
 
+/**
+ *  The live picture of one invocation: the body of the ephemeral frame `invocation.progress`
+ *  (`EphemeralEvent` with `payload.type == "progress"`). Written by the daemon, at most once
+ *  every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`] per invocation, sent to the sockets that
+ *  follow the invocation and never stored. Every frame is the whole picture, not a change, so
+ *  a screen replaces what it had. A missing field means not known, never zero.
+ */
+export type InvocationProgressEvent = {
+	/**  What the worker is doing. `None` only in a frame of a sender older than this field. */
+	state?: LiveWorkerState | null,
+	/**  Whether `reported_tokens` can be believed. `None` only from an older sender. */
+	telemetry?: TelemetryReportingState | null,
+	/**
+	 *  Tokens counted so far, over all models and attempts of the invocation. `None`: no
+	 *  usage report has arrived, which is not the same as zero tokens.
+	 */
+	reported_tokens?: TokenUsage | null,
+	/**
+	 *  The last thing the worker did, in one line of at most [`LIVE_LINE_MAX_CHARS`]
+	 *  characters. `None`: nothing yet.
+	 */
+	last_action?: string | null,
+	/**
+	 *  Milliseconds since the invocation started, on the daemon's clock, when the frame was
+	 *  made. A screen counts on from here by itself between frames.
+	 */
+	elapsed_ms: number,
+	/**
+	 *  Model round trips so far: the count that `InvocationBudgets::max_turns` limits. `None`:
+	 *  the CLI's stream does not show them.
+	 */
+	model_turns?: number | null,
+	/**
+	 *  How far the tightest limit is used. Until EPC-013 adds the plan windows this covers the
+	 *  agent's own limits only (time, turns, questions). `None`: nothing to show, no ring.
+	 */
+	tightest_limit_ratio?: number | null,
+	/**  Which limit `tightest_limit_ratio` is about. `None` exactly when the ratio is `None`. */
+	tightest_limit?: LiveLimitKind | null,
+	/**  The card the worker is on right now. `None`: the work belongs to no card. */
+	active_card_id?: CardId | null,
+	/**  The latest tool calls, oldest first, at most [`LIVE_TOOL_CALL_WINDOW`]. */
+	recent_tool_calls?: LiveToolCall[],
+	/**
+	 *  Tool calls so far, including those that have left `recent_tool_calls`. `None`: the CLI
+	 *  reports no tool calls.
+	 */
+	tool_calls_total?: number | null,
+};
+
 export type InvocationRecord = {
 	id: string,
 	run_id: RunId,
@@ -4484,6 +4556,80 @@ export type LinkedFolderInput = {
 	link_status?: FolderLinkStatus | null,
 	confirm_git_init?: boolean | null,
 };
+
+/**  Which limit [`InvocationProgressEvent::tightest_limit_ratio`] is about. */
+export type LiveLimitKind = 
+/**  The agent's own time (`InvocationBudgets::timeout_secs`). */
+"time" | 
+/**  The agent's own model round trips (`InvocationBudgets::max_turns`). */
+"turns" | 
+/**  The agent's own questions to other agents (`InvocationBudgets::max_consults`). */
+"questions" | 
+/**  A plan window of the CLI. Not written before the meter of EPC-013 exists. */
+"plan_window";
+
+/**
+ *  An invocation of a session that runs now: one entry of
+ *  `GET /api/sessions/{id}/invocations/running`, so a screen opened in the middle of a run knows
+ *  at once what to follow. The daemon answers from what it holds in memory for the invocations
+ *  it runs, from their stored `invocation_started` until their stream is closed. Nothing is
+ *  stored for it, so after a restart the list is empty and never names a run that a stopped
+ *  daemon left behind.
+ */
+export type LiveRunningInvocation = {
+	invocation_id: string,
+	node_id: NodeId,
+	agent_id: AgentId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  When its `invocation_started` was stored, in Unix milliseconds. */
+	started_at_utc_ms: number,
+	/**
+	 *  The `kind` of its `invocation_started`: a screen shows the work run where a consult of
+	 *  the same agent runs too. Absent from an older daemon.
+	 */
+	kind?: InvocationKind | null,
+};
+
+/**
+ *  One tool call of a running invocation, as its CLI or the app reported it. Tool calls of a
+ *  CLI are not stored events, so the growing list of a screen is fed by the progress frames.
+ */
+export type LiveToolCall = {
+	/**
+	 *  Position of the call within its invocation, from 1. A screen keys its list on this: a
+	 *  call comes again in later frames, with `ok` filled in once it has finished.
+	 */
+	seq: number,
+	/**  The tool's name as the CLI gives it. */
+	name: string,
+	/**  One line about the call, at most [`LIVE_LINE_MAX_CHARS`] characters. */
+	summary?: string | null,
+	/**  How it ended. `None`: still running, or the CLI reports no result for its tools. */
+	ok?: boolean | null,
+};
+
+/**  What a running worker is doing, in a word. Written by the daemon, one per progress frame. */
+export type LiveWorkerState = 
+/**  The process is up and has shown nothing yet. */
+{ kind: "starting" } | 
+/**  Reasoning, or reading the result of a tool. */
+{ kind: "thinking" } | 
+/**  Text of its answer is coming. */
+{ kind: "writing" } | 
+/**  A tool of the CLI or of the app is running. `tool_name` is the name the CLI gives it. */
+{ kind: "tool_call"; tool_name: string } | 
+/**
+ *  It asked another agent or the user and the answer is not there yet. Set by the daemon
+ *  while an `ask_agent` or `ask_user` call of this invocation is open.
+ */
+{ kind: "waiting_answer" } | 
+/**  The CLI's plan window is used up and the run waits for it to reset. */
+{ kind: "waiting_plan" } | 
+/**  It gave its final answer and the app is checking it against the output contract. */
+{ kind: "checking_output" } | 
+/**  The loop guard found it stuck. Set by the daemon only, never by a CLI or a program. */
+{ kind: "stuck" };
 
 export type LocalMcpServerConfig = {
 	id: LibraryItemId,
@@ -7667,6 +7813,53 @@ export type TalkLineStepOverride = {
 	enabled?: boolean | null,
 	max_messages?: number | null,
 };
+
+/**
+ *  Arguments of the progress tool ([`TASK_PROGRESS_TOOL_NAME`]): what a custom program, or any
+ *  agent, says about its own run. Every field is optional and a missing field keeps what the
+ *  daemon had. The daemon takes the call into the next progress frame of the caller's
+ *  invocation, under the same rate limit, and stores nothing.
+ */
+export type TaskProgressToolArgs = {
+	/**
+	 *  What the program is doing. Only thinking, writing and a tool call are taken from a
+	 *  program; every other state is the daemon's.
+	 */
+	state?: LiveWorkerState | null,
+	/**  Its last action, in one line. The daemon shortens it with [`live_line`]. */
+	last_action?: string | null,
+	/**
+	 *  Tokens used so far in this run: the running total, not what was used since the call
+	 *  before. A program that never sends it stays [`TelemetryReportingState::Unreported`].
+	 */
+	reported_tokens?: TokenUsage | null,
+	/**  Model round trips so far: the running total. */
+	model_turns?: number | null,
+};
+
+/**
+ *  Whether the token counts of a run can be believed, kept apart from the number zero. A
+ *  screen shows a token number only next to [`Self::Reported`] or [`Self::Incomplete`], and
+ *  only when the count itself is there; it never prints 0 for a count that was not given.
+ */
+export type TelemetryReportingState = 
+/**  The CLI reports usage as it goes. The counts are right up to its last report. */
+"reported" | 
+/**
+ *  The CLI reports usage only when it ends, and nothing is known before that (Codex when
+ *  its session record cannot be found). Only a running invocation has this state.
+ */
+"not_reported_until_end" | 
+/**
+ *  Nothing reports usage: a program that stays silent, a CLI with plain text output. Only
+ *  the time is known.
+ */
+"unreported" | 
+/**
+ *  The run was cancelled, timed out or was cut. The counts are what was collected until
+ *  then, a lower bound.
+ */
+"incomplete";
 
 export type ThemePreference = "light" | "dark" | "system";
 

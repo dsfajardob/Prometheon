@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +114,19 @@ function parseArgs(argv) {
     // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
     // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
     toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
+    // Optional `ask_user` asking payload (`{"questions": [...]}` or `[...]`), sent either via
+    // HTTP (`FAKE_CLI_ASK_USER_TRANSPORT=http`, default) or via `prometheon-tool ask-user` on
+    // `PATH` (`FAKE_CLI_ASK_USER_TRANSPORT=helper`), repeated `FAKE_CLI_ASK_USER_REPEAT` times,
+    // and exiting cleanly without a deliverable by default.
+    askUserJson: process.env.FAKE_CLI_ASK_USER_JSON ?? null,
+    askUserTransport: process.env.FAKE_CLI_ASK_USER_TRANSPORT || 'http',
+    askUserRepeat: Math.max(1, parseNonNegativeInt(process.env.FAKE_CLI_ASK_USER_REPEAT, 1)),
+    askUserResultFile: process.env.FAKE_CLI_ASK_USER_RESULT_FILE ?? null,
+    preAskFile: process.env.FAKE_CLI_PRE_ASK_FILE ?? null,
+    preAskContent: process.env.FAKE_CLI_PRE_ASK_CONTENT ?? null,
+    autoAnswerMode: process.env.FAKE_CLI_AUTO_ANSWER_MODE ?? null,
+    autoAnswerSpec: process.env.FAKE_CLI_AUTO_ANSWER_SPEC ?? null,
+    autoAnswerFenced: process.env.FAKE_CLI_AUTO_ANSWER_FENCED === '1',
   };
 
   let i = 0;
@@ -298,6 +312,18 @@ function parseArgs(argv) {
         opts.resultText = takeValue();
         break;
       }
+      case '--ask-user-json': {
+        opts.askUserJson = takeValue();
+        break;
+      }
+      case '--ask-user-helper': {
+        opts.askUserTransport = 'helper';
+        break;
+      }
+      case '--ask-user-result-file': {
+        opts.askUserResultFile = takeValue();
+        break;
+      }
       case '--stream-fixture': {
         opts.streamFixture = takeValue();
         break;
@@ -323,6 +349,48 @@ function parseArgs(argv) {
   }
 
   return opts;
+}
+
+function writeStdout(text) {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
+}
+
+/**
+ * Plays a stream fixture line by line. A line `{"fake_cli":{...}}` is an action instead of
+ * output, so a test can shape a live run: `pid_file` writes this process's pid there,
+ * `sleep_ms` waits, `append_file` + `line` appends one line to a file (a CLI's own session
+ * record), `wait_for_file` (+ `timeout_ms`) waits until the test creates that file.
+ */
+async function playStreamScript(content) {
+  for (const line of content.split('\n')) {
+    if (line.trim() === '') {
+      continue;
+    }
+    let action = null;
+    try {
+      action = JSON.parse(line).fake_cli ?? null;
+    } catch {
+      action = null;
+    }
+    if (action === null) {
+      await writeStdout(`${line}\n`);
+    } else if (action.pid_file) {
+      fs.writeFileSync(`${action.pid_file}.tmp`, `${process.pid}\n`);
+      fs.renameSync(`${action.pid_file}.tmp`, action.pid_file);
+    } else if (action.sleep_ms !== undefined) {
+      await sleep(parseNonNegativeInt(action.sleep_ms, 0));
+    } else if (action.append_file) {
+      fs.mkdirSync(path.dirname(action.append_file), { recursive: true });
+      fs.appendFileSync(action.append_file, `${action.line ?? ''}\n`);
+    } else if (action.wait_for_file) {
+      const deadline = Date.now() + parseNonNegativeInt(action.timeout_ms, 10_000);
+      while (!fs.existsSync(action.wait_for_file) && Date.now() < deadline) {
+        await sleep(20);
+      }
+    }
+  }
 }
 
 async function readPipedStdin() {
@@ -405,6 +473,44 @@ async function main() {
     }
   }
 
+  if (opts.autoAnswerMode || opts.autoAnswerSpec) {
+    opts.noDeliverable = true;
+    const src = opts.prompt ?? '';
+    const ids = [...src.matchAll(/\(question_id:\s*(qst_[A-Za-z0-9_-]+)\)/g)].map((m) => m[1]);
+    if (opts.autoAnswerMode === 'error') {
+      process.stderr.write('fake auto-answer responder failed\n');
+      process.exitCode = opts.exitCode && opts.exitCode !== 0 ? opts.exitCode : 1;
+      return;
+    }
+    if (opts.autoAnswerMode === 'unparseable') {
+      opts.resultText = 'I am unable to provide structured JSON answers right now.';
+    } else if (opts.autoAnswerSpec) {
+      const specs = JSON.parse(opts.autoAnswerSpec);
+      const answers = ids.map((qid, idx) => ({
+        question_id: qid,
+        ...(specs[idx] ?? { mode: 'default', reason: 'Default matches the brief.' }),
+      }));
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
+    } else if (opts.autoAnswerMode === 'leave_last_to_human') {
+      const answers = ids.map((qid, idx) =>
+        idx + 1 === ids.length && ids.length > 0
+          ? { question_id: qid, needs_human: true, reason: 'Needs the person to decide.' }
+          : { question_id: qid, mode: 'default', reason: 'Default fits the brief.' },
+      );
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
+    } else {
+      const answers = ids.map((qid) => ({
+        question_id: qid,
+        mode: 'default',
+        reason: 'Default fits the brief.',
+      }));
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
+    }
+  }
+
   if (opts.mcpFail) {
     // Report the named MCP server as failed (Claude's init shape), then hang like a CLI that
     // keeps going without its tools, so only a fast-failing runner finishes quickly.
@@ -428,6 +534,70 @@ async function main() {
       body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }),
     });
     process.stderr.write(`tool ${params.name}: HTTP ${res.status}\n`);
+  }
+
+  if (opts.preAskFile) {
+    const prePath = path.resolve(process.cwd(), opts.preAskFile);
+    fs.mkdirSync(path.dirname(prePath), { recursive: true });
+    fs.writeFileSync(prePath, opts.preAskContent ?? 'pre-ask-draft\n', 'utf8');
+  }
+
+  if (opts.askUserJson !== null) {
+    const parsedAsk = JSON.parse(opts.askUserJson);
+    const askArgs = Array.isArray(parsedAsk) ? { questions: parsedAsk } : parsedAsk;
+    const askReplies = [];
+    for (let callIdx = 0; callIdx < opts.askUserRepeat; callIdx += 1) {
+      if (opts.askUserTransport === 'helper') {
+        const helperRun = spawnSync('prometheon-tool', ['ask-user', JSON.stringify(askArgs)], {
+          encoding: 'utf8',
+          env: process.env,
+        });
+        const stdout = (helperRun.stdout ?? '').trim();
+        const stderr = (helperRun.stderr ?? '').trim();
+        let body = null;
+        try {
+          body = JSON.parse(stdout || stderr);
+        } catch {
+          body = stdout || stderr;
+        }
+        askReplies.push({
+          transport: 'helper',
+          exitCode: helperRun.status ?? -1,
+          stdout,
+          stderr,
+          body,
+        });
+        process.stderr.write(`ask-user helper[${callIdx}]: exit ${helperRun.status ?? -1}\n`);
+      } else {
+        const res = await fetch(process.env.PROMETHEON_TOOL_URL ?? '', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET ?? ''}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 100 + callIdx,
+            method: 'tools/call',
+            params: { name: 'ask_user', arguments: askArgs },
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        askReplies.push({
+          transport: 'http',
+          status: res.status,
+          body,
+        });
+        process.stderr.write(`tool ask_user[${callIdx}]: HTTP ${res.status}\n`);
+      }
+    }
+    if (opts.askUserResultFile) {
+      fs.mkdirSync(path.dirname(opts.askUserResultFile), { recursive: true });
+      fs.writeFileSync(opts.askUserResultFile, JSON.stringify(askReplies, null, 2), 'utf8');
+    }
+    if (opts.deliverableContent === null) {
+      opts.noDeliverable = true;
+    }
   }
 
   if (opts.quotaExhausted) {
@@ -484,7 +654,11 @@ async function main() {
     const content = fs
       .readFileSync(opts.streamFixture, 'utf8')
       .replaceAll('{{FAKE_CLI_FORK_SUMMARY}}', forkSummary);
-    process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
+    if (content.includes('"fake_cli"')) {
+      await playStreamScript(content);
+    } else {
+      process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
+    }
     process.exitCode = opts.exitCode ?? 0;
     return;
   }

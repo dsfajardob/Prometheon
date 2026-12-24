@@ -32,7 +32,7 @@ use flow_engine::{
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
     ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_for_output,
+    compose_system_prompt_with_runtime_parts,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -61,8 +61,9 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
-        apply_session_context_with_peers, apply_talk_roster, grant_talk_lines,
-        plan_answer_only_peers, plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
+        apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
+        grant_talk_lines, plan_answer_only_peers, plan_nodes, refresh_main_parts,
+        set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -476,6 +477,30 @@ impl DaemonEventSink {
 
     async fn total_tokens(&self) -> TokenUsage {
         self.projection.lock().await.total_tokens
+    }
+
+    /// Records token usage spent by a node invocation that ended cleanly as `Cancelled` (such as an
+    /// `ask_user` round) before the coordinator skipped normal `NodeExecutionResult` telemetry.
+    pub async fn record_cancelled_node_tokens(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        iteration: u32,
+        token_usage: TokenUsage,
+    ) {
+        if token_usage.total() == 0 {
+            return;
+        }
+        let run_tokens = self.total_tokens().await.saturating_add(&token_usage);
+        self.emit(RunEvent::NodeTelemetry {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            iteration,
+            token_usage,
+            run_tokens,
+            quota_status: QuotaStatus::Healthy,
+        })
+        .await;
     }
 
     /// Flushes any buffered log chunks immediately.
@@ -1574,6 +1599,7 @@ impl RunManager {
 
         let mut trial_meta = None;
         let mut session = None;
+        let mut authored_session_flow = None;
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1681,6 +1707,9 @@ impl RunManager {
                         validation_errors,
                         fields,
                     });
+                }
+                if session.is_some() {
+                    authored_session_flow = Some(Box::new(flow.clone()));
                 }
                 bind_flow_graph(
                     flow,
@@ -1799,7 +1828,7 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
-        let answer_only_peers = if is_trial {
+        let mut answer_only_peers = if is_trial {
             BTreeMap::new()
         } else {
             plan_answer_only_peers(
@@ -1816,11 +1845,31 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
+        let question_parts = Box::new(match authored_session_flow.take() {
+            Some(authored) => {
+                let flow_policy = authored.ui_meta.as_ref().and_then(|m| m.question_policy);
+                let peer_part = flow_engine::question_instructions(
+                    flow_engine::effective_question_policy(flow_policy, None),
+                    false,
+                );
+                for peer in answer_only_peers.values_mut() {
+                    peer.prompt.system_parts.push(peer_part.clone());
+                    if peer.snapshot.system_prompt.trim().is_empty() {
+                        peer.snapshot.system_prompt.clone_from(&peer_part.content);
+                    } else {
+                        peer.snapshot.system_prompt =
+                            format!("{}\n\n{}", peer.snapshot.system_prompt, peer_part.content);
+                    }
+                }
+                grant_question_asking(&authored, &mut planned)
+            }
+            None => BTreeMap::new(),
+        });
         let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds) =
             if is_trial {
                 Default::default()
             } else {
-                apply_workspace_library_injection(
+                Box::pin(apply_workspace_library_injection(
                     &mut flow,
                     &workspace,
                     data_dir,
@@ -1831,6 +1880,7 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     NodeToolWiring {
                         planned: &planned,
+                        question_parts: &question_parts,
                         endpoint: &self.invocation_runner.endpoint,
                         helper: &self.invocation_runner.helper,
                         modules: &self.invocation_runner.tools.host_modules,
@@ -1842,9 +1892,10 @@ impl RunManager {
                         session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
                         is_git_workspace,
                     },
-                )
+                ))
                 .await
             };
+        drop(question_parts);
         // The host modules offered to its nodes end with the run, or here on an early return.
         let svc = &self.invocation_runner.tools;
         let offers = (
@@ -2028,15 +2079,32 @@ impl RunManager {
             None => BTreeMap::new(),
         };
         let session = match session.zip(project) {
-            Some((ctx, project)) => Some(apply_session_context_with_peers(
-                &mut flow,
-                &mut planned,
-                &answer_only_peers,
-                &ctx,
-                project,
-                &talk,
-                &pinned,
-            )),
+            Some((ctx, project)) => {
+                let scope = match ctx.card.as_ref() {
+                    Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
+                    None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
+                };
+                let mut answered = BTreeMap::new();
+                for node_id in planned.keys() {
+                    let rows = db
+                        .questions_of_scope(&ctx.session_id, &scope, node_id)
+                        .await
+                        .unwrap_or_default();
+                    if rows.iter().any(|q| q.answered_by.is_some()) {
+                        answered.insert(node_id.clone(), rows);
+                    }
+                }
+                Some(apply_session_context_with_answers(
+                    &mut flow,
+                    &mut planned,
+                    &answer_only_peers,
+                    &ctx,
+                    project,
+                    &talk,
+                    &pinned,
+                    &answered,
+                ))
+            }
             None => {
                 apply_talk_roster(&mut flow, &mut planned, &answer_only_peers, &talk);
                 None
@@ -2072,7 +2140,8 @@ impl RunManager {
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
                 .with_submit_commits(is_git_workspace)
-                .with_plugin_servers(plugin_servers),
+                .with_plugin_servers(plugin_servers)
+                .with_event_sink(Arc::clone(&sink)),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
@@ -2852,6 +2921,7 @@ fn compose_agent_and_skills_without_project(
     agent_system_prompt: &str,
     agent_name: &str,
     skills_and_rules: &[(&str, &str)],
+    runtime_parts: &[ComposedPromptPart],
 ) -> Option<ComposedSystemPrompt> {
     let mut parts = Vec::new();
     let trimmed_agent = agent_system_prompt.trim();
@@ -2874,6 +2944,7 @@ fn compose_agent_and_skills_without_project(
             });
         }
     }
+    parts.extend(runtime_parts.iter().cloned());
     if parts.is_empty() {
         return None;
     }
@@ -2999,6 +3070,7 @@ async fn apply_local_model_server(
 /// daemon's endpoint and helper program.
 struct NodeToolWiring<'a> {
     planned: &'a BTreeMap<NodeId, PlannedNode>,
+    question_parts: &'a BTreeMap<NodeId, (ComposedPromptPart, ComposedPromptPart)>,
     endpoint: &'a ToolEndpoint,
     helper: &'a Path,
     /// Offered the host modules each node's plugins name.
@@ -3428,7 +3500,12 @@ async fn apply_workspace_library_injection(
         .filter(|(id, _)| used.contains(id))
         .map(|(_, hold)| hold)
         .collect();
-    if !has_refs && run_plugins.is_empty() && project.is_none() && !any_granted {
+    if !has_refs
+        && run_plugins.is_empty()
+        && project.is_none()
+        && !any_granted
+        && tools.question_parts.is_empty()
+    {
         return (
             BTreeMap::new(),
             BTreeMap::new(),
@@ -3576,25 +3653,37 @@ async fn apply_workspace_library_injection(
         {
             *root = tree.to_string_lossy().into_owned();
         }
+        let node_questions = tools.question_parts.get(&node.id);
+        let work_runtime: &[ComposedPromptPart] = match node_questions {
+            Some((work_part, _)) => std::slice::from_ref(work_part),
+            None => &[],
+        };
+        let consult_runtime: &[ComposedPromptPart] = match node_questions {
+            Some((_, consult_part)) => std::slice::from_ref(consult_part),
+            None => &[],
+        };
         let skills_and_rules = node_skills_and_rules(&attached, &asm.plugin_skills);
-        let compose = |skills: &[(&str, &str)]| match project {
-            Some(proj) => Some(compose_system_prompt_for_output(
+        let compose = |skills: &[(&str, &str)], runtime: &[ComposedPromptPart]| match project {
+            Some(proj) => Some(compose_system_prompt_with_runtime_parts(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 skills,
                 resolved.output_contract.kind(),
+                runtime,
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
                 &resolved.name,
                 skills,
+                runtime,
             ),
         };
-        if let Some(composed) = compose(&skills_and_rules) {
+        if let Some(composed) = compose(&skills_and_rules, work_runtime) {
             composed_prompts_out.insert(node.id.clone(), composed);
         }
-        // A consult of this node gets the plugins resolved for a consult, never the work ones.
+        // A consult of this node gets the plugins and question rules resolved for a consult,
+        // never the work ones.
         if let Some(consult) = consult_plugins.get(&node.id) {
             let consult_asm = assemble(
                 PluginRunKind::Consult,
@@ -3602,12 +3691,23 @@ async fn apply_workspace_library_injection(
                 node_consult_grants.get(&node.id),
             );
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
-            let parts = compose(&skills).map(|c| c.parts).unwrap_or_default();
+            let parts = compose(&skills, consult_runtime)
+                .map(|c| c.parts)
+                .unwrap_or_default();
+            consult_prompts_out.insert(node.id.clone(), parts);
+        } else if !consult_runtime.is_empty() {
+            let parts = compose(&skills_and_rules, consult_runtime)
+                .map(|c| c.parts)
+                .unwrap_or_default();
             consult_prompts_out.insert(node.id.clone(), parts);
         }
 
         let granted = tools.granted(run_id, &node.id);
-        if attached.is_empty() && run_project.is_none() && granted.is_none() {
+        if attached.is_empty()
+            && run_project.is_none()
+            && granted.is_none()
+            && work_runtime.is_empty()
+        {
             continue;
         }
 
@@ -3617,12 +3717,13 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_for_output(
+            compose_system_prompt_with_runtime_parts(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
                 resolved.output_contract.kind(),
+                work_runtime,
             )
             .rendered
         } else {
@@ -3632,6 +3733,12 @@ async fn apply_workspace_library_injection(
                     s.push_str("\n\n");
                 }
                 s.push_str(&asm.system_prompt_append);
+            }
+            for part in work_runtime {
+                if !s.trim().is_empty() {
+                    s.push_str("\n\n");
+                }
+                s.push_str(&part.content);
             }
             s
         };
@@ -3788,7 +3895,7 @@ mod tests {
             };
             let asm = assemble_library_injection(&perms, attached, &caps, &ws, &run_id, &ctx);
             let skills = node_skills_and_rules(attached, &asm.plugin_skills);
-            let composed = compose_agent_and_skills_without_project("Be brief.", "a", &skills);
+            let composed = compose_agent_and_skills_without_project("Be brief.", "a", &skills, &[]);
             (composed, asm)
         };
         let (with, without) = (compose(&with_plugin), compose(&[rule]));
@@ -3869,6 +3976,7 @@ mod tests {
             &registry,
             NodeToolWiring {
                 planned: &BTreeMap::new(),
+                question_parts: &BTreeMap::new(),
                 endpoint: &endpoint,
                 helper: Path::new(""),
                 modules: &crate::plugin_modules::HostModuleRegistry::default(),

@@ -197,6 +197,44 @@ describe('createEventStreamClient', () => {
     handle.close();
   });
 
+  it('keeps trying at its longest delay once its attempts are spent, and tells a listener that joins after the replay that it is over', () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321', reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200, maxReconnectAttempts: 1,
+      webSocketFactory: (url: string): EventWebSocketLike => { const s = new FakeWebSocket(url); sockets.push(s); return s; },
+    });
+    const states: string[] = [];
+    const first = client.openSessionStream('ses_away', { onStateChange: (s) => states.push(s) });
+    sockets[0]?.emitClose(1006);
+    vi.advanceTimersByTime(50);
+    sockets[1]?.emitClose(1006);
+    expect(states.at(-1)).toBe('error');
+    vi.advanceTimersByTime(199);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    sockets[2]?.emitClose(1006);
+    vi.advanceTimersByTime(200);
+    sockets[3]?.emitOpen();
+    expect(states.at(-1)).toBe('connected');
+
+    const done = makeEphemeral('', { type: 'replay_done' }, 'ses_away');
+    sockets[3]?.emitMessage(done);
+    const late: string[] = [];
+    const second = client.openSessionStream('ses_away', { onEphemeral: (e) => late.push(e.payload.type) });
+    expect(late).toEqual(['replay_done']);
+    // A new socket replays again: a listener that joins before its end is not told yet.
+    sockets[3]?.emitClose(1006);
+    vi.advanceTimersByTime(50);
+    sockets[4]?.emitOpen();
+    const third: string[] = [];
+    const handle = client.openSessionStream('ses_away', { onEphemeral: (e) => third.push(e.payload.type) });
+    expect(third).toEqual([]);
+    sockets[4]?.emitMessage(done);
+    expect([late, third]).toEqual([['replay_done', 'replay_done'], ['replay_done']]);
+    for (const h of [first, second, handle]) h.close();
+  });
+
   it('delivers /ws/global events across multiple workspaces whose local seq counters differ', () => {
     const { sockets, client } = createHarness();
     const seen: Array<{ readonly sessionId: string | null; readonly seq: number }> = [];

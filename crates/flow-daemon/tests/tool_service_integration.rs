@@ -335,7 +335,8 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
     let (status, body) = send(&f, Method::POST, "/mcp", Some(t.expose()), Some(rpc)).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let listed = body["result"]["tools"].as_array().ok_or("tools")?;
-    assert_eq!(listed.len(), 3, "{body}");
+    // The granted tools, and `task_progress`, which every ticket is offered.
+    assert_eq!(listed.len(), 4, "{body}");
     for tool in listed {
         let description = tool["description"].as_str().unwrap_or_default();
         assert!(description.len() > 20, "{tool}");
@@ -346,8 +347,10 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
                 .is_some_and(|p| !p.is_empty()),
             "{tool}"
         );
+        // Every argument of `task_progress` is optional.
+        let optional = tool["name"] == json!("task_progress");
         assert!(
-            schema["required"].as_array().is_some_and(|r| !r.is_empty()),
+            optional || schema["required"].as_array().is_some_and(|r| !r.is_empty()),
             "{tool}"
         );
     }

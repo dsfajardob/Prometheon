@@ -16,17 +16,21 @@ use std::collections::BTreeMap;
 use flow_contracts::{
     Actor, AgentId, CardId, FieldValidationError, NewEvent, NodeId, QuestionAnsweredBy, QuestionId,
     QuestionTarget, Session, SessionEvent, SessionId, SessionStatus, StoredEvent, TurnId,
-    UserQuestion,
+    UserQuestion, now_utc_ms,
 };
 use flow_engine::chat_rules::has_control_characters;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::{Row, sqlite::SqliteRow};
 
+use crate::secret_scan::detect_secret_pattern;
 use crate::{
     WorkspaceDb, error::DaemonError, event_store::WorkspaceEventStore,
     secret_scan::ensure_no_secret, sessions_db::session_status_to_str,
     workspace_stores::WorkspaceStore,
+};
+use flow_contracts::{
+    EventFilter, EventPayload, EventStore as _, QUESTION_TEXT_MAX_CHARS, QuestionAnswerMode,
 };
 
 /// The most questions `list_pending_questions(None)` lists for a whole workspace.
@@ -390,4 +394,72 @@ pub async fn record_answers(
         log.announce(event);
     }
     Ok(answers)
+}
+
+pub async fn session_routed_questions(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+) -> Result<BTreeMap<QuestionId, QuestionTarget>, DaemonError> {
+    use SessionEvent::QuestionRouted as QR;
+    let f = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let mut routed = BTreeMap::new();
+    for ev in db.event_store().replay(&f, 0, u32::MAX).await? {
+        if let EventPayload::Session(QR { question_id, to }) = ev.payload {
+            routed.insert(question_id, to);
+        }
+    }
+    Ok(routed)
+}
+
+pub async fn record_question_routed(
+    store: &WorkspaceStore,
+    s: &Session,
+    qs: &[UserQuestion],
+    to: QuestionTarget,
+) -> Result<Vec<UserQuestion>, DaemonError> {
+    if qs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pend = store.db().list_pending_questions(Some(&s.id)).await?;
+    let mut out = Vec::new();
+    for q in qs.iter().filter(|q| pend.iter().any(|p| p.id == q.id)) {
+        let ev = SessionEvent::QuestionRouted {
+            question_id: q.id.clone(),
+            to: to.clone(),
+        };
+        store.db().event_store().append(scoped(s, q, ev)).await?;
+        out.push(q.clone());
+    }
+    Ok(out)
+}
+
+pub async fn record_default_fallback(
+    store: &WorkspaceStore,
+    s: &Session,
+    qs: &[UserQuestion],
+    reason: &str,
+) -> Result<Vec<UserQuestion>, DaemonError> {
+    use QuestionAnswerMode::Default as Def;
+    use QuestionAnsweredBy::DefaultFallback as Fallback;
+    let mut rows = store.db().list_pending_questions(Some(&s.id)).await?;
+    rows.retain(|p| qs.iter().any(|q| q.id == p.id));
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let (t, now) = (reason.trim(), now_utc_ms());
+    let bad = t.is_empty() || detect_secret_pattern(t).is_some() || has_control_characters(t);
+    let why: String = if bad {
+        "The answering agent could not answer, so the default answer was taken.".into()
+    } else {
+        t.chars().take(QUESTION_TEXT_MAX_CHARS as usize).collect()
+    };
+    for q in &mut rows {
+        (q.answer, q.answer_mode) = (Some(q.default_answer.clone()), Some(Def));
+        (q.answered_by, q.answered_at_utc_ms) = (Some(Fallback), Some(now));
+        q.answer_reason = Some(why.clone());
+    }
+    record_answers(store, s, rows).await
 }

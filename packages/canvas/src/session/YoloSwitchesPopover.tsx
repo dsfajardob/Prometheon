@@ -1,22 +1,50 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardId, GateKind, SessionCard, YoloConfig } from '@prometheon/contracts';
+import type { CardId, SessionCard, YoloConfig } from '@prometheon/contracts';
 import { Badge, Button, DrawerShell, Popover, PopoverContent, PopoverTrigger } from '@prometheon/ui';
 import { isYoloOn } from '@prometheon/domain';
+import type { YoloSwitchKind } from '@prometheon/domain';
 import { AlertTriangle, Eye, Zap } from 'lucide-react';
 
-/** The four stops YOLO can decide on its own, each its own switch. */
-export const YOLO_SWITCHES: readonly { readonly kind: GateKind; readonly label: string; readonly hint: string }[] = [
-  { kind: 'approve_output', label: 'Approve step results', hint: 'Each step goes on without your approval.' },
-  { kind: 'select_items', label: 'Choose the cards to build', hint: 'Every card waiting in the backlog is taken.' },
-  { kind: 'approve_card', label: 'Approve finished cards', hint: 'Only cards that passed QA; the others wait for you.' },
-  { kind: 'approve_fix', label: 'Approve proposed fixes', hint: 'Fixes after a failed check go in without asking.' },
+const STRINGS = {
+  ariaOn: 'YOLO on: choose what goes on by itself',
+  ariaOff: 'YOLO off: choose what goes on by itself',
+  onFlowDefaults: 'YOLO on · flow defaults',
+  on: 'YOLO on',
+  off: 'YOLO off',
+  intro:
+    'Turn on what may go on without you. A switch turned on while that stop is open may decide it at once. Delivery and limits always wait for you.',
+  approveOutputLabel: 'Approve step results',
+  approveOutputHint: 'Each step goes on without your approval.',
+  selectItemsLabel: 'Choose the cards to build',
+  selectItemsHint: 'Every card waiting in the backlog is taken.',
+  approveCardLabel: 'Approve finished cards',
+  approveCardHint: 'Only cards that passed QA; the others wait for you.',
+  approveFixLabel: 'Approve proposed fixes',
+  approveFixHint: 'Fixes after a failed check go in on their own.',
+  autoAnswerLabel: "Answer the agents' questions",
+  autoAnswerHint: 'Answered for you, with the reason posted in chat.',
+} as const;
+
+/** The five stops YOLO can decide on its own, each its own switch. */
+export const YOLO_SWITCHES: readonly { readonly kind: YoloSwitchKind; readonly label: string; readonly hint: string }[] = [
+  { kind: 'approve_output', label: STRINGS.approveOutputLabel, hint: STRINGS.approveOutputHint },
+  { kind: 'select_items', label: STRINGS.selectItemsLabel, hint: STRINGS.selectItemsHint },
+  { kind: 'approve_card', label: STRINGS.approveCardLabel, hint: STRINGS.approveCardHint },
+  { kind: 'approve_fix', label: STRINGS.approveFixLabel, hint: STRINGS.approveFixHint },
+  { kind: 'auto_answer_questions', label: STRINGS.autoAnswerLabel, hint: STRINGS.autoAnswerHint },
 ];
+
+function isYoloSwitchChecked(value: YoloConfig, kind: YoloSwitchKind): boolean {
+  return kind === 'auto_answer_questions'
+    ? value.auto_answer_questions === true
+    : (value.auto_resolve_gates ?? []).includes(kind);
+}
 
 export interface YoloSwitchesPopoverProps {
   /** The switches shown; YOLO reads as on exactly while one of them is. */
   readonly value: YoloConfig;
-  readonly onToggle: (kind: GateKind, on: boolean) => void;
+  readonly onToggle: (kind: YoloSwitchKind, on: boolean) => void;
   /** Why the last change failed, in plain words. */
   readonly error?: string | undefined;
   readonly testId: string;
@@ -33,39 +61,42 @@ const CHAT_HELP = 'Each switch is a fixed rule: it decides only its own stop, th
 export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactElement {
   const { value, onToggle, error, testId, openUp = false, flowDefaults = false, explainChat = false } = props;
   const enabled = flowDefaults || isYoloOn(value);
-  const gates = value.auto_resolve_gates ?? [];
   return (
     <Popover>
       <PopoverTrigger
         variant="ghost"
         testId={testId}
-        ariaLabel={enabled ? 'YOLO on: choose what goes on by itself' : 'YOLO off: choose what goes on by itself'}
+        ariaLabel={enabled ? STRINGS.ariaOn : STRINGS.ariaOff}
         className={enabled ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning' : undefined}
       >
         <Zap className="size-3.5" />
-        {flowDefaults ? 'YOLO on · flow defaults' : enabled ? 'YOLO on' : 'YOLO off'}
+        {flowDefaults ? STRINGS.onFlowDefaults : enabled ? STRINGS.on : STRINGS.off}
       </PopoverTrigger>
       <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
         <div className="flex flex-col gap-2.5">
           <p className="text-xs text-muted-foreground">
-            Turn on what may go on without you. A switch turned on while that stop is open may decide it at once. Delivery and limits always wait for you.
+            {STRINGS.intro}
           </p>
-          {YOLO_SWITCHES.map((s) => (
-            <label key={s.kind} className="flex cursor-pointer items-start justify-between gap-3">
-              <span className="flex min-w-0 flex-col">
-                <span className="text-xs font-medium text-popover-foreground">{s.label}</span>
-                <span className="text-xs text-muted-foreground">{s.hint}</span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                data-testid={`${testId}-switch-${s.kind}`}
-                checked={gates.includes(s.kind)}
-                onChange={(e) => { onToggle(s.kind, e.target.checked); }}
-                className="mt-0.5 size-3.5 shrink-0 accent-primary"
-              />
-            </label>
-          ))}
+          {YOLO_SWITCHES.map((s) => {
+            const checked = isYoloSwitchChecked(value, s.kind);
+            return (
+              <label key={s.kind} className="flex cursor-pointer items-start justify-between gap-3">
+                <span className="flex min-w-0 flex-col">
+                  <span className="text-xs font-medium text-popover-foreground">{s.label}</span>
+                  <span className="text-xs text-muted-foreground">{s.hint}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-checked={checked}
+                  data-testid={`${testId}-switch-${s.kind}`}
+                  checked={checked}
+                  onChange={(e) => { onToggle(s.kind, e.target.checked); }}
+                  className="mt-0.5 size-3.5 shrink-0 cursor-pointer accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                />
+              </label>
+            );
+          })}
           {explainChat ? <p data-testid={`${testId}-chat-help`} className="text-xs text-muted-foreground">{CHAT_HELP}</p> : null}
           {error !== undefined ? (
             <p role="alert" data-testid={`${testId}-error`} className="text-xs text-destructive">{error}</p>

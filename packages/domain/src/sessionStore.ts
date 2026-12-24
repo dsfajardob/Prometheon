@@ -39,7 +39,6 @@ import type {
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
-  GateKind,
 } from '@prometheon/contracts';
 import {
   getUnmetCardDependencies,
@@ -59,7 +58,7 @@ import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
 import { parseBackToBacklogRefusal, parseTakeBackRefusal, refusalText } from './gitDeliveryApiClient';
 import type { RefusalText, TakeBackApiClient } from './gitDeliveryApiClient';
-import type { YoloFlip } from './sessionYolo';
+import type { YoloFlip, YoloSwitchKind } from './sessionYolo';
 
 interface SessionStoreData {
   readonly sessions: readonly Session[];
@@ -347,7 +346,7 @@ export interface SessionStoreState extends SessionStoreData {
    */
   readonly flipSessionYolo: (
     sessionId: SessionId,
-    kind: GateKind,
+    kind: YoloSwitchKind,
     on: boolean,
     client?: Spec003ApiClient,
   ) => Promise<void>;
@@ -1005,7 +1004,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async flipSessionYolo(
       sessionId: SessionId,
-      kind: GateKind,
+      kind: YoloSwitchKind,
       on: boolean,
       client?: Spec003ApiClient,
     ): Promise<void> {

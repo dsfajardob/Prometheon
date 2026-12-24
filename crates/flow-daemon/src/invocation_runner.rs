@@ -55,6 +55,7 @@ use crate::{
     coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
+    live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
     trial_runs::classify_file,
@@ -65,10 +66,13 @@ const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 /// How long the linked folder's check command may run in the final output check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
+/// How long the ticket outlives the time budget, so a late tool call is refused, not lost.
 const TICKET_GRACE: Duration = Duration::from_secs(30);
 /// How often the guard looks at a silent attempt.
 const GUARD_TICK: Duration = Duration::from_secs(10);
+/// How long a CLI that accepted `ask_user` is given to emit its final stream lines and exit on its
+/// own before its attempt is stopped cleanly.
+const ASK_STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// What the caller knows about the node besides the plan.
 #[derive(Clone, Debug)]
@@ -139,6 +143,17 @@ struct Trace {
     coordinator_changes: u32,
     /// Whether the chat was told that the reply runs without its commands.
     commands_unreached: bool,
+    /// Whether the CLI exited cleanly on its own after recording an `ask_user` asking.
+    asked_clean_exit: bool,
+    /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
+    live: Box<LiveProgress>,
+}
+
+/// The monotonic clock (ms) of the live picture's 500 ms rule; the wall clock only stamps frames.
+fn live_now() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What the guard makes of one stream event.
@@ -190,6 +205,11 @@ struct Watch {
     scope: (Option<TurnId>, Option<CardId>),
     started: Instant,
     last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
+    /// The live picture's limits and time budget clock, whether an output check follows the
+    /// CLI, and the `task_progress` calls and open questions of the attempt's ticket.
+    budgets: (InvocationBudgets, Instant),
+    checks: bool,
+    live: mpsc::Receiver<LiveInput>,
 }
 
 impl Watch {
@@ -252,13 +272,42 @@ impl Watch {
         }
     }
 
-    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+    fn ephemeral(&self, payload: EphemeralPayload) -> EphemeralEvent {
         let (run_id, node_id, inv_id, sid) = &self.plan;
         let mut f = EphemeralEvent::new(now_utc_ms(), inv_id.as_str(), payload);
         (f.session_id, f.run_id, f.node_id) =
             (sid.clone(), Some(run_id.clone()), Some(node_id.clone()));
         (f.turn_id, f.card_id) = self.scope.clone();
-        self.events.publish_ephemeral(f);
+        f
+    }
+
+    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+        self.events.publish_ephemeral(self.ephemeral(payload));
+    }
+
+    /// The live picture `ahead` ms from now, as a progress frame; it counts as sent then.
+    fn live_frame(&self, trace: &mut Trace, ahead: u64) -> EphemeralPayload {
+        let stream = trace.usage.iter().map(|u| u.usage);
+        let stream = stream.reduce(|a, b| a.saturating_add(&b));
+        let (budgets, clock) = &self.budgets;
+        let used = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (now, used) = (live_now().saturating_add(ahead), used.saturating_add(ahead));
+        let frame = trace.live.frame(now, used, stream, trace.turns, budgets);
+        EphemeralPayload::Progress(InvocationProgressEvent {
+            active_card_id: self.scope.1.clone(),
+            ..frame
+        })
+    }
+
+    /// Sends the live picture when a frame is due; the guard's verdict comes first.
+    fn progress(&self, trace: &mut Trace) {
+        if trace.stuck.is_some() {
+            trace.live.stuck();
+        }
+        if trace.live.due(live_now()) {
+            let frame = self.live_frame(trace, 0);
+            self.publish_ephemeral(frame);
+        }
     }
 
     fn publish_stream(&self, event: &HarnessStreamEvent) {
@@ -311,6 +360,7 @@ impl Trace {
         for event in &events {
             watch.tracker.observe(guard_signal(event), now);
             watch.publish_stream(event);
+            self.live.observe(event);
             if let E::Usage {
                 usage,
                 scope,
@@ -357,7 +407,13 @@ async fn consume(
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut events_rx = watch.events.subscribe();
+    let mut events_closed = false;
+    let mut asked_stop: Option<Instant> = None;
+    trace.live.begin(live_now(), backend.live_usage_reporting());
+    watch.progress(&mut trace);
     loop {
+        let wait = trace.live.wait_ms(live_now());
         let chunk = tokio::select! {
             chunk = rx.recv() => match chunk {
                 Some(chunk) => chunk,
@@ -365,9 +421,49 @@ async fn consume(
             },
             _ = tick.tick() => {
                 watch.check(&mut trace, &cancel).await;
+                watch.progress(&mut trace);
+                continue;
+            }
+            Some(input) = watch.live.recv() => {
+                trace.live.input(input);
+                watch.progress(&mut trace);
+                continue;
+            }
+            ev = events_rx.recv(), if !events_closed && asked_stop.is_none() => {
+                match ev {
+                    Ok(stored) => {
+                        if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
+                            && matches!(
+                                stored.payload,
+                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                            )
+                        {
+                            asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        events_closed = true;
+                    }
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(asked_stop.unwrap_or_else(Instant::now)), if asked_stop.is_some() => {
+                asked_stop = None;
+                cancel.cancel();
+                continue;
+            }
+            () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
+                watch.progress(&mut trace);
                 continue;
             }
         };
+        // A note feeds the live picture only, never the sealed log.
+        if let Some(note) = telemetry_note(&chunk) {
+            trace.live.observe_note(&note);
+            watch.progress(&mut trace);
+            continue;
+        }
         trace.raw.extend_from_slice(&chunk.bytes);
         let (pending, src) = match chunk.stream {
             LogStream::Stdout => (&mut out, StreamSource::Stdout),
@@ -386,11 +482,29 @@ async fn consume(
             trace.turns_exceeded = true;
             cancel.cancel();
         }
+        watch.progress(&mut trace);
     }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
             trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
         }
+    }
+    if watch.checks && !cancel.is_cancelled() {
+        trace.live.checking();
+    }
+    if let Some(interim) = trace.live.take_interim(&model) {
+        trace.record_usage(interim, true);
+    }
+    watch.progress(&mut trace);
+    // The newest picture still goes out when it is due, unless the invocation has ended first.
+    if let Some(wait) = trace.live.wait_ms(live_now()) {
+        let frame = watch.live_frame(&mut trace, wait);
+        let (mut frame, events) = (watch.ephemeral(frame), Arc::clone(&watch.events));
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
     }
     trace
 }
@@ -451,6 +565,16 @@ async fn node_state(
     emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await
 }
 
+/// Takes the invocation out of the store's running list when `run` ends, however it ends: a
+/// panic or an early return never reaches the end of its stream, which does it otherwise.
+struct ForgetRunning<'a>(&'a crate::event_store::WorkspaceEventStore, String);
+
+impl Drop for ForgetRunning<'_> {
+    fn drop(&mut self) {
+        self.0.forget_running(&self.1);
+    }
+}
+
 impl InvocationRunner {
     /// Runs `req.plan` once (plus at most one same-session repair) and records it in `store`.
     /// A quota or outage cut moves the work to the agent's next usable fallback (a consult once),
@@ -460,6 +584,7 @@ impl InvocationRunner {
     /// prepared command line, which cannot carry the hint, so it ends as stuck at once.
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
+        let _running = ForgetRunning(store.db().event_store(), req.plan.invocation_id.clone());
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, mut clock) = (now_utc_ms(), Instant::now());
         let mut tried_at = started_at;
@@ -597,10 +722,13 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
-        let cut = matches!(
-            outcome.error_class(),
-            Some(Class::Timeout | Class::Cancelled | Class::Stuck)
-        );
+        // A cut run's usage, and a failed run's that holds an interim count, may fall short.
+        let incomplete = (!trace.asked_clean_exit
+            && matches!(
+                outcome.error_class(),
+                Some(Class::Timeout | Class::Cancelled | Class::Stuck)
+            ))
+            || (outcome.error_class().is_some() && trace.live.interim_kept());
         let stuck = (outcome.error_class() == Some(Class::Stuck))
             .then(|| trace.stuck.clone())
             .flatten()
@@ -625,7 +753,7 @@ impl InvocationRunner {
             meant_model: moves.reason.map(|_| moves.meant.model.clone()),
             moved_reason: moves.reason,
             attempt: None,
-            usage_incomplete: cut.then_some(true),
+            usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
@@ -668,9 +796,16 @@ impl InvocationRunner {
         let mut repair = None;
         for attempt in [1, 2].into_iter().filter_map(NonZeroU32::new) {
             let fix = repair.take();
-            let submitted = self
-                .attempt(store, req, contract, fix, trace, clock)
-                .await?;
+            let submitted = match self.attempt(store, req, contract, fix, trace, clock).await {
+                Ok(submitted) => submitted,
+                Err(err) => {
+                    if invocation_asked(store.db(), &req.plan.invocation_id).await {
+                        *output = None;
+                        trace.records.clear();
+                    }
+                    return Err(err);
+                }
+            };
             *output = submitted.clone().or(output.take());
             let Some(contract) = contract else { break };
             let record = final_check(req, contract, submitted.as_ref(), attempt).await;
@@ -935,7 +1070,7 @@ impl InvocationRunner {
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
         trace.attempt_usage_from = trace.usage.len();
-        let watch = self.watch(store, plan, backend.as_ref()).await;
+        let watch = self.watch(store, plan, backend.as_ref(), clock).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
@@ -989,6 +1124,14 @@ impl InvocationRunner {
             }) => reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
             Ok(_) | Err(_) => None,
         };
+        if invocation_asked(store.db(), &plan.invocation_id).await {
+            trace.asked_clean_exit = matches!(&executed, Ok(HarnessOutcome { exit_code: 0, .. }))
+                && !cancel.is_cancelled();
+            return Err((
+                Class::Cancelled,
+                "Asked the person and stopped for the answers.".to_owned(),
+            ));
+        }
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
@@ -1055,6 +1198,7 @@ impl InvocationRunner {
         store: &WorkspaceStore,
         plan: &InvocationPlan,
         backend: &dyn CliHarnessBackend,
+        clock: Instant,
     ) -> Watch {
         let app = app_settings(self.data_dir.as_deref()).await;
         let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
@@ -1063,6 +1207,8 @@ impl InvocationRunner {
             .unwrap_or_default();
         let caps = backend.harness_capabilities();
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
+        let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
+        self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
             tracker: LoopGuardTracker::new(settings, 0),
             events: Arc::clone(store.db().event_store()),
@@ -1075,6 +1221,9 @@ impl InvocationRunner {
             scope: (plan.turn_id.clone(), plan.card_id.clone()),
             started: Instant::now(),
             last: None,
+            budgets: (plan.budgets.clone(), clock),
+            checks: plan.expected_output.is_some(),
+            live,
         }
     }
 }
@@ -1460,6 +1609,18 @@ fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEv
     crate::event_store::scoped_ev(sid, sc, ev)
         .with_node(p.node_id.clone())
         .with_invocation(&p.invocation_id)
+}
+
+/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+    )
+    .bind(invocation_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap_or(0)
+        != 0
 }
 
 #[cfg(test)]

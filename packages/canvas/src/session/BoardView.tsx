@@ -25,6 +25,7 @@ import {
   hasRoundLeft,
   isQuestionPending,
   isWaitingToResume,
+  runningInvocationOf,
   selectCardQuestions,
   selectPendingByCard,
   useProjectStore,
@@ -56,6 +57,7 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { AnswerContext } from './AnswerGatePanel';
 
@@ -470,6 +472,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   };
   const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
   const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
+  const running = useRunningInvocations(session.id);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -922,9 +925,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       {loop !== null || age !== null || card.assigned_agent_name != null ? (
-                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
-                          <span data-testid={`board-card-line-${card.code}`} className="shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                          {/* A live line takes a row of its own: beside the loop it had room for one word. */}
+                          <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null} widthClassName="basis-full" withAction={false}>
+                            <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
+                          </LiveActivityLine>
+                          <span data-testid={`board-card-line-${card.code}`} className="ml-auto shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
                             {loop}
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
