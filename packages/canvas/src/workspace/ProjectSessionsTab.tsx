@@ -26,6 +26,7 @@ import {
 import type { BadgeTone } from '@prometheon/ui';
 import { ArrowRight, FileText, Layers, MessageSquare, Play } from 'lucide-react';
 import { NewSessionModal } from '../session/NewSessionModal';
+import { formatLocalDateTimeStamp, formatSessionStop } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
 
 export interface ProjectSessionsTabProps {
@@ -91,6 +92,17 @@ function getSessionStatusLabel(status: SessionStatus): string {
     default:
       return status satisfies never;
   }
+}
+
+/**
+ * A session list's line for a session that repeats: where and why it stopped, or when its next
+ * round starts while it waits between rounds. Null for any other session, whose row stays as it was.
+ */
+export function describeSessionRounds(session: Session): string | null {
+  const stopped = formatSessionStop(session);
+  if (stopped !== null) return stopped;
+  const nextAt = session.status === 'BetweenRounds' ? session.repeat_state?.next_round_at_utc_ms : null;
+  return nextAt == null ? null : `Round ${String(Math.max(1, session.current_round) + 1)} starts ${formatLocalDateTimeStamp(nextAt)}`;
 }
 
 export function ProjectSessionsTab(
@@ -163,6 +175,8 @@ export function ProjectSessionsTab(
   function renderSessionRow(session: Session): ReactElement {
     const doneTurns = session.turns.filter((t) => t.status === 'Done' || t.status === 'Skipped').length;
     const linkedSpec = session.spec_id != null ? specById.get(session.spec_id) : undefined;
+    // The rounds line names its round, so it replaces the stand and the round count.
+    const rounds = describeSessionRounds(session);
     return (
       <li key={session.id} data-testid={`project-session-row-${session.id}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -179,12 +193,16 @@ export function ProjectSessionsTab(
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
-            <span>{describeSessionStand(session)}</span>
+            <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? describeSessionStand(session)}</span>
             <span aria-hidden="true">·</span>
             <span>{`${String(doneTurns)}/${String(session.turns.length)} turns`}</span>
             <span aria-hidden="true">·</span>
-            <span>{`Round ${String(session.current_round)}`}</span>
-            <span aria-hidden="true">·</span>
+            {rounds === null ? (
+              <>
+                <span data-testid={`project-session-round-${session.id}`}>{`Round ${String(session.current_round)}`}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
             <span data-testid={`project-session-updated-${session.id}`}>{`Updated ${formatUtcTimestamp(session.updated_at_utc_ms)}`}</span>
           </div>
         </div>

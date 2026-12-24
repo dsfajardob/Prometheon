@@ -86,6 +86,7 @@ import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
+import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
 export interface WorkspacePagesProps {
@@ -657,6 +658,7 @@ function DashboardPage(props: {
                       (turn) =>
                         turn.status === 'Done' || turn.status === 'Skipped',
                     ).length;
+                    const rounds = describeSessionRounds(session);
                     return (
                       <tr key={session.id} className="border-t border-border">
                         <td className="max-w-80 truncate py-2 pr-4 font-medium text-foreground">
@@ -666,9 +668,20 @@ function DashboardPage(props: {
                           {session.project_name}
                         </td>
                         <td className="py-2 pr-4">
-                          <Badge tone={getSessionStatusTone(session.status)}>
-                            {getSessionStatusLabel(session.status)}
-                          </Badge>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Badge tone={getSessionStatusTone(session.status)}>
+                              {getSessionStatusLabel(session.status)}
+                            </Badge>
+                            {rounds !== null ? (
+                              <span
+                                data-testid={`dashboard-session-rounds-${session.id}`}
+                                title={rounds}
+                                className="max-w-72 truncate tabular-nums text-muted-foreground"
+                              >
+                                {rounds}
+                              </span>
+                            ) : null}
+                          </span>
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                           {`${String(doneTurns)} / ${String(session.turns.length)}`}
