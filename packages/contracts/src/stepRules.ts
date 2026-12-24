@@ -110,7 +110,7 @@ export function nodeInStep(node: FlowNode, step: StepId): boolean {
 }
 
 /**
- * The nodes a step ends in: its enabled agents, code nodes and CLIs from which no forward edge
+ * The nodes a step ends in: its enabled agents, code nodes, CLIs and flow steps from which no forward edge
  * inside the step leads on to another one, directly or through the step's routers and loops.
  */
 export function stepLastNodes(
@@ -119,7 +119,9 @@ export function stepLastNodes(
   disabled: (node: FlowNode) => boolean,
 ): FlowNode[] {
   const members = graph.nodes.filter((n) => nodeInStep(n, step) && !disabled(n));
-  const returns = new Set(members.filter((n) => 'Agent' in n.kind || 'Code' in n.kind || 'Harness' in n.kind).map((n) => n.id));
+  const returns = new Set(
+    members.filter((n) => 'Agent' in n.kind || 'Code' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind).map((n) => n.id),
+  );
   const handoffs = graph.edges.filter((e) => e.kind === 'Forward' && e.interaction !== 'Conversation');
   const leadsOn = (start: string): boolean => {
     const seen = new Set([start]);

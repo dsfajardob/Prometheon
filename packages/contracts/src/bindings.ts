@@ -2959,6 +2959,8 @@ export type FlowConfigFile = {
 	loops: FlowLoopBindingDef[],
 	routers?: FlowRouterBindingDef[] | null,
 	code_nodes?: FlowCodeBindingDef[] | null,
+	/**  Step nodes that run another flow (`NodeKind::SubFlow`). */
+	subflow_nodes?: FlowSubFlowBindingDef[] | null,
 	connections: FlowConnectionDef[],
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
@@ -3293,6 +3295,29 @@ export type FlowSlotLoopBack = {
 	from_slot_key: string,
 	to_slot_key: string,
 	label: string,
+};
+
+/**
+ *  Declarative binding for a `SubFlow` node in a `FlowConfigFile` (`subflow_nodes`): the fields
+ *  of [`crate::NodeKind::SubFlow`] and where the node sits.
+ */
+export type FlowSubFlowBindingDef = {
+	node_id: NodeId,
+	label: string,
+	flow_id: FlowId,
+	pinned_version?: number | null,
+	output_kind: OutputKind,
+	input_template?: string | null,
+	given_bindings?: SubFlowGiven[] | null,
+	folder_access?: SubFlowFolderAccess[] | null,
+	yolo?: SubFlowYolo | null,
+	limits?: SessionGuardLimits | null,
+	skip_spec_if_card_is_spec?: boolean | null,
+	turn_id?: StepId | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	position: NodePosition,
+	enabled?: boolean | null,
 };
 
 export type FlowSummary = {
@@ -5357,14 +5382,14 @@ export type NodeExecutionSnapshot = {
 
 export type NodeId = string;
 
-export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never } | ({ End: Record<string, never> }) & { Agent?: never; Code?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Input: {
+export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; SubFlow?: never } | ({ End: Record<string, never> }) & { Agent?: never; Code?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Input: {
 	value: FlowValue,
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never } | ({ Agent: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Agent: {
 	agent_id?: AgentId | null,
 	overrides?: AgentOverride | null,
 	output_globs: string[],
 	required_output?: OutputKind | null,
-} }) & { Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Code: {
+} }) & { Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Code: {
 	language: CodeLanguage,
 	script: string,
 	output_kind: OutputKind,
@@ -5378,7 +5403,7 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	 *  type fails the node. Fields beyond the list are kept.
 	 */
 	data_fields?: DataFieldDef[] | null,
-} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
+} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
 	prompt_template: string,
@@ -5389,12 +5414,35 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	scratch_files?: ScratchFile[] | null,
 	stdin?: string | null,
 	static_vars?: { [key in string]: string } | null,
-} }) & { Agent?: never; Code?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ LoopController: {
+} }) & { Agent?: never; Code?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ LoopController: {
 	policy: LoopPolicy,
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never } | ({ Router: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Router: {
 	route_field?: string | null,
 	routes?: RouterBranchRule[],
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never };
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never; SubFlow?: never } | 
+/**
+ *  A step node that runs another flow as a child session and returns what it returned
+ *  (`child_sessions`). Not runnable until its executor is registered.
+ */
+({ SubFlow: {
+	flow_id: FlowId,
+	/**
+	 *  The saved version of `flow_id` to run; `None` means the version at the top
+	 *  session's start.
+	 */
+	pinned_version?: number | null,
+	output_kind: OutputKind,
+	/**  What the child is asked; its `{...}` places are names of the flow context. */
+	input_template?: string | null,
+	given_bindings?: SubFlowGiven[] | null,
+	/**  The parent's folders the child may use; `None` means all of them, as they are. */
+	folder_access?: SubFlowFolderAccess[] | null,
+	/**  `None` means `SubFlowYolo::AsSession`. */
+	yolo?: SubFlowYolo | null,
+	limits?: SessionGuardLimits | null,
+	/**  In a per-card step: leave out the child's spec step when the card is a spec. */
+	skip_spec_if_card_is_spec?: boolean | null,
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never };
 
 export type NodePosition = {
 	x: number,
@@ -8827,6 +8875,41 @@ export type SubAgentTokenAccounting =
  *  "sub-agents not reported".
  */
 "not_reported";
+
+/**
+ *  One folder of the parent session the child may use, and how. A child's folders are a subset
+ *  of its parent's, and a read-only folder of the parent stays read-only in the child.
+ */
+export type SubFlowFolderAccess = {
+	/**  `LinkedFolder::id` (`fld_...`). */
+	folder_id: string,
+	access: FolderAccessMode,
+};
+
+/**  One value a flow step hands to the flow it runs, which reads it as `given.<name>`. */
+export type SubFlowGiven = {
+	name: string,
+	value: SubFlowGivenValue,
+};
+
+/**  Where a value a flow step hands to its child comes from. */
+export type SubFlowGivenValue = 
+/**
+ *  The text of a name of the parent's flow context (`input`, `round`, `<node id>.<part>`,
+ *  `previous.<node id>.<part>`), read when the step starts.
+ */
+{ from: "context"; source: string } | 
+/**  A fixed text, written in the flow file. */
+{ from: "text"; text: string };
+
+/**  What YOLO does in the child session of a flow step. */
+export type SubFlowYolo = 
+/**  The child takes the parent session's switches. */
+"AsSession" | 
+/**  On in the child, whatever the parent does. */
+"On" | 
+/**  Off in the child, whatever the parent does. */
+"Off";
 
 /**
  *  One sub-agent in full (`GET /api/sub-runs/{id}`). A text over the inline size is cut in

@@ -2248,6 +2248,7 @@ function getMiniMapNodeColor(node: Node): string {
     case 'Input':
     case 'Agent':
     case 'Code':
+    case 'SubFlow':
       return 'var(--edge-internal)';
     case 'LoopController':
       return 'color-mix(in oklab, var(--muted-foreground) 18%, transparent)';

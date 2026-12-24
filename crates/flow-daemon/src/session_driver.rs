@@ -1845,7 +1845,8 @@ impl Driver {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => None,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => None,
         };
         let mut used = self
             .graph
@@ -6856,7 +6857,8 @@ impl Driver {
                     | NodeKind::Code { .. }
                     | NodeKind::Harness { .. }
                     | NodeKind::LoopController { .. }
-                    | NodeKind::Router { .. } => None,
+                    | NodeKind::Router { .. }
+                    | NodeKind::SubFlow { .. } => None,
                 })
         };
         let spent: Vec<_> = (details.nodes.iter())
@@ -8820,7 +8822,8 @@ impl Driver {
                 | NodeKind::Input { .. }
                 | NodeKind::Code { .. }
                 | NodeKind::LoopController { .. }
-                | NodeKind::Router { .. } => &[],
+                | NodeKind::Router { .. }
+                | NodeKind::SubFlow { .. } => &[],
             });
         protectable_documents(&[], globs)
     }
@@ -10129,7 +10132,9 @@ fn node_output_kind(
         return Some(kind);
     }
     match &node.kind {
-        NodeKind::Code { output_kind, .. } => Some(*output_kind),
+        NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
+            Some(*output_kind)
+        }
         NodeKind::Agent {
             agent_id,
             required_output,
@@ -10179,7 +10184,8 @@ pub fn node_is_disabled(node: &flow_contracts::FlowNode) -> bool {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => false,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => false,
         }
 }
 
@@ -10354,7 +10360,8 @@ fn promote_feedback_handoffs(graph: &mut FlowGraph) {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => None,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => None,
         })
         .collect();
     if stand_in_texts.is_empty() {

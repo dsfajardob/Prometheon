@@ -1527,6 +1527,7 @@ pub fn flow_outputs_code(
                 writes_code,
                 ..
             } => *output_kind == OutputKind::Code || *writes_code,
+            NodeKind::SubFlow { output_kind, .. } => *output_kind == OutputKind::Code,
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }

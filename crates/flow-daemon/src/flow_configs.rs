@@ -151,7 +151,8 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
-        | NodeKind::LoopController { .. } => None,
+        | NodeKind::LoopController { .. }
+        | NodeKind::SubFlow { .. } => None,
     }))?;
     let checked = graph.ui_meta.as_ref().is_some_and(|meta| {
         meta.turns.iter().any(|turn| {

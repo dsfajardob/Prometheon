@@ -1398,6 +1398,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             position: NodePosition { x: 280.0, y: 120.0 },
             enabled: Some(true),
         }]),
+        subflow_nodes: None,
         connections: vec![flow_contracts::FlowConnectionDef {
             id: "e1".to_owned(),
             from_node: NodeId::from("start"),

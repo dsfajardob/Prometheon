@@ -630,6 +630,10 @@ export function parseAndValidateFlowConfigJson(
     }
   }
 
+  for (const sub of config.subflow_nodes ?? []) {
+    checkScopeRefs('SubFlow', sub.node_id, sub.turn_id, sub.round_id, sub.parent_loop_id);
+  }
+
   const talkLineIds = new Set<string>();
   for (const talk of config.talk_lines ?? []) {
     if (talk.id.trim().length === 0) errors.push('talk_lines entry id must not be empty.');

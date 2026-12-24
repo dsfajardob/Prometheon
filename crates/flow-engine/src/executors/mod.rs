@@ -36,6 +36,9 @@ pub enum NodeKindKey {
     Code,
     LoopController,
     Router,
+    /// A step that runs another flow. No default executor: until one is registered, a run
+    /// refuses the node by `validate_registered_executors`.
+    SubFlow,
 }
 
 impl NodeKindKey {
@@ -51,6 +54,7 @@ impl NodeKindKey {
             NodeKind::Code { .. } => Some(Self::Code),
             NodeKind::LoopController { .. } => Some(Self::LoopController),
             NodeKind::Router { .. } => Some(Self::Router),
+            NodeKind::SubFlow { .. } => Some(Self::SubFlow),
         }
     }
 }
@@ -72,7 +76,8 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 
@@ -87,6 +92,7 @@ const fn node_kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Code { .. } => "Code",
         NodeKind::LoopController { .. } => "LoopController",
         NodeKind::Router { .. } => "Router",
+        NodeKind::SubFlow { .. } => "SubFlow",
     }
 }
 

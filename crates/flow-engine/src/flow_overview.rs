@@ -26,7 +26,8 @@ fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => false,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => false,
         }
 }
 
@@ -89,7 +90,8 @@ pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
             | NodeKind::End {}
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
-            | NodeKind::Harness { .. } => {}
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
 

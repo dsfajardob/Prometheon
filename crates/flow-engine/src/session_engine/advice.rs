@@ -101,7 +101,8 @@ fn adviser_switch(node: &FlowNode, step: &FlowTurnDef) -> Option<bool> {
         | NodeKind::Input { .. }
         | NodeKind::Harness { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 

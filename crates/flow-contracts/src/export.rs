@@ -894,6 +894,12 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionRoundRecord>()
         .register::<crate::SessionRoundsResponse>()
         .register::<crate::StopRoundsRequest>()
+        // NESTED-01: a step node that runs another flow.
+        .register::<crate::SubFlowYolo>()
+        .register::<crate::SubFlowGivenValue>()
+        .register::<crate::SubFlowGiven>()
+        .register::<crate::SubFlowFolderAccess>()
+        .register::<crate::FlowSubFlowBindingDef>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

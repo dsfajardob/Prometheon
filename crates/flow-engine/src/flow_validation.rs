@@ -193,7 +193,8 @@ impl<'a> V<'a> {
                 NodeKind::Agent { .. }
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
-                | NodeKind::Harness { .. } => {}
+                | NodeKind::Harness { .. }
+                | NodeKind::SubFlow { .. } => {}
             }
         }
         if starts == 0 {
@@ -458,6 +459,9 @@ impl<'a> V<'a> {
                         .iter()
                         .any(|t| t.output_kind == Some(target))
                     || (*output_kind == OutputKind::Any && tk == Some(target))
+            }
+            NodeKind::SubFlow { output_kind, .. } => {
+                *output_kind == target || (*output_kind == OutputKind::Any && tk == Some(target))
             }
             NodeKind::Harness { .. } => tk == Some(target),
             NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
