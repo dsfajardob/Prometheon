@@ -62,7 +62,7 @@ rm -rf "$W/data" "$W/brave"; mkdir -p "$W/data"
     exec "$TARGET/debug/flow-daemon" --data-dir "$W/data" --port $DAEMON_PORT > "$W/daemon.log" 2>&1 ) &
 for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$DAEMON_PORT/api/harnesses" && break; sleep 0.5; done
 ( cd "$SRC/packages/canvas" && FLOW_DAEMON_ORIGIN="http://127.0.0.1:$DAEMON_PORT" \
-    exec "$ROOT/node_modules/.bin/vite" --port $VITE_PORT --strictPort > "$W/vite.log" 2>&1 ) &
+    exec "$ROOT/node_modules/.bin/vite" --host 127.0.0.1 --port $VITE_PORT --strictPort > "$W/vite.log" 2>&1 ) &
 for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$VITE_PORT/" && break; sleep 0.5; done
 "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" --headless=new --remote-debugging-port=$CDP_PORT \
   --user-data-dir="$W/brave" --window-size=1440,900 --no-first-run about:blank > "$W/brave.log" 2>&1 &

@@ -78,10 +78,11 @@ function installStub(init: Partial<StubState>): StubState {
     if (url.includes('/comments') && (req?.method === undefined || req.method === 'GET')) return Promise.resolve(json(state.comments));
     if (url.includes('/diff')) return Promise.resolve(json(DIFF));
     if (url.endsWith('/api/attention')) {
-      return Promise.resolve(json(state.gates.map((g) => ({
-        id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: state.session.title,
-        project_name: 'demo', turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
-      }))));
+      return Promise.resolve(json({ items: state.gates.map((g) => ({
+        id: `att_gate_${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: state.session.title,
+        project_name: 'demo', turn_id: g.turn_id, card_id: g.card_id, card_code: state.session.cards.find((c) => c.id === g.card_id)?.code,
+        sentence: g.prompt, action_label: 'Review', waiting_since_utc_ms: 1, gate: g,
+      })), notices: [], activity: [] }));
     }
     if (url.includes('/decide') && req?.method === 'POST') {
       state.decides.push({ url, body: JSON.parse(typeof req.body === 'string' ? req.body : 'null') });
@@ -269,7 +270,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
       return <HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={(_id, tab) => { setOpened({ tab: tab ?? 'board' }); }} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />;
     }
     render(<NavHarness />);
-    fireEvent.click(await screen.findByTestId('attention-open-session-attn-review-ses_r-crd_1'));
+    fireEvent.click(await screen.findByTestId('attention-open-session-att_gate_g1'));
     expect(await screen.findByTestId('card-diff-drawer')).toBeTruthy();
     expect(await screen.findByTestId('card-review-merge')).toBeTruthy();
     expect(await screen.findByTestId('board-review-C-1')).toBeTruthy();

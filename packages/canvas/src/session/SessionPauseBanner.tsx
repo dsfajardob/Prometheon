@@ -13,7 +13,7 @@ import {
   Button,
 } from '@prometheon/ui';
 import { Pause, Play } from 'lucide-react';
-import { formatLocalDateTimeStamp } from './sessionFormatters';
+import { formatDateTimeStamp } from './sessionFormatters';
 
 /** The controls that cut work, so they ask first. */
 export type ConfirmedSessionControl = 'stop-now' | 'cancel' | 'finish';
@@ -80,7 +80,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
           ) : (
             <span className="truncate" title={because}>
               <span className="font-medium">Paused since </span>
-              <span className="tabular-nums">{formatLocalDateTimeStamp(session.paused_at_utc_ms)}</span>
+              <span className="tabular-nums">{formatDateTimeStamp(session.paused_at_utc_ms)}</span>
               {forDisclaimer ? `. ${because}` : ` ${because}`}
             </span>
           )}

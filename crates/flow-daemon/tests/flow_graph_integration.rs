@@ -256,6 +256,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             turns: vec![
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: step_1.clone(),
                     order_index: 1,
                     title: "Step 1".to_owned(),
@@ -280,6 +281,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
                 },
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: step_2.clone(),
                     order_index: 2,
                     title: "Step 2".to_owned(),
@@ -330,6 +332,9 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
         }),
     }
 }

@@ -218,6 +218,7 @@ async fn fixture(steps: &[Step]) -> TestResult<Fx> {
         stores,
     });
     let runner = InvocationRunner {
+        environment: Default::default(),
         harnesses: Arc::new(FakeRegistry),
         adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
         tools,
@@ -307,6 +308,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, cancel: CancellationToken) -> Invoca
         check_command: None,
         publish_node_events: true,
         cancel,
+        coordinator: None,
     };
     fx.runner.run(&fx.store, req).await
 }
@@ -616,6 +618,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
         prompt: ComposedPromptBundle::default(),
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
@@ -654,5 +657,49 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
         .fetch_one(pool)
         .await?;
     assert_eq!(logs, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_set_to_start_another_cli_than_its_agent_runs_is_refused_and_nothing_starts()
+-> TestResult {
+    let fx = fixture(&[Step::Write]).await?;
+    let budgets = json!({ "timeout_secs": 300, "max_turns": 12, "max_consults": null });
+    let snapshot = plan(&fx, "unused", InvocationKind::Work, budgets)?.agent_snapshot;
+    let node = PlannedNode {
+        snapshot,
+        prompt: ComposedPromptBundle::default(),
+        consult_system_parts: None,
+        grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
+    };
+    let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
+    let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
+    let (log_tx, _log_rx) = mpsc::channel(256);
+    // Made by hand: the bound command is another CLI's than the planned agent's.
+    let req = HarnessRequest {
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("node_1"),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("other")),
+        command_line: HarnessCommandLine::default(),
+        output_globs: Vec::new(),
+        workdir: fx.ws.clone(),
+        scratch_dir: fx.scratch.clone(),
+        log_file: fx.scratch.join("node.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let refused = bridge.execute(req, log_tx, CancellationToken::new()).await;
+    let Err(ContractError::Harness(message)) = refused else {
+        return Err("the step was not refused".into());
+    };
+    let expected = "This step would start other, but its agent runs Fake; it was not started.";
+    assert_eq!(message, expected);
+    assert!(seen(&fx).is_empty(), "a CLI started");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invocations")
+        .fetch_one(fx.store.db().pool())
+        .await?;
+    assert_eq!(rows, 0, "an invocation was recorded");
     Ok(())
 }

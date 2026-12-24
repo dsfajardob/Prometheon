@@ -469,6 +469,7 @@ impl CliHarnessBackend for TestCleanEnvHarness {
                 ("PROMETHEON_ENV_ORDER".to_owned(), "from_clean".to_owned()),
             ]),
             remove: vec!["PROMETHEON_CLEAN_KEEP".to_owned()],
+            inherit_only: None,
         }
     }
 }
@@ -585,6 +586,7 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
         env: EnvChanges {
             set: BTreeMap::from([("PROMETHEON_ENV_ORDER".to_owned(), "from_cmd".to_owned())]),
             remove: vec!["PROMETHEON_TO_REMOVE".to_owned()],
+            inherit_only: None,
         },
         scratch_files: vec![ScratchFile {
             relative_path: "cfg/mcp.json".to_owned(),
@@ -601,6 +603,7 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
                     "http://127.0.0.1:49152".to_owned(),
                 )]),
                 remove: Vec::new(),
+                inherit_only: None,
             },
             path_prepend: vec![tool_dir],
             ..ToolWiring::default()

@@ -44,7 +44,7 @@ const noRoute = (): Promise<Session> => Promise.reject(new Spec002ApiError(422, 
 const checkedRoutes = async (session_id: string, folder: string | null): Promise<AvailableRoutesResponse> => ({ session_id, folder_id: folder, routes: ROUTES[folder ?? ''] ?? [], owners_checked: true });
 const client = {
   ...createSpec003ApiClient('http://daemon'),
-  listAttention: vi.fn(async () => []),
+  listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })),
   getSessionPlan: vi.fn(async () => PLAN),
   getSessionRoutes: vi.fn(checkedRoutes),
   createSessionCard: vi.fn(noRoute),

@@ -179,7 +179,7 @@ async fn launch(
 async fn wait_gate(d: &RunningDaemon, sid: &SessionId, not: Option<&Value>) -> TestResult<Value> {
     for _ in 0..300 {
         let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
-        let gate = items.as_array().into_iter().flatten().find(|i| {
+        let gate = items["items"].as_array().into_iter().flatten().find(|i| {
             i["session_id"] == json!(sid)
                 && i["gate"].is_object()
                 && Some(&i["gate"]["gate_id"]) != not
@@ -369,7 +369,7 @@ async fn an_approval_is_taken_once_and_stop_here_ends_the_session() -> TestResul
     assert_eq!([ran(0), ran(1)], [1, 1]);
     let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
     assert!(
-        !items
+        !items["items"]
             .as_array()
             .into_iter()
             .flatten()
@@ -470,7 +470,7 @@ async fn a_gate_closes_when_its_turn_is_deleted() -> TestResult {
         StatusCode::OK
     );
     let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
-    let listed = items.as_array().into_iter().flatten();
+    let listed = items["items"].as_array().into_iter().flatten();
     assert!(
         !listed
             .into_iter()

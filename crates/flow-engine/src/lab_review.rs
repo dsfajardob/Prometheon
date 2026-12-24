@@ -586,6 +586,7 @@ pub fn compute_review_preflight(
         estimated_tokens: tokens,
         estimated_cost_usd: cost,
         preflight_hash: Blake3Hash::new(hash.to_string()),
+        file_access: None,
     })
 }
 

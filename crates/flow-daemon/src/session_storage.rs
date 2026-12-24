@@ -320,6 +320,7 @@ pub struct DocumentSync {
     pub settings: ProjectDocumentsSettings,
     pub folders: Vec<LinkedFolder>,
     pub contracts: Vec<OutputContract>,
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Written, skipped (paths in the folder) and the commit made.
@@ -374,7 +375,7 @@ impl DocumentSync {
     pub async fn documents_out(
         &self,
         storage: &SessionStorage,
-        driver: &dyn DeliveryDriver,
+        driver: &flow_git_cas::GitDeliveryDriver,
         (sid, bindings): (&SessionId, &[SessionFolderBinding]),
         message: &str,
     ) -> Option<SessionEvent> {
@@ -414,6 +415,10 @@ impl DocumentSync {
             let map: BTreeMap<String, Vec<u8>> = (writes.into_iter())
                 .filter_map(|w| docs.remove(&w.document).map(|bytes| (w.target, bytes)))
                 .collect();
+            let hook_env =
+                crate::env_policy::workspace_hook_env(self.data_dir.as_deref(), &storage.root)
+                    .await?;
+            let driver = driver.clone().with_hook_env(hook_env);
             let branch = driver.ensure_session_branch(&folder.path, sid, target, Some(known));
             let branch = branch.await.map_err(git)?;
             let made =
@@ -434,7 +439,7 @@ impl DocumentSync {
     pub async fn put_back_on_session_branch(
         &self,
         storage: &SessionStorage,
-        driver: &dyn DeliveryDriver,
+        driver: &flow_git_cas::GitDeliveryDriver,
         (sid, bindings): (&SessionId, &[SessionFolderBinding]),
         repo: Option<&Path>,
         documents: &[String],
@@ -461,6 +466,9 @@ impl DocumentSync {
         let Some((target, known)) = branches else {
             return Ok(None);
         };
+        let hook_env =
+            crate::env_policy::workspace_hook_env(self.data_dir.as_deref(), &storage.root).await?;
+        let driver = driver.clone().with_hook_env(hook_env);
         let git = |e: ContractError| e.to_string();
         let branch = driver.ensure_session_branch(&folder.path, sid, target, Some(known));
         let branch = branch.await.map_err(git)?;

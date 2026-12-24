@@ -300,7 +300,7 @@ async fn a_repaired_plan_goes_on_the_session_branch() -> TestResult {
     let mut gate = None;
     for _ in 0..400 {
         let items = send(&d, Method::GET, "/api/attention", Value::Null).await?;
-        let open = (items.as_array().into_iter().flatten())
+        let open = (items["items"].as_array().into_iter().flatten())
             .any(|i| i["session_id"] == json!(sid) && i["gate"]["kind"] == "select_items");
         let uri = format!("/api/sessions/{sid}");
         let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?)?;

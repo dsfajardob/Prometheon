@@ -412,6 +412,7 @@ async fn consult(
         check_command: None,
         publish_node_events: true,
         cancel: scope.cancel.child_token(),
+        coordinator: None,
     };
     // The peer runs inside its asker's place in the concurrency pool: it never takes one of its
     // own, so it never waits in line and records no bypass event (FTR-QUEUE, as designed).

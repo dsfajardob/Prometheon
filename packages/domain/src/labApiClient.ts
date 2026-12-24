@@ -1,5 +1,5 @@
 import type {
-  AgentId, CoachTrigger, EntityVersionSummary, ImpactRecord, LabProposalId, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewRequest, LabReviewSource, LabReviewStatus,
+  AgentId, AgentProfile, CoachTrigger, EntityVersionSummary, ImpactRecord, LabProposalId, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewRequest, LabReviewSource, LabReviewStatus,
   Proposal, ProposalAcceptRequest, ProposalImpact, ProposalLimit, ProposalStatus, ProposalTarget, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore, VersionOrigin,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseRunStatus } from './apiClient';
@@ -20,6 +20,22 @@ export interface LabTargetOption {
   readonly agentName: string;
   readonly target: PromptTarget;
   readonly current: string;
+  /** True when the agent is a read-only writer whose contract outputs `proposals` (the default experiment reviewer). */
+  readonly defaultReviewer?: boolean | undefined;
+}
+
+/**
+ * Whether `agent` is a read-only prompt writer whose output contract produces `proposals`
+ * (identifies the plugin's contributed improver by contract and metadata, never by id or name — HC1).
+ */
+export function isDefaultExperimentReviewer(agent: AgentProfile): boolean {
+  if (agent.runtime.runtime_kind !== 'cli_harness') return false;
+  const { tools } = agent.runtime;
+  if (tools.edit || tools.shell || tools.web) return false;
+  if (agent.ui_meta?.category !== 'Writer') return false;
+  if (!(agent.ui_meta.capabilities?.includes('read-only-audit') ?? false)) return false;
+  if (agent.output_contract.kind !== 'data') return false;
+  return agent.output_contract.fields?.some((f) => f.name === 'proposals') ?? false;
 }
 
 /** The Prompt Lab routes (`/api/modules/prompt_lab`, in the open project) plus what the workbench reads around them. */
@@ -396,7 +412,11 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const [all, summaries] = await Promise.all([agents.listAgents(project ?? undefined), flows.listFlows()]);
       const cli = all.flatMap((a) => (a.runtime.runtime_kind === 'cli_harness' ? [{ a, rt: a.runtime }] : []));
       const out: LabTargetOption[] = cli.flatMap(({ a, rt }) => [
-        { key: `system:${a.id}`, label: `${a.name} · system prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_system_prompt', agent_id: a.id }, current: rt.system_prompt },
+        {
+          key: `system:${a.id}`, label: `${a.name} · system prompt`, agentId: a.id, agentName: a.name,
+          target: { kind: 'agent_system_prompt', agent_id: a.id }, current: rt.system_prompt,
+          ...(isDefaultExperimentReviewer(a) ? { defaultReviewer: true } : {}),
+        },
         { key: `main:${a.id}`, label: `${a.name} · task prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_main_prompt', agent_id: a.id }, current: rt.main_prompt },
       ]);
       for (const g of await Promise.all(summaries.map((s) => flows.getFlow(s.id)))) {

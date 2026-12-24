@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { selectPluginSurfaces } from '@prometheon/contracts';
 import type {
-  LabProposalsResponse, LabReview, LabReviewPreflight, PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, Proposal, ProposalImpact, ProposalTarget, ProposalView,
+  LabExperiment, LabExperimentView, LabProposalsResponse, LabReview, LabReviewPreflight, LabReviewSource, PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, Proposal,
+  ProposalImpact, ProposalTarget, ProposalView,
 } from '@prometheon/contracts';
-import { Spec002ApiError, createLabApiClient, parsePluginManifest } from '@prometheon/domain';
+import { Spec002ApiError, createDefinitionRegistry, createLabApiClient, isDefaultExperimentReviewer, parsePluginManifest } from '@prometheon/domain';
 import { PluginSettingsForm } from '@prometheon/ui';
 import { COACH_PROPOSALS_SURFACE, PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
-import type { PromptLabClient } from './PromptLabPage';
+import type { PromptLabClient, PromptLabTarget } from './PromptLabPage';
 import type { ProposalsClient } from './ProposalsPanel';
 
 const TARGETS: readonly ProposalTarget[] = [
@@ -37,6 +38,24 @@ const host: PluginHostApi = { loadData: vi.fn(), runAction: vi.fn(), loadTraces:
 const SURFACE: PluginSurfaceDef = { id: COACH_PROPOSALS_SURFACE, title: 'Coach proposals', slot: 'session_view_section', view: 'text', data_file: 'coach_proposals.json', session_view: 'summary' };
 const SESSION: PluginSurfaceScope = { kind: 'session', workspace: '/w', sessionId: 'ses1', view: 'summary' };
 const MANIFEST = Object.values(import.meta.glob<string>('../../../../../plugins/prompt-lab/prometheon-plugin.json', { query: '?raw', import: 'default', eager: true }))[0] ?? '';
+const PLUGIN_AGENTS = Object.values(import.meta.glob<string>('../../../../../plugins/prompt-lab/definitions/agents/*.json', { query: '?raw', import: 'default', eager: true }));
+const EXP: LabExperiment = {
+  experiment_id: 'exp1', name: 'Brevity', target: { kind: 'agent_system_prompt', agent_id: 'agt_w' }, variants: [{ variant_id: 'v1', label: 'Shorter', text: 'Be brief.' }],
+  cases: [{ case_id: 'c1', label: 'Hi', input: { kind: 'written', text: 'Say hi' } }], scoring: { kind: 'checks_only' }, limits: { max_runs: 12, max_estimated_tokens: 400000 }, created_at_utc_ms: 1,
+};
+const EXP_SOURCE: LabReviewSource = { kind: 'experiment', experiment_id: 'exp1' };
+const EXP_PREFLIGHT: LabReviewPreflight = { ...PREFLIGHT, source: EXP_SOURCE, agent_id: 'agt_imp', model: 'sonnet', preflight_hash: 'he1' };
+const EXP_REVIEW: LabReview = { ...REVIEW, review_id: 'rv_exp', source: EXP_SOURCE, agent_id: 'agt_imp', run_id: 'run_exp_rv' };
+const expView = (over: Partial<LabExperimentView> = {}): LabExperimentView => ({
+  experiment: EXP, marks: [], verdicts: [], running: false,
+  cells: [{ cell: { experiment_id: 'exp1', case_id: 'c1', arm: { kind: 'baseline' } }, status: { kind: 'succeeded' }, run_id: 'r1' }], ...over,
+});
+const LAB_TARGETS: readonly PromptLabTarget[] = [
+  { key: 'system:agt_w', label: 'Writer · system prompt', agentId: 'agt_w', agentName: 'Writer', target: EXP.target, current: 'Be brief.' },
+  { key: 'system:agt_imp', label: 'Improver · system prompt', agentId: 'agt_imp', agentName: 'Improver', target: { kind: 'agent_system_prompt', agent_id: 'agt_imp' }, current: 'Review results.', defaultReviewer: true },
+];
+const NO_TARGETS: readonly PromptLabTarget[] = [];
+const WRITER_ONLY: readonly PromptLabTarget[] = LAB_TARGETS.slice(0, 1);
 
 function proposalsClient(lists: readonly LabProposalsResponse[], over: Partial<ProposalsClient> = {}): ProposalsClient {
   let n = 0;
@@ -50,12 +69,28 @@ function proposalsClient(lists: readonly LabProposalsResponse[], over: Partial<P
     ...over,
   };
 }
-function labClient(over: ProposalsClient): PromptLabClient {
+function labClient(over: ProposalsClient, extra: Partial<PromptLabClient> = {}): PromptLabClient {
   return {
     listTargets: vi.fn(() => Promise.resolve([])), listExperiments: vi.fn(() => Promise.resolve([])), createExperiment: vi.fn(), getExperiment: vi.fn(), putCase: vi.fn(),
     deleteCase: vi.fn(), putVariant: vi.fn(), deleteVariant: vi.fn(), preflight: vi.fn(), start: vi.fn(), judgePreflight: vi.fn(), startJudge: vi.fn(), cancel: vi.fn(),
-    putMark: vi.fn(), putRubric: vi.fn(), scores: vi.fn(), readOutput: vi.fn(), follow: vi.fn(), promptHistory: vi.fn(), restoreVersion: vi.fn(), adoptVariant: vi.fn(), ...over,
+    putMark: vi.fn(), putRubric: vi.fn(), scores: vi.fn(() => Promise.resolve([])), readOutput: vi.fn(), follow: vi.fn(() => (): void => undefined),
+    promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(), ...over, ...extra,
   };
+}
+async function openFinishedExperiment(proposals: ProposalsClient, extra: Partial<PromptLabClient> = {}): Promise<PromptLabClient> {
+  const client = labClient(proposals, {
+    listTargets: vi.fn(() => Promise.resolve(LAB_TARGETS)),
+    listExperiments: vi.fn(() => Promise.resolve([{ experiment_id: 'exp1', name: 'Brevity', target: EXP.target, case_count: 1, variant_count: 1, created_at_utc_ms: 1, running: false }])),
+    getExperiment: vi.fn(() => Promise.resolve(expView())),
+    ...extra,
+  });
+  const Page = createPromptLabUi(client).components[PROMPT_LAB_SURFACE];
+  if (Page === undefined) throw new Error('no page');
+  render(<Page pluginId="prompt-lab" surface={{ id: 'lab', title: 'Prompt Lab', slot: 'app_page', view: 'text', data_file: 'lab.json' }} scope={{ kind: 'app' }} host={host} />);
+  await screen.findByRole('option', { name: 'Brevity' });
+  fireEvent.change(screen.getByTestId('lab-experiment'), { target: { value: 'exp1' } });
+  await screen.findByTestId('lab-matrix');
+  return client;
 }
 function mount(client: ProposalsClient): void {
   const Panel = createPromptLabUi(labClient(client)).components[COACH_PROPOSALS_SURFACE];
@@ -252,5 +287,164 @@ describe('Coach proposals (1440x900)', () => {
     expect(screen.getByText('Coach agent')).toBeTruthy();
     expect(screen.getByTestId('plugin-settings-form').textContent).toContain('offer_after_session: a finished session offers a review, which still starts only on your click.');
     expect(MANIFEST).not.toMatch(/retrospective/i);
+  });
+
+  it('listTargets marks only the shipped improver by contract and requestReview sends agent_id for an experiment', async () => {
+    const reg = createDefinitionRegistry();
+    const loaded = PLUGIN_AGENTS.flatMap((raw) => {
+      const parsed = reg.registerAgentJson(raw, 1);
+      const file: unknown = JSON.parse(raw);
+      const outputContract = typeof file === 'object' && file !== null && 'output_contract' in file ? file.output_contract : undefined;
+      return parsed.ok ? [{ profile: parsed.profile, wire: { ...parsed.profile, ...(outputContract === undefined ? {} : { output_contract: outputContract }) } }] : [];
+    });
+    expect(loaded).toHaveLength(3);
+    const writerPluginAgent = loaded.find((x) => x.profile.ui_meta?.category === 'Writer')?.profile;
+    if (writerPluginAgent === undefined) throw new Error('missing writer plugin agent');
+    const schemaOnlyWriter = { ...writerPluginAgent, id: 'agt_writer_schema', name: 'Schema Writer', output_contract: { kind: 'data' as const, json_schema: null } };
+    const otherFieldWriter = {
+      ...writerPluginAgent, id: 'agt_writer_notes', name: 'Notes Writer',
+      output_contract: { kind: 'data' as const, json_schema: null, fields: [{ name: 'notes', field_type: 'text' as const }] },
+    };
+    expect(isDefaultExperimentReviewer(schemaOnlyWriter)).toBe(false);
+    expect(isDefaultExperimentReviewer(otherFieldWriter)).toBe(false);
+    const bodies = [json([...loaded.map((x) => x.wire), schemaOnlyWriter, otherFieldWriter]), json([]), json(EXP_PREFLIGHT), json(EXP_REVIEW, 202), json(answer([], { reviews: [EXP_REVIEW] }))];
+    const spy = vi.fn((_u: string, _i?: RequestInit) => Promise.resolve(bodies.shift() ?? json(null)));
+    vi.stubGlobal('fetch', spy);
+    const c = createLabApiClient('http://d.test/', () => 'prj');
+    const defaults = (await c.listTargets()).filter((t) => t.defaultReviewer === true);
+    expect(defaults.map((t) => t.agentId)).toEqual([writerPluginAgent.id]);
+    await c.requestReview({ source: EXP_SOURCE, agent_id: 'a_pick' });
+    await c.requestReview({ source: EXP_SOURCE, agent_id: 'a_pick', confirmed_preflight_hash: 'he1' });
+    await c.listProposals(EXP_SOURCE);
+    expect(spy.mock.calls.slice(2).map(([u, i]) => `${i?.method ?? 'GET'} ${u}${typeof i?.body === 'string' ? ` ${i.body}` : ''}`)).toEqual([
+      'POST http://d.test/api/modules/prompt_lab/reviews?project_id=prj {"source":{"kind":"experiment","experiment_id":"exp1"},"agent_id":"a_pick"}',
+      'POST http://d.test/api/modules/prompt_lab/reviews?project_id=prj {"source":{"kind":"experiment","experiment_id":"exp1"},"agent_id":"a_pick","confirmed_preflight_hash":"he1"}',
+      'GET http://d.test/api/modules/prompt_lab/proposals?project_id=prj&experiment_id=exp1',
+    ]);
+  });
+
+  it('only a finished experiment offers Review this experiment, defaults to the improver, allows picking any agent, shows preflight and Stop', async () => {
+    for (const unfinished of [expView({ cells: [] }), expView({ running: true })]) {
+      const p = proposalsClient([answer([])]);
+      await openFinishedExperiment(p, { getExperiment: vi.fn(() => Promise.resolve(unfinished)) });
+      expect(screen.queryByTestId('experiment-review-section')).toBeNull();
+      cleanup();
+    }
+    const expReviews: LabReview[][] = [[], [EXP_REVIEW], [{ ...EXP_REVIEW, agent_id: 'agt_w', status: 'cancelled' }]];
+    const p = proposalsClient([], {
+      listProposals: vi.fn((s) => Promise.resolve(answer([], s?.kind === 'experiment' ? { reviews: expReviews.shift() ?? [] } : {}))),
+      requestReview: vi.fn().mockResolvedValueOnce({ ...EXP_PREFLIGHT, agent_id: 'agt_w' })
+        .mockRejectedValueOnce(new Spec002ApiError(409, 'Changed', [{ field: 'confirmed_preflight_hash', code: 'preflight_changed', message: 'Changed' }]))
+        .mockResolvedValueOnce({ ...EXP_PREFLIGHT, agent_id: 'agt_w', preflight_hash: 'he2' })
+        .mockResolvedValueOnce({ ...EXP_REVIEW, agent_id: 'agt_w' }),
+    });
+    await openFinishedExperiment(p);
+    expect(screen.getByTestId<HTMLSelectElement>('experiment-reviewer').value).toBe('agt_imp');
+    fireEvent.change(screen.getByTestId('experiment-reviewer'), { target: { value: 'agt_w' } });
+    fireEvent.click(screen.getByTestId('experiment-review'));
+    expect(await screen.findByTestId('review-preflight')).toBeTruthy();
+    expect(text('review-preflight-run')).toBe('1 run of Writer on claude · sonnet · Max');
+    expect(text('review-preflight')).toContain('Estimated tokens: 12,000 in, 1,500 out (an estimate)');
+    expect(text('review-preflight')).toContain('reads this experiment\u2019s results and changes nothing');
+    expect(p.requestReview).toHaveBeenLastCalledWith({ source: EXP_SOURCE, agent_id: 'agt_w' });
+    fireEvent.click(screen.getByTestId('review-confirm'));
+    expect(await screen.findByText('The figures changed since you looked: these are the new ones.')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('review-confirm'));
+    expect(await screen.findByTestId('experiment-review-running')).toBeTruthy();
+    expect(vi.mocked(p.requestReview).mock.calls).toEqual([
+      [{ source: EXP_SOURCE, agent_id: 'agt_w' }],
+      [{ source: EXP_SOURCE, agent_id: 'agt_w', confirmed_preflight_hash: 'he1' }],
+      [{ source: EXP_SOURCE, agent_id: 'agt_w' }],
+      [{ source: EXP_SOURCE, agent_id: 'agt_w', confirmed_preflight_hash: 'he2' }],
+    ]);
+    fireEvent.click(screen.getByTestId('experiment-review-stop'));
+    expect(p.stopReview).toHaveBeenCalledWith('run_exp_rv');
+    expect(await screen.findByTestId('experiment-review-ended')).toBeTruthy();
+    expect(text('experiment-review-ended')).toBe('The last review was stopped.');
+  });
+
+  it('proposals from an experiment review appear in the lab inbox naming the experiment, and accept, edit, refuse and undo work', async () => {
+    const expProposal = proposal({ proposal_id: 'p_exp', evidence: { kind: 'experiment', experiment_id: 'exp1' }, author_agent_id: 'agt_imp' });
+    let inbox: readonly ProposalView[] = [];
+    const expStates: LabReview[][] = [[], [EXP_REVIEW], [{ ...EXP_REVIEW, status: 'succeeded', proposals: 1, detail: 'One proposal left out.' }]];
+    const p = proposalsClient([], {
+      listProposals: vi.fn((s) => Promise.resolve(s?.kind === 'experiment' ? answer([], { reviews: expStates.shift() ?? [] }) : answer(inbox))),
+      requestReview: vi.fn().mockResolvedValueOnce(EXP_PREFLIGHT).mockImplementationOnce(() => {
+        inbox = [{ proposal: expProposal }];
+        return Promise.resolve(EXP_REVIEW);
+      }),
+      acceptProposal: vi.fn((_id, req) => {
+        const status = req.edited_value === undefined ? 'accepted' : 'accepted_after_edit';
+        inbox = [{ proposal: { ...expProposal, status, applied: req.edited_value ?? expProposal.proposed }, impact: record(5, 5) }];
+        return Promise.resolve(inbox[0]?.proposal ?? expProposal);
+      }),
+      undoProposal: vi.fn(() => {
+        inbox = [{ proposal: { ...expProposal, status: 'undone', undo_revision: 7 } }];
+        return Promise.resolve(inbox[0]?.proposal ?? expProposal);
+      }),
+    });
+    const client = await openFinishedExperiment(p);
+    vi.useFakeTimers();
+    const wait = async (ms: number): Promise<void> => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    await wait(0);
+    fireEvent.click(screen.getByTestId('experiment-review'));
+    await wait(0);
+    fireEvent.click(screen.getByTestId('review-confirm'));
+    await wait(0);
+    expect(screen.getByTestId('experiment-review-running')).toBeTruthy();
+    await wait(4000);
+    expect(text('experiment-review-ended')).toBe('Notes from the last review: One proposal left out.');
+    expect(text('proposal-evidence')).toBe('Rests on experiment exp1');
+    fireEvent.click(screen.getByTestId('proposal-menu-p_exp'));
+    fireEvent.click(screen.getByTestId('proposal-edit-p_exp'));
+    fireEvent.change(screen.getByTestId('proposal-edit-value-p_exp'), { target: { value: 'Edited from lab' } });
+    fireEvent.click(screen.getByTestId('proposal-accept-edit-p_exp'));
+    await wait(0);
+    expect(p.acceptProposal).toHaveBeenCalledWith('p_exp', { edited_value: 'Edited from lab' });
+    expect(text('proposal-status-p_exp')).toBe('Accepted after edit');
+    fireEvent.click(screen.getByTestId('proposal-undo-p_exp'));
+    await wait(0);
+    expect(p.undoProposal).toHaveBeenCalledWith('p_exp');
+    expect(text('proposal-status-p_exp')).toBe('Undone');
+    expect(vi.mocked(client.listTargets).mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('refusing an experiment proposal in the lab inbox requires confirmation before refusing', async () => {
+    const expProposal = proposal({ proposal_id: 'p_exp', evidence: { kind: 'experiment', experiment_id: 'exp1' }, author_agent_id: 'agt_imp' });
+    const p = proposalsClient([answer([{ proposal: expProposal }]), answer([{ proposal: { ...expProposal, status: 'refused' } }])]);
+    await openFinishedExperiment(p);
+    expect(await screen.findByTestId('proposal-evidence')).toBeTruthy();
+    expect(text('proposal-evidence')).toBe('Rests on experiment exp1');
+    fireEvent.click(screen.getByTestId('proposal-menu-p_exp'));
+    fireEvent.click(screen.getByTestId('proposal-refuse-p_exp'));
+    expect(screen.getByTestId('proposal-refuse-dialog')).toBeTruthy();
+    expect(p.refuseProposal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('proposal-refuse-confirm'));
+    await waitFor(() => { expect(p.refuseProposal).toHaveBeenCalledWith('p_exp'); });
+    expect(await screen.findByTestId('proposal-status-p_exp')).toBeTruthy();
+    expect(text('proposal-status-p_exp')).toBe('Refused');
+  });
+
+  const NO_REVIEWER_CASES: readonly (readonly [string, readonly PromptLabTarget[], string, string | null])[] = [
+    ['empty roster', NO_TARGETS, 'No agent in this project can review', null],
+    ['no reviewer chosen yet', WRITER_ONLY, 'Choose an agent to review', null],
+    ['CLI not read-only', LAB_TARGETS, 'Review this experiment', 'Pi cannot be held to reading only; the Coach needs a CLI that can: Claude Code.'],
+  ];
+  it.each(NO_REVIEWER_CASES)('with no agent that can review (%s), states why clearly and starts nothing', async (_case, targets, buttonText, refusalMsg) => {
+    const p = proposalsClient([answer([])], refusalMsg === null ? {} : {
+      requestReview: vi.fn(() => Promise.reject(new Spec002ApiError(422, 'Refused', [{ field: 'agent_id', code: 'cli_not_read_only', message: refusalMsg }]))),
+    });
+    await openFinishedExperiment(p, { listTargets: vi.fn(() => Promise.resolve(targets)) });
+    const btn = screen.getByTestId<HTMLButtonElement>('experiment-review');
+    expect(btn.textContent).toBe(buttonText);
+    if (refusalMsg === null) {
+      expect(btn.disabled).toBe(true);
+      fireEvent.click(btn);
+      expect(p.requestReview).not.toHaveBeenCalled();
+    } else {
+      fireEvent.click(btn);
+      expect((await screen.findByTestId('experiment-review-error')).textContent).toContain(refusalMsg);
+      expect(screen.queryByTestId('review-preflight')).toBeNull();
+    }
   });
 });

@@ -87,6 +87,9 @@ cd "$dir" || exit 2
 # (library_db.rs, resolve_plugins_dir), and the target folders live under the main checkout: a
 # worktree's tests would read the main checkout's plugins. Name the worktree's own.
 if [ -d "$PWD/plugins" ]; then export FLOW_PLUGINS_DIR="$PWD/plugins"; fi
+# A gate never looks into the developer's own CLI session folders: a harness class that follows
+# its CLI's session record (FTR-LIVE) is pointed at an empty folder for the whole gate.
+CODEX_HOME="$(mktemp -d "${TMPDIR:-/tmp}/gate-codex-home.XXXXXX")"; export CODEX_HOME
 BIN="$ROOT/node_modules/.bin"
 O="$ROOT/scripts/orchestration"
 tmp="$ROOT/.worktrees/_orchestration/logs/gate-$$"

@@ -13,6 +13,9 @@
     "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
     "cache_read_ratio": 0.95
   },
+  "isolation_limits": [
+    "Hermes was not checked: what its runs read from your machine is not known."
+  ],
   "commands": [
     {
       "command": "/status",
