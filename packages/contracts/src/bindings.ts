@@ -6086,6 +6086,11 @@ export type SessionCheckpoint = {
 	ended_by?: AttemptEnd | null,
 	/**  The session round the attempt ran in. */
 	round?: number | null,
+	/**
+	 *  While its run goes on a branch: the commit id that branch stood at when the run started,
+	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+	 */
+	base_sha?: string | null,
 	updated_at_utc_ms: number,
 };
 

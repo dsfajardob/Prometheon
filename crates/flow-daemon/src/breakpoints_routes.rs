@@ -1284,6 +1284,7 @@ mod tests {
                 verdict_approved: None,
                 ended_by,
                 round: Some(1),
+                base_sha: None,
                 updated_at_utc_ms: 1,
             })
         };
