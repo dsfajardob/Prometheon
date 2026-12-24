@@ -386,3 +386,170 @@ async fn an_output_path_with_an_unknown_name_is_refused_and_the_resolved_path_na
     d.shutdown().await;
     Ok(())
 }
+
+/// ASSETPATH-04H: before a card merges, a new file Git marks binary outside its folder's asset
+/// paths is refused with the path named. Fake CLI only (a shell Hermes that keeps its prompts).
+#[cfg(unix)]
+mod stray_binary_files {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    use flow_contracts::{CardExecutionState, Session, card_branch_name, session_branch_name};
+    use flow_daemon::WorkspaceLookup;
+
+    use super::*;
+
+    struct FakeHermes(PathBuf);
+
+    #[async_trait]
+    impl CliProviderDetector for FakeHermes {
+        async fn detect(&self) -> Vec<HarnessDetection> {
+            vec![HarnessDetection {
+                harness_id: HarnessId::new("Hermes"),
+                installed: true,
+                version: Some("1.0.0-fake".to_owned()),
+                resolved_path: Some(self.0.clone()),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            }]
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("git {args:?}: {out:?}").into());
+        }
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    /// A Cards step makes K-1 and K-2; a per-card step runs each. K-1 adds a PNG in `src`; K-2
+    /// a PNG under `assets`, an SVG in `src` and a text file at the top. Under `assets/**` only
+    /// K-1 is refused, its turn and its agent's one repair are told the sentence, and K-2 merges;
+    /// with an empty list of asset paths nothing is checked and both merge.
+    #[tokio::test]
+    async fn a_new_binary_file_outside_the_asset_paths_stops_its_cards_merge() -> TestResult {
+        let sentence = "'src/a.png' is a binary file outside this folder's asset paths \
+                        (assets/**). Move it there or remove it.";
+        let png = r"printf '\211PNG\r\n\032\n\0\0\0\rIHDR'";
+        let arms = format!(
+            r#"*"Card K-1:"*) mkdir -p src; {png} > src/a.png ;; *"Card K-2:"*) mkdir -p assets src; {png} > assets/b.png; echo '<svg xmlns="http://www.w3.org/2000/svg"/>' > src/logo.svg; echo note > notes.txt ;;"#
+        );
+        let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+        // (the folder's asset paths, whether K-1 is refused)
+        for (asset_paths, refused) in [(json!(["assets/**"]), true), (json!([]), false)] {
+            let tmp = TempDir::new()?;
+            let root = std::fs::canonicalize(tmp.path())?;
+            let (ws, prompts, cli) = (root.join("ws"), root.join("prompts"), root.join("hermes"));
+            for dir in [&ws, &prompts] {
+                std::fs::create_dir_all(dir)?;
+            }
+            let script = format!(
+                "#!/bin/sh\nprintf '%s' \"$*\" > \"$(mktemp '{}/p.XXXXXX')\"\n\
+                 case \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n",
+                prompts.display()
+            );
+            std::fs::write(&cli, script)?;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::write(ws.join("README.md"), "# Art\n")?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["add", "-A"],
+                &["commit", "-q", "-m", "init"],
+            ] {
+                git(&ws, args)?;
+            }
+            let config = DaemonConfig {
+                data_dir: root.join("data"),
+                port: 0,
+                git_config_global: support::test_git_config(),
+                ..DaemonConfig::default()
+            };
+            let detector = Arc::new(FakeHermes(cli));
+            let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+            let outcome = async {
+                let mut agents = Vec::new();
+                for (x, step) in [(1, "plan"), (2, "build")] {
+                    let body = json!({ "name": step, "role": "Worker", "project_id": null, "avatar_cas_hash": null,
+                        "runtime": { "runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default",
+                            "system_prompt": "", "main_prompt": "Do the task.",
+                            "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] } },
+                        "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 } });
+                    let (status, agent) = send(&d, Method::POST, "/api/agents", Some(body)).await?;
+                    assert_eq!(status, StatusCode::CREATED, "{agent}");
+                    agents.push(json!({"node_id": step, "label": step, "agent_id": agent["id"], "turn_id": step, "position": {"x": x, "y": 0}}));
+                }
+                let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+                let flow: FlowConfigFile = serde_json::from_value(json!({
+                    "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
+                    "engine_class": "TurnRoundFlowEngine",
+                    "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+                    "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+                    "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+                        {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
+                    "inputs": [], "loops": [], "agents": agents,
+                    "connections": [link("start", "out", "plan"), link("plan", "text", "build")],
+                }))?;
+                let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+                let (status, body) = send(&d, Method::POST, "/api/flows", Some(graph)).await?;
+                assert_eq!(status, StatusCode::CREATED, "{body}");
+                let (pid, folder) = project(&d, &ws).await?;
+                let rules = Some(json!({ "asset_paths": asset_paths }));
+                let uri = format!("/api/projects/{pid}/folders/{}", folder["id"].as_str().unwrap_or_default());
+                let (status, body) = send(&d, Method::PUT, &uri, Some(folder_input(&folder, "", rules))).await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let req = json!({"project_id": pid, "flow_id": "flw_cards", "title": "c", "brief": "Goal",
+                    "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+                let (status, body) = send(&d, Method::POST, "/api/sessions", Some(req)).await?;
+                assert_eq!(status, StatusCode::CREATED, "{body}");
+                let s: Session = serde_json::from_value(body)?;
+                let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+                    return Err("workspace not open".into());
+                };
+                // Each card checked once, and K-1 once more after its repair when refused.
+                let (checks, ended) = (if refused { 3 } else { 2 }, [CardExecutionState::Succeeded, CardExecutionState::Failed]);
+                let mut settled = false;
+                for _ in 0..600 {
+                    let mut per_card = store.db().list_checkpoints(&s.id).await?;
+                    per_card.retain(|c| c.card_id.is_some());
+                    let seen: usize = per_card.iter().map(|c| c.output_validation.len()).sum();
+                    if seen == checks && per_card.iter().all(|c| ended.contains(&c.state)) {
+                        settled = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                assert!(settled, "{asset_paths}: {:?}", store.db().list_checkpoints(&s.id).await?);
+                let session_branch = session_branch_name(&s.id);
+                for (code, kept_out) in [("K-1", refused), ("K-2", false)] {
+                    let branch = card_branch_name(&s.id, code).ok_or("no card branch")?;
+                    let merged = git(&ws, &["merge-base", "--is-ancestor", &branch, &session_branch]);
+                    assert_eq!(merged.is_ok(), !kept_out, "{code} under {asset_paths}");
+                }
+                let mut told = 0;
+                for entry in std::fs::read_dir(&prompts)? {
+                    told += usize::from(std::fs::read_to_string(entry?.path())?.contains(sentence));
+                }
+                assert_eq!(told, usize::from(refused), "{asset_paths}: the one repair is told");
+                let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+                let s: Session = serde_json::from_value(body)?;
+                let noted = (s.turns.iter().flat_map(|t| t.activity.iter()))
+                    .any(|a| a.text.starts_with("K-1 was not merged into") && a.text.contains(sentence));
+                assert_eq!(noted, refused, "{asset_paths}: {:?}", s.turns);
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+            .await;
+            d.shutdown().await;
+            outcome?;
+        }
+        Ok(())
+    }
+}
