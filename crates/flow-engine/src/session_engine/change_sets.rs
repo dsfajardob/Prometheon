@@ -11,7 +11,7 @@ use flow_contracts::{
 };
 
 use super::gates::sends_back;
-use crate::output_checks;
+use crate::{SECRET_REMOVED_MARK, output_checks};
 
 /// Where the stored diff of a change in `folder_id` starts: from `base_sha` (the branch before
 /// this run's work) back over the step's earlier change sets of the same `round` and folder, as
@@ -53,7 +53,7 @@ pub struct MaskedFiles {
 /// `files` with every path, hunk header and hunk line passed through `mask` before they are
 /// stored. A hunk's lines are joined with line breaks and masked as one text, so a value that
 /// spans lines (a private key block) is caught, then split again; when the mask gives back
-/// another number of lines, every line of that hunk is blanked. Paths are made one line
+/// another number of lines, every line of that hunk becomes the mark. Paths are made one line
 /// ([`one_line`], at most [`CHANGE_SET_PATH_MAX_CHARS`]). Line kinds, line numbers, hunk ranges,
 /// statuses and counts stay as Git gave them.
 #[must_use]
@@ -89,7 +89,7 @@ pub fn mask_change_files(
             } else {
                 let count = u32::try_from(hunk.lines.len()).unwrap_or(u32::MAX);
                 marks = marks.saturating_add(count);
-                hunk.lines.iter_mut().for_each(|line| line.text.clear());
+                (hunk.lines.iter_mut()).for_each(|l| SECRET_REMOVED_MARK.clone_into(&mut l.text));
             }
         }
     }
@@ -459,7 +459,7 @@ mod tests {
 
         let out = mask_change_files(vec![file("a.rs", &KEY)], &squash_mask);
         let lines = &first_hunk(out.files.first().ok_or("one file")?)?.lines;
-        assert!(lines.len() == 7 && lines.iter().all(|l| l.text.is_empty()));
+        assert!(lines.len() == 7 && lines.iter().all(|l| l.text == SECRET_REMOVED_MARK));
         assert_eq!(lines.last().and_then(|l| l.new_line), Some(7));
         assert_eq!(out.secrets_removed, 7);
         Ok(())
