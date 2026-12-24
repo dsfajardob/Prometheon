@@ -47,6 +47,7 @@ import {
   selectFirstPendingQuestion,
   selectLiveUnreachable,
   selectPendingTotal,
+  selectSessionQuestions,
   sessionYoloSwitches,
   useAttentionStore,
   useDisclaimerStore,
@@ -103,7 +104,7 @@ import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
-import { AnswerContext, type AnswerContextValue } from './AnswerGatePanel';
+import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
@@ -466,6 +467,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   );
   const pendingQuestions = useQuestionStore(selectPendingTotal(session.id));
   const firstQuestion = useQuestionStore(selectFirstPendingQuestion(session.id));
+  const inspectedAsked = useQuestionStore((state) => inspectedInvocationId !== null && invocationAsked(selectSessionQuestions(session.id)(state), inspectedInvocationId));
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
   const answerContext = useMemo<AnswerContextValue>(
     () => ({ client: resolvedQuestionClient, focusQuestionId, focusQuestion: setFocusQuestionId }),
@@ -1133,7 +1135,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <LazyInvocationInspectorDrawer
                   key={inspectedInvocationId} invocationId={inspectedInvocationId}
                   loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live}
+                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
                   onClose={(): void => { setInspectedInvocation(null); }}
                 />
               </Suspense>

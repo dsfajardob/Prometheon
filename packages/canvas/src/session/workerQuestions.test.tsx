@@ -6,6 +6,7 @@ import type {
   AgentDecisionRecord,
   HarnessCapabilities,
   HarnessOverview,
+  InvocationDetailResponse,
   InvocationRecord,
   Session,
   SessionViewTab,
@@ -13,7 +14,7 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import { createFakeQuestionApiClient, createSpec003ApiClient, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
-import type { EventStreamClient, EventStreamListener, QuestionApiClient } from '@prometheon/domain';
+import type { EventStreamClient, EventStreamListener, QuestionApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { invocationAsked } from './AnswerGatePanel';
 import { buildSessionSummaryMarkdown, buildSessionSummaryText } from './sessionFormatters';
@@ -35,6 +36,7 @@ function harness(
   first: SessionViewTab,
   invocations?: readonly InvocationRecord[],
   decisions?: readonly AgentDecisionRecord[],
+  spec003Client?: Spec003ApiClient,
 ) {
   const fake = createFakeQuestionApiClient({ questions, ...(decisions === undefined ? {} : { decisions }) });
   const client = {
@@ -61,7 +63,8 @@ function harness(
     const [tab, setTab] = useState<SessionViewTab>(first);
     return (
       <SessionWorkspace session={session} activeTab={tab} agents={[]} onChangeTab={setTab} onBackToHome={() => {}}
-        questionClient={client} eventStreamClient={stream} {...(invocations === undefined ? {} : { invocations })} />
+        questionClient={client} eventStreamClient={stream} {...(invocations === undefined ? {} : { invocations })}
+        {...(spec003Client === undefined ? {} : { spec003Client })} />
     );
   }
   render(<Harness />);
@@ -219,6 +222,23 @@ describe('worker questions on the session screen', () => {
     await waitFor(() => { expect(asked.textContent).toContain('Asked a question'); });
     expect(asked.textContent).not.toMatch(/Failed|Cancelled|Stopped/);
     expect(screen.getByTestId('turn-invocation-row-inv_9').textContent).toContain('Failed');
+  });
+
+  it('opens a run that asked in the inspector as "Asked a question", and a failed run as failed', async () => {
+    const run = (id: string): InvocationDetailResponse => ({
+      id, run_id: 'run_1', node_id: 'node_dev', agent_id: 'agt_dev', iteration: 1, is_demo: false, succeeded: false, started_at_utc_ms: 1,
+      duration_ms: 5, input_tokens: 1, output_tokens: 1, incomplete_metrics: false, error_class: 'cancelled', error_message: 'Cancelled', turn_id: 'trn_1',
+    });
+    const spec003Client = {
+      ...createSpec003ApiClient('http://daemon.test'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })),
+      getInvocationDetail: vi.fn(async (id: string) => run(id)),
+    };
+    harness([q('qst_1')], 'turn', [run('inv_1'), run('inv_9')], undefined, spec003Client);
+    fireEvent.click(await screen.findByTestId('turn-invocation-row-inv_1'));
+    await waitFor(() => { expect(screen.getByTestId('invocation-status-badge').textContent).toBe('Asked a question'); });
+    expect(screen.getByTestId('invocation-inspector-drawer').textContent).not.toMatch(/Failed|Cancelled|Stopped/);
+    fireEvent.click(screen.getByTestId('turn-invocation-row-inv_9'));
+    await waitFor(() => { expect(screen.getByTestId('invocation-status-badge').textContent).toBe('Failed'); });
   });
 
   it('is reached, chosen and sent by keyboard alone', async () => {

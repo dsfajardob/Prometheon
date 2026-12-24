@@ -67,7 +67,7 @@ use crate::{
     workspace_stores::WorkspaceStore,
 };
 use flow_contracts::{
-    AgentConfigFile, FallbackList, QuestionAnsweredBy, QuestionTarget, UserQuestion,
+    AgentConfigFile, FallbackList, QuestionAnsweredBy, QuestionId, QuestionTarget, UserQuestion,
 };
 use flow_engine::question_rules as qr;
 
@@ -1337,7 +1337,7 @@ pub(crate) async fn dispatch_auto_answer(
         let mut pend = q_res.unwrap_or_default();
         pend.retain(|q| q.invocation_id == inv);
         if !pend.is_empty()
-            && let Err(why) = apply_auto_answer(&st, &fresh, &pend, ans).await
+            && let Err(why) = apply_auto_answer(&st, &fresh, &routed_qs, &pend, ans).await
         {
             let _ = qdb::record_default_fallback(&st, &fresh, &pend, &why).await;
         }
@@ -1345,9 +1345,13 @@ pub(crate) async fn dispatch_auto_answer(
     Ok(true)
 }
 
+/// Applies the agent's reply to the questions it was handed (`asked`). A question the person
+/// answered while the agent ran is no longer in `pending`: it keeps the person's answer, and the
+/// agent's answers to the others are kept.
 async fn apply_auto_answer(
     store: &WorkspaceStore,
     fresh: &Session,
+    asked: &[UserQuestion],
     pending: &[UserQuestion],
     answer: Result<Answered, (String, Option<String>)>,
 ) -> Result<(), String> {
@@ -1358,10 +1362,18 @@ async fn apply_auto_answer(
     if has_sec(&raw) {
         return Err("The answering agent's reply held a secret pattern.".into());
     }
-    let items = qr::parse_auto_answers(&raw, pending).map_err(|e| format!("Invalid reply: {e}"))?;
+    let items = qr::parse_auto_answers(&raw, asked).map_err(|e| format!("Invalid reply: {e}"))?;
+    let still = |id: &QuestionId| pending.iter().find(|q| &q.id == id);
+    let kept: Vec<_> = items
+        .iter()
+        .filter_map(|(id, d)| Some((still(id)?, d)))
+        .collect();
+    if kept.is_empty() {
+        return Ok(());
+    }
     let clean = |s: &str| scrub_agent_chat_text(s).trim().to_owned();
     let (mut rows, mut to_user, mut lines) = (Vec::new(), Vec::new(), Vec::new());
-    for (q, (_, dec)) in pending.iter().zip(&items) {
+    for (q, dec) in kept {
         let p = q.prompt_text.trim();
         match dec {
             qr::AutoAnswerDecision::Answered(mode, ans, reason) => {

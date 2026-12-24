@@ -109,8 +109,9 @@ describe('BoardView chat draft acceptance and running-card return confirmation (
         const method = init?.method ?? 'GET';
         const parsedBody: unknown = typeof init?.body === 'string' && init.body.length > 0 ? JSON.parse(init.body) : null;
         if (url.endsWith('/api/attention')) {
-          return jsonResponse(
-            openGates.map((g) => ({
+          // The daemon's snapshot: what waits for the person, its notices and what happened.
+          return jsonResponse({
+            items: openGates.map((g) => ({
               id: `attn-${g.gate_id}`,
               kind: 'HumanReviewGate',
               session_id: g.session_id,
@@ -123,7 +124,9 @@ describe('BoardView chat draft acceptance and running-card return confirmation (
               waiting_since_utc_ms: 1,
               gate: g,
             })),
-          );
+            notices: [],
+            activity: [],
+          });
         }
         requests.push({ method, url, body: parsedBody });
         if (method === 'PATCH' && url.endsWith('/cards/crd_1')) {
