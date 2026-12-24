@@ -735,6 +735,7 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            self.sync_auto_answers(halt).await?;
             if halt != Some(Halt::Ended) {
                 Box::pin(self.apply_pending_send_backs()).await?;
             }
@@ -778,6 +779,8 @@ impl Driver {
             // A step checker that ends records its check; the pass ends with no run and no
             // checker left.
             let waits_check = self.running.is_empty() && !self.checking.is_empty();
+            let auto_on = self.runs.coordinator_runs().auto_busy(&self.sid, None);
+            let waits_auto = self.running.is_empty() && self.checking.is_empty() && auto_on;
             // A per-card run's loop moves its card: its events are read live, and read again
             // from the store after a lag (subscribed first, so nothing falls between).
             if self.rounds.is_none()
@@ -789,7 +792,7 @@ impl Driver {
             }
             ready.take().map(|tx| tx.send(()));
             let joined = tokio::select! {
-                joined = self.running.join_next(), if !waits_check => joined,
+                joined = self.running.join_next(), if !waits_check && !waits_auto => joined,
                 Some(checked) = self.checking.join_next() => {
                     let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
                     Box::pin(self.checked(checked)).await?;
@@ -1539,7 +1542,45 @@ impl Driver {
                         .await?;
                 }
             }
-            return Ok(out.commands);
+            let mut cmds = out.commands;
+            use EngineCommand as EC;
+            use flow_engine::session_engine::yolo::askings_to_auto_answer;
+            let end = cmds
+                .iter()
+                .any(|c| matches!(c, EC::EndSession { .. } | EC::FinishSession));
+            if !end && settings.auto_answer_questions == Some(true) {
+                let pend = db.list_pending_questions(Some(&self.sid)).await?;
+                if !pend.is_empty() {
+                    let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                    let rset: BTreeSet<_> = rmap.keys().cloned().collect();
+                    let ask = askings_to_auto_answer(&pend, settings, &rset);
+                    let cr = self.runs.coordinator_runs();
+                    if !ask.is_empty() || cr.auto_busy(&self.sid, None) {
+                        let u = &flow_contracts::QuestionTarget::User;
+                        let busy =
+                            |id: &String| cr.auto_busy(&self.sid, Some(id)) || ask.contains(id);
+                        cmds.retain(|c| {
+                            if let EC::Hold {
+                                turn_id: Some(t),
+                                reason: HoldReason::Answers(_),
+                            } = c
+                            {
+                                pend.iter()
+                                    .any(|q| &q.turn_id == t && rmap.get(&q.id) == Some(u))
+                                    || !pend
+                                        .iter()
+                                        .any(|q| &q.turn_id == t && busy(&q.invocation_id))
+                            } else {
+                                !matches!(c, EC::BlockSession { .. })
+                            }
+                        });
+                    }
+                    for invocation_id in ask.into_iter().rev() {
+                        cmds.insert(0, EC::DispatchAutoAnswer { invocation_id });
+                    }
+                }
+            }
+            return Ok(cmds);
         }
     }
 
@@ -2485,8 +2526,9 @@ impl Driver {
                 }
                 return Ok(false);
             }
-            // No agent answers for the person here yet: the questions wait for the person.
-            EngineCommand::DispatchAutoAnswer { .. } => return Ok(false),
+            EngineCommand::DispatchAutoAnswer { invocation_id } => {
+                return Box::pin(self.dispatch_auto_answer(invocation_id)).await;
+            }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
@@ -2963,6 +3005,65 @@ impl Driver {
             card_id: card_id.clone(),
         })?;
         self.next_attempt((turn_id, card_id)).await
+    }
+
+    async fn auto_answer_on(&self, s: &Session) -> Result<bool, DaemonError> {
+        use flow_engine::check_coordinator_session_eligibility as elig;
+        if self.runs.stopping()
+            || !s.yolo_enabled
+            || elig(s.status, s.pause_reason.as_ref()).is_err()
+        {
+            return Ok(false);
+        }
+        let db = self.store.db();
+        let c = match &self.settings {
+            Some(c) => Some(c.clone()),
+            None => db.event_store().latest_settings(&self.sid).await?,
+        };
+        Ok(c.is_some_and(|c| c.auto_answer_questions == Some(true)))
+    }
+
+    async fn sync_auto_answers(&mut self, halt: Option<Halt>) -> Result<(), DaemonError> {
+        use flow_contracts::QuestionTarget::Agent;
+        if halt.is_some() {
+            self.runs.coordinator_runs().cut_auto_answers(&self.sid);
+        } else if let Some(s) = self.store.db().get_session(&self.sid, None).await?
+            && self.auto_answer_on(&s).await?
+        {
+            let db = self.store.db();
+            let mut pend = db.list_pending_questions(Some(&self.sid)).await?;
+            if !pend.is_empty() {
+                let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                let cr = self.runs.coordinator_runs();
+                pend.retain(|q| {
+                    matches!(rmap.get(&q.id), Some(Agent { .. }))
+                        && !cr.auto_busy(&self.sid, Some(&q.invocation_id))
+                });
+                let why = "Auto-answer run was interrupted before finishing.";
+                crate::questions_db::record_default_fallback(&self.store, &s, &pend, why).await?;
+            }
+        }
+        if halt.is_none() {
+            let slots: Vec<_> = self.state.units.keys().cloned().collect();
+            for (tid, cid) in slots {
+                self.resume_after_questions(tid, cid).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_auto_answer(&mut self, inv: String) -> Result<bool, DaemonError> {
+        use crate::coordinator_runner::dispatch_auto_answer as run;
+        let Some(_guard) = self.may_start().await? else {
+            return Ok(false);
+        };
+        let s = self.session().await?;
+        if !self.auto_answer_on(&s).await? {
+            return Ok(false);
+        }
+        let asks = Arc::clone(&self.asks);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || asks.wake.notify_one());
+        run(&self.runs, &self.store, &s, inv, self.limit_held, wake).await
     }
 
     /// A person returns the card to the Backlog ([`check_move`] from its stored column, or out
@@ -8452,6 +8553,13 @@ pub(crate) async fn commit_session_event(
     let stored = (store.db().event_store())
         .append(NewEvent::session(sid.clone(), run, event))
         .await?;
+    use SessionEvent::{SessionFinished as SF, SessionPaused as SPd, SessionPausing as SPg};
+    if matches!(
+        &stored.payload,
+        EventPayload::Session(SPg { .. } | SPd { .. } | SF { .. })
+    ) {
+        runs.coordinator_runs().cut_auto_answers(sid);
+    }
     if let EventPayload::Session(SessionEvent::SessionFinished { .. }) = &stored.payload {
         let earlier: Result<i64, _> = sqlx::query_scalar(
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind = ?2 AND seq < ?3",

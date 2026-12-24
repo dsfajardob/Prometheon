@@ -124,6 +124,9 @@ function parseArgs(argv) {
     askUserResultFile: process.env.FAKE_CLI_ASK_USER_RESULT_FILE ?? null,
     preAskFile: process.env.FAKE_CLI_PRE_ASK_FILE ?? null,
     preAskContent: process.env.FAKE_CLI_PRE_ASK_CONTENT ?? null,
+    autoAnswerMode: process.env.FAKE_CLI_AUTO_ANSWER_MODE ?? null,
+    autoAnswerSpec: process.env.FAKE_CLI_AUTO_ANSWER_SPEC ?? null,
+    autoAnswerFenced: process.env.FAKE_CLI_AUTO_ANSWER_FENCED === '1',
   };
 
   let i = 0;
@@ -467,6 +470,44 @@ async function main() {
     const piped = await readPipedStdin();
     if (piped.length > 0) {
       opts.prompt = piped;
+    }
+  }
+
+  if (opts.autoAnswerMode || opts.autoAnswerSpec) {
+    opts.noDeliverable = true;
+    const src = opts.prompt ?? '';
+    const ids = [...src.matchAll(/\(question_id:\s*(qst_[A-Za-z0-9_-]+)\)/g)].map((m) => m[1]);
+    if (opts.autoAnswerMode === 'error') {
+      process.stderr.write('fake auto-answer responder failed\n');
+      process.exitCode = opts.exitCode && opts.exitCode !== 0 ? opts.exitCode : 1;
+      return;
+    }
+    if (opts.autoAnswerMode === 'unparseable') {
+      opts.resultText = 'I am unable to provide structured JSON answers right now.';
+    } else if (opts.autoAnswerSpec) {
+      const specs = JSON.parse(opts.autoAnswerSpec);
+      const answers = ids.map((qid, idx) => ({
+        question_id: qid,
+        ...(specs[idx] ?? { mode: 'default', reason: 'Default matches the brief.' }),
+      }));
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
+    } else if (opts.autoAnswerMode === 'leave_last_to_human') {
+      const answers = ids.map((qid, idx) =>
+        idx + 1 === ids.length && ids.length > 0
+          ? { question_id: qid, needs_human: true, reason: 'Needs the person to decide.' }
+          : { question_id: qid, mode: 'default', reason: 'Default fits the brief.' },
+      );
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
+    } else {
+      const answers = ids.map((qid) => ({
+        question_id: qid,
+        mode: 'default',
+        reason: 'Default fits the brief.',
+      }));
+      const raw = JSON.stringify({ answers }, null, 2);
+      opts.resultText = opts.autoAnswerFenced ? `\`\`\`json\n${raw}\n\`\`\`` : raw;
     }
   }
 
