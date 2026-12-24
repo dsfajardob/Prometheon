@@ -348,14 +348,18 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
     }
     assert_eq!(rounds_left(&d, &store, &sid).await?, left);
 
-    // A compaction of round 3 that stopped after removing its folder is finished in full the
-    // next time, with the same line; the usage and the pins' points are the same after it.
+    // With 1 kept round, the round before the latest still stays whole: a break rule reads
+    // `previous.*` from it (H8 review R1).
+    assert_eq!(compact_old_rounds(&store, Some(&data), &sid, 4).await?, None);
+    assert_eq!(rounds_left(&d, &store, &sid).await?, left);
+    // When round 5 starts, a compaction of round 3 that stopped after removing its folder is
+    // finished in full, with the same line; the usage and the pins' points are the same after it.
     let three = store
         .paths()
         .session_round_dir(&sid, std::num::NonZeroU32::new(3).ok_or("3")?)
         .ok_or("no folder")?;
     std::fs::remove_dir_all(three)?;
-    compact_old_rounds(&store, Some(&data), &sid, 4).await?;
+    compact_old_rounds(&store, Some(&data), &sid, 5).await?;
     let after = rounds_left(&d, &store, &sid).await?;
     after.iter().take(3).for_each(assert_one_line);
     assert_whole(after.get(3).ok_or("no round 4")?);
