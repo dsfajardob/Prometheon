@@ -132,6 +132,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::ProposalMade { .. } => "session.proposal_made",
             SessionEvent::ProposalSettled { .. } => "session.proposal_settled",
             SessionEvent::ChatMessage { .. } => "session.chat_message",
+            SessionEvent::OldTextsCleaned { .. } => "session.old_texts_cleaned",
         },
     }
 }
