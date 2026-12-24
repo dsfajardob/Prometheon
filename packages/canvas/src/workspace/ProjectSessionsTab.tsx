@@ -26,7 +26,7 @@ import {
 import type { BadgeTone } from '@prometheon/ui';
 import { ArrowRight, FileText, Layers, MessageSquare, Play } from 'lucide-react';
 import { NewSessionModal } from '../session/NewSessionModal';
-import { formatLocalDateTimeStamp, formatSessionStop } from '../session/sessionFormatters';
+import { formatDateTimeStamp, formatSessionStop } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
 
 export interface ProjectSessionsTabProps {
@@ -102,7 +102,7 @@ export function describeSessionRounds(session: Session): string | null {
   const stopped = formatSessionStop(session);
   if (stopped !== null) return stopped;
   const nextAt = session.status === 'BetweenRounds' ? session.repeat_state?.next_round_at_utc_ms : null;
-  return nextAt == null ? null : `Round ${String(Math.max(1, session.current_round) + 1)} starts ${formatLocalDateTimeStamp(nextAt)}`;
+  return nextAt == null ? null : `Round ${String(Math.max(1, session.current_round) + 1)} starts ${formatDateTimeStamp(nextAt)}`;
 }
 
 export function ProjectSessionsTab(

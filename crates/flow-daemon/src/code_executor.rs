@@ -17,8 +17,8 @@ use flow_contracts::{
     ports,
 };
 use flow_contracts::{
-    OutputContract, PluginRunKind, RunTicket, ToolEndpoint, ToolGrantSet,
-    projects_agents::DataFieldDef, session_runtime::InvocationKind,
+    EnvCatalogFile, EnvScope, HarnessRegistry, OutputContract, PluginRunKind, RunTicket,
+    ToolEndpoint, ToolGrantSet, projects_agents::DataFieldDef, session_runtime::InvocationKind,
 };
 use flow_engine::{
     code_output::{ParsedCodeOutput, parse_code_output},
@@ -32,7 +32,10 @@ use flow_harnesses::{
     tool_transport::{TICKET_VAR, URL_VAR, endpoint_url},
 };
 
-use crate::tool_service::{AgentToolService, ToolContext};
+use crate::{
+    env_policy::{EnvFor, StartupEnvironment, workspace_process_env},
+    tool_service::{AgentToolService, ToolContext},
+};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, task::JoinHandle};
 
 const MAX_STREAM: usize = 1024 * 1024;
@@ -86,6 +89,9 @@ pub struct CodeExecutor {
     /// The Git configuration of its hidden-ref commits.
     identity_env: IdentityEnv,
     plugin_tools: Option<CodePluginTools>,
+    /// The run environment catalog and the harness registry; a code node runs no CLI, so no
+    /// billing rule applies to it. `None`: no catalog (the project's own rules still apply).
+    environment: Option<(Arc<StartupEnvironment>, Arc<dyn HarnessRegistry>)>,
 }
 
 /// How a Code node reaches the tools of the plugins on for it: the `prometheon-tool` helper first
@@ -132,7 +138,20 @@ impl CodeExecutor {
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
             identity_env: IdentityEnv::Process,
             plugin_tools: None,
+            environment: None,
         }
+    }
+
+    /// Filters the variables each node inherits with `environment`'s catalog and the project's
+    /// rules; a billing variable is an ordinary name to a code node (it runs no CLI).
+    #[must_use]
+    pub fn with_environment(
+        mut self,
+        environment: Arc<StartupEnvironment>,
+        harnesses: Arc<dyn HarnessRegistry>,
+    ) -> Self {
+        self.environment = Some((environment, harnesses));
+        self
     }
 
     /// The same executor committing with the configuration `env` names, never with an identity
@@ -180,9 +199,13 @@ impl CodeExecutor {
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
+        // In front of the `PATH` the filter passed, if it passed one: never the daemon's again.
         let dirs = tools.helper.parent().map(Path::to_path_buf).into_iter();
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).ok()?;
+        let passed = (cmd.as_std().get_envs())
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .and_then(|(_, value)| value.map(OsStr::to_os_string));
+        let rest = passed.iter().flat_map(std::env::split_paths);
+        let path = std::env::join_paths(dirs.chain(rest)).ok()?;
         let ticket = tools.service.issue(ctx, timeout + Duration::from_secs(60));
         cmd.env("PATH", path)
             .env(TICKET_VAR, ticket.expose())
@@ -264,6 +287,28 @@ impl NodeExecutor for CodeExecutor {
         if req.cancel.is_cancelled() {
             return Err(ContractError::Cancelled);
         }
+        // Still only what it got before (the runtime basics and what it declares), now through
+        // the run environment filter: the project's rules apply, and no billing rule (no CLI).
+        let inherits: Vec<String> = (RUNTIME_ENV.iter().map(|n| (*n).to_owned()))
+            .chain(env_names.iter().cloned())
+            .collect();
+        let node = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: None,
+            keep_names: env_names,
+            own_names: &[],
+            harness: None,
+            only: Some(&inherits),
+        };
+        let no_catalog = EnvCatalogFile::default();
+        let (catalog, registry) = match &self.environment {
+            Some((env, harnesses)) => (&env.catalog, Some(harnesses.as_ref())),
+            None => (&no_catalog, None),
+        };
+        let root = &req.workspace.workspace_root;
+        let passed = (workspace_process_env(catalog, registry, root, &node).await)
+            .map_err(ContractError::Other)?
+            .passed;
 
         let nid = &req.node.id;
         let scratch = req
@@ -329,8 +374,8 @@ impl NodeExecutor for CodeExecutor {
         stdin.push(b'\n');
 
         let timeout = Duration::from_secs(u64::from(timeout_secs));
-        let (names, key) = (env_names.as_slice(), req.run_key.as_ref());
-        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, names, key);
+        let key = req.run_key.as_ref();
+        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, &passed, key);
         let ticket = self.wire_plugin_tools(&req, &mut cmd, timeout);
         let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
         drop(ticket);
@@ -587,12 +632,14 @@ impl CodeExecutor {
     }
 }
 
+/// The node's command, with only the variables named in `inherited` of the daemon's environment
+/// and the run key the daemon gives it.
 fn build_cmd(
     uv_bin: &Path,
     lang: CodeLanguage,
     script_path: &Path,
     workdir: &Path,
-    env_names: &[String],
+    inherited: &[String],
     run_key: Option<&RunKey>,
 ) -> Command {
     let mut cmd = match lang {
@@ -620,12 +667,10 @@ fn build_cmd(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
-    for key in RUNTIME_ENV
+    for key in inherited
         .iter()
-        .copied()
-        .chain(env_names.iter().map(String::as_str))
         // Never the daemon's own run key (a daemon started inside a keyed run has one).
-        .filter(|name| *name != RUN_KEY_ENV_VAR)
+        .filter(|name| name.as_str() != RUN_KEY_ENV_VAR)
     {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);

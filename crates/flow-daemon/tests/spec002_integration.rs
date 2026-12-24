@@ -3952,6 +3952,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),

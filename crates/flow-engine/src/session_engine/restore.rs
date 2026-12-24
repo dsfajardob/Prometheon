@@ -63,9 +63,11 @@ pub fn logged_rounds<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> 
 
 /// The unit a stored checkpoint stands for, in the round it ran in (round 0, never current,
 /// when the checkpoint did not record one). `seq` is its place in start order. A `running`
-/// checkpoint stays running: the caller fails it first when its run is gone.
+/// checkpoint stays running: the caller fails it first when its run is gone. `asked`: the
+/// unit has pending questions, so it is [`UnitPhase::Asked`] whatever the checkpoint says (a
+/// `pending` one: in the attempt before it), as it was when its run asked.
 #[must_use]
-pub fn checkpoint_unit(cp: &SessionCheckpoint, seq: u64) -> Unit {
+pub fn checkpoint_unit(cp: &SessionCheckpoint, seq: u64, asked: bool) -> Unit {
     let (attempt, phase, checks) = match cp.state {
         Cp::Succeeded | Cp::Skipped => (cp.attempt, UnitPhase::Succeeded, 1),
         Cp::Failed => (cp.attempt, UnitPhase::Failed, 1),
@@ -83,7 +85,7 @@ pub fn checkpoint_unit(cp: &SessionCheckpoint, seq: u64) -> Unit {
         attempt,
         round: cp.round.unwrap_or(0),
         checks,
-        phase,
+        phase: if asked { UnitPhase::Asked } else { phase },
         seq,
     }
 }
@@ -95,7 +97,7 @@ mod tests {
 
     use super::super::{
         decide::{EngineCommand, decide},
-        state::{PlannedTurn, SessionState, UnitKey},
+        state::{EngineEvent, PlannedTurn, SessionState, UnitKey, apply},
     };
     use super::*;
 
@@ -146,7 +148,7 @@ mod tests {
         s.round = logged.round;
         s.completed = logged.completed;
         for (seq, (turn, round)) in (0u64..).zip([(&build, Some(1)), (&review, None)]) {
-            let unit = checkpoint_unit(&cp(turn, round), seq);
+            let unit = checkpoint_unit(&cp(turn, round), seq, false);
             assert_eq!(unit.round, round.unwrap_or(0));
             let key = UnitKey {
                 turn_id: turn.clone(),
@@ -167,6 +169,67 @@ mod tests {
             round: 2,
         };
         assert_eq!(decide(&s), [restart]);
+        Ok(())
+    }
+
+    /// A unit with pending questions is restored as asked whatever its checkpoint says, in the
+    /// attempt whose run asked: as the live session had it, so both decide the same.
+    #[test]
+    fn a_unit_with_pending_questions_is_restored_as_it_was_when_it_asked() -> Result<(), String> {
+        let def = json!({ "id": "spec", "order_index": 1, "title": "spec", "description": "" });
+        let step: FlowTurnDef = serde_json::from_value(def).map_err(|e| e.to_string())?;
+        let turn_id = TurnId::new("trn_spec");
+        let fresh = || {
+            let turns = vec![PlannedTurn {
+                turn_id: turn_id.clone(),
+                step: step.clone(),
+            }];
+            SessionState::new(turns, NonZeroU32::MIN)
+        };
+        let key = UnitKey {
+            turn_id: turn_id.clone(),
+            card_id: None,
+            attempt: NonZeroU32::MIN,
+        };
+        let mut live = fresh();
+        for event in [
+            EngineEvent::RoundStarted { round: 1 },
+            EngineEvent::TurnStarted { key: key.clone() },
+            EngineEvent::QuestionsAsked { key },
+        ] {
+            live = apply(live, &event).map_err(|e| format!("{e:?}"))?;
+        }
+        let next = NonZeroU32::MIN.saturating_add(1);
+        // The asking run's checkpoint, still running or cut, or the next attempt already asked.
+        for (state, attempt) in [
+            (Cp::Running, NonZeroU32::MIN),
+            (Cp::Failed, NonZeroU32::MIN),
+            (Cp::Pending, next),
+        ] {
+            let cp = SessionCheckpoint {
+                session_id: SessionId::new("ses_1"),
+                turn_id: turn_id.clone(),
+                card_id: None,
+                attempt,
+                state,
+                run_id: None,
+                output_validation: Vec::new(),
+                error: None,
+                verdict_approved: None,
+                ended_by: None,
+                round: Some(1),
+                base_sha: None,
+                updated_at_utc_ms: 0,
+            };
+            let mut restored = fresh();
+            restored.round = 1;
+            let unit = checkpoint_unit(&cp, 0, true);
+            let live_unit = live.units.get(&(turn_id.clone(), None)).ok_or("unit")?;
+            let phase = |u: &Unit| (u.phase.clone(), u.attempt, u.round, u.seq);
+            assert_eq!(phase(&unit), phase(live_unit), "{state:?}");
+            restored.units.insert((turn_id.clone(), None), unit);
+            assert_eq!(decide(&restored), decide(&live), "{state:?}");
+        }
         Ok(())
     }
 }

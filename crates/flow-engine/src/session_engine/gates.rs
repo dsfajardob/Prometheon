@@ -136,7 +136,7 @@ pub(super) fn apply_gate_decision(
         }
         GateDecision::Select { item_ids } => {
             for card in &mut state.cards {
-                card.selected = item_ids.contains(&card.id.0);
+                card.selected = !card.chat_draft && item_ids.contains(&card.id.0);
             }
         }
         GateDecision::Stop => state.stopped = true,
@@ -394,7 +394,7 @@ mod tests {
             }
             let mut rebuilt = rebuilt;
             for (seq, cp) in (0u64..).zip(&cps) {
-                let unit = checkpoint_unit(cp, seq);
+                let unit = checkpoint_unit(cp, seq, false);
                 rebuilt
                     .units
                     .insert((cp.turn_id.clone(), cp.card_id.clone()), unit);
@@ -432,6 +432,7 @@ mod tests {
                 column: BoardColumn::Backlog,
                 selected: true,
                 kind: flow_contracts::CardKind::Work,
+                chat_draft: false,
             },
         };
         let opened = EngineEvent::GateOpened {

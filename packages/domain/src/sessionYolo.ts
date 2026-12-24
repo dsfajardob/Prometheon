@@ -1,8 +1,11 @@
 import type { GateKind, Session, YoloConfig } from '@prometheon/contracts';
 
+/** Any switch shown in the YOLO popover: one of the automated gate stops, or automatic answers to agents' questions. */
+export type YoloSwitchKind = GateKind | 'auto_answer_questions';
+
 /** One switch turned on or off by the person, not yet confirmed by the daemon. */
 export interface YoloFlip {
-  readonly kind: GateKind;
+  readonly kind: YoloSwitchKind;
   readonly on: boolean;
 }
 
@@ -36,7 +39,10 @@ export function isYoloOn(value: YoloConfig): boolean {
 }
 
 /** `value` with one switch turned on or off; the other switches and settings stay. */
-export function withYoloSwitch(value: YoloConfig, kind: GateKind, on: boolean): YoloConfig {
+export function withYoloSwitch(value: YoloConfig, kind: YoloSwitchKind, on: boolean): YoloConfig {
+  if (kind === 'auto_answer_questions') {
+    return { ...value, auto_answer_questions: on };
+  }
   const rest = (value.auto_resolve_gates ?? []).filter((k) => k !== kind);
   return { ...value, auto_resolve_gates: on ? [...rest, kind] : rest };
 }

@@ -90,7 +90,7 @@ async fn new_project(d: &RunningDaemon, root: &Path) -> TestResult<Value> {
 /// Whether Needs you lists a held trigger.
 async fn trigger_needs_you(d: &RunningDaemon) -> TestResult<bool> {
     let attention = call(d, Method::GET, "/api/attention", Value::Null).await?;
-    Ok(attention
+    Ok(attention["items"]
         .as_array()
         .is_some_and(|a| a.iter().any(|i| i["kind"] == "BlockedTrigger")))
 }
@@ -494,7 +494,7 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
             assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         } else if want == "blocked_preflight" {
             let attention = call(&d, Method::GET, "/api/attention", Value::Null).await?;
-            let needs_you = attention
+            let needs_you = attention["items"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|i| i["kind"] == "BlockedTrigger"));
             assert!(needs_you, "{attention}");

@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
 import { computeContinueSessions } from './sessionRules';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { parseReviewComment, parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
+import {
+  createSpec003ApiClient,
+  parseReviewComment,
+  parseSession,
+  parseSessionPreflightResponse,
+} from './spec003ApiClient';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -48,6 +53,53 @@ describe('spec003ApiClient round team', () => {
     for (const role of ['checker', 'Owner', null, undefined]) {
       expect(() => parseSession(withRole(role))).toThrow('Invalid RoundTeamRole for Session.round_team.members[0].role');
     }
+  });
+});
+
+describe('spec003ApiClient running invocations', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('reads the kind of each running invocation and leaves it out when absent or unknown', async () => {
+    const entry = (id: string, kind?: unknown): unknown => ({ invocation_id: id, node_id: 'n1', agent_id: 'agt_1', turn_id: 'trn_1', card_id: null, started_at_utc_ms: 1, ...(kind === undefined ? {} : { kind }) });
+    const answer = [entry('inv_w', 'work'), entry('inv_c', 'consult'), entry('inv_old'), entry('inv_x', 'other')];
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify(answer)))));
+    const read = await createSpec003ApiClient('http://127.0.0.1:4321').listRunningInvocations?.('ses_run');
+    expect(read?.map((r) => [r.invocation_id, r.kind])).toEqual([['inv_w', 'work'], ['inv_c', 'consult'], ['inv_old', undefined], ['inv_x', undefined]]);
+  });
+});
+
+describe('spec003ApiClient session socket', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps trying at its longest delay once its attempts are spent, and takes events again when the socket opens', () => {
+    vi.useFakeTimers();
+    type Listener = (event: unknown) => void;
+    const sockets: { readyState: number; listeners: Map<string, Listener[]>; emit: (type: string, event?: unknown) => void }[] = [];
+    const client = createSpec003ApiClient('http://127.0.0.1:4321', {
+      webSocketFactory: () => {
+        const listeners = new Map<string, Listener[]>();
+        const socket = {
+          readyState: 0, listeners,
+          close: (): void => {},
+          addEventListener: (type: string, listener: Listener): void => { listeners.set(type, [...(listeners.get(type) ?? []), listener]); },
+          emit: (type: string, event?: unknown): void => { for (const l of listeners.get(type) ?? []) l(event); },
+        };
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const events: number[] = [], states: string[] = [];
+    client.connectSessionEvents?.('ses_away', { onEvent: (frame) => { events.push(frame.seq); }, onStateChange: (state) => { states.push(state); } });
+    // The daemon is gone for well past the old limit of 8 attempts (23 s): it still tries every 5 s.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      sockets.at(-1)?.emit('close');
+      vi.advanceTimersByTime(5_000);
+    }
+    expect(sockets).toHaveLength(13);
+    expect(states).toContain('error');
+    sockets.at(-1)?.emit('open');
+    sockets.at(-1)?.emit('message', { data: JSON.stringify({ seq: 4, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'session_resumed' } } }) });
+    expect([events, states.at(-1)]).toEqual([[4], 'connected']);
   });
 });
 

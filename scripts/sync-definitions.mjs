@@ -51,6 +51,30 @@ function validateOptionalDefinitionVersion(fileName, data, errors) {
   }
 }
 
+// Who may ask the person (`question_policy`, on a flow and on each step) and the most questions
+// of one asking (`max_questions_per_asking`, on the flow): the names of Rust
+// `QuestionAskingPolicy` and the cap `QUESTIONS_PER_ASKING_MAX`, as in the daemon and the UI.
+// Missing or null means the default.
+const QUESTION_POLICIES = new Set(['never', 'when_unclear', 'always']);
+const QUESTIONS_PER_ASKING_MAX = 8;
+
+function validateQuestionFields(fileName, data, turns, errors) {
+  const policyProblem = (where, value) =>
+    value === undefined || value === null || QUESTION_POLICIES.has(value)
+      ? []
+      : [`${fileName}: ${where}question_policy must be one of ${[...QUESTION_POLICIES].join(', ')} (got ${JSON.stringify(value)})`];
+  errors.push(...policyProblem('', data.question_policy));
+  for (const turn of turns) {
+    if (isNonNullObject(turn)) errors.push(...policyProblem(`turn '${String(turn.id)}' `, turn.question_policy));
+  }
+  const cap = data.max_questions_per_asking;
+  if (cap !== undefined && cap !== null && (!Number.isInteger(cap) || cap < 1 || cap > QUESTIONS_PER_ASKING_MAX)) {
+    errors.push(
+      `${fileName}: max_questions_per_asking must be an integer from 1 to ${String(QUESTIONS_PER_ASKING_MAX)} (got ${JSON.stringify(cap)})`,
+    );
+  }
+}
+
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
     return { width: 96, height: 38 };
@@ -112,6 +136,42 @@ function readDirJsonEntries(subdir, errors) {
   return entries;
 }
 
+const COORDINATOR_COMMAND_KINDS = new Set([
+  'session_state',
+  'read_artifact',
+  'pause_session',
+  'resume_session',
+  'create_card',
+  'return_card_to_backlog',
+  'request_cards_step',
+]);
+
+function validateCoordinatorCommands(fileName, data, errors) {
+  const cmds = data.coordinator_commands;
+  if (cmds === undefined || cmds === null) {
+    return;
+  }
+  if (!Array.isArray(cmds)) {
+    errors.push(
+      `${fileName}: coordinator_commands must be an array when present (got ${JSON.stringify(cmds)})`,
+    );
+    return;
+  }
+  if (data.runtime_kind === 'custom_program' && cmds.length > 0) {
+    errors.push(`${fileName}: custom_program agent cannot declare coordinator_commands`);
+  }
+  const seen = new Set();
+  for (const cmd of cmds) {
+    if (typeof cmd !== 'string' || !COORDINATOR_COMMAND_KINDS.has(cmd)) {
+      errors.push(`${fileName}: coordinator_commands contains unknown command '${String(cmd)}'`);
+    } else if (seen.has(cmd)) {
+      errors.push(`${fileName}: coordinator_commands contains duplicate command '${cmd}'`);
+    } else {
+      seen.add(cmd);
+    }
+  }
+}
+
 function validateAgents(agentEntries, errors) {
   const knownAgentIds = new Set();
   for (const { fileName, data } of agentEntries) {
@@ -132,6 +192,7 @@ function validateAgents(agentEntries, errors) {
     }
     validateOptionalSortIndex(fileName, data, errors);
     validateOptionalDefinitionVersion(fileName, data, errors);
+    validateCoordinatorCommands(fileName, data, errors);
     // A shipped agent's data fields follow the rule an imported agent file follows.
     const fields = data.output_contract?.kind === 'data' ? data.output_contract.fields : null;
     if (Array.isArray(fields)) {
@@ -368,6 +429,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     if (!Array.isArray(data.agents)) errors.push(`${fileName}: agents must be an array`);
     if (!Array.isArray(data.loops)) errors.push(`${fileName}: loops must be an array`);
     if (!Array.isArray(data.connections)) errors.push(`${fileName}: connections must be an array`);
+    validateQuestionFields(fileName, data, turns, errors);
 
     const VALID_OUTPUT_KINDS = new Set(['Any', 'Code', 'Asset', 'Cards', 'Verdict', 'Text', 'Data']);
     const turnIds = new Set();
@@ -777,6 +839,42 @@ function findSecretShape(text, secretPatterns) {
   return null;
 }
 
+// environment.json holds variable names and name patterns only, never a value. Each pattern
+// follows flow_engine::env_filter::validate_env_patterns: the characters of a variable name
+// plus `*`, at most 128, not `*` alone, no repeat (case ignored). Required lists: true.
+const ENV_CATALOG_LISTS = { secret_name_patterns: true, secret_names: false, not_secret_names: false, strict_names: true };
+const ENV_PATTERN_RE = /^[A-Za-z_*][A-Za-z0-9_*]{0,127}$/;
+
+function validateEnvironmentCatalog(entry, secretPatterns, errors) {
+  if (!entry) return;
+  const { fileName, rawJson, data } = entry;
+  if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+  for (const key of Object.keys(data)) {
+    if (key !== 'schema_version' && !Object.hasOwn(ENV_CATALOG_LISTS, key)) errors.push(`${fileName}: unknown key '${key}'`);
+  }
+  for (const [key, required] of Object.entries(ENV_CATALOG_LISTS)) {
+    const list = data[key];
+    if (list === undefined && !required) continue;
+    if (!Array.isArray(list) || (required && list.length === 0)) {
+      errors.push(`${fileName}: ${key} must be ${required ? 'a non-empty' : 'an'} array`);
+      continue;
+    }
+    const seen = new Set();
+    for (const [idx, pattern] of list.entries()) {
+      const tag = `${key}[${String(idx)}]`;
+      if (typeof pattern !== 'string' || !ENV_PATTERN_RE.test(pattern) || /^\*+$/.test(pattern)) {
+        errors.push(`${fileName}: ${tag} must be a variable name pattern (letters, digits, _ and *; not * alone)`);
+      } else if (seen.has(pattern.toUpperCase())) {
+        errors.push(`${fileName}: ${tag} repeats an earlier pattern`);
+      } else {
+        seen.add(pattern.toUpperCase());
+      }
+    }
+  }
+  const hit = findSecretShape(rawJson, secretPatterns);
+  if (hit !== null) errors.push(`${fileName}: holds a secret-shaped value (${hit})`);
+}
+
 function validateCleanCodePatterns(entry, secretPatterns, errors) {
   if (!entry) return;
   const { fileName, data } = entry;
@@ -857,6 +955,10 @@ function validateHarnesses(harnessEntries, errors) {
       errors.push(`${fileName}: polling_tools must be an array of tool names without spaces`);
     }
     validateEstimateDefaults(fileName, data.estimate_defaults, errors);
+    const accounting = data.sub_agent_token_accounting;
+    if (accounting !== undefined && accounting !== null && !['included_in_parent', 'added_separately', 'not_reported'].includes(accounting)) {
+      errors.push(`${fileName}: sub_agent_token_accounting must be included_in_parent, added_separately or not_reported`);
+    }
 
     const seenCmds = new Set();
     if (!Array.isArray(data.commands)) {
@@ -942,6 +1044,7 @@ const sessionEntries = readDirJsonEntries('sessions', errors);
 const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
 const cleanCodePatternsEntry = readJsonFileEntry('clean-code-patterns.json', errors);
 const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
+const environmentEntry = readJsonFileEntry('environment.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
@@ -951,6 +1054,8 @@ validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
+// Not bundled for the UI: the UI reads the catalog in effect from the daemon.
+validateEnvironmentCatalog(environmentEntry, secretPatternsEntry?.data, errors);
 
 if (errors.length > 0) {
   console.error('Definition validation failed:');

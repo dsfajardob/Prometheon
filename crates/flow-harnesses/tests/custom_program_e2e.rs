@@ -14,7 +14,8 @@ use std::{
 use flow_contracts::{LogStream, NodeId, RawLogChunk};
 use flow_harnesses::{
     CustomInvocationKind, CustomProgramError, CustomProgramPaths, CustomProgramRequest,
-    CustomProgramRunner, CustomProgramStdinPayload, FACTORY_AGENT_PY, has_pep723_script_metadata,
+    CustomProgramRunner, CustomProgramStdinPayload, FACTORY_AGENT_PY,
+    custom_program_runner::custom_program_basic_env_names, has_pep723_script_metadata,
     is_process_alive, prepare_custom_program,
 };
 use serde::Deserialize;
@@ -105,7 +106,7 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
             CustomProgramRequest {
                 node_id: NodeId::from("node_custom"),
                 source_path: script_path.clone(),
-                declared_env_names: Vec::new(),
+                declared_env_names: custom_program_basic_env_names(),
                 timeout: Duration::from_secs(10),
                 payload: sample_payload(paths.clone(), CustomInvocationKind::Work),
             },
@@ -164,7 +165,7 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
             CustomProgramRequest {
                 node_id: NodeId::from("node_custom"),
                 source_path: script_path,
-                declared_env_names: Vec::new(),
+                declared_env_names: custom_program_basic_env_names(),
                 timeout: Duration::from_secs(10),
                 payload: sample_payload(paths, CustomInvocationKind::Consult),
             },
@@ -202,10 +203,14 @@ async fn declared_env_names_allowlist_forwards_only_declared_host_vars()
                 CustomProgramRequest {
                     node_id: NodeId::from("env_node"),
                     source_path: script_path,
-                    declared_env_names: vec![
-                        "PROMETHEON_ALLOWED_ENDPOINT".to_owned(),
-                        "PROMETHEON_UNSET_DECLARED".to_owned(),
-                    ],
+                    declared_env_names: [
+                        custom_program_basic_env_names(),
+                        vec![
+                            "PROMETHEON_ALLOWED_ENDPOINT".to_owned(),
+                            "PROMETHEON_UNSET_DECLARED".to_owned(),
+                        ],
+                    ]
+                    .concat(),
                     timeout: Duration::from_secs(10),
                     payload: sample_payload(paths, CustomInvocationKind::Work),
                 },
@@ -292,7 +297,7 @@ async fn streams_live_stderr_chunks_over_channel_before_process_exit()
     let req = CustomProgramRequest {
         node_id: NodeId::from("stream_node"),
         source_path: script_path,
-        declared_env_names: Vec::new(),
+        declared_env_names: custom_program_basic_env_names(),
         timeout: Duration::from_secs(10),
         payload: sample_payload(paths, CustomInvocationKind::Work),
     };
@@ -355,7 +360,7 @@ async fn timeout_terminates_child_and_grandchild_process_tree_cleanly()
             CustomProgramRequest {
                 node_id: NodeId::from("timeout_node"),
                 source_path: script_path,
-                declared_env_names: Vec::new(),
+                declared_env_names: custom_program_basic_env_names(),
                 timeout: Duration::from_millis(450),
                 payload: sample_payload(paths, CustomInvocationKind::Work),
             },

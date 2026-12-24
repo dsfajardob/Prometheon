@@ -1,0 +1,17 @@
+{"type":"thread.started","thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll start both agents, run the command, and wait for all three results.","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-1909-76e2-a539-ffc0b9b9bc26"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-1909-76e2-a539-ffc0b9b9bc26"],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-22ab-7a40-8e0b-93be586ee2d5"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a29b17-ff99-7eb3-a542-5ee6631e16b2","receiver_thread_ids":["01a29b18-22ab-7a40-8e0b-93be586ee2d5"],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc 'sleep 10 && echo slept'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.started","item":{"id":"item_5","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.started","item":{"id":"item_6","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_6","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc 'sleep 10 && echo slept'","aggregated_output":"slept\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_7","type":"agent_message","text":"done, first line of the notes, 3","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":63466,"cached_input_tokens":53244,"cache_write_input_tokens":0,"output_tokens":148,"reasoning_output_tokens":0}}

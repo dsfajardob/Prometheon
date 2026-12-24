@@ -4591,8 +4591,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const { resolvedTheme } = useTheme();
   const [isViewMenuOpen, setIsViewMenuOpen] = useState<boolean>(false);
+  // The same problems the editor's header counts: the flow's diagnostics, step rules included.
   const graphValidationErrorCount = useFlowGraphStore(
-    (state) => state.validationErrors.length,
+    (state) => state.validationDiagnostics.filter((d) => d.severity === 'error').length,
   );
 
   const flowId = useFlowGraphStore((state) => state.flowId);
@@ -6555,8 +6556,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className="inline-flex h-6 items-center gap-1.5 px-1.5 text-[11px]"
             title={
               graphValidationErrorCount === 0
-                ? 'Graph is valid'
-                : 'Graph has validation issues'
+                ? 'The flow is valid'
+                : 'The flow has errors to fix'
             }
           >
             <span
@@ -6578,8 +6579,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               {graphValidationErrorCount === 0
                 ? 'Valid'
                 : graphValidationErrorCount === 1
-                  ? '1 issue'
-                  : `${String(graphValidationErrorCount)} issues`}
+                  ? '1 error'
+                  : `${String(graphValidationErrorCount)} errors`}
             </span>
             <span
               data-testid="toolbar-graph-counts"

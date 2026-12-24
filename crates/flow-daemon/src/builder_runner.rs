@@ -14,8 +14,15 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::{
-    builder_mcp::*, db::now_unix_ms, emergency_stop::LooseCli, error::Spec002ApiError,
-    event_store::*, routes::AppState, workspace_stores::WorkspaceStore,
+    builder_mcp::*,
+    db::now_unix_ms,
+    emergency_stop::LooseCli,
+    env_policy::{EnvFor, log_billing_names, process_env},
+    error::Spec002ApiError,
+    event_store::*,
+    routes::AppState,
+    settings::read_user_settings,
+    workspace_stores::WorkspaceStore,
 };
 
 #[derive(Clone, Default)]
@@ -328,6 +335,11 @@ pub(crate) async fn run_builder_turn(
         );
         return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
     };
+    // A Builder turn works in a scratch folder of no project: the keys that bill it may pass are
+    // the names the person ticked for it in the app's settings.
+    let ticks = read_user_settings(&st.data_dir)
+        .await?
+        .builder_billing_opt_in;
     let root = std::env::temp_dir().join(format!(
         "prometheon-builder-{}",
         uuid::Uuid::new_v4().simple()
@@ -406,8 +418,27 @@ pub(crate) async fn run_builder_turn(
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     cmd.program = program.to_string_lossy().into_owned();
+    // Of the user's variables, only what the run environment filter passes: the default rules
+    // with the Builder's ticks. The MCP address, chat id and ticket below are set after them.
+    let builder = EnvFor {
+        scope: EnvScope::Agent,
+        agent_id: None,
+        keep_names: &[],
+        own_names: &[],
+        harness: Some(&cli.harness_id),
+        only: None,
+    };
+    let (catalog, registry) = (&st.environment.catalog, st.harness_registry.as_ref());
+    let policy = ProjectEnvPolicy {
+        billing_opt_in: ticks.unwrap_or_default(),
+        ..ProjectEnvPolicy::default()
+    };
+    let audit = process_env(catalog, Some(registry), &policy, &builder);
+    log_billing_names("Builder turn", &cli.harness_id, &audit);
+    cmd.env.inherit_only = Some(audit.passed);
     cmd.env
         .set
         .insert("PROMETHEON_BUILDER_MCP_URL".into(), mcp_url);

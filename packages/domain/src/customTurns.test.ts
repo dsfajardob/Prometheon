@@ -93,6 +93,15 @@ describe('moving a step', () => {
     expect(steps()).toEqual([['a', 1, 'A'], ['b', 2, 'B'], ['c', 3, 'C']]);
   });
 
+  it('moves a step after the step that takes its output, and the flow then shows the problem', () => {
+    load([step('a', 1, 'A'), step('b', 2, 'B'), step('c', 3, 'C')], [node('start', null, { Start: {} }), node('na', 'a'), node('nb', 'b'), node('nc', 'c')], [edge('na', 'nb'), edge('nb', 'nc')]);
+    expect(store().validationDiagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    store().moveFlowTurn('b', 2);
+    expect(steps()).toEqual([['a', 1, 'A'], ['c', 2, 'C'], ['b', 3, 'B']]);
+    const errors = store().validationDiagnostics.filter((d) => d.severity === 'error');
+    expect(errors.map((d) => [d.code, d.turn_id, d.message])).toEqual([['step_takes_later_output', 'c', "Step 'C' takes the output of step 'B', which runs after it"]]);
+  });
+
   it.each([['a', -1], ['a', 3], ['a', 1.5], ['nope', 0], ['b', 1]])('leaves the state untouched for %s to %d', (id, to) => {
     const before = store();
     store().moveFlowTurn(id, to);

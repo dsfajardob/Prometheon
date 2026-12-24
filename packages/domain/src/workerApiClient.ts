@@ -147,6 +147,7 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
       ...opt(r, 'sound', p, orNull(expectBoolean)),
     }))),
     ...opt(rec, 'confirmations', field, sub((r, p) => ({ ...opt(r, 'skip', p, orNull(listOf(parseConfirmable))) }))),
+    ...opt(rec, 'builder_billing_opt_in', field, orNull(expectStringArray)),
     ...opt(rec, 'kept_rounds', field, num),
   };
 }

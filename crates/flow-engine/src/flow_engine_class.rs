@@ -350,6 +350,10 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             // writes the file keeps them.
             appetite: None,
             default_pins: graph_ui.and_then(|meta| meta.default_pins.clone()),
+            default_responder_agent_id: graph_ui
+                .and_then(|meta| meta.default_responder_agent_id.clone()),
+            question_policy: graph_ui.and_then(|meta| meta.question_policy),
+            max_questions_per_asking: graph_ui.and_then(|meta| meta.max_questions_per_asking),
             repeat: graph_ui.and_then(|meta| meta.repeat.clone()),
             definition_version: None,
             extra: Default::default(),
@@ -597,6 +601,9 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 prerequisites: config.prerequisites.clone(),
                 sort_index: config.sort_index,
                 default_pins: config.default_pins.clone(),
+                default_responder_agent_id: config.default_responder_agent_id.clone(),
+                question_policy: config.question_policy,
+                max_questions_per_asking: config.max_questions_per_asking,
                 repeat: config.repeat.clone(),
             }),
         };
@@ -975,6 +982,7 @@ mod tests {
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_1"),
                     order_index: 0,
                     title: "Turn 1".to_owned(),
@@ -1014,6 +1022,9 @@ mod tests {
                 prerequisites: None,
                 sort_index: None,
                 default_pins: None,
+                default_responder_agent_id: None,
+                question_policy: None,
+                max_questions_per_asking: None,
                 repeat: None,
             }),
         };
@@ -1111,6 +1122,9 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             repeat: None,
             definition_version: None,
             extra: Default::default(),
@@ -1144,6 +1158,7 @@ mod tests {
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("turn_1"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -1376,6 +1391,52 @@ mod tests {
         Ok(())
     }
 
+    /// The flow's chat default responder is on the compiled graph and comes back when the graph
+    /// is written to a file again, so saving a flow from the editor keeps it.
+    #[test]
+    fn the_default_responder_survives_compiling_and_extracting() -> TestResult {
+        let config: FlowConfigFile = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_chat", "name": "C", "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 500.0, "y": 0.0 } },
+            "turns": [{ "id": "spec", "order_index": 0, "title": "Spec", "description": "",
+                "question_policy": "never" }],
+            "inputs": [], "agents": [], "loops": [], "connections": [],
+            "default_responder_agent_id": "agt_lead",
+            "question_policy": "when_unclear", "max_questions_per_asking": 3
+        }))?;
+        let lead = Some(flow_contracts::AgentId::from("agt_lead"));
+        let graph = default_flow_engine().compile_config_to_graph(&config)?;
+        let on_graph = graph
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.default_responder_agent_id.clone());
+        assert_eq!(on_graph, lead);
+        let file = default_flow_engine().extract_config_file(&graph, false)?;
+        assert_eq!(file.default_responder_agent_id, lead);
+        // QUESTIONS-01: who may ask, and how much, survives both ways too (flow and step).
+        use flow_contracts::QuestionAskingPolicy::{Never, WhenUnclear};
+        let meta = graph.ui_meta.as_ref();
+        for (policy, cap, steps) in [
+            (
+                meta.and_then(|m| m.question_policy),
+                meta.and_then(|m| m.max_questions_per_asking),
+                meta.map(|m| &m.turns),
+            ),
+            (
+                file.question_policy,
+                file.max_questions_per_asking,
+                Some(&file.turns),
+            ),
+        ] {
+            assert_eq!((policy, cap), (Some(WhenUnclear), NonZeroU32::new(3)));
+            let step = steps.and_then(|turns| turns.first());
+            assert_eq!(step.and_then(|t| t.question_policy), Some(Never));
+        }
+        Ok(())
+    }
+
     #[test]
     fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_exit_when_and_repeat()
     -> TestResult {
@@ -1388,6 +1449,9 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             // File to graph to file keeps the whole repeat (ROUND-01).
             repeat: Some(flow_contracts::FlowRepeat {
                 mode: flow_contracts::RepeatMode::UntilStopped {
@@ -1429,6 +1493,7 @@ mod tests {
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_1"),
                     order_index: 1,
                     title: "Draft".to_owned(),
@@ -1456,6 +1521,7 @@ mod tests {
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_2"),
                     order_index: 2,
                     title: "Review".to_owned(),

@@ -221,6 +221,17 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(recompiled.ui_meta?.config_file_path).toBe(
       'flow-templates/tpl_software_factory.json',
     );
+
+    // The flow's chat default responder goes to the graph and comes back to the file.
+    const withResponder = turnRoundFlowEngine.compileConfigToGraph({ ...config, default_responder_agent_id: 'agt_lead' });
+    expect(withResponder.ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    expect(turnRoundFlowEngine.extractConfigFile(withResponder).default_responder_agent_id).toBe('agt_lead');
+
+    // So does who may ask the person, and how much.
+    const asking = { question_policy: 'when_unclear', max_questions_per_asking: 3 } as const;
+    const withAsking = turnRoundFlowEngine.compileConfigToGraph({ ...config, ...asking });
+    expect(withAsking.ui_meta).toMatchObject(asking);
+    expect(turnRoundFlowEngine.extractConfigFile(withAsking)).toMatchObject(asking);
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
@@ -998,6 +1009,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       app_tools: ['ask_agent', 'host_module_tool', 'plugin_tool'], optional: true, parallel_fan_out: false, conversations_allowed: true,
       skippable_when: 'input_is_spec', step_mode: 'standard', prerequisite_outputs: ['spec'], max_parallel_cards: 2, check_by: 'agent_1',
       max_check_retries: 1, protected_documents: ['docs/spec.md'], forbid_protected_doc_edits: true, allow_off_round_consults: true,
+      question_policy: 'always',
     };
     const settings: Required<FlowSettings> = {
       auto_resolve_gates: ['approve_card'], auto_answer_questions: true, max_rounds: 2, delivery_policy: 'AfterEachCard', commit_author_mode: 'UseGitConfig',
@@ -1034,6 +1046,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       ],
       repeat: FULL_REPEAT,
       definition_version: 2,
+      default_responder_agent_id: 'agt_lead',
+      question_policy: 'when_unclear',
+      max_questions_per_asking: 3,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1044,6 +1059,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+    // And the flow's chat default responder, which a save from the editor writes back to the file.
+    const withResponder = { ...sent, ui_meta: { ...sent.ui_meta, default_responder_agent_id: 'agt_lead' } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withResponder)) as unknown, 'FlowGraph').ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    const asking = { question_policy: 'never', max_questions_per_asking: 2 } as const;
+    const withAsking = { ...sent, ui_meta: { ...sent.ui_meta, ...asking } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withAsking)) as unknown, 'FlowGraph').ui_meta).toMatchObject(asking);
 
     // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
     expect(cloneTurnDef(turn)).toEqual(turn);
@@ -1070,6 +1091,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
     loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+    coordinator_commands: ['session_state', 'request_cards_step'],
   };
 
   it('parseAgentConfigFile keeps every key of AgentConfigFile and names the field it refuses', () => {
@@ -1079,6 +1101,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     for (const [key, bad] of [
       ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+      ['coordinator_commands', ['approve']],
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
     }
@@ -1164,7 +1187,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
-    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullAgent), 1);
+    // `fullAgent` sets every key, so it is a custom program: one may carry the key, empty only.
+    const importable = { ...fullAgent, coordinator_commands: [] };
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify(importable), 1);
     if (!imported.ok) throw new Error(imported.errors.join('; '));
     let posted: unknown = null;
     vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

@@ -1,4 +1,5 @@
--- Repeating rounds (ROUND-01). One row per round of a session, kept after the round's events,
+-- EPC-006 / FTR-ROUND (step 45, written as 39 on the epic branch): repeating rounds (ROUND-01).
+-- One row per round of a session, kept after the round's events,
 -- logs and output files are removed. The row is the round's own record:
 --   ending        how the round ended (RoundEnding, snake case), NULL while it runs
 --   reason        the sentence of the rule or the stop that ended it

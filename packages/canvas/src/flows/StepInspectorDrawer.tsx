@@ -42,6 +42,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
+import { QuestionPolicyField } from './FlowDefaultPinsDialog';
 
 const STEP_OUTPUT_KIND_OPTIONS: readonly OutputKind[] = [
   'Text',
@@ -951,6 +952,15 @@ export function StepInspectorDrawer(
             />
             <span>Conversations allowed</span>
           </label>
+          <QuestionPolicyField
+            id="step-inspector-agents-may-ask"
+            value={step.question_policy ?? ''}
+            sameAsFlow
+            selectClassName="w-40"
+            onChange={(next): void => {
+              useFlowGraphStore.getState().updateFlowStep(step.id, { question_policy: next === '' ? null : next });
+            }}
+          />
 
           {loopNodes.length > 0 ? (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">

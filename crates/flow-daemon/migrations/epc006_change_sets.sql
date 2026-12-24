@@ -1,4 +1,5 @@
--- Change sets (CHANGES-01). One row per move of a session branch by a step without a card,
+-- EPC-006 / FTR-CHANGES (step 47, written as 40 on the feature branch): change sets (CHANGES-01).
+-- One row per move of a session branch by a step without a card,
 -- never updated. The record itself (ChangeSetRecord) is record_json, its masked diff a file
 -- at WorkspacePaths::session_change_file. A head commit is recorded once per folder.
 CREATE TABLE IF NOT EXISTS change_sets (

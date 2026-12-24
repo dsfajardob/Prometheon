@@ -12,6 +12,7 @@ pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
+pub mod attention;
 pub mod backup_rules;
 pub mod branch_gate;
 pub mod break_rules;
@@ -30,6 +31,7 @@ pub mod default_cli;
 pub mod disabled_effects;
 pub mod disclaimer_rules;
 pub mod documents_sync;
+pub mod env_filter;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
@@ -57,11 +59,14 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
+pub mod question_rules;
 pub mod replay_keys;
 pub mod review_comments;
+pub mod run_processes;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
+pub mod sub_runs;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -70,7 +75,7 @@ pub mod version_diff;
 
 pub use agent_binding::{
     authored_graph, authored_graph_from_json, bind_agent_nodes, detected_binaries, detected_binary,
-    resolve_agent,
+    invocation_sub_agents, resolve_agent,
 };
 pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
@@ -149,8 +154,8 @@ pub use fallback::{
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
 pub use flow_portability::{
-    collect_secret_pattern_hits, prepare_flow_export, quarantine_imported_flow,
-    quarantine_imported_graph,
+    collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
+    quarantine_imported_flow, quarantine_imported_graph,
 };
 pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
 pub use folder_rules::{
@@ -167,7 +172,8 @@ pub use lab_scoring::{
     validate_rubric,
 };
 pub use library_inject::{
-    AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, assemble_library_injection,
+    AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
+    assemble_library_injection,
 };
 pub use library_scan::*;
 pub use local_models::{
@@ -198,7 +204,8 @@ pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
     DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation, ResolvedFallbacks,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_origin_labeled_prompts,
-    compose_system_prompt, compose_system_prompt_for_output, compose_system_prompt_with_skills,
+    compose_system_prompt, compose_system_prompt_for_output,
+    compose_system_prompt_with_runtime_parts, compose_system_prompt_with_skills,
     estimate_token_count, evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
     is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
     render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
@@ -212,11 +219,17 @@ pub use prompt_lab::{
     build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
     resolve_variant_agent, unblind_judge_verdict,
 };
+pub use question_rules::{
+    AcceptedAsking, NO_PROSE_QUESTIONS_RULE, QuestionInputError, answers_part,
+    effective_question_policy, is_ask_user_enabled, question_cap, question_dedup_key,
+    question_instructions, validate_and_dedup_questions, validate_question_answer,
+};
 pub use replay_keys::{
     HANDOFF_INLINE_MAX_CHARS, HandoffPayload, RecordedOutput, handoff_hash, lookup_reusable_output,
     plan_reuse, prepare_handoff_payload,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
+pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
 };
@@ -234,6 +247,11 @@ pub use storage_compat::{
     PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
     evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
 };
+pub use sub_runs::{
+    SUB_RUN_MAX_DEPTH, SUB_RUN_TEXT_MAX_BYTES, SUB_RUN_TOOL_CALLS_KEPT,
+    SUB_RUNS_MAX_PER_INVOCATION, SubAgentReconciliation, SubRunChange, SubRunFold,
+    join_sub_agent_usage, reconcile_sub_agent_usage, started_while_off,
+};
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
     TemplateInstantiationInput, plan_template_instantiation,
@@ -246,3 +264,33 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod lab_review;
+pub use lab_review::{
+    ReviewDigest, ReviewSnapshot, build_experiment_digest, build_review_digest,
+    compute_review_preflight, prepare_review_prompt,
+};
+
+pub mod lab_proposals;
+pub use lab_proposals::{
+    ImpactSample, PatchedDefinition, ProposalDraft, ProposalRefusal, apply_proposal,
+    compute_proposal_impact, parse_and_validate_proposals, render_proposal_diff, revert_proposal,
+    target_value,
+};
+
+pub mod chat_rules;
+pub use chat_rules::{
+    ChatInputError, chat_limits, chat_mention_targets, default_chat_id, default_chat_thread,
+    resolve_chat_route, scrub_agent_chat_text, session_of_default_chat,
+    validate_chat_message_input,
+};
+
+pub mod coordinator_rules;
+pub use coordinator_rules::{
+    COORDINATOR_QUOTE_MAX_CHARS, COORDINATOR_STATE_MAX_CHARS, CardsProducingStep,
+    ResolvedCoordinator, ToolServerRule, build_coordinator_prompt,
+    check_coordinator_session_eligibility, coordinator_attribution, coordinator_commands_in_order,
+    find_cards_producing_step, forbidden_action_direction, read_only_reply,
+    resolve_coordinator_profile, resolve_responder_profile, validate_coordinator_commands,
+    validate_coordinator_settings,
+};

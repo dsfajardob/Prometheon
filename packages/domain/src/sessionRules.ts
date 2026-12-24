@@ -1,9 +1,8 @@
 import type {
   AgentProfile,
-  AttentionItem,
-  GateKind,
+  InvocationRecord,
   ModelPrice,
-  OpenGate,
+  NodeId,
   Session,
   SessionCard,
   SessionId,
@@ -189,18 +188,26 @@ function turnApiEquivalentUsd(
   );
 }
 
-function isHumanSpeaker(speaker: string): boolean {
-  const normalized = speaker.trim().toLowerCase();
-  return (
-    normalized === 'you' ||
-    normalized === 'user' ||
-    normalized === 'human' ||
-    normalized === 'operator'
+/**
+ * The node the daemon records the session chat's replies under: they belong to no step of the
+ * flow. The same value as `COORDINATOR_NODE_ID` of `flow-contracts`.
+ */
+export const COORDINATOR_NODE_ID: NodeId = '_coordinator';
+
+/** What one reply of the chat would cost on the API, model by model; `null` when a price is missing. */
+function invocationApiEquivalentUsd(invocation: InvocationRecord, priceOf: RunPriceLookup): number | null {
+  const usage = invocation.usage ?? [];
+  if (usage.length === 0) {
+    return computeApiEquivalentUsd(invocation.input_tokens, invocation.output_tokens, 0, undefined);
+  }
+  return usage.reduce<number | null>(
+    (total, u) => addUsd(total, computeApiEquivalentUsd(
+      u.usage.input_tokens, u.usage.output_tokens, u.cached_input_tokens,
+      priceOf({ agent_id: invocation.agent_id, model_label: u.model }),
+    )),
+    0,
   );
 }
-
-/** The gates that review the work of a session as a whole: their turn's item speaks for its cards. */
-const SESSION_REVIEW_GATES: ReadonlySet<GateKind> = new Set<GateKind>(['approve_output', 'approve_card', 'node_human_review']);
 
 /**
  * Whether a person may delete `card` from `cards`, as the Board and the daemon decide it: a
@@ -208,153 +215,6 @@ const SESSION_REVIEW_GATES: ReadonlySet<GateKind> = new Set<GateKind>(['approve_
  */
 export function cardDeletable(card: SessionCard, cards: readonly SessionCard[]): boolean {
   return card.column === 'Backlog' && !cards.some((c) => c.id !== card.id && c.depends_on_codes.includes(card.code));
-}
-
-/**
- * The items of Home's "Needs you". A card is approved only at its own open gate (`gates`, the
- * daemon's open gates): a card in Human review that a review gate of the whole session holds is
- * left to that gate's turn item, and one with no gate, like a Blocked card, only opens the board.
- */
-export function computeAttentionItems(
-  sessions: readonly Session[],
-  agents: readonly AgentProfile[] = [],
-  gates: readonly OpenGate[] = [],
-): readonly AttentionItem[] {
-  const items: AttentionItem[] = [];
-
-  for (const session of sessions) {
-    const sessionGates = gates.filter((g) => g.session_id === session.id && (g.closed_note ?? null) === null);
-    const sessionReview = sessionGates.some((g) => (g.card_id ?? null) === null && SESSION_REVIEW_GATES.has(g.kind));
-    for (const turn of session.turns) {
-      if (turn.status === 'WaitingForYou') {
-        items.push({
-          id: `attn-turn-${session.id}-${turn.id}`,
-          kind: turn.human_gate ? 'HumanReviewGate' : 'TurnWaitingForYou',
-          session_id: session.id,
-          session_title: session.title,
-          project_id: session.project_id ?? null,
-          project_name: session.project_name,
-          turn_id: turn.id,
-          card_code: null,
-          sentence: turn.human_gate
-            ? `Human gate waiting on "${turn.title}" (Round ${String(turn.round)})`
-            : `Turn "${turn.title}" is waiting for your input`,
-          action_label: turn.human_gate ? 'Approve gate' : 'Continue turn',
-          waiting_since_utc_ms:
-            turn.started_at_utc_ms ?? session.updated_at_utc_ms,
-        });
-      } else if (turn.status === 'Failed') {
-        items.push({
-          id: `attn-failed-${session.id}-${turn.id}`,
-          kind: 'FailedTurn',
-          session_id: session.id,
-          session_title: session.title,
-          project_id: session.project_id ?? null,
-          project_name: session.project_name,
-          turn_id: turn.id,
-          card_code: null,
-          sentence: `Turn "${turn.title}" failed in Round ${String(turn.round)}`,
-          action_label: 'Retry turn',
-          waiting_since_utc_ms:
-            turn.ended_at_utc_ms ?? session.updated_at_utc_ms,
-        });
-      }
-
-      if (turn.status !== 'Done' && turn.status !== 'Skipped') {
-        for (let idx = 0; idx < turn.conversation.length; idx += 1) {
-          const entry = turn.conversation[idx];
-          if (entry === undefined) {
-            continue;
-          }
-          if (isHumanSpeaker(entry.speaker)) {
-            continue;
-          }
-          if (!entry.text.trim().endsWith('?')) {
-            continue;
-          }
-          const hasReplyAfter = turn.conversation
-            .slice(idx + 1)
-            .some((later) => isHumanSpeaker(later.speaker));
-          if (!hasReplyAfter) {
-            items.push({
-              id: `attn-question-${session.id}-${turn.id}-${entry.id}`,
-              kind: 'AgentQuestion',
-              session_id: session.id,
-              session_title: session.title,
-              project_id: session.project_id ?? null,
-              project_name: session.project_name,
-              turn_id: turn.id,
-              card_code: null,
-              sentence: `${entry.speaker}: ${entry.text}`,
-              action_label: 'Continue',
-              waiting_since_utc_ms: entry.timestamp_utc_ms,
-            });
-          }
-        }
-      }
-    }
-
-    for (const card of session.cards) {
-      const ownGate = sessionGates.some((g) => g.card_id === card.id);
-      if (card.column === 'HumanReview' && (ownGate || !sessionReview)) {
-        items.push({
-          id: `attn-review-${session.id}-${card.id}`,
-          kind: 'HumanReviewGate',
-          session_id: session.id,
-          session_title: session.title,
-          project_id: session.project_id ?? null,
-          project_name: session.project_name,
-          turn_id: null,
-          card_code: card.code,
-          sentence: `Card ${card.code} (${card.title}) is waiting for human review`,
-          action_label: 'Open the board',
-          waiting_since_utc_ms: card.updated_at_utc_ms,
-        });
-      } else if (card.column === 'Blocked') {
-        items.push({
-          id: `attn-blocked-${session.id}-${card.id}`,
-          kind: 'BlockedCard',
-          session_id: session.id,
-          session_title: session.title,
-          project_id: session.project_id ?? null,
-          project_name: session.project_name,
-          turn_id: null,
-          card_code: card.code,
-          sentence: `Card ${card.code} (${card.title}) is blocked`,
-          action_label: 'Open the board',
-          waiting_since_utc_ms: card.updated_at_utc_ms,
-        });
-      }
-    }
-  }
-
-  for (const agent of agents) {
-    const quotaWindows = agent.ui_meta?.quota_windows ?? [];
-    for (const window of quotaWindows) {
-      if (window.used_percent >= 95) {
-        items.push({
-          id: `attn-quota-${agent.id}-${window.label}`,
-          kind: 'QuotaWarning',
-          session_id: '',
-          session_title: agent.name,
-          project_id: agent.project_id ?? null,
-          project_name:
-            agent.project_id !== null && agent.project_id !== undefined
-              ? 'Project Agent'
-              : 'Global Roster',
-          turn_id: null,
-          card_code: null,
-          sentence: `${agent.name} quota "${window.label}" at ${String(window.used_percent)}% (${window.reset_note})`,
-          action_label: 'Inspect quota',
-          waiting_since_utc_ms: agent.updated_at_utc_ms,
-        });
-      }
-    }
-  }
-
-  return [...items].sort(
-    (a, b) => b.waiting_since_utc_ms - a.waiting_since_utc_ms,
-  );
 }
 
 function sessionPriorityRank(status: SessionStatus): number {
@@ -800,6 +660,8 @@ interface AgentAccumulator {
   cachedTokens: number;
   durationMs: number;
   turnsCount: number;
+  /** Replies in the session chat, which belong to no turn. */
+  chatReplies: number;
   successfulTurnsCount: number;
   errorsCount: number;
   limitHits: number;
@@ -810,6 +672,10 @@ interface AgentAccumulator {
 export function computeSessionUsage(
   session: Session,
   priceOf: RunPriceLookup = NO_RUN_PRICES,
+  /** The session's invocation records: the chat's replies among them count for the agent that answered. */
+  invocations: readonly InvocationRecord[] = [],
+  /** Names those agents; one missing here is named by its id. */
+  roster: readonly AgentProfile[] = [],
 ): SessionUsageSummary {
   let inputTokens = 0;
   let outputTokens = 0;
@@ -848,6 +714,7 @@ export function computeSessionUsage(
       cachedTokens: 0,
       durationMs: 0,
       turnsCount: 0,
+      chatReplies: 0,
       successfulTurnsCount: 0,
       errorsCount: 0,
       limitHits: 0,
@@ -963,6 +830,37 @@ export function computeSessionUsage(
     }
   }
 
+  // The chat's replies run outside every turn: what they spent goes to the agent that answered.
+  let chatApiEquivalentUsd: number | null = 0;
+  for (const reply of invocations) {
+    if (reply.node_id !== COORDINATOR_NODE_ID) {
+      continue;
+    }
+    const cached = (reply.usage ?? []).reduce((sum, u) => sum + u.cached_input_tokens, 0);
+    const usd = invocationApiEquivalentUsd(reply, priceOf);
+    inputTokens += reply.input_tokens;
+    outputTokens += reply.output_tokens;
+    cachedTokens += cached;
+    chatApiEquivalentUsd = addUsd(chatApiEquivalentUsd, usd);
+    const acc = ensureAgent(roster.find((a) => a.id === reply.agent_id)?.name ?? reply.agent_id);
+    acc.inputTokens += reply.input_tokens;
+    acc.outputTokens += reply.output_tokens;
+    acc.cachedTokens += cached;
+    acc.apiEquivalentUsd = addUsd(acc.apiEquivalentUsd, usd);
+    acc.durationMs += reply.duration_ms;
+    acc.answersCount += 1;
+    acc.chatReplies += 1;
+    if (!reply.succeeded) {
+      acc.errorsCount += 1;
+    }
+    if (reply.incomplete_metrics) {
+      acc.incomplete = true;
+    }
+    if (reply.moved != null) {
+      acc.limitHits += 1;
+    }
+  }
+
   const spanWindowMs =
     earliestStartMs !== null && latestEndMs !== null && latestEndMs > earliestStartMs
       ? latestEndMs - earliestStartMs
@@ -1006,6 +904,7 @@ export function computeSessionUsage(
       acc.turnsCount > 0
         ? Math.round((acc.successfulTurnsCount / acc.turnsCount) * 100)
         : null;
+    const runs = acc.turnsCount + acc.chatReplies;
     return {
       agentName: acc.agentName,
       agentRole: acc.agentRole,
@@ -1016,8 +915,7 @@ export function computeSessionUsage(
       outputTokens: acc.outputTokens,
       cachedTokens: acc.cachedTokens,
       durationMs: acc.durationMs,
-      avgDurationMs:
-        acc.turnsCount > 0 ? Math.round(acc.durationMs / acc.turnsCount) : 0,
+      avgDurationMs: runs > 0 ? Math.round(acc.durationMs / runs) : 0,
       turnsCount: acc.turnsCount,
       validOutputPercent,
       errorsCount: acc.errorsCount,
@@ -1042,7 +940,7 @@ export function computeSessionUsage(
     billedUsd: 0,
     apiEquivalentUsd: session.turns.reduce<number | null>(
       (total, turn) => addUsd(total, turnApiEquivalentUsd(turn, priceOf)),
-      0,
+      chatApiEquivalentUsd,
     ),
     incompleteAgentNames,
     agents,

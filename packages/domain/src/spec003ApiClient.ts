@@ -2,6 +2,7 @@ import type {
   ActiveNodeState,
   Actor,
   InvocationRecord,
+  LiveRunningInvocation,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
@@ -53,7 +54,7 @@ import type {
   GateDecisionRequest,
   HeldBreakpoint,
   IdentityOverview,
-  InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, InvocationModelUsage,
+  InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, InvocationModelUsage, ProcessEndedBy, SubRunId, SubRunTokens,
   LimitKind,
   MergeOutcome,
   NewReviewComment,
@@ -138,7 +139,10 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseAttentionSnapshot } from './attentionApiClient';
+import type { AttentionLists, AttentionRow } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
+import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
@@ -146,6 +150,9 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { knownWord, parseLiveToolCall } from './eventStreamClient';
+import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
+import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
 import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
 import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
@@ -336,7 +343,8 @@ export interface Spec003ApiClient {
   importSessionTemplate(
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
-  listAttention(): Promise<AttentionItem[]>;
+  /** `GET /api/attention`: what waits for the person and what happened, as the daemon derived it. */
+  listAttention(): Promise<AttentionLists>;
   /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
   deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
   /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
@@ -434,8 +442,14 @@ export interface Spec003ApiClient {
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
   /** Historical invocations recorded across every turn/card run of a session (`GET /api/sessions/{id}/invocations`). */
   listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
+  /** The invocations of a session that run now, as the daemon holds them in memory (`GET /api/sessions/{id}/invocations/running`); empty after a restart. */
+  listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
+  /** The inside of one invocation (`GET /api/invocations/{id}/inside`): its sub-agents without prompt and result, and its kept processes. */
+  getInvocationInside?: (invocationId: string) => Promise<InvocationInsideRead>;
+  /** One sub-agent in full (`GET /api/sub-runs/{id}`): prompt, result, tool calls and transcript. */
+  getSubRun?: (subRunId: SubRunId) => Promise<SubRunDetailRead>;
   /** Loads raw UTF-8 text from an inspectable blob download URL or CAS hash. */
   fetchBlobText?: (downloadUrlOrHash: string) => Promise<string>;
 }
@@ -494,6 +508,21 @@ function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
     decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
     decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
     ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningInvocation {
+  const rec = expectRecord(value, field);
+  const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
+  const turnId = expectNullableString(rec['turn_id'], `${field}.turn_id`);
+  const cardId = expectNullableString(rec['card_id'], `${field}.card_id`);
+  const kind = rec['kind'];
+  return {
+    invocation_id: str('invocation_id'), node_id: str('node_id'), agent_id: str('agent_id'),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(turnId !== null ? { turn_id: turnId } : {}),
+    ...(cardId !== null ? { card_id: cardId } : {}),
+    ...(kind === 'work' || kind === 'consult' ? { kind } : {}),
   };
 }
 
@@ -742,13 +771,11 @@ function connectSessionEventStream(
     current.addEventListener('close', (): void => {
       if (closed || socket !== current) return;
       socket = null;
-      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
-        handlers.onStateChange?.('error');
-        return;
-      }
-      handlers.onStateChange?.('disconnected');
-      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
-      attempts += 1;
+      // Past its attempts it says it cannot reach the daemon and keeps trying at its longest delay.
+      const spent = attempts >= MAX_RECONNECT_ATTEMPTS;
+      handlers.onStateChange?.(spent ? 'error' : 'disconnected');
+      const delay = spent ? RECONNECT_MAX_MS : Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      if (!spent) attempts += 1;
       timer = setTimeout((): void => {
         timer = null;
         open();
@@ -912,7 +939,8 @@ function parseAssetKind(value: unknown, field: string): AssetKind {
   }
 }
 
-function parseAttentionKind(value: unknown, field: string): AttentionKind {
+/** An item's kind, or null for a word this build does not know (a newer daemon): the item is kept. */
+function parseAttentionKind(value: unknown): AttentionKind | null {
   switch (value) {
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
@@ -924,9 +952,14 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return value;
     default:
-      throw new Error(`Invalid AttentionKind for ${field}`);
+      return null;
   }
 }
 
@@ -1271,6 +1304,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
     ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+    ...(rec['chat_draft'] !== undefined ? { chat_draft: parseNullableBoolean(rec['chat_draft'], `${field}.chat_draft`) } : {}),
+    ...(rec['pending_chat_return'] !== undefined ? { pending_chat_return: expectNullableString(rec['pending_chat_return'], `${field}.pending_chat_return`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
@@ -2026,35 +2061,37 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
   };
 }
 
+const ATTENTION_OPTIONAL_TEXT = [
+  'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+] as const satisfies readonly (keyof AttentionItem)[];
+
+/** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
 export function parseAttentionItem(
   value: unknown,
   field: string = 'AttentionItem',
-): AttentionItem {
+): AttentionRow {
   const rec = expectRecord(value, field);
-  return {
+  const item: AttentionRow = {
     id: expectString(rec['id'], `${field}.id`),
-    kind: parseAttentionKind(rec['kind'], `${field}.kind`),
+    kind: parseAttentionKind(rec['kind']),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
     session_title: expectString(
       rec['session_title'],
       `${field}.session_title`,
     ),
-    project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
     project_name: expectString(rec['project_name'], `${field}.project_name`),
-    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
-    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
     sentence: expectString(rec['sentence'], `${field}.sentence`),
     action_label: expectString(rec['action_label'], `${field}.action_label`),
     waiting_since_utc_ms: expectNumber(
       rec['waiting_since_utc_ms'],
       `${field}.waiting_since_utc_ms`,
     ),
-    ...(rec['gate'] !== undefined && rec['gate'] !== null
-      ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
-      : {}),
-    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
-    ...(typeof rec['breakpoint_id'] === 'string' ? { breakpoint_id: rec['breakpoint_id'] } : {}),
   };
+  for (const key of ATTENTION_OPTIONAL_TEXT) {
+    if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
+  }
+  if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  return item;
 }
 
 const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];
@@ -2474,15 +2511,8 @@ export function createSpec003ApiClient(
       );
     },
 
-    listAttention(): Promise<AttentionItem[]> {
-      return fetchJson(
-        `${normalizedBase}/api/attention`,
-        { method: 'GET' },
-        (raw) =>
-          expectArray(raw, 'AttentionItem[]').map((item, idx) =>
-            parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
-          ),
-      );
+    listAttention(): Promise<AttentionLists> {
+      return fetchJson(`${normalizedBase}/api/attention`, { method: 'GET' }, (raw) => parseAttentionSnapshot(raw));
     },
 
     deliverSession(sessionId: SessionId): Promise<DeliverResponse> {
@@ -2739,8 +2769,20 @@ export function createSpec003ApiClient(
       );
     },
 
+    listRunningInvocations(sessionId: SessionId): Promise<LiveRunningInvocation[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations/running`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'LiveRunningInvocation[]').map((item, i) => parseLiveRunningInvocation(item, `LiveRunningInvocation[${String(i)}]`)),
+      );
+    },
+
     getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
       return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, { method: 'GET' }, parseInvocationDetailResponse);
+    },
+    getInvocationInside(invocationId: string): Promise<InvocationInsideRead> {
+      return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}/inside`, { method: 'GET' }, parseInvocationInsideResponse);
+    },
+    getSubRun(subRunId: SubRunId): Promise<SubRunDetailRead> {
+      return fetchJson(`${normalizedBase}/api/sub-runs/${encodeURIComponent(subRunId)}`, { method: 'GET' }, parseSubRunDetailResponse);
     },
     async fetchBlobText(downloadUrlOrHash: string): Promise<string> {
       const trimmed = downloadUrlOrHash.trim();
@@ -2843,6 +2885,81 @@ export function parseInvocationDetailResponse(raw: unknown, field: string = 'Inv
     ...(r['output_text'] !== undefined ? { output_text: s('output_text') } : {}),
     ...(r['output_blob'] !== undefined ? { output_blob: parseBlobRef(r['output_blob'], `${field}.output_blob`) } : {}),
     ...(r['log_blob'] !== undefined ? { log_blob: parseBlobRef(r['log_blob'], `${field}.log_blob`) } : {}),
+    ...(r['env_audit'] != null ? { env_audit: parseEnvAuditSummary(r['env_audit'], `${field}.env_audit`) } : {}),
     ...(r['artifacts'] != null ? { artifacts: expectArray(r['artifacts'], `${field}.artifacts`).map((a, i) => parseArtifactRecord(a, `${field}.artifacts[${String(i)}]`)) } : {}),
+  };
+}
+
+// The inside of a run (FTR-INSIDE). A word a newer daemon added reads as `null`; a word that is not a string is a wrong shape.
+const PROCESS_ENDS: Readonly<Record<ProcessEndedBy, true>> = { run: true, orphan_cleanup: true };
+const wordOf = <T extends string>(words: Readonly<Record<T, unknown>>, v: unknown, f: string): T | null => knownWord(words, expectString(v, f));
+
+/** A count the CLI did not give is absent or `null`, never 0. */
+function parseSubRunTokens(v: unknown, f: string): SubRunTokens {
+  const r = expectRecord(v, f), n = (k: string): number | null => expectNullableNumber(r[k], `${f}.${k}`);
+  return {
+    ...(r['input_tokens'] !== undefined ? { input_tokens: n('input_tokens') } : {}), ...(r['output_tokens'] !== undefined ? { output_tokens: n('output_tokens') } : {}),
+    ...(r['cached_input_tokens'] !== undefined ? { cached_input_tokens: n('cached_input_tokens') } : {}),
+    ...(r['cache_write_tokens'] !== undefined ? { cache_write_tokens: n('cache_write_tokens') } : {}),
+    ...(r['reasoning_tokens'] !== undefined ? { reasoning_tokens: n('reasoning_tokens') } : {}), ...(r['total_tokens'] !== undefined ? { total_tokens: n('total_tokens') } : {}),
+    ...(r['cost_usd'] !== undefined ? { cost_usd: n('cost_usd') } : {}),
+  };
+}
+export function parseSubRunRecord(v: unknown, f: string = 'SubRunRecord'): SubRunRead {
+  const r = expectRecord(v, f), s = (k: string): string | null => expectNullableString(r[k], `${f}.${k}`);
+  const n = (k: string): number | null => expectNullableNumber(r[k], `${f}.${k}`), tokens = r['tokens'];
+  return {
+    id: expectString(r['id'], `${f}.id`), invocation_id: expectString(r['invocation_id'], `${f}.invocation_id`), depth: expectNumber(r['depth'], `${f}.depth`),
+    state: wordOf(SUB_RUN_STATE_WORDS, r['state'], `${f}.state`), mode: wordOf(SUB_RUN_MODE_WORDS, r['mode'], `${f}.mode`),
+    started_at_utc_ms: expectNumber(r['started_at_utc_ms'], `${f}.started_at_utc_ms`), tokens_incomplete: expectBoolean(r['tokens_incomplete'], `${f}.tokens_incomplete`),
+    ...(r['parent_sub_run_id'] !== undefined ? { parent_sub_run_id: s('parent_sub_run_id') } : {}), ...(r['cli_ref'] !== undefined ? { cli_ref: s('cli_ref') } : {}),
+    ...(r['kind'] !== undefined ? { kind: s('kind') } : {}), ...(r['name'] !== undefined ? { name: s('name') } : {}),
+    ...(r['library_item_id'] !== undefined ? { library_item_id: s('library_item_id') } : {}), ...(r['task'] !== undefined ? { task: s('task') } : {}),
+    ...(r['prompt'] !== undefined ? { prompt: s('prompt') } : {}), ...(r['result'] !== undefined ? { result: s('result') } : {}),
+    ...(r['ended_at_utc_ms'] !== undefined ? { ended_at_utc_ms: n('ended_at_utc_ms') } : {}), ...(r['model'] !== undefined ? { model: s('model') } : {}),
+    ...(tokens !== undefined ? { tokens: tokens === null ? null : parseSubRunTokens(tokens, `${f}.tokens`) } : {}),
+    ...(r['tool_calls'] !== undefined ? { tool_calls: n('tool_calls') } : {}),
+  };
+}
+export function parseRunProcessRecord(v: unknown, f: string = 'RunProcessRecord'): RunProcessRead {
+  const r = expectRecord(v, f), endedBy = r['ended_by'];
+  return {
+    pid: expectNumber(r['pid'], `${f}.pid`), kind: wordOf(PROCESS_KIND_WORDS, r['kind'], `${f}.kind`), command: expectString(r['command'], `${f}.command`),
+    first_seen_utc_ms: expectNumber(r['first_seen_utc_ms'], `${f}.first_seen_utc_ms`), last_seen_utc_ms: expectNumber(r['last_seen_utc_ms'], `${f}.last_seen_utc_ms`),
+    left_running: expectBoolean(r['left_running'], `${f}.left_running`),
+    ...(r['parent_pid'] !== undefined ? { parent_pid: expectNullableNumber(r['parent_pid'], `${f}.parent_pid`) } : {}),
+    ...(r['start_token'] !== undefined ? { start_token: expectNullableString(r['start_token'], `${f}.start_token`) } : {}),
+    ...(endedBy !== undefined ? { ended_by: endedBy === null ? null : wordOf(PROCESS_ENDS, endedBy, `${f}.ended_by`) } : {}),
+  };
+}
+function parseSubAgentUsage(v: unknown, f: string): SubAgentUsageRead {
+  const r = expectRecord(v, f), tokens = r['tokens'];
+  return {
+    sub_agents: expectNumber(r['sub_agents'], `${f}.sub_agents`), reported: expectNumber(r['reported'], `${f}.reported`),
+    accounting: wordOf(SUB_AGENT_TOKEN_WORDS, r['accounting'], `${f}.accounting`),
+    ...(tokens !== undefined ? { tokens: tokens === null ? null : parseSubRunTokens(tokens, `${f}.tokens`) } : {}),
+  };
+}
+export function parseInvocationInsideResponse(raw: unknown, f: string = 'InvocationInsideResponse'): InvocationInsideRead {
+  const r = expectRecord(raw, f), usage = r['usage'];
+  return {
+    invocation_id: expectString(r['invocation_id'], `${f}.invocation_id`), recorded: expectBoolean(r['recorded'], `${f}.recorded`),
+    cli_reports_sub_agents: expectBoolean(r['cli_reports_sub_agents'], `${f}.cli_reports_sub_agents`),
+    started_while_off: expectBoolean(r['started_while_off'], `${f}.started_while_off`), processes_more: expectNumber(r['processes_more'], `${f}.processes_more`),
+    ...(r['sub_runs'] !== undefined ? { sub_runs: expectArray(r['sub_runs'], `${f}.sub_runs`).map((x, i) => parseSubRunRecord(x, `${f}.sub_runs[${String(i)}]`)) } : {}),
+    ...(usage !== undefined ? { usage: usage === null ? null : parseSubAgentUsage(usage, `${f}.usage`) } : {}),
+    ...(r['consult_invocation_ids'] !== undefined ? { consult_invocation_ids: expectStringArray(r['consult_invocation_ids'], `${f}.consult_invocation_ids`) } : {}),
+    ...(r['processes'] !== undefined ? { processes: expectArray(r['processes'], `${f}.processes`).map((x, i) => parseRunProcessRecord(x, `${f}.processes[${String(i)}]`)) } : {}),
+  };
+}
+export function parseSubRunDetailResponse(raw: unknown, f: string = 'SubRunDetailResponse'): SubRunDetailRead {
+  const r = expectRecord(raw, f);
+  return {
+    sub_run: parseSubRunRecord(r['sub_run'], `${f}.sub_run`),
+    ...(r['prompt_blob'] !== undefined ? { prompt_blob: parseBlobRef(r['prompt_blob'], `${f}.prompt_blob`) } : {}),
+    ...(r['result_blob'] !== undefined ? { result_blob: parseBlobRef(r['result_blob'], `${f}.result_blob`) } : {}),
+    ...(r['tool_calls'] !== undefined ? { tool_calls: expectArray(r['tool_calls'], `${f}.tool_calls`).map((c, i) => parseLiveToolCall(c, `${f}.tool_calls[${String(i)}]`)) } : {}),
+    ...(r['transcript'] !== undefined ? { transcript: expectNullableString(r['transcript'], `${f}.transcript`) } : {}),
+    ...(r['transcript_blob'] !== undefined ? { transcript_blob: parseBlobRef(r['transcript_blob'], `${f}.transcript_blob`) } : {}),
   };
 }

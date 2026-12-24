@@ -394,6 +394,7 @@ pub(crate) async fn commit_documents(
     documents: &BTreeMap<String, Vec<u8>>,
     message: &str,
     env: &IdentityEnv,
+    hook_env: Option<&[String]>,
 ) -> ContractResult<Option<String>> {
     for path in documents.keys() {
         let into_git = Path::new(path)
@@ -423,7 +424,7 @@ pub(crate) async fn commit_documents(
     ];
     git(repo, [&add[..], &place[..]].concat()).await?;
     // A refused commit leaves HEAD where it was; removing the worktree drops what was written.
-    let made = commit_in(repo, &dest, documents, message, env).await;
+    let made = commit_in(repo, &dest, documents, message, env, hook_env).await;
     guard.dest = None;
     discard_worktree(repo, &dest).await;
     let Some(commit) = made? else {
@@ -448,6 +449,7 @@ async fn commit_in(
     documents: &BTreeMap<String, Vec<u8>>,
     message: &str,
     env: &IdentityEnv,
+    hook_env: Option<&[String]>,
 ) -> ContractResult<Option<String>> {
     let mut written: Vec<&str> = Vec::new();
     for (path, content) in documents {
@@ -490,6 +492,7 @@ async fn commit_in(
             &message,
         ],
         &env.vars(),
+        hook_env,
     )
     .await?;
     if out.code != Some(0) {

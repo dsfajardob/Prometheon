@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { Session } from '@prometheon/contracts';
+import type { InvocationRecord, Session } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
   computeSessionUsage,
@@ -14,6 +14,9 @@ import {
   formatTokensInteger,
   formatUsd,
 } from './sessionFormatters';
+import { SessionInvocationContext } from './SessionWorkspace';
+
+const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
 export interface UsageViewProps {
   readonly session: Session;
@@ -28,9 +31,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
     () => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
     [harnesses, agents],
   );
+  // The session's runs, read by the workspace; the chat's replies are among them.
+  const invocations = useContext(SessionInvocationContext)?.invocations ?? NO_INVOCATIONS;
   const usage = useMemo(
-    () => computeSessionUsage(session, priceOf),
-    [session, priceOf],
+    () => computeSessionUsage(session, priceOf, invocations, agents),
+    [session, priceOf, invocations, agents],
   );
   const totalTokens = usage.inputTokens + usage.outputTokens;
 

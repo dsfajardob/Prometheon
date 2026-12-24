@@ -5,7 +5,7 @@ import { createSpec002ApiClient, describeSessionStand, useSessionStore } from '@
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { WorkspacePages } from '../pages/WorkspacePages';
 import { createDefaultPluginRegistry } from '../registry';
-import { formatLocalDateTimeStamp } from '../session/sessionFormatters';
+import { formatDateTimeStamp } from '../session/sessionFormatters';
 import { ProjectSessionsTab } from './ProjectSessionsTab';
 
 const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
@@ -62,7 +62,7 @@ describe("the project's session lists say where and why a session stopped (1440x
   it('a session between rounds shows "Between rounds" and when the next one starts', () => {
     const nextAt = NOW + 42_000;
     renderBoth(session({ status: 'BetweenRounds', repeat_state: { next_round_at_utc_ms: nextAt } }));
-    const text = `Round 4 starts ${formatLocalDateTimeStamp(nextAt)}`;
+    const text = `Round 4 starts ${formatDateTimeStamp(nextAt)}`;
     expect(screen.getByTestId('project-session-status-ses_s').textContent).toBe('Between rounds');
     expect(stand()).toBe(text);
     expect(screen.getByTestId('page-dashboard').textContent).toContain('Between rounds');

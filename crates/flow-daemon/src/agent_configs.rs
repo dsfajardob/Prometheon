@@ -27,6 +27,7 @@ use flow_contracts::{
 use flow_engine::{
     TurnRoundFlowEngine,
     agent_profile_rules::{loop_guard_errors, validate_output_contract},
+    validate_coordinator_commands,
 };
 use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
@@ -141,6 +142,7 @@ pub fn export_agent_config_file(
     Some(AgentConfigFile {
         extra: Default::default(),
         plugins: ui_meta.and_then(|meta| meta.plugins.clone()),
+        coordinator_commands: ui_meta.and_then(|meta| meta.coordinator_commands.clone()),
         schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -211,6 +213,8 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
     Some(AgentConfigFile {
         extra: Default::default(),
         plugins: ui.and_then(|m| m.plugins.clone()),
+        // A custom program runs no CLI, so it cannot coordinate.
+        coordinator_commands: None,
         schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -286,6 +290,9 @@ pub fn agent_profile_from_config_file(
     let trimmed_role = cfg.role.trim();
     if trimmed_role.is_empty() {
         return Err("agent config 'role' must not be empty".to_owned());
+    }
+    if let Some(err) = validate_coordinator_commands(cfg).into_iter().next() {
+        return Err(err.message);
     }
     if cfg.runtime_kind.as_deref() == Some("custom_program") {
         let src = cfg
@@ -444,6 +451,7 @@ pub fn agent_profile_from_config_file(
             avatar_file: None,
             plugins: cfg.plugins.clone(),
             source_plugin_id: None,
+            coordinator_commands: cfg.coordinator_commands.clone(),
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -466,6 +474,7 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
     .into_iter()
     .chain(typed_fallback_id_errors("", typed))
     .chain(loop_guard_errors(config.loop_guard.as_ref()))
+    .chain(validate_coordinator_commands(config))
     .next()
     {
         return Err(invalid(err.message));
@@ -1890,6 +1899,11 @@ mod tests {
         meta.sort_index = Some(7);
         meta.brain_write = true;
         meta.avatar_file = Some("agt_starter_frontend.avatar.png".to_owned());
+        let commands = Some(vec![
+            flow_contracts::CoordinatorCommandKind::PauseSession,
+            flow_contracts::CoordinatorCommandKind::CreateCard,
+        ]);
+        meta.coordinator_commands.clone_from(&commands);
         profile.ui_meta = Some(meta);
 
         let exported = export_agent_config_file(&profile, registry.as_ref())
@@ -1904,6 +1918,7 @@ mod tests {
         );
         assert_eq!(exported.sort_index, Some(7));
         assert_eq!(exported.brain_write, Some(true));
+        assert_eq!(exported.coordinator_commands, commands);
 
         let parsed: AgentConfigFile = serde_json::from_str(&serde_json::to_string(&exported)?)?;
         let rebuilt = agent_profile_from_config_file(&parsed, registry.as_ref(), 42)
@@ -1919,7 +1934,16 @@ mod tests {
         );
         assert_eq!(rebuilt_meta.sort_index, Some(7));
         assert!(rebuilt_meta.brain_write);
+        assert_eq!(rebuilt_meta.coordinator_commands, commands);
         assert_eq!(rebuilt_meta.avatar_file, None);
+        // A custom program cannot declare commands: refused on file load and on write.
+        let mut custom = parsed.clone();
+        custom.runtime_kind = Some("custom_program".to_owned());
+        custom.source_path = Some("agent.py".to_owned());
+        let names_field = |msg: String| msg.contains("coordinator_commands");
+        let loaded = agent_profile_from_config_file(&custom, registry.as_ref(), 42);
+        assert!(loaded.is_err_and(names_field));
+        assert!(agent_file_body(&custom, None).is_err_and(|err| names_field(err.to_string())));
 
         let merged = preserve_agent_app_state(&profile, rebuilt.clone(), parsed.brain_write);
         assert_eq!(

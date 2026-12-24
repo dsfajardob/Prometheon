@@ -90,6 +90,8 @@ impl CustomProgramStdinPayload {
 pub struct CustomProgramRequest {
     pub node_id: NodeId,
     pub source_path: PathBuf,
+    /// Every variable the program inherits, by name: what the daemon's filter passed of its
+    /// declared names and its basics ([`custom_program_basic_env_names`]).
     pub declared_env_names: Vec<String>,
     pub timeout: Duration,
     pub payload: CustomProgramStdinPayload,
@@ -214,27 +216,29 @@ fn is_baseline_runtime_env(name: &str) -> bool {
             .any(|key| name.eq_ignore_ascii_case(key))
 }
 
-/// Populates minimal OS/uv runtime env plus declared variable names (zero-credential: never store values).
-fn apply_filtered_env(
-    cmd: &mut Command,
-    declared_env_names: &[String],
-    scratch_dir: Option<&Path>,
-) {
+/// The names of this process's variables a custom program needs to start: the OS essentials,
+/// every `UV_*` name and the Python tool names. The daemon's environment filter decides each.
+#[must_use]
+pub fn custom_program_basic_env_names() -> Vec<String> {
+    (std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))
+        .filter(|name| is_baseline_runtime_env(name))
+        .collect()
+}
+
+/// Exactly the names in `inherit` (a run: what the daemon's filter passed), or with `None` (a
+/// dependency install) the basics, then the scratch folder (zero-credential: never store values).
+fn apply_filtered_env(cmd: &mut Command, inherit: Option<&[String]>, scratch_dir: Option<&Path>) {
     cmd.env_clear();
-    for (key, value) in std::env::vars_os() {
-        if key.to_str().is_some_and(is_baseline_runtime_env) {
-            cmd.env(key, value);
+    let basics = inherit.is_none().then(custom_program_basic_env_names);
+    for name in inherit.or(basics.as_deref()).unwrap_or_default() {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
         }
     }
     if let Some(scratch) = scratch_dir {
         cmd.env("TMPDIR", scratch)
             .env("TEMP", scratch)
             .env("TMP", scratch);
-    }
-    for name in declared_env_names {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
-        }
     }
 }
 
@@ -292,7 +296,7 @@ async fn drain_bounded_stream<R>(
 struct ExecSpec<'a> {
     args: &'a [OsString],
     working_dir: &'a Path,
-    declared_env_names: &'a [String],
+    inherit: Option<&'a [String]>,
     scratch_dir: Option<&'a Path>,
     stdin_bytes: Option<Vec<u8>>,
     live_stderr: Option<(NodeId, mpsc::Sender<RawLogChunk>)>,
@@ -361,7 +365,7 @@ impl CustomProgramRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        apply_filtered_env(&mut cmd, spec.declared_env_names, spec.scratch_dir);
+        apply_filtered_env(&mut cmd, spec.inherit, spec.scratch_dir);
         configure_process_group(&mut cmd);
 
         let started = Instant::now();
@@ -453,7 +457,7 @@ impl CustomProgramRunner {
                 ExecSpec {
                     args: &args,
                     working_dir: &payload.paths.working_dir,
-                    declared_env_names: &req.declared_env_names,
+                    inherit: Some(&req.declared_env_names),
                     scratch_dir: Some(&payload.paths.scratch_dir),
                     stdin_bytes: Some(stdin_bytes),
                     live_stderr: Some((req.node_id, log_tx)),
@@ -523,7 +527,7 @@ impl CustomProgramRunner {
                     ExecSpec {
                         args: &args,
                         working_dir,
-                        declared_env_names: &[],
+                        inherit: None,
                         scratch_dir: None,
                         stdin_bytes: None,
                         live_stderr: None,

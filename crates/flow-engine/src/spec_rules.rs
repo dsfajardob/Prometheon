@@ -887,6 +887,8 @@ mod tests {
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }
     }
 
@@ -1253,6 +1255,7 @@ mod tests {
                         inputs: None,
                         allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::new("step_1"),
                         order_index: 1,
                         title: "Phase Alpha".to_owned(),
@@ -1283,6 +1286,7 @@ mod tests {
                         inputs: None,
                         allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::new("step_2"),
                         order_index: 2,
                         title: "Phase Beta".to_owned(),

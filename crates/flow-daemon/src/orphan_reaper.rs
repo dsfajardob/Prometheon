@@ -16,12 +16,12 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunId,
-    RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
-    TurnActivityItem, WorkspacePaths, WorktreeDriver, generate_prefixed_ulid, now_utc_ms,
-    traits::ProcessRegistrySink,
+    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision,
+    OsProcessIdentity, ProcessEndedBy, RunId, RunProcessRecord, RunStatus, SessionEvent, SessionId,
+    TrackedProcessRecord, TrackedProcessState, TurnActivityItem, WorkspacePaths, WorktreeDriver,
+    generate_prefixed_ulid, now_utc_ms, traits::ProcessRegistrySink,
 };
-use flow_engine::classify_tracked_process;
+use flow_engine::{classify_tracked_process, describe_process};
 use flow_git_cas::{GitWorktreeDriver, list_expired_leases};
 use flow_harnesses::{inspect_process_identity, is_process_alive, terminate_process_group};
 use tokio::{
@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::DaemonError,
+    inside_db::LeftRunningProcess,
     lock::{DirLockError, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock},
     run_manager::RunManager,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceStores},
@@ -238,6 +239,8 @@ pub struct OrphanSweepReport {
     pub cleaned_scratch_dirs: usize,
     pub pruned_leases: usize,
     pub cleaned_dead_locks: usize,
+    /// Processes that a run left running, ended by the pass (`ended_by: orphan_cleanup`).
+    pub ended_left_running: usize,
 }
 
 impl OrphanSweepReport {
@@ -249,6 +252,7 @@ impl OrphanSweepReport {
         self.cleaned_scratch_dirs += o.cleaned_scratch_dirs;
         self.pruned_leases += o.pruned_leases;
         self.cleaned_dead_locks += o.cleaned_dead_locks;
+        self.ended_left_running += o.ended_left_running;
     }
 }
 
@@ -397,6 +401,7 @@ async fn workspace_needs_sweep(
         || list_expired_leases(db.pool(), now_utc_ms())
             .await
             .is_ok_and(|l| !l.is_empty())
+        || has_left_running_to_end(db, active_source).await
     {
         return true;
     }
@@ -592,6 +597,13 @@ async fn sweep_workspace_db_with_source(
     )
     .await?;
 
+    report.ended_left_running = end_left_running_processes(db, active_source, grace_ms)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "processes left running were not checked");
+            0
+        });
+
     let expired_before = list_expired_leases(db.pool(), now_utc_ms())
         .await
         .map_or(0, |r| r.len());
@@ -685,6 +697,118 @@ async fn interrupt_crashed_runs_live(
         }
     }
     Ok(interrupted)
+}
+
+/// Since when a start token names one process only. A Linux token counts clock ticks since boot,
+/// so it holds within the current boot (`btime` of `/proc/stat`); a macOS or Windows token is a
+/// creation time and always holds. `None`: the boot time cannot be read, so no token is trusted.
+fn start_tokens_hold_since_utc_ms() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        stat.lines()
+            .find_map(|line| line.strip_prefix("btime "))
+            .and_then(|secs| secs.trim().parse::<i64>().ok())
+            .map(|secs| secs.saturating_mul(1_000))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(i64::MIN)
+    }
+}
+
+/// Pure. Whether `live`, what the OS gives now for the pid of `row`, is the very process its run
+/// left running, so that ending its group ends that process and nothing else: the row says left
+/// running and not yet ended by this pass; the OS gives the same start token and the same program
+/// name, and both are known; the row was last seen while its token held (`tokens_hold_since`);
+/// and the process leads its own group (one that left its run's group does, by `setsid` or
+/// `setpgid`; one that does not is never ended, as its group is not its own).
+fn is_process_left_running(
+    row: &RunProcessRecord,
+    live: Option<&OsProcessIdentity>,
+    tokens_hold_since_utc_ms: i64,
+) -> bool {
+    let Some(live) = live else {
+        return false;
+    };
+    let token = row.start_token.as_deref().filter(|t| !t.is_empty());
+    let program = live
+        .executable
+        .as_deref()
+        .map(|exe| describe_process(exe, false, &[]).1);
+    row.left_running
+        && row.ended_by != Some(ProcessEndedBy::OrphanCleanup)
+        && row.last_seen_utc_ms >= tokens_hold_since_utc_ms
+        && token.is_some()
+        && live.start_token.as_deref() == token
+        && !row.command.is_empty()
+        && program.as_deref() == Some(row.command.as_str())
+        && live.pid == row.pid
+        && live.pgid == Some(row.pid)
+}
+
+fn may_end_left_running(
+    left: &LeftRunningProcess,
+    active: &BTreeSet<RunId>,
+    tokens_hold_since_utc_ms: i64,
+) -> bool {
+    let live = inspect_process_identity(left.process.pid);
+    !active.contains(&left.run_id)
+        && is_process_left_running(&left.process, live.as_ref(), tokens_hold_since_utc_ms)
+}
+
+/// Whether a process that a run left running may be ended in this workspace now (read-only).
+async fn has_left_running_to_end(db: &WorkspaceDb, active_source: ActiveRunsSource<'_>) -> bool {
+    let Ok(rows) = db.list_left_running_processes().await else {
+        return false;
+    };
+    let Some(since) = start_tokens_hold_since_utc_ms().filter(|_| !rows.is_empty()) else {
+        return false;
+    };
+    let active = active_source.read().await;
+    rows.iter()
+        .any(|left| may_end_left_running(left, &active, since))
+}
+
+/// Ends the processes that runs no longer going on left running (FTR-INSIDE) and marks each row
+/// `ended_by: orphan_cleanup` once the OS no longer gives that process for its pid. Each process
+/// is checked by [`is_process_left_running`] right before its group is ended. A row whose process
+/// is gone, whose pid now names another process (another start token or program) or that has no
+/// start token is left exactly as it is: with `ended_by` empty it says that its process ended by
+/// itself or still runs, and with `run` the forecast of its run's cleanup stands.
+async fn end_left_running_processes(
+    db: &WorkspaceDb,
+    active_source: ActiveRunsSource<'_>,
+    grace_ms: u64,
+) -> Result<usize, DaemonError> {
+    let rows = db.list_left_running_processes().await?;
+    let Some(since) = start_tokens_hold_since_utc_ms().filter(|_| !rows.is_empty()) else {
+        return Ok(0);
+    };
+    let mut ended = 0;
+    for left in rows {
+        let pid = left.process.pid;
+        if !may_end_left_running(&left, &active_source.read().await, since) {
+            continue;
+        }
+        if let Err(e) = terminate_process_group(pid, grace_ms).await {
+            tracing::warn!(pid, error = %e, "failed to end a process its run left running");
+            continue;
+        }
+        let token = inspect_process_identity(pid).and_then(|live| live.start_token);
+        if token.is_some() && token == left.process.start_token {
+            tracing::warn!(pid, "a process its run left running did not end");
+            continue;
+        }
+        if db
+            .mark_run_process_ended(&left, ProcessEndedBy::OrphanCleanup)
+            .await?
+        {
+            tracing::info!(pid, program = %left.process.command, "ended a process its run left running");
+            ended += 1;
+        }
+    }
+    Ok(ended)
 }
 
 async fn record_orphan_terminated_activity(
@@ -797,4 +921,142 @@ async fn collect_sweepable_scratch_dirs(
         out.push((scratch, run_id));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{OsProcessIdentity, ProcessEndedBy, ProcessKind, RunProcessRecord};
+
+    use super::is_process_left_running;
+
+    fn row(
+        token: Option<&str>,
+        command: &str,
+        ended_by: Option<ProcessEndedBy>,
+    ) -> RunProcessRecord {
+        RunProcessRecord {
+            pid: 4242,
+            parent_pid: None,
+            start_token: token.map(str::to_owned),
+            kind: ProcessKind::Program,
+            command: command.to_owned(),
+            first_seen_utc_ms: 1_000,
+            last_seen_utc_ms: 2_000,
+            left_running: true,
+            ended_by,
+        }
+    }
+
+    fn live(token: &str, exe: &str, pgid: u32) -> OsProcessIdentity {
+        OsProcessIdentity {
+            pid: 4242,
+            pgid: Some(pgid),
+            start_token: Some(token.to_owned()),
+            started_at_utc_ms: None,
+            executable: Some(exe.to_owned()),
+        }
+    }
+
+    #[test]
+    fn only_the_same_token_and_program_of_a_group_leader_is_ended() {
+        let same = live("17.000042", "sleep", 4242);
+        let not_left = RunProcessRecord {
+            left_running: false,
+            ..row(Some("17.000042"), "sleep", None)
+        };
+        let cases: [(&str, RunProcessRecord, Option<OsProcessIdentity>, i64, bool); 11] = [
+            (
+                "the same process",
+                row(Some("17.000042"), "sleep", None),
+                Some(same.clone()),
+                0,
+                true,
+            ),
+            (
+                "forecast run, still alive",
+                row(Some("17.000042"), "sleep", Some(ProcessEndedBy::Run)),
+                Some(same.clone()),
+                0,
+                true,
+            ),
+            (
+                "no start token",
+                row(None, "sleep", None),
+                Some(same.clone()),
+                0,
+                false,
+            ),
+            (
+                "an empty start token",
+                row(Some(""), "sleep", None),
+                Some(live("", "sleep", 4242)),
+                0,
+                false,
+            ),
+            (
+                "the pid is gone",
+                row(Some("17.000042"), "sleep", None),
+                None,
+                0,
+                false,
+            ),
+            (
+                "another process now",
+                row(Some("17.000042"), "sleep", None),
+                Some(live("99.000001", "sleep", 4242)),
+                0,
+                false,
+            ),
+            (
+                "another program now",
+                row(Some("17.000042"), "sleep", None),
+                Some(live("17.000042", "node", 4242)),
+                0,
+                false,
+            ),
+            (
+                "no program name kept",
+                row(Some("17.000042"), "", None),
+                Some(same.clone()),
+                0,
+                false,
+            ),
+            (
+                "last seen before this boot",
+                row(Some("17.000042"), "sleep", None),
+                Some(same.clone()),
+                2_001,
+                false,
+            ),
+            (
+                "not its own group",
+                row(Some("17.000042"), "sleep", None),
+                Some(live("17.000042", "sleep", 77)),
+                0,
+                false,
+            ),
+            (
+                "already ended by the pass",
+                row(
+                    Some("17.000042"),
+                    "sleep",
+                    Some(ProcessEndedBy::OrphanCleanup),
+                ),
+                Some(same.clone()),
+                0,
+                false,
+            ),
+        ];
+        for (name, row, live, since, expected) in cases {
+            assert_eq!(
+                is_process_left_running(&row, live.as_ref(), since),
+                expected,
+                "{name}"
+            );
+        }
+        assert!(
+            !is_process_left_running(&not_left, Some(&same), 0),
+            "not left running"
+        );
+    }
 }

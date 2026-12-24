@@ -850,7 +850,7 @@ async fn stop_here_at_a_gate_says_where_the_session_stopped() -> TestResult {
     rig.wait(&sid, |s| s.status == SessionStatus::NeedsYou)
         .await?;
     let items = rig.get("/api/attention").await?;
-    let item = (items.as_array().into_iter().flatten())
+    let item = (items["items"].as_array().into_iter().flatten())
         .find(|i| i["session_id"] == json!(sid) && i["gate"].is_object())
         .ok_or("no gate")?;
     let gate_id = item["gate"]["gate_id"].as_str().ok_or("no gate id")?;

@@ -130,6 +130,14 @@ pub fn spec002_router() -> Router<AppState> {
             "/agents/{id}",
             get(get_agent).put(update_agent).delete(delete_agent),
         )
+        .route(
+            "/projects/{id}/environment",
+            get(crate::env_policy::get_environment).put(crate::env_policy::put_environment),
+        )
+        .route(
+            "/projects/{id}/environment/preview",
+            get(crate::env_policy::get_environment_preview),
+        )
 }
 
 fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder {
@@ -2237,9 +2245,15 @@ async fn update_agent(
         .ui_meta
         .as_ref()
         .and_then(|meta| meta.avatar_file.clone());
+    let existing_commands =
+        (existing.ui_meta.as_ref()).and_then(|m| m.coordinator_commands.clone());
     let ui_meta = match req.ui_meta {
         Some(mut next) => {
             next.avatar_file = existing_avatar_file;
+            // The agent form sends no commands: left out keeps them, a list replaces them.
+            if next.coordinator_commands.is_none() {
+                next.coordinator_commands = existing_commands;
+            }
             Some(next)
         }
         None => existing.ui_meta,

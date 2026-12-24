@@ -108,7 +108,7 @@ async fn wait_for(
 /// The id of an open gate of `sid` other than `not`.
 async fn wait_gate(d: &RunningDaemon, sid: &SessionId, not: Option<&Value>) -> TestResult<Value> {
     let open = |items: &Value| {
-        (items.as_array().into_iter().flatten()).find_map(|i| {
+        (items["items"].as_array().into_iter().flatten()).find_map(|i| {
             let gate = &i["gate"]["gate_id"];
             (i["session_id"] == json!(sid) && gate.is_string() && Some(gate) != not)
                 .then(|| gate.clone())
@@ -637,7 +637,7 @@ impl Chain {
     async fn gate(&self, seen: &mut Vec<Value>) -> TestResult<Value> {
         let sid = json!(self.s.id);
         let open = |items: &Value| {
-            (items.as_array().into_iter().flatten()).find_map(|i| {
+            (items["items"].as_array().into_iter().flatten()).find_map(|i| {
                 let gate = &i["gate"];
                 let id = &gate["gate_id"];
                 (i["session_id"] == sid && id.is_string() && !seen.contains(id))

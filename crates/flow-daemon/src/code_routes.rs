@@ -23,9 +23,9 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunResponse, FlowId, FlowValue, NodeId,
-    NodeKind, OutputKind, PortId, RunId, StepId, VersionedEntityKind, ports,
-    projects_agents::DataFieldDef,
+    CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunResponse, EnvScope, FlowId, FlowValue,
+    NodeId, NodeKind, OutputKind, PortId, ProjectEnvPolicy, RunId, StepId, VersionedEntityKind,
+    ports, projects_agents::DataFieldDef,
 };
 use flow_engine::{authored_graph, custom_program::is_valid_env_var_name};
 use flow_harnesses::{
@@ -45,6 +45,7 @@ use crate::{
         map_path_err,
     },
     definitions::ensure_no_secret,
+    env_policy::{EnvFor, process_env, workspace_process_env},
     error::DaemonError,
     flow_configs::{persist_flow_file_first, validate_flow_for_write, validate_safe_flow_id},
     routes::AppState,
@@ -190,12 +191,14 @@ async fn drain_reader(task: Option<JoinHandle<Vec<u8>>>) -> (Vec<u8>, bool) {
     }
 }
 
+/// The test run's command, with only the variables named in `inherited` of the daemon's
+/// environment.
 fn build_test_cmd(
     uv_bin: &Path,
     lang: CodeLanguage,
     script_path: &Path,
     workdir: &Path,
-    env_names: &[String],
+    inherited: &[String],
 ) -> Command {
     let mut cmd = match lang {
         CodeLanguage::Python => {
@@ -222,11 +225,7 @@ fn build_test_cmd(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
-    for key in RUNTIME_ENV
-        .iter()
-        .copied()
-        .chain(env_names.iter().map(String::as_str))
-    {
+    for key in inherited {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
         }
@@ -320,6 +319,27 @@ async fn test_run_code_node(
         )));
     }
 
+    // As in a run: its basics and what it declares, through the run environment filter, under
+    // the rules of the workspace it names (else the default rules).
+    let inherits: Vec<String> = (RUNTIME_ENV.iter().map(|n| (*n).to_owned()))
+        .chain(resolved.env_names.iter().cloned())
+        .collect();
+    let node = EnvFor {
+        scope: EnvScope::Agent,
+        agent_id: None,
+        keep_names: &resolved.env_names,
+        own_names: &[],
+        harness: None,
+        only: Some(&inherits),
+    };
+    let (catalog, registry) = (&state.environment.catalog, state.harness_registry.as_ref());
+    let root = (resolved.workspace_root.as_deref()).filter(|p| !p.as_os_str().is_empty());
+    let audit = match root {
+        Some(root) => (workspace_process_env(catalog, Some(registry), root, &node).await)
+            .map_err(DaemonError::Unprocessable)?,
+        None => process_env(catalog, Some(registry), &ProjectEnvPolicy::default(), &node),
+    };
+
     let tmp_dir = EphemeralTempDir::create().await?;
     let ext = match resolved.language {
         CodeLanguage::Python => "py",
@@ -357,7 +377,7 @@ async fn test_run_code_node(
         resolved.language,
         &script_path,
         tmp_dir.path(),
-        &resolved.env_names,
+        &audit.passed,
     );
     let started = Instant::now();
     let mut child = cmd

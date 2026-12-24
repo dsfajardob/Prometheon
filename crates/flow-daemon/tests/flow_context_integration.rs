@@ -504,7 +504,7 @@ async fn second_wrong_data_answer_fails_step_without_third_call_and_offers_retry
         let turn_id = &failed_sess.turns.first().ok_or("missing turn")?.id;
         let (att_st, att_val) = send(&d, Method::GET, "/api/attention", None).await?;
         assert_eq!(att_st, StatusCode::OK);
-        let items: Vec<AttentionItem> = serde_json::from_value(att_val)?;
+        let items: Vec<AttentionItem> = serde_json::from_value(att_val["items"].clone())?;
         assert!(
             items.iter().any(|i| {
                 i.session_id == failed_sess.id

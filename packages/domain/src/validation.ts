@@ -401,6 +401,22 @@ function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnos
   return err satisfies never;
 }
 
+/** Twin of the engine's `later_sources`: the steps whose output `stepId` takes although they run after it. */
+function laterSources(graph: FlowGraph, stepId: StepId, disabled: (n: FlowNode) => boolean): FlowTurnDef[] {
+  const order = [...(graph.ui_meta?.turns ?? [])].sort((a, b) => a.order_index - b.order_index);
+  const rank = new Map(order.map((s, i) => [s.id, i]));
+  const own = rank.get(stepId);
+  if (own === undefined) return [];
+  const stepOf = (id: NodeId): StepId | null => graph.nodes.find((n) => n.id === id && !disabled(n))?.ui_meta?.turn_id ?? null;
+  const later = new Set<StepId>();
+  for (const e of graph.edges) {
+    if (e.kind !== 'Forward' || e.interaction === 'Conversation' || e.interaction === 'NextRound' || stepOf(e.target_node) !== stepId) continue;
+    const from = stepOf(e.source_node);
+    if (from !== null && (rank.get(from) ?? -1) > own) later.add(from);
+  }
+  return order.filter((s) => later.has(s.id));
+}
+
 /** Twin of the engine's `custom_turns::step_problems`: the same codes and sentences, in its order. */
 function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): ValidationDiagnostic[] {
   const found: ValidationDiagnostic[] = [];
@@ -432,6 +448,9 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
       const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
         e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && !inside(e.source_node) && inside(e.target_node));
       if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`);
+    }
+    for (const later of laterSources(graph, step.id, disabled)) {
+      report('error', 'step_takes_later_output', `Step '${name}' takes the output of step '${trimStepText(later.title)}', which runs after it`);
     }
   }
   return found;

@@ -642,6 +642,29 @@ async fn narrowed(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult
     .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.to_string().contains("step_name_taken"), "{body}");
+    // A step moved after the step that takes its output refuses launch, naming both steps.
+    save_flow(
+        d,
+        "flw_moved",
+        json!([
+            {"id": "s_m1", "order_index": 2, "title": "Check risk", "description": ""},
+            {"id": "s_m2", "order_index": 1, "title": "Place order", "description": ""},
+        ]),
+        &[("n_m1", "B_STEP", "s_m1"), ("n_m2", "C_STEP", "s_m2")],
+        &[("start", "n_m1", "prompt"), ("n_m1", "n_m2", "prompt")],
+    )
+    .await?;
+    let (status, body) = send(
+        d,
+        Method::POST,
+        "/api/sessions",
+        json!({"project_id": project, "flow_id": "flw_moved", "title": "moved", "brief": "Ship it",
+            "yolo_enabled": true, "yolo": yolo_all(), "turns": [], "max_rounds": 1, "delivery_policy": "Manual"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let sentence = "Step 'Place order' takes the output of step 'Check risk', which runs after it";
+    assert!(body.to_string().contains(sentence), "{body}");
     Ok(())
 }
 

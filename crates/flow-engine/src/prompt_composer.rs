@@ -458,6 +458,8 @@ mod tests {
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }
     }
 

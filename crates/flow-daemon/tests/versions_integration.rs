@@ -266,6 +266,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("step_1"),
                 order_index: 0,
                 title: turn_title.to_owned(),
@@ -305,6 +306,9 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             repeat: None,
         }),
     }
@@ -473,6 +477,7 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             avatar_file: None,
             plugins: None,
             source_plugin_id: None,
+            coordinator_commands: None,
         });
     meta.avatar_file = Some("worker.png".to_owned());
     meta.archived = true;
