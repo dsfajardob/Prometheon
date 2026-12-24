@@ -300,9 +300,17 @@ async function readPipedStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// A 1x1 PNG. `write-png` appends its `mark`, so two marks make two different files.
+const SMALL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
 // FAKE_CLI_TOOL_CALLS names a JSON file of [command, arguments] pairs: each is called through
 // the `prometheon-tool` helper on PATH, as an agent would, and what it answered is appended to
-// `<file>.out` as one JSON line per run: [{ command, code, out }, ...].
+// `<file>.out` as one JSON line per run: [{ command, code, out }, ...]. The pair
+// ["write-png", { path, mark }] instead writes a small PNG at `path` in the working folder, as
+// an agent's own code would.
 function callToolsThroughHelper() {
   const file = process.env.FAKE_CLI_TOOL_CALLS;
   if (!file || !fs.existsSync(file)) {
@@ -310,6 +318,11 @@ function callToolsThroughHelper() {
   }
   const calls = JSON.parse(fs.readFileSync(file, 'utf8'));
   const answers = calls.map(([command, args]) => {
+    if (command === 'write-png') {
+      fs.mkdirSync(path.dirname(args.path), { recursive: true });
+      fs.writeFileSync(args.path, Buffer.concat([SMALL_PNG, Buffer.from(String(args.mark ?? ''))]));
+      return { command, code: 0, out: 'written' };
+    }
     const run = spawnSync('prometheon-tool', [command, JSON.stringify(args ?? {})], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
