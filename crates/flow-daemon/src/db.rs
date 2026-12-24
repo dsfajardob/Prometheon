@@ -1784,6 +1784,22 @@ impl AssetStore for PersistingAssetStore {
             .await
     }
 
+    async fn put_file_bounded(
+        &self,
+        source_path: &Path,
+        max_bytes: u64,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        self.persist_saved(
+            self.inner
+                .put_file_bounded(source_path, max_bytes, kind, mime, producer)
+                .await?,
+        )
+        .await
+    }
+
     async fn put_bytes(
         &self,
         bytes: &[u8],
@@ -2026,6 +2042,26 @@ mod tests {
             .await?;
         let fetched = ws_db.get_asset_metadata(&handle.hash).await?;
         assert_eq!(fetched, Some(handle));
+
+        // A bounded put writes its row as `put_file` does; a refused one writes none.
+        let file = ws_tmp.path().join("hero.png");
+        tokio::fs::write(&file, b"bounded bytes").await?;
+        let node = NodeId::from("in_1");
+        let kept = store
+            .put_file_bounded(&file, 13, AssetKind::Image, "image/png", &node)
+            .await?;
+        assert_eq!(ws_db.get_asset_metadata(&kept.hash).await?, Some(kept));
+        tokio::fs::write(&file, b"bounded bytes, now longer").await?;
+        let refused = store
+            .put_file_bounded(&file, 13, AssetKind::Image, "image/png", &node)
+            .await;
+        assert!(refused.is_err());
+        let longer = Blake3Hash::new(
+            blake3::hash(b"bounded bytes, now longer")
+                .to_hex()
+                .to_string(),
+        );
+        assert_eq!(ws_db.get_asset_metadata(&longer).await?, None);
 
         Ok(())
     }
