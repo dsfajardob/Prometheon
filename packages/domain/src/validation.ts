@@ -1,5 +1,5 @@
 import {
-  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, repeatProblems,
+  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName, repeatProblems,
   repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
@@ -584,11 +584,12 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
-  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
+  // Then where a step marked before or after the card rounds stands (twin of `mixed_flow::mixed_step_problems`).
+  for (const d of [...stepProblems(graph, off), ...mixedStepProblems(turns), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
-    for (const p of repeatProblems(repeat, turns.some((t) => t.step_mode === 'per_card_loop'))) push('error', p.code, repeatProblemText(p));
+    for (const p of repeatProblems(repeat, flowHasCardSteps(turns))) push('error', p.code, repeatProblemText(p));
     for (const d of breakRuleProblems(repeat.rules ?? [], nodeContracts(graph, agentMap, off))) (d.severity === 'error' ? errors : warnings).push(d);
   }
   for (const turn of turns) {
