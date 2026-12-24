@@ -65,3 +65,4 @@ export * from './questionStore';
 export * from './liveProgress';
 export * from './insideRun';
 export * from './insideApiClient';
+export * from './assetCatalogApiClient';
