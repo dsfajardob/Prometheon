@@ -12,6 +12,8 @@
 // - `HOLD_IN_ROUND <n> WHILE <path>`: in round n it writes `<path>.held` (its run key) and waits
 //   while <path> exists, at most 60 seconds.
 // - `LOG_CALLS <path>`: it appends its run key to <path>, one line a call.
+// - `ANSWER_IN_ROUND <n> <text>`: in round n it answers <text>, the rest of that line, with
+//   KEY_SHAPED replaced by a key-shaped text it builds (no test file holds one).
 // Without a run key (a call outside a session's step) it answers `ok`.
 import fs from 'node:fs';
 
@@ -64,6 +66,11 @@ async function main() {
   if (fail && Number(fail[1]) === round) {
     process.stderr.write(`[fake-rounds-team] ${node} fails in round ${round}\n`);
     process.exitCode = 1;
+    return;
+  }
+  const answer = [...prompt.matchAll(/ANSWER_IN_ROUND (\d+) (.+)/g)].find((m) => Number(m[1]) === round);
+  if (answer) {
+    emitClaude(answer[2].replaceAll('KEY_SHAPED', `${'sk-ant-'}api03-${'a1'.repeat(16)}`));
     return;
   }
   const handed = [...new Set(prompt.match(/\b[a-z_]+@\d+(?:\+in)?/g) ?? [])];

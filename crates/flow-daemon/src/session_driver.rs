@@ -35,12 +35,15 @@ use flow_contracts::{
     session_short_hash,
 };
 use flow_contracts::{
-    LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
+    BreakRule, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
 };
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
+    break_rules::eval_break_rules,
     coordinator::continuations_restarting_with_loop,
-    evaluate_added_paths, output_check_for, review_feeders,
+    evaluate_added_paths,
+    flow_context::context_snapshot,
+    output_check_for, review_feeders,
     session_engine::{
         advice::{AdviserAdvice, AdviserVerdict, advisers, yolo_may_approve},
         card_loop::{
@@ -63,9 +66,12 @@ use flow_engine::{
             follow_ups, integration_card, integration_due, integration_end, integration_step,
             regression_of,
         },
-        lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
+        lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
-        rounds::{limit_reason, resolved_repeat, round_ending, round_plan},
+        rounds::{
+            AfterStep, RoundPlan, StepFacts, after_step, limit_reason, resolved_repeat,
+            round_ending, round_plan,
+        },
         routing::{
             card_run_graph, checks_owners, compute_round_team, merge_round_team,
             resolve_fix_card_owner, route_of,
@@ -104,8 +110,10 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
+    round_outputs::load_checked_round_samples,
     rounds_db::round_tokens,
     run_manager::{PickUp, RunLaunch, RunManager},
+    secret_scan::detect_secret_pattern,
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
@@ -667,6 +675,10 @@ struct Driver {
     turn_progress: BTreeMap<TurnId, (u32, u32)>,
     /// When the next round is due, while the session waits between two rounds.
     wake_at: Option<i64>,
+    /// The break rules of the repeat the session runs (ROUND-03C).
+    rules: Vec<BreakRule>,
+    /// Why a rule or a limit ends the session: written with its end.
+    stop: Option<SessionStop>,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -1073,7 +1085,7 @@ impl Driver {
             && self.state.repeating().is_some()
             && self.state.ended_round != Some(self.state.round);
         if cut_round {
-            Box::pin(self.close_round(self.state.round, RoundEnding::Stopped)).await?;
+            Box::pin(self.close_round(self.state.round, RoundEnding::Stopped, None)).await?;
         }
         Ok(())
     }
@@ -1331,6 +1343,9 @@ impl Driver {
                 self.settings = Some(settings);
             }
         }
+        if let Some(end) = Box::pin(self.rules_and_limits(&session)).await? {
+            return Ok(vec![end]);
+        }
         let commands = match self.settings.clone().filter(|_| session.yolo_enabled) {
             None => {
                 // YOLO off: a plan limit it saw earlier parks nothing.
@@ -1346,6 +1361,108 @@ impl Driver {
             self.edit(|_| {}).await?;
         }
         Ok(commands)
+    }
+
+    /// Break rules and limits between two steps of a session that repeats (ROUND-03C), only
+    /// when its plan has a rule or a limit. Read from what is stored (the values its steps
+    /// returned this round and the round before, its turns' tokens, its time since it was
+    /// created, pauses included), so a restart loses nothing: the same rule decides again.
+    /// Nothing is checked while a step runs or has not completed yet (its check or its gate),
+    /// so a limit never cuts a step. A rule that ends the round logs `RoundEnded` with its
+    /// reason and the engine moves on from it; a rule that ends the session, or a limit, also
+    /// gives the end to carry out, its reason written with it.
+    async fn rules_and_limits(
+        &mut self,
+        session: &Session,
+    ) -> Result<Option<EngineCommand>, DaemonError> {
+        let state = &self.state;
+        let Some(plan) =
+            (state.repeating().copied()).filter(|p| checks_between_steps(p, &self.rules))
+        else {
+            return Ok(None);
+        };
+        let round = state.round;
+        let completing = (state.turns.iter()).any(|t| state.turn_done(t) && !state.is_completed(t));
+        let busy = !self.running.is_empty() || !self.checking.is_empty();
+        let Some(number) = NonZeroU32::new(round).filter(|_| !completing && !busy) else {
+            return Ok(None);
+        };
+        let round_over = state.turns.iter().all(|t| state.is_completed(t));
+        let stop_after_asked = state.stop_after.is_some()
+            || (session.repeat_state.as_ref()).is_some_and(|r| r.stop_after_round.is_some());
+        let rule = if self.rules.is_empty() {
+            None
+        } else {
+            let db = self.store.db();
+            let now = Box::pin(load_checked_round_samples(db, &self.graph, session, number));
+            let now = now.await?;
+            let before = match NonZeroU32::new(round.saturating_sub(1)) {
+                Some(r) => {
+                    Box::pin(load_checked_round_samples(db, &self.graph, session, r)).await?
+                }
+                None => Vec::new(),
+            };
+            let snapshot = context_snapshot(&session.brief, number, &now, &before);
+            eval_break_rules(&self.rules, &snapshot)
+        };
+        let tokens = (session.turns.iter())
+            .map(|t| (t.tokens.input_tokens).saturating_add(t.tokens.output_tokens))
+            .fold(0, u64::saturating_add);
+        let since = now_utc_ms().saturating_sub(session.created_at_utc_ms);
+        let usage = GuardUsage {
+            round,
+            tokens,
+            elapsed_ms: u64::try_from(since).unwrap_or(0),
+        };
+        let facts = StepFacts {
+            rule,
+            round_over,
+            usage,
+            stop_after_asked,
+        };
+        let (ending, reason, end) = match after_step(&plan, round, &facts) {
+            AfterStep::GoOn => return Ok(None),
+            AfterStep::EndRound { reason } => (RoundEnding::EndedByRule, reason, None),
+            AfterStep::EndSession {
+                status,
+                cause,
+                reason,
+            } => {
+                let ending = match cause {
+                    StopCause::Rule { .. } => RoundEnding::EndedByRule,
+                    StopCause::Limit { .. } | StopCause::User { .. } | StopCause::Gate
+                        if round_over =>
+                    {
+                        round_ending(&self.state, round)
+                    }
+                    StopCause::Limit { .. } | StopCause::User { .. } | StopCause::Gate => {
+                        RoundEnding::Stopped
+                    }
+                };
+                (ending, Some(reason), Some((status, cause)))
+            }
+        };
+        let reason = reason.as_deref().map(stored_reason);
+        // A round that completed says no reason of its own; the session's stop does.
+        let said = reason.clone().filter(|_| ending != RoundEnding::Completed);
+        if self.state.ended_round != Some(round) {
+            Box::pin(self.close_round(round, ending, said)).await?;
+        }
+        let Some((status, cause)) = end else {
+            return Ok(None);
+        };
+        // Where it stopped: the last step that completed in this round.
+        let last = (self.state.turns.iter().rev())
+            .find(|t| self.state.completed_this_round(&t.turn_id))
+            .map(|t| t.turn_id.clone());
+        self.stop = Some(SessionStop {
+            cause,
+            round,
+            turn_id: last,
+            reason: reason.unwrap_or_default(),
+            at_utc_ms: now_utc_ms(),
+        });
+        Ok(Some(EngineCommand::EndSession { status }))
     }
 
     /// When any adviser of the gated step `turn_id` rejects `card_id` on its latest run this
@@ -1760,6 +1877,7 @@ impl Driver {
         // The start's repeat replaces the flow's whole; a flow that repeats counts its rounds
         // from it only.
         let repeat = resolved_repeat(snap.flow.repeat.as_ref(), snap.repeat.as_ref());
+        let rules = (repeat.and_then(|r| r.rules.clone())).unwrap_or_default();
         let repeat = repeat.map(round_plan);
         let max_rounds = repeat.map_or(max_rounds, |plan| plan.max_rounds);
         let mut state = SessionState::new(planned, max_rounds);
@@ -2107,6 +2225,8 @@ impl Driver {
             unselected: Arc::clone(unselected),
             turn_progress,
             wake_at: None,
+            rules,
+            stop: None,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -2465,22 +2585,26 @@ impl Driver {
     /// Ends `round`, the current one, as the state says it ended ([`Self::close_round`]).
     async fn end_round(&mut self, round: u32) -> Result<(), DaemonError> {
         let ending = round_ending(&self.state, round);
-        self.close_round(round, ending).await
+        self.close_round(round, ending, None).await
     }
 
-    /// Ends `round`, the current one, as `ending`: its row is closed with the tokens its runs
-    /// used, then `RoundEnded` is logged and applied, once.
-    async fn close_round(&mut self, round: u32, ending: RoundEnding) -> Result<(), DaemonError> {
+    /// Ends `round`, the current one, as `ending` (for `reason`, already masked): its row is
+    /// closed with the tokens its runs used, then `RoundEnded` is logged and applied, once.
+    async fn close_round(
+        &mut self,
+        round: u32,
+        ending: RoundEnding,
+        reason: Option<String>,
+    ) -> Result<(), DaemonError> {
         let Some(number) = NonZeroU32::new(round).filter(|_| self.state.round == round) else {
             return Ok(());
         };
         let db = self.store.db();
         let tokens = round_tokens(db, &self.sid, round).await?;
-        let closed = (ending, None);
+        let closed = (ending, reason.as_deref());
         db.close_session_round(&self.sid, number, now_utc_ms(), closed, tokens)
             .await?;
         if self.state.ended_round != Some(round) {
-            let reason = None;
             let logged = SessionEvent::RoundEnded {
                 round,
                 ending,
@@ -2665,7 +2789,8 @@ impl Driver {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
                     Box::pin(self.end_round(self.state.round)).await?;
-                    let stop = session_stop(&self.state, status, now_utc_ms());
+                    let stop = (self.stop.take())
+                        .or_else(|| session_stop(&self.state, status, now_utc_ms()));
                     // Stopped at a gate: the turn that waited for the decision waits no more.
                     let stopped = status == SessionStatus::Stopped;
                     self.edit(|s| {
@@ -4494,10 +4619,12 @@ impl Driver {
                 promote_feedback_handoffs(&mut slice.graph);
                 let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
                 self.say_missing(&key.turn_id, lines).await?;
-                // The slice is checked as a flow of its own: only its step, earlier ones done.
+                // The slice is checked as a flow of its own: only its step, earlier ones done,
+                // and no repeat (the session checks its rules, over every step's values).
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
+                    meta.repeat = None;
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
                 // at the branch's head, which holds that work and what this unit committed
@@ -7589,6 +7716,7 @@ impl Driver {
         self.say_missing(turn_id, lines).await.map_err(said)?;
         if let Some(meta) = slice.graph.ui_meta.as_mut() {
             meta.turns = vec![check_step];
+            meta.repeat = None;
         }
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
@@ -8749,6 +8877,36 @@ fn session_stop(state: &SessionState, status: SessionStatus, at: i64) -> Option<
         reason,
         at_utc_ms: at,
     })
+}
+
+/// Whether a session that repeats with `plan` checks rules or limits between its steps: only
+/// one with a rule or a limit, so one with neither reads nothing more.
+fn checks_between_steps(plan: &RoundPlan, rules: &[BreakRule]) -> bool {
+    !rules.is_empty() || plan.max_duration_ms.is_some() || plan.max_tokens.is_some()
+}
+
+/// What MASKING's `mask_secrets` puts where a key was. Until MASKING is in this base, a reason
+/// is masked here with the secret scan of the patterns file ([`detect_secret_pattern`]).
+const SECRET_MARK: &str = "[secret removed]";
+
+/// A rule's or a limit's reason as the round, its event and the session store it: each word
+/// the secret scan finds a key in is the mark (the whole text when a key is still found, a
+/// variable with a value assigned), cut at [`STOP_REASON_MAX_CHARS`] characters.
+fn stored_reason(text: &str) -> String {
+    let words: String = (text.split_inclusive(char::is_whitespace))
+        .map(|piece| {
+            let word = piece.trim_end();
+            match detect_secret_pattern(word) {
+                Some(_) => piece.replacen(word, SECRET_MARK, 1),
+                None => piece.to_owned(),
+            }
+        })
+        .collect();
+    let masked = match detect_secret_pattern(&words) {
+        Some(_) => SECRET_MARK.to_owned(),
+        None => words,
+    };
+    masked.chars().take(STOP_REASON_MAX_CHARS).collect()
 }
 
 fn settle_running(session: &mut Session) {
@@ -11809,6 +11967,50 @@ mod kept_attempts_tests {
                 }
             }
             assert_eq!(latest, every);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rules_and_limits_tests {
+    use flow_contracts::FlowRepeat;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A reason is stored with the mark where it quotes a key, and cut; only a plan with a rule
+    /// or a limit is checked between steps.
+    #[test]
+    fn a_reason_is_stored_masked_and_only_rules_or_limits_are_checked()
+    -> Result<(), serde_json::Error> {
+        let key = format!("{}{}", "sk-ant-api03-", "a1".repeat(16));
+        let long = "x".repeat(STOP_REASON_MAX_CHARS + 5);
+        let cases = [
+            (
+                format!("Rejected: {key}\nlow"),
+                "Rejected: [secret removed]\nlow",
+            ),
+            ("Nothing left to sell.".to_owned(), "Nothing left to sell."),
+            (long, &"x".repeat(STOP_REASON_MAX_CHARS)),
+        ];
+        for (text, stored) in cases {
+            assert_eq!(stored_reason(&text), stored);
+        }
+        let rule = json!({"when": "round >= 2", "ends": "session"});
+        let plans = [
+            (json!({"mode": {"kind": "rounds", "count": 2}}), false),
+            (json!({"mode": {"kind": "once"}, "max_tokens": 10}), true),
+            (
+                json!({"mode": {"kind": "once"}, "max_duration_ms": 10}),
+                true,
+            ),
+            (json!({"mode": {"kind": "once"}, "rules": [rule]}), true),
+        ];
+        for (repeat, checked) in plans {
+            let repeat: FlowRepeat = serde_json::from_value(repeat)?;
+            let rules = repeat.rules.clone().unwrap_or_default();
+            assert_eq!(checks_between_steps(&round_plan(&repeat), &rules), checked);
         }
         Ok(())
     }
