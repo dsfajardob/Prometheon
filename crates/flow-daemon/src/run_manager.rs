@@ -62,8 +62,8 @@ use crate::{
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
         apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
-        grant_talk_lines, plan_answer_only_peers, plan_nodes, refresh_main_parts,
-        set_system_prompts, talk_lines,
+        grant_step_app_tools, grant_talk_lines, plan_answer_only_peers, plan_nodes,
+        refresh_main_parts, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -1850,6 +1850,7 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
+        grant_step_app_tools(&flow, &mut planned);
         let question_parts = Box::new(match authored_session_flow.take() {
             Some(authored) => {
                 let flow_policy = authored.ui_meta.as_ref().and_then(|m| m.question_policy);

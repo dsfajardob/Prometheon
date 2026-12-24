@@ -1170,7 +1170,8 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
     // 1. `stp_when`: `worker_ask` (offered), `peer_consult` (offered as work, NOT offered when consulted),
     //    `checker_node` (`check_by` -> NOT offered).
     // 2. `stp_never`: `question_policy = Never` -> `worker_never` (NOT offered).
-    // 3. `stp_tools_off`: `app_tools = [SaveArtifact]` -> `worker_tools_off` (NOT offered).
+    // 3. `stp_tools_off`: `app_tools = [SaveArtifact]` -> `worker_tools_off` (NOT offered, but
+    //    granted `save_artifact`, so it has a ticket).
     // 4. `stp_always`: `question_policy = Always`, `app_tools = [AskUser]` -> `codex_helper` (offered via PATH helper).
     // 5. `stp_gate`: `PerCardLoop` + `ApproveCard` -> `adviser_node` (Verdict adviser -> NOT offered),
     //    `gate_writer` (Text worker -> offered).
@@ -1345,11 +1346,12 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
     details.nodes.extend(details_codex_ask.nodes);
     let started = started_worker_ask;
 
+    // A node gets a ticket when it is offered `ask_user` or its step lists another app tool.
     let check_node = |id: &str, want_offered: bool, want_phrase: &str| -> TestResult {
         let rec = std::fs::read_to_string(rec_dir.join(format!("{id}.rec")))?;
         assert_eq!(
             rec.contains("TICKET set"),
-            want_offered,
+            want_offered || id == "worker_tools_off",
             "{id} ticket mismatch: {rec}"
         );
         let snap = details
