@@ -4622,6 +4622,11 @@ export type LabReviewPreflight = {
 	 *  given, so a record or an agent that changed since makes the confirmation stale.
 	 */
 	preflight_hash: Blake3Hash,
+	/**
+	 *  One plain sentence when the review's CLI does not keep to the tool limits a run is given:
+	 *  it can still read the project's files. `None` where the review runs with no file tools.
+	 */
+	file_access?: string | null,
 };
 
 /**

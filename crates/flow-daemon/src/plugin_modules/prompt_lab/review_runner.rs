@@ -1,6 +1,7 @@
 //! The coach and the improver (FTR-COACH): a review is one read-only run of one agent, started
-//! only by `POST /reviews` with the hash of the preflight the user saw (D-088). Its input is the
-//! reviewed workspace's digest; it runs in an empty scratch repository under that workspace's
+//! only by `POST /reviews` with the hash of the preflight the user saw (D-088). Its whole input is
+//! the reviewed workspace's digest, so it runs with no file tools where the CLI keeps to its tool
+//! limits; it runs in an empty scratch repository under that workspace's
 //! `.prometheon/`; a change to the project or to a definition it read while it ran is said in its
 //! `detail` (each proposal is checked against the value then held when it is accepted); its
 //! proposals are kept pending; the plugin turned off for the project stops it, and nothing is
@@ -22,11 +23,11 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, FlowGraph, FlowId, HarnessId, LabCoachSettings, LabExperimentId,
-    LabProposalId, LabProposalsResponse, LabReview, LabReviewId, LabReviewRequest, LabReviewSource,
-    LabReviewStatus, NodeKind, PluginId, PromptTarget, Proposal, ProposalEvidence, ProposalStatus,
-    ProposalView, RunId, RunStatus, SessionId, SessionStatus, TrialRunView, WorkspacePaths,
-    generate_prefixed_ulid, now_utc_ms,
+    AgentId, AgentProfile, AgentRuntimeConfig, FlowGraph, FlowId, HarnessDescriptor, HarnessId,
+    LabCoachSettings, LabExperimentId, LabProposalId, LabProposalsResponse, LabReview, LabReviewId,
+    LabReviewRequest, LabReviewSource, LabReviewStatus, NodeKind, PluginId, PromptTarget, Proposal,
+    ProposalEvidence, ProposalStatus, ProposalView, RunId, RunStatus, SessionId, SessionStatus,
+    TrialRunView, WorkspacePaths, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{EventFilter, NewEvent, SessionEvent},
     traits::{EventStore, HostModuleScope},
 };
@@ -66,6 +67,7 @@ const LIMIT: &str = "The agent's CLI reached its limit, so the review did not fi
 const FILES_CHANGED: &str = "Files in this project changed while the review ran (another session working here counts too): read each proposal with that in mind.";
 const DEFS_CHANGED: &str = "An agent or a flow it reviews changed while the review ran: a proposal for a setting changed since is refused when you accept it.";
 const UNREAD: &str = "This project's files could not be read, so a review could not be checked for changes: nothing was started.";
+const READS_FILES: &str = "can still read this project's files during the review: it does not keep to the tool limits a run is given.";
 const UNREAD_AFTER: &str = "The project or a definition it reviews could not be read after the review, so changes made while it ran are not known.";
 
 /// The reviews this daemon runs (workspace, id, source). A review write copies the ids under
@@ -298,11 +300,22 @@ async fn fingerprint(root: &Path) -> Option<String> {
     tokio::task::spawn_blocking(walk).await.ok()
 }
 
-/// Whether a run on this CLI can be held to reading. A stand-in: it moves to EPC-011's capability
-/// "the class holds a run to its tool limits" once that reaches `dev`.
-fn held_to_reading(d: &flow_contracts::HarnessDescriptor) -> bool {
-    d.capabilities.permission_rules
-        && matches!(&d.checked_versions, Some(v) if !v.trim().is_empty())
+/// Whether a review may run on this CLI: its class holds a run to the tool limits it is given,
+/// or it has checked permission rules that keep a run to reading (such a CLI still reads).
+fn can_review(d: &HarnessDescriptor) -> bool {
+    d.capabilities.holds_tool_limits
+        || (d.capabilities.permission_rules
+            && matches!(&d.checked_versions, Some(v) if !v.trim().is_empty()))
+}
+
+/// The review's agent with edit, shell and web off. A review's whole input is in its brief, so
+/// on a CLI that keeps to its tool limits reading is off too; elsewhere it stays on, as today.
+fn review_agent_tools(agent: AgentProfile, holds_tool_limits: bool) -> AgentProfile {
+    let mut agent = runner::read_only(agent);
+    if let AgentRuntimeConfig::CliHarness { tools, .. } = &mut agent.runtime {
+        tools.read = !holds_tool_limits;
+    }
+    agent
 }
 
 /// `POST /reviews`: without `confirmed_preflight_hash`, 200 with the preflight (nothing starts);
@@ -328,14 +341,14 @@ async fn request(
         return Err(field_err("source", "forbidden_secret", msg));
     }
     let catalogs = routes::catalogs(&st).await?;
-    let preflight =
+    let mut preflight =
         compute_review_preflight(&req.source, &agent, &prompt, &catalogs, &BTreeMap::new())
             .map_err(routes::refusal)?;
     let all = st.harness_registry.descriptors();
     let cli = all.iter().find(|d| d.harness_id == preflight.harness_id);
-    if !cli.is_some_and(held_to_reading) {
-        let name = cli.map_or(preflight.harness_id.as_str(), |d| d.display_name.as_str());
-        let can = all.iter().filter(|d| held_to_reading(d));
+    let name = cli.map_or(preflight.harness_id.as_str(), |d| d.display_name.as_str());
+    if !cli.is_some_and(can_review) {
+        let can = all.iter().filter(|d| can_review(d));
         let can: Vec<_> = can.map(|d| d.display_name.as_str()).collect();
         let can = can.join(", ");
         let msg = format!(
@@ -343,6 +356,8 @@ async fn request(
         );
         return Err(field_err("agent_id", "cli_not_read_only", msg));
     }
+    let holds = cli.is_some_and(|d| d.capabilities.holds_tool_limits);
+    preflight.file_access = (!holds).then(|| format!("{name} {READS_FILES}"));
     let writes = Arc::clone(&reviews.writes).lock_owned().await;
     if (reviews.live().iter()).any(|l| l.0 == root && l.2 == req.source) {
         let msg = "A review of this is running: wait for it, or stop its run";
@@ -383,7 +398,7 @@ async fn request(
         agent_id: agent.id.clone(),
         workspace_root: root.clone(),
         brief: prompt,
-        agent: Some(Box::new(runner::read_only(agent))),
+        agent: Some(Box::new(review_agent_tools(agent, holds))),
         lab: None,
         review: Some(id),
     };
