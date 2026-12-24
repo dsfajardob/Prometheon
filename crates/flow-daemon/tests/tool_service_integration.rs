@@ -458,11 +458,11 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
     Ok(())
 }
 
-/// The asset tool not served yet (`ask_for_picture`) is offered to no run, not even one granted
-/// all five, and a call to it is answered with a refusal; the other four are offered (beside the
-/// live activity tools every ticket is offered).
+/// The five asset tools are offered to a run granted them (beside the live activity tools every
+/// ticket is offered); `ask_for_picture` called for an agent that is no asset worker is refused.
 #[tokio::test]
-async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused() -> TestResult {
+async fn asset_tools_are_offered_when_granted_and_a_call_of_no_asset_worker_is_refused()
+-> TestResult {
     let f = fixture().await?;
     let asset_tools = [(AgentToolName::AskForPicture, "ask_for_picture")];
     let mut granted = vec![
@@ -486,6 +486,7 @@ async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused(
             "list_templates",
             "fill_template",
             "make_picture",
+            "ask_for_picture",
             "save_asset",
             "task_progress",
             "task_sub_started",
@@ -499,7 +500,7 @@ async fn asset_tools_not_served_yet_are_offered_to_nobody_and_a_call_is_refused(
         assert!(is_error(&body), "{name}: {body}");
         assert_eq!(
             body["result"]["structuredContent"]["reason"],
-            json!("This tool is not served by this daemon yet."),
+            json!("This agent may not use the by_hand way."),
             "{name}"
         );
     }

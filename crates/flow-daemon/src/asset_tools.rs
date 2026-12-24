@@ -7,19 +7,21 @@
 
 //! The asset tools an asset worker's run calls, answered for the tool service. `list_templates`
 //! and `fill_template` make a file from a template; `make_picture` opens a try at a picture the
-//! agent's own CLI makes; `save_asset` takes the files the agent made. Every file handed in is
-//! kept in the workspace's store of files, the taken one is written at
+//! agent's own CLI makes; `save_asset` takes the files the agent made; `ask_for_picture` asks
+//! the person to make one and ends the run, whose node runs again with the picture in place.
+//! Every file handed in is kept in the workspace's store of files, the taken one is written at
 //! `<output_path>/<name>.<ending>` in the agent's own folder, the other candidates leave the
 //! folder, and the try is recorded (`asset_tries`, HC8). Nothing here starts a process.
 
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, AssetHandle, AssetKind, AssetSource,
-    AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay, AssetWorkerConfig,
-    FillTemplateToolArgs, MakePictureToolArgs, OutputContract, PICTURE_PROMPT_MAX_CHARS,
-    PICTURE_REFERENCES_MAX, PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX, SaveAssetToolArgs,
-    now_utc_ms,
+    ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, AskForPictureToolArgs, AssetHandle, AssetKind,
+    AssetSource, AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay,
+    AssetWorkerConfig, FillTemplateToolArgs, MakePictureToolArgs, OutputContract,
+    PICTURE_PROMPT_MAX_CHARS, PICTURE_REFERENCES_MAX, PICTURE_REQUESTS_PER_RUN_MAX,
+    PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX, PictureRequest, PictureRequestState, PictureSize,
+    SaveAssetToolArgs, now_utc_ms, session_runtime::InvocationKind,
 };
 use flow_engine::{
     asset_probe::{ProbedFile, probe_file_type, usual_extension},
@@ -28,6 +30,7 @@ use flow_engine::{
         AssetRefusal, TryDecision, asset_target_path, check_asset_file, choose_candidate,
         evaluate_try, safe_asset_name,
     },
+    session_engine::lifecycle::is_ended,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -38,6 +41,7 @@ use crate::{
     asset_tries_db::NewAssetTry,
     definitions::atomic_write_bytes,
     error::DaemonError,
+    picture_requests_db::NewPictureRequest,
     secret_scan::detect_secret_pattern,
     session_storage::checked,
     tool_service::{ToolContext, ToolReply, refused, reply},
@@ -377,39 +381,10 @@ async fn picture(
     let config = &worker.config;
     let args: MakePictureToolArgs = parse(args)?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
-    let chars = args.prompt.trim().chars().count();
-    if chars == 0 || chars > PICTURE_PROMPT_MAX_CHARS as usize {
-        return Err(format!(
-            "A prompt has 1 to {PICTURE_PROMPT_MAX_CHARS} characters."
-        ));
-    }
-    let texts = [Some(args.prompt.as_str()), args.seed.as_deref()];
-    if (texts.into_iter().flatten()).any(|text| detect_secret_pattern(text).is_some()) {
-        return Err("The prompt holds what looks like a key or a token. Take it out.".to_owned());
-    }
-    let sides = PICTURE_SIDE_MIN_PX..=PICTURE_SIDE_MAX_PX;
-    if (args.size).is_some_and(|s| !sides.contains(&s.width) || !sides.contains(&s.height)) {
-        return Err(format!(
-            "Each side of a picture is {PICTURE_SIDE_MIN_PX} to {PICTURE_SIDE_MAX_PX} pixels."
-        ));
-    }
-    if args.references.len() > PICTURE_REFERENCES_MAX as usize {
-        return Err(format!(
-            "At most {PICTURE_REFERENCES_MAX} references for one picture."
-        ));
-    }
+    let texts = (args.prompt.as_str(), args.seed.as_deref());
+    check_picture(texts, args.size, args.references.len())?;
     try_left(store, ctx, config, &name).await?;
-    let mut read = Vec::new();
-    for rel in &args.references {
-        let file = handed_in(ctx, rel, None).await?;
-        let mime =
-            (file.probed.map(|p| p.mime)).ok_or_else(|| format!("'{rel}' is not a picture."))?;
-        read.push((file, mime));
-    }
-    let mut references = Vec::new();
-    for (file, mime) in &read {
-        references.push(keep(store, ctx, file, mime).await?);
-    }
+    let references = kept_references(store, ctx, &args.references).await?;
     let source = AssetSource::Picture {
         prompt: args.prompt,
         size: args.size,
@@ -425,6 +400,193 @@ async fn picture(
         candidates: u32::from(config.candidate_count.get()),
         files: Vec::new(),
     })
+}
+
+/// The words and the size of a picture asked for, checked before anything is kept: a prompt of
+/// 1 to [`PICTURE_PROMPT_MAX_CHARS`] characters, no key-shaped value in it or in the seed, each
+/// side inside the limits and at most [`PICTURE_REFERENCES_MAX`] references.
+fn check_picture(
+    (prompt, seed): (&str, Option<&str>),
+    size: Option<PictureSize>,
+    references: usize,
+) -> Result<(), String> {
+    let chars = prompt.trim().chars().count();
+    if chars == 0 || chars > PICTURE_PROMPT_MAX_CHARS as usize {
+        return Err(format!(
+            "A prompt has 1 to {PICTURE_PROMPT_MAX_CHARS} characters."
+        ));
+    }
+    let texts = [Some(prompt), seed];
+    if (texts.into_iter().flatten()).any(|text| detect_secret_pattern(text).is_some()) {
+        return Err("The prompt holds what looks like a key or a token. Take it out.".to_owned());
+    }
+    let sides = PICTURE_SIDE_MIN_PX..=PICTURE_SIDE_MAX_PX;
+    if size.is_some_and(|s| !sides.contains(&s.width) || !sides.contains(&s.height)) {
+        return Err(format!(
+            "Each side of a picture is {PICTURE_SIDE_MIN_PX} to {PICTURE_SIDE_MAX_PX} pixels."
+        ));
+    }
+    if references > PICTURE_REFERENCES_MAX as usize {
+        return Err(format!(
+            "At most {PICTURE_REFERENCES_MAX} references for one picture."
+        ));
+    }
+    Ok(())
+}
+
+/// Each reference read from the agent's folder (a picture by content), then kept in the store
+/// of files: none is kept when one of them is refused.
+async fn kept_references(
+    store: &WorkspaceStore,
+    ctx: &ToolContext,
+    references: &[String],
+) -> Result<Vec<AssetHandle>, String> {
+    let mut read = Vec::new();
+    for rel in references {
+        let file = handed_in(ctx, rel, None).await?;
+        let mime =
+            (file.probed.map(|p| p.mime)).ok_or_else(|| format!("'{rel}' is not a picture."))?;
+        read.push((file, mime));
+    }
+    let mut kept = Vec::new();
+    for (file, mime) in &read {
+        kept.push(keep(store, ctx, file, mime).await?);
+    }
+    Ok(kept)
+}
+
+/// What an asking run is told: it ends here and runs again once the picture is in place.
+const STOP_NOTE: &str =
+    "Stop now. You will be run again when the person has handed in the picture.";
+
+/// `ask_for_picture`: asks the person to make a picture (the way "by hand"), only in a work run
+/// of a session's step or card. The request is kept with its open try and the run is told to
+/// stop: it ends, and its unit waits without failing until the picture is handed in. Asked
+/// again for a name its step and node asked for, the request kept is the answer and nothing is
+/// stored: the picture handed in, or the stop again.
+pub async fn ask_for_picture(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> ToolReply {
+    answer(ask(store, ctx, args).await)
+}
+
+async fn ask(
+    store: &WorkspaceStore,
+    ctx: &ToolContext,
+    args: Value,
+) -> Result<AgentToolResult, String> {
+    let (Some(session_id), Some(turn_id), InvocationKind::Work) =
+        (&ctx.session_id, &ctx.turn_id, ctx.kind)
+    else {
+        return Err("ask_for_picture works only in a run of a session's step or card.".to_owned());
+    };
+    let worker = worker_for(ctx, AssetWay::ByHand)?;
+    let config = &worker.config;
+    let args: AskForPictureToolArgs = parse(args)?;
+    let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
+    check_picture((&args.prompt, None), args.size, args.references.len())?;
+    let db = store.db();
+    let session = db.get_session(session_id, None).await.map_err(fail)?;
+    if session.is_none_or(|s| is_ended(s.status)) {
+        return Err("This session has ended.".to_owned());
+    }
+    if waiting_in_run(store, ctx, &name).await? >= PICTURE_REQUESTS_PER_RUN_MAX {
+        return Err(format!(
+            "This run already waits for {PICTURE_REQUESTS_PER_RUN_MAX} pictures. {STOP_NOTE}"
+        ));
+    }
+    try_left(store, ctx, config, &name).await?;
+    let references = kept_references(store, ctx, &args.references).await?;
+    let new = NewPictureRequest {
+        session_id: session_id.clone(),
+        turn_id: turn_id.clone(),
+        card_id: ctx.card_id.clone(),
+        run_id: ctx.run_id.clone(),
+        node_id: ctx.node_id.clone(),
+        invocation_id: ctx.invocation_id.clone(),
+        agent_id: worker.agent_id.clone(),
+        target_stem: format!("{}/{name}", config.output_path.as_str()),
+        name,
+        prompt: args.prompt.trim().to_owned(),
+        size: args.size,
+        references,
+        watch_folder: config.watch_folder.clone(),
+    };
+    let request = db.record_picture_request(new).await.map_err(fail)?;
+    let PictureRequestState::Fulfilled { file, .. } = &request.state else {
+        let note = Some(STOP_NOTE.to_owned());
+        return Ok(AgentToolResult::Accepted { note });
+    };
+    let made = db.get_asset_try(&request.try_id).await.map_err(fail)?;
+    let try_number = made.map_or(1, |t| t.try_number);
+    Ok(AgentToolResult::AssetSaved {
+        path: handed_in_path(&request, file),
+        asset: file.clone(),
+        try_number,
+        tries_left: config.max_tries.get().saturating_sub(try_number),
+        note: Some("The person made this picture: it is in place in your folder.".to_owned()),
+    })
+}
+
+/// How many pictures the run waits for, other than `name` of this node (asked again, it is no
+/// new request).
+async fn waiting_in_run(
+    store: &WorkspaceStore,
+    ctx: &ToolContext,
+    name: &str,
+) -> Result<u32, String> {
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM picture_requests WHERE run_id = ?1 AND state = 'pending'
+         AND NOT (node_id = ?2 AND name = ?3)",
+    )
+    .bind(ctx.run_id.as_str())
+    .bind(ctx.node_id.as_str())
+    .bind(name)
+    .fetch_one(store.db().pool())
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(u32::try_from(waiting).unwrap_or(u32::MAX))
+}
+
+/// Where a handed-in picture goes in the node's folder: its stem and the ending of its real type.
+fn handed_in_path(request: &PictureRequest, file: &AssetHandle) -> String {
+    let ending = usual_extension(&file.mime).map_or_else(String::new, |e| format!(".{e}"));
+    format!("{}{ending}", request.target_stem)
+}
+
+/// Puts each picture the person handed in for a node at its place in the node's folder `dir`,
+/// before its CLI starts; a file already there is left as it is. The first time, its try ends
+/// taken with that file, which writes `asset_saved`. Fails on the first picture that cannot be
+/// put in place.
+pub(crate) async fn put_handed_in_pictures(
+    store: &WorkspaceStore,
+    dir: &Path,
+    requests: &[PictureRequest],
+) -> Result<(), String> {
+    let db = store.db();
+    for request in requests {
+        let PictureRequestState::Fulfilled { file, .. } = &request.state else {
+            continue;
+        };
+        let rel = handed_in_path(request, file);
+        let at = checked(dir, &rel).await?;
+        if tokio::fs::symlink_metadata(&at).await.is_err() {
+            let put = store.asset_store().materialize(&file.hash, &at).await;
+            put.map_err(|e| format!("The picture '{}' was not put in place: {e}", request.name))?;
+        }
+        let made = db.get_asset_try(&request.try_id).await.map_err(fail)?;
+        if made.is_some_and(|t| t.taken.is_none()) {
+            let taken = AssetTaken {
+                relative_path: rel,
+                candidates: vec![file.clone()],
+                taken_index: 0,
+                notice: None,
+                at_utc_ms: now_utc_ms(),
+            };
+            db.finish_asset_try(&request.try_id, taken)
+                .await
+                .map_err(fail)?;
+        }
+    }
+    Ok(())
 }
 
 /// The latest try at `name` of this run and node that `make_picture` opened and nothing ended.

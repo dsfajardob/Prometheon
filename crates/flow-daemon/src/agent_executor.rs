@@ -26,7 +26,7 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
-    asset_worker::{asset_tool_grants, asset_worker_instructions},
+    asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
@@ -612,6 +612,9 @@ pub struct SessionRunContext {
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// The pictures the person handed in for this unit, by the node that asked: each is put in
+    /// place in its node's folder before the CLI starts, and named in its prompt.
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -638,6 +641,8 @@ pub struct BridgeSession {
     pub session_id: SessionId,
     pub turn_id: TurnId,
     pub card_id: Option<CardId>,
+    /// [`SessionRunContext::handed_in`].
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
 }
 
 /// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
@@ -777,6 +782,7 @@ pub fn apply_session_context_with_answers(
                 .get(&node.id)
                 .and_then(|rows| flow_engine::answers_part(rows)),
         );
+        extra.extend(ctx.handed_in.get(&node.id).and_then(|r| handed_in_part(r)));
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -809,6 +815,7 @@ pub fn apply_session_context_with_answers(
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
         card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+        handed_in: ctx.handed_in.clone(),
     }
 }
 
@@ -1047,6 +1054,12 @@ impl HarnessAdapter for InvocationBridge {
             .await
             .map_err(ContractError::Other)?;
         let session = self.session.as_ref();
+        // The pictures the person handed in for this node are in its folder before its CLI starts.
+        if let Some(pictures) = session.and_then(|s| s.handed_in.get(&req.node_id)) {
+            let put =
+                crate::asset_tools::put_handed_in_pictures(&self.store, &req.workdir, pictures);
+            put.await.map_err(ContractError::Other)?;
+        }
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
             .filter_map(|l| {

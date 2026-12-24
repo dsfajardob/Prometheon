@@ -8,7 +8,9 @@
 //! The person sees a picture request and hands a file in (ASSET-04B): the session's requests,
 //! one request with the pictures of its watched folder, the bytes of one of them, an upload and
 //! a pick. The GETs only read: no lock, no process, no change. A handed-in file goes into the
-//! workspace's store of files; the watched file is copied, never moved.
+//! workspace's store of files; the watched file is copied, never moved. The step that asked is
+//! handed back to the session's driver (ASSET-04C), which runs its node again once nothing it
+//! asked is pending; a paused session takes the file and starts nothing until it resumes.
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -27,8 +29,8 @@ use axum::{
 use flow_contracts::{
     AssetFolder, AssetStore, FieldValidationError, HANDED_IN_PICTURE_MAX_BYTES,
     PickWatchedFileRequest, PictureHandedInBy, PictureRequest, PictureRequestDetail,
-    PictureRequestId, PictureRequestState, SessionId, SessionPictureRequestsResponse,
-    WATCHED_FILES_LISTED_MAX, WatchedFile,
+    PictureRequestId, PictureRequestState, Session, SessionCommand, SessionId,
+    SessionPictureRequestsResponse, WATCHED_FILES_LISTED_MAX, WatchedFile,
 };
 use flow_engine::{
     asset_probe::{ProbedFile, is_hand_in_picture, probe_file_type},
@@ -40,7 +42,7 @@ use crate::{
     delivery_routes::refused,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    sessions_routes::{find_session_store_for_write, wake_driver},
+    sessions_routes::find_session_store_for_write,
     workspace_stores::WorkspaceStore,
 };
 
@@ -105,13 +107,13 @@ async fn request_of(
         .ok_or_else(|| Spec002ApiError::not_found(format!("Picture request '{rid}' not found")))
 }
 
-/// The store and the request a hand-in is for: 404 for an unknown session or request, 409 for
-/// a session that has ended or a request already fulfilled.
+/// The store, the session and the request a hand-in is for: 404 for an unknown session or
+/// request, 409 for a session that has ended or a request already fulfilled.
 async fn pending_for_write(
     state: &AppState,
     sid: &SessionId,
     rid: &str,
-) -> ApiResult<(Arc<WorkspaceStore>, PictureRequest)> {
+) -> ApiResult<(Arc<WorkspaceStore>, Session, PictureRequest)> {
     let (store, session) = find_session_store_for_write(state, sid).await?;
     if is_ended(session.status) {
         let why = "The session has ended.".to_owned();
@@ -119,7 +121,7 @@ async fn pending_for_write(
     }
     let request = request_of(&store, sid, rid).await?;
     match request.state {
-        PictureRequestState::Pending => Ok((store, request)),
+        PictureRequestState::Pending => Ok((store, session, request)),
         PictureRequestState::Fulfilled { .. } => {
             let why = format!("The picture '{}' was already handed in.", request.name);
             Err(refused("request", "already_fulfilled", why))
@@ -345,10 +347,10 @@ fn upload_label(raw: Option<&str>, request: &PictureRequest, probed: ProbedFile)
 }
 
 /// Keeps the picture in the workspace's store of files and fulfils the request with it, then
-/// wakes the session's driver.
+/// hands the step back to the session's driver.
 async fn hand_in(
     state: &AppState,
-    store: &Arc<WorkspaceStore>,
+    (store, session): (&Arc<WorkspaceStore>, &Session),
     request: &PictureRequest,
     picture: (&[u8], ProbedFile),
     by: PictureHandedInBy,
@@ -363,8 +365,35 @@ async fn hand_in(
     let done = (store.db())
         .fulfil_picture_request(&request.id, file, by, label)
         .await?;
-    wake_driver(state, store, &request.session_id).await;
+    hand_back(state, store, session, &done).await;
     Ok(Json(done))
+}
+
+/// Asks the session's driver to run the asking node again: it does once nothing of that step
+/// and card is pending any more. A paused session starts nothing: only a driver still draining
+/// it is told, and the node runs after Resume. The picture is kept whatever the driver answers.
+async fn hand_back(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+    request: &PictureRequest,
+) {
+    let paused_idle = session.pause_reason.is_some() && !state.session_drivers.driving(&session.id);
+    if session.launch_snapshot.is_none() || paused_idle {
+        return;
+    }
+    let command = SessionCommand::ResumeAfterQuestions {
+        turn_id: request.turn_id.clone(),
+        card_id: request.card_id.clone(),
+        node_id: request.node_id.clone(),
+    };
+    let runs = Arc::clone(&state.run_manager);
+    let asked = (state.session_drivers)
+        .ask(Arc::clone(store), runs, session.id.clone(), vec![command])
+        .await;
+    if let Err(err) = asked {
+        tracing::warn!(session = %session.id, error = ?err, "the step that asked for a picture was not handed back");
+    }
 }
 
 fn hand_in_refusal(status: StatusCode, code: &str, message: &str) -> Spec002ApiError {
@@ -394,7 +423,7 @@ async fn upload_file(
     body: Body,
 ) -> ApiResult<Json<PictureRequest>> {
     let sid = SessionId::new(id);
-    let (store, request) = pending_for_write(&state, &sid, &rid).await?;
+    let (store, session, request) = pending_for_write(&state, &sid, &rid).await?;
     let cap = usize::try_from(HANDED_IN_PICTURE_MAX_BYTES).unwrap_or(usize::MAX);
     let bytes = to_bytes(body, cap).await.map_err(|_| {
         let message = "The picture is larger than 20 MB.";
@@ -410,7 +439,15 @@ async fn upload_file(
     })?;
     let label = upload_label(query.name.as_deref(), &request, probed);
     let by = PictureHandedInBy::Upload;
-    hand_in(&state, &store, &request, (&bytes, probed), by, label).await
+    hand_in(
+        &state,
+        (&store, &session),
+        &request,
+        (&bytes, probed),
+        by,
+        label,
+    )
+    .await
 }
 
 /// Takes one picture of the watched folder: it is copied into the store of files and stays
@@ -421,11 +458,12 @@ async fn pick_file(
     Json(pick): Json<PickWatchedFileRequest>,
 ) -> ApiResult<Json<PictureRequest>> {
     let sid = SessionId::new(id);
-    let (store, request) = pending_for_write(&state, &sid, &rid).await?;
+    let (store, session, request) = pending_for_write(&state, &sid, &rid).await?;
     plain_name(&pick.name)?;
     let (bytes, probed) = read_watched(&store.paths().workspace_root, &request, &pick.name)
         .await
         .ok_or_else(|| not_watched(&pick.name))?;
     let by = PictureHandedInBy::WatchedFolder;
-    hand_in(&state, &store, &request, (&bytes, probed), by, pick.name).await
+    let picture = (&bytes[..], probed);
+    hand_in(&state, (&store, &session), &request, picture, by, pick.name).await
 }
