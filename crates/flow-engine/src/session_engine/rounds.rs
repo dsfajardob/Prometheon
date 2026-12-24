@@ -285,15 +285,17 @@ pub fn limit_reason(kind: LimitKind, plan: &RoundPlan) -> String {
 }
 
 /// The rounds to reduce to one line: those more than `keep` before `latest` that still hold
-/// details, each once, oldest first.
+/// details, each once, oldest first. The round just before `latest` is always kept whole, even
+/// with `keep` 1: a break rule reads `previous.*` from its checkpoints.
 #[must_use]
 pub fn plan_round_compaction(
     with_details: &[NonZeroU32],
     latest: u32,
     keep: NonZeroU32,
 ) -> Vec<NonZeroU32> {
+    let keep = keep.get().max(2);
     let mut out: Vec<NonZeroU32> = (with_details.iter().copied())
-        .filter(|r| r.get().saturating_add(keep.get()) <= latest)
+        .filter(|r| r.get().saturating_add(keep) <= latest)
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -816,6 +818,9 @@ mod tests {
         with.push(n(1)?);
         assert_eq!(plan_round_compaction(&with, 201, keep), [n(1)?]);
         assert_eq!(plan_round_compaction(&upto(2, 202), 202, keep), [n(2)?]);
+        // With one round kept, the round before the new one still keeps what `previous.*` reads.
+        assert_eq!(plan_round_compaction(&upto(1, 3), 3, n(1)?), [n(1)?]);
+        assert!(plan_round_compaction(&upto(1, 2), 2, n(1)?).is_empty());
         Ok(())
     }
 }
