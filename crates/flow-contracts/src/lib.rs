@@ -23,6 +23,7 @@ pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
 pub mod live;
+pub mod mixed;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
@@ -107,6 +108,7 @@ pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
+pub use mixed::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -930,6 +932,14 @@ pub struct FlowTurnDef {
     /// `question_policy` ([`QuestionAskingPolicy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_policy: Option<QuestionAskingPolicy>,
+    /// Where this step stands against the card rounds. `None` means `Main`. Read it through
+    /// [`FlowTurnDef::effective_segment`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<StepSegment>,
+    /// When an `After` step runs. `None` means `EachRound`. Read it through
+    /// [`FlowTurnDef::effective_after_cadence`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cadence: Option<AfterCadence>,
 }
 
 impl FlowTurnDef {
@@ -2272,6 +2282,8 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -2300,6 +2312,8 @@ mod tests {
                 },
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
