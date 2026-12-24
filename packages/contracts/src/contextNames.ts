@@ -18,6 +18,8 @@ export const CONTEXT_ROOT_PREVIOUS: string = 'previous';
 const GIVEN = 'given';
 /** The words a name of the flow context opens with: a node with one of them as its id cannot be named. */
 export const CONTEXT_ROOTS: readonly string[] = [FLOW_INPUT_SOURCE, CONTEXT_ROOT_ROUND, CONTEXT_ROOT_PREVIOUS, GIVEN];
+/** The parts of a node that returns code: what it said, and what it changed (`ContextNodeValue` `changes`). */
+const CODE_PARTS: readonly string[] = ['text', 'summary', 'files', 'lines', 'commit'];
 
 /** Why a text is no name, or why a name points at nothing (the engine's `ContextRefProblem`). */
 export type ContextRefProblem =
@@ -105,9 +107,9 @@ export function contextRefProblemText(problem: ContextRefProblem, text: string):
       return `No agent or code node '${quotedName(problem.node_id)}' is in this flow, or it is switched off`;
     case 'no_such_part': {
       const [node, part] = [quotedName(problem.node_id), quotedName(problem.part)];
-      return problem.kind === 'Verdict'
-        ? `'${node}' returns a verdict: it has verdict and findings, not '${part}'`
-        : `'${node}' returns text: it has text, not '${part}'`;
+      if (problem.kind === 'Verdict') return `'${node}' returns a verdict: it has verdict and findings, not '${part}'`;
+      if (problem.kind === 'Code') return `'${node}' returns code: it has text, summary, files, lines and commit, not '${part}'`;
+      return `'${node}' returns text: it has text, not '${part}'`;
     }
     case 'undeclared_field':
       return `'${quotedName(problem.node_id)}' does not declare a field '${quotedName(problem.field)}'`;
@@ -151,7 +153,8 @@ export function nodeContracts(
 
 /**
  * Whether `name` points at something `contracts` (by node id, from `nodeContracts`) holds: data has
- * its declared fields, a verdict `verdict` and `findings`, every other kind `text`.
+ * its declared fields, a verdict `verdict` and `findings`, code `text`, `summary`, `files`,
+ * `lines` and `commit`, every other kind `text`.
  */
 export function checkContextRef(name: ContextRef, contracts: ReadonlyMap<NodeId, OutputContract>): ContextRefCheck {
   if (name.root === 'input' || name.root === 'round') return { check: 'known' };
@@ -163,7 +166,7 @@ export function checkContextRef(name: ContextRef, contracts: ReadonlyMap<NodeId,
     if (contract.fields.some((field) => field.name === part)) return { check: 'known' };
     return { check: 'refused', problem: { code: 'undeclared_field', node_id, field: part } };
   }
-  const parts = contract.kind === 'verdict' ? ['verdict', 'findings'] : ['text'];
+  const parts = contract.kind === 'verdict' ? ['verdict', 'findings'] : contract.kind === 'code' ? CODE_PARTS : ['text'];
   if (parts.includes(part)) return { check: 'known' };
   return { check: 'refused', problem: { code: 'no_such_part', node_id, part, kind: getOutputContractKind(contract) } };
 }
