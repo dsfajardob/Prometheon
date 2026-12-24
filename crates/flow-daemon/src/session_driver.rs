@@ -1300,6 +1300,7 @@ impl Driver {
             verdict_approved: None,
             ended_by: None,
             round: Some(unit.round),
+            base_sha: None,
             updated_at_utc_ms: now_utc_ms(),
         };
         self.store.db().save_checkpoint(&cp).await?;
@@ -2147,7 +2148,8 @@ impl Driver {
                             card_id: cp.card_id.clone(),
                             attempt: cp.attempt,
                         };
-                        reawait.push((key, run_id, cp.output_validation.clone()));
+                        let (records, base) = (cp.output_validation.clone(), cp.base_sha.clone());
+                        reawait.push((key, run_id, records, base));
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
@@ -2234,11 +2236,14 @@ impl Driver {
         if driver.stale_finish(session.finished_by_user_at_utc_ms) {
             driver.edit(|s| s.finished_by_user_at_utc_ms = None).await?;
         }
-        for (key, run_id, records) in reawait {
+        for (key, run_id, records, base) in reawait {
             let at = (driver.unit_card_id(&key)).map_or((1, false), |id| {
                 stored_round(&log, &session.cards, &id, &run_id)
             });
             driver.records.insert(key.clone(), records);
+            if let Some(branch) = Box::pin(driver.restored_branch(&session, &key, base)).await {
+                driver.branches.insert(key.clone(), branch);
+            }
             driver.await_run_from(key, run_id, at);
         }
         // Cards put back from Done on the Backlog in this round wait for the next round
@@ -5220,6 +5225,28 @@ impl Driver {
         Ok(base)
     }
 
+    /// The branch a run still going when the driver was rebuilt started from: found again as
+    /// [`Self::branch_base`] finds it, standing at the commit its checkpoint kept (`base`).
+    /// `None` leaves it unknown, so the run's success is refused: Git could not be read, or a
+    /// checkpoint written before the commit was kept has none.
+    async fn restored_branch(
+        &self,
+        session: &Session,
+        key: &UnitKey,
+        base: Option<String>,
+    ) -> Option<Option<UnitBranch>> {
+        let card_id = self.unit_card_id(key);
+        let card = (session.cards.iter()).find(|c| Some(&c.id) == card_id.as_ref());
+        match self.branch_base(&key.turn_id, session, card).await {
+            Ok(Some(branch)) => base.map(|base| Some(UnitBranch { base, ..branch })),
+            Ok(None) => Some(None),
+            Err(err) => {
+                tracing::warn!(session = %self.sid, error = %err, "a run's branch not found again");
+                None
+            }
+        }
+    }
+
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
@@ -7511,6 +7538,8 @@ impl Driver {
                 .units
                 .get(&(key.turn_id.clone(), key.card_id.clone())))
             .map(|u| u.round),
+            // Kept while the run goes, so a rebuilt driver still puts its work on its branch.
+            base_sha: (self.branches.get(key).and_then(Option::as_ref)).map(|b| b.base.clone()),
             updated_at_utc_ms: now_utc_ms(),
         }
     }
@@ -11952,6 +11981,7 @@ mod kept_attempts_tests {
             verdict_approved: None,
             ended_by: None,
             round: Some(attempt),
+            base_sha: None,
             updated_at_utc_ms: 0,
         };
         let (ok, failed) = (Cp::Succeeded, Cp::Failed);

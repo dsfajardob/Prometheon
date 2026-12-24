@@ -135,6 +135,7 @@ mod tests {
             verdict_approved: Some(true),
             ended_by: None,
             round,
+            base_sha: None,
             updated_at_utc_ms: 0,
         };
         let turns = vec![
