@@ -74,6 +74,7 @@ pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod picture_requests_db;
 pub mod plugin_check;
 pub mod plugin_context;
 pub mod plugin_definitions;
