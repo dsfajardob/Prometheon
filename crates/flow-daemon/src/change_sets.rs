@@ -234,7 +234,7 @@ fn keep_diff(
 }
 
 /// Writes `diff` as the change set's file: under a temporary name, then renamed, and never
-/// through a link at `sessions/<session>` or its `changes` folder.
+/// through a link anywhere from `.prometheon` down to its `changes` folder.
 async fn write_diff(
     paths: &WorkspacePaths,
     sid: &SessionId,
@@ -252,12 +252,15 @@ async fn write_diff(
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > CHANGE_SET_FILE_MAX_BYTES {
         return Err(bad("the diff is too large"));
     }
-    let session_dir = dir.parent().ok_or_else(|| bad("no folder"))?;
-    for at in [session_dir, &dir] {
+    // `.prometheon` itself and every folder below it on the way.
+    let below: Vec<&Path> = (dir.ancestors())
+        .take_while(|at| at.starts_with(&paths.root))
+        .collect();
+    for at in &below {
         no_link(at).await?;
     }
     create_private_dirs(&dir)?;
-    for at in [session_dir, &dir] {
+    for at in &below {
         no_link(at).await?;
     }
     let tmp = dir.join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4().simple()));
