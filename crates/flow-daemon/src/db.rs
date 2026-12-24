@@ -106,10 +106,11 @@ const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_r
 const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
 const MIGRATION_EPC006_SESSION_ROUNDS: &str =
     include_str!("../migrations/epc006_session_rounds.sql");
+const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_asset_work.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 45;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 48;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1380,6 +1381,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // One row per round of a session (EPC-006 FTR-ROUND, step 45; written as 39 on the epic
     // branch).
     apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
+    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 48; written as 38 on its
+    // feature branch; 46 and 47 are taken by EPC-018 MASKING and EPC-007 CHANGES).
+    apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1636,7 +1640,7 @@ pub struct ArtifactEventScope {
     pub iteration: u32,
 }
 
-const fn artifact_type_for_asset_kind(kind: AssetKind) -> ArtifactType {
+pub(crate) const fn artifact_type_for_asset_kind(kind: AssetKind) -> ArtifactType {
     match kind {
         AssetKind::Image => ArtifactType::Image,
         AssetKind::Log => ArtifactType::LogBundle,
@@ -2804,7 +2808,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (45, 45));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2874,7 +2878,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (45, 45));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2921,7 +2925,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (45, 45));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',

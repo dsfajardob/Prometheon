@@ -22,6 +22,7 @@ import type {
   InspectableBlobRef,
   InvocationRecord,
   LinkedFolder,
+  PictureRequestId,
   PluginRegistry,
   PluginSurfaceScope,
   Project,
@@ -45,6 +46,7 @@ import type {
 import {
   buildSubRunTree,
   createInsideApiClient,
+  createPictureRequestApiClient,
   createQuestionApiClient,
   parseInvocationRecord,
   selectFirstPendingQuestion,
@@ -58,6 +60,7 @@ import {
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
+  usePictureRequestStore,
   useProjectStore,
   useQuestionStore,
   useRunTelemetryStore,
@@ -69,6 +72,7 @@ import type {
   EstimateApiClient,
   EventStreamClient,
   GitDeliveryApiClient,
+  PictureRequestApiClient,
   QuestionApiClient,
   SessionControlAction,
   Spec002ApiClient,
@@ -86,6 +90,7 @@ import {
   Copy,
   FileText,
   GitBranch,
+  ImageIcon,
   MessageCircleQuestionMark,
   Pause,
   Pencil,
@@ -110,6 +115,7 @@ import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
+import { PictureRequestDialog } from './PictureRequestDialog';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
@@ -185,6 +191,8 @@ export interface SessionWorkspaceProps {
   readonly documentsClient?: GitDeliveryApiClient | undefined;
   /** Reads what the cards took for the Plan and the Summary; without one no actuals are shown. */
   readonly estimateClient?: EstimateApiClient | undefined;
+  /** Reads and fulfils the session's picture requests; by default the daemon's, when there is one. */
+  readonly pictureClient?: PictureRequestApiClient | undefined;
   /** The session chat routes; without one the session has no chat. */
   readonly chatClient?: ChatApiClient | undefined;
   /** The stream the chat's live messages (without one, the session store's) and the agents' questions arrive on. */
@@ -308,6 +316,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onCopyToProject,
     documentsClient,
     estimateClient,
+    pictureClient: pictureClientProp,
     chatClient,
     eventStreamClient,
     questionClient,
@@ -455,6 +464,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
+  const pictureClient = useMemo<PictureRequestApiClient | null>(
+    () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
+    [pictureClientProp, effectiveClient, resolvedApiBaseUrl],
+  );
+  useEffect(() => {
+    if (pictureClient !== null) void usePictureRequestStore.getState().load(pictureClient, session.id);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again each time the session changes
+  }, [pictureClient, session.id, session.updated_at_utc_ms]);
+  // Picture frames come on the stream given to the screen, the one the questions arrive on.
+  const pictureStream = eventStreamClient ?? null;
+  useEffect(() => pictureStream?.subscribeGlobal({ onEvent: usePictureRequestStore.getState().applyFrame }), [pictureStream]);
+  const pictureRequests = usePictureRequestStore((s) => s.bySession[session.id]?.requests);
+  const waitingPicture = pictureRequests?.find((r) => r.state.state === 'pending');
+  const [openPictureId, setOpenPictureId] = useState<PictureRequestId | null>(null);
+  const openPicture = pictureRequests?.find((r) => r.id === openPictureId && r.state.state === 'pending');
+  const pictureAssetUrl = useCallback((hash: string): string => `${resolvedApiBaseUrl.replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`, [resolvedApiBaseUrl]);
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
   // One drawer on the right at a time: asked for over the inspector, the chat closes it and takes the focus.
@@ -1040,6 +1066,25 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </p>
       ) : null}
       <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
+      {waitingPicture !== undefined && !sessionEnded ? (
+        <div role="status" data-testid="session-picture-waiting" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
+          <span className="flex min-w-0 items-center gap-2">
+            <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium">Waiting for your picture</span>
+            <span className="truncate text-muted-foreground">{waitingPicture.name}</span>
+          </span>
+          <Button type="button" variant="ghost" size="sm" testId="session-picture-open" onClick={() => { setOpenPictureId(waitingPicture.id); }} className="h-6 shrink-0 text-xs text-status-warning hover:bg-status-warning/15 hover:text-status-warning">Hand in</Button>
+        </div>
+      ) : null}
+      {openPicture !== undefined && pictureClient !== null ? (
+        <PictureRequestDialog
+          request={openPicture}
+          client={pictureClient}
+          assetUrl={pictureAssetUrl}
+          onFulfilled={(done) => { usePictureRequestStore.getState().receive(done); setOpenPictureId(null); }}
+          onClose={() => { setOpenPictureId(null); }}
+        />
+      ) : null}
 
       <IdentityChangedNotice sessionId={session.id} folders={writableFolders} />
 

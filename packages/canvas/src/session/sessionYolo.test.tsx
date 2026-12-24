@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowConfigFile, GateKind, Session, SessionViewTab, YoloConfig } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, isAutoGate, parseFlowGraph, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
-import type { YoloFlip } from '@prometheon/domain';
+import type { PictureRequestApiClient, YoloFlip } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { FlowCanvas } from '../FlowCanvas';
 import { createDefaultPluginRegistry } from '../registry';
@@ -13,9 +13,18 @@ import { SessionTurnLine } from './SessionTurnLine';
 import { TimelineView } from './TimelineView';
 import { SessionWorkspace } from './index';
 
+// The session's picture requests are read elsewhere: these tests count the session's own reads.
+const NO_PICTURES: PictureRequestApiClient = {
+  listPictureRequests: () => Promise.resolve([]),
+  getPictureRequest: () => Promise.reject(new Error('none')),
+  watchedFileUrl: () => '',
+  uploadPicture: () => Promise.reject(new Error('none')),
+  pickWatchedFile: () => Promise.reject(new Error('none')),
+};
+
 function Live(props: { readonly fallback: Session; readonly onChangeTab: (tab: SessionViewTab) => void }): ReactElement {
   const session = useSessionStore((s) => s.sessions[0]) ?? props.fallback;
-  return <SessionWorkspace session={session} activeTab="summary" agents={createStarterAgents(1)} onChangeTab={props.onChangeTab} onBackToHome={() => {}} />;
+  return <SessionWorkspace session={session} activeTab="summary" agents={createStarterAgents(1)} onChangeTab={props.onChangeTab} onBackToHome={() => {}} pictureClient={NO_PICTURES} />;
 }
 
 function patchedYolo(init?: RequestInit): YoloConfig {

@@ -179,6 +179,7 @@ impl CodeExecutor {
     fn wire_plugin_tools(
         &self,
         req: &NodeExecutionRequest,
+        workdir: &Path,
         cmd: &mut Command,
         timeout: Duration,
     ) -> Option<CodeTicket<'_>> {
@@ -196,6 +197,8 @@ impl CodeExecutor {
             turn_id: None,
             card_id: None,
             workspace_root: req.workspace.workspace_root.clone(),
+            working_dir: workdir.to_path_buf(),
+            asset_worker: None,
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
@@ -376,7 +379,7 @@ impl NodeExecutor for CodeExecutor {
         let timeout = Duration::from_secs(u64::from(timeout_secs));
         let key = req.run_key.as_ref();
         let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, &passed, key);
-        let ticket = self.wire_plugin_tools(&req, &mut cmd, timeout);
+        let ticket = self.wire_plugin_tools(&req, &workdir, &mut cmd, timeout);
         let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
         drop(ticket);
         if !writes_code {

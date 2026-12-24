@@ -636,12 +636,20 @@ pub fn validate_agent_profile_fields(
             effort,
             system_prompt: _,
             main_prompt: _,
-            tools: _,
-            asset_worker: _,
+            tools,
+            asset_worker,
         } => {
             let matched = harnesses
                 .iter()
                 .find(|h| h.descriptor.harness_id == *provider);
+            if let Some(config) = asset_worker {
+                errors.extend(crate::asset_worker::validate_asset_worker(
+                    config,
+                    tools,
+                    output_contract,
+                    matched.map(|h| &h.descriptor.capabilities),
+                ));
+            }
             match matched {
                 None => {
                     let known: Vec<&str> = harnesses

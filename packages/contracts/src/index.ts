@@ -6,6 +6,7 @@ export * from './agentProfileRules';
 export * from './assetKinds';
 export * from './gateRules';
 export * from './loopPolicyRules';
+export * from './assetWorkerRules';
 export * from './stepRules';
 export * from './contextNames';
 export * from './repeatRules';

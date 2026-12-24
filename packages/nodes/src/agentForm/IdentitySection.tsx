@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import type { AgentId } from '@prometheon/contracts';
+import type { AgentId, AgentKind } from '@prometheon/contracts';
 import { FieldErrorText } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
@@ -7,8 +7,15 @@ import {
 } from '../agentHelpers';
 import { joinClassNames } from '../classNames';
 import { AvatarField } from './AvatarField';
+import { withAgentKind } from './helpers';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
+
+const AGENT_KINDS: readonly { readonly kind: AgentKind; readonly label: string; readonly testId: string; readonly clears: readonly string[] }[] = [
+  { kind: 'cli_harness', label: 'CLI agent', testId: 'agent-kind-cli-harness', clears: ['runtime.source_path'] },
+  { kind: 'custom_program', label: 'Custom program', testId: 'agent-kind-custom-program', clears: ['runtime.provider', 'runtime.model', 'runtime.effort'] },
+  { kind: 'asset_worker', label: 'Asset worker', testId: 'agent-kind-asset-worker', clears: ['runtime.source_path'] },
+];
 
 export interface IdentitySectionProps {
   readonly agentId: AgentId | null;
@@ -19,6 +26,10 @@ export interface IdentitySectionProps {
   readonly avatarError: string | undefined;
   readonly nameError: string | undefined;
   readonly roleError: string | undefined;
+  /** A saved agent keeps its kind: the three are shown, none can be chosen. */
+  readonly kindFixed: boolean;
+  /** The project's own folder for assets, proposed to a new asset worker. */
+  readonly projectAssetSubdir?: string | undefined;
   readonly onUploadAvatarFile: (file: File) => void;
   readonly onRemoveAvatar: () => void;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
@@ -35,6 +46,8 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
     avatarError,
     nameError,
     roleError,
+    kindFixed,
+    projectAssetSubdir,
     onUploadAvatarFile,
     onRemoveAvatar,
     setValues,
@@ -156,54 +169,42 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             <FieldErrorText id="agent-role-error" message={roleError} />
           </div>
 
-          {/* Agent Kind Toggle (CLI Harness vs Custom Program (Source File)) */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground">
+            <span id="agent-kind-label" className="text-xs font-medium text-foreground">
               Agent kind
             </span>
-            <div className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
-              <button
-                type="button"
-                data-testid="agent-kind-cli-harness"
-                disabled={submitting}
-                onClick={(): void => {
-                  setValues((prev) => ({ ...prev, agentKind: 'cli_harness' }));
-                  clearLocalErrors(['runtime.source_path']);
-                }}
-                className={joinClassNames(
-                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
-                  values.agentKind === 'cli_harness'
-                    ? 'bg-card text-foreground shadow-card'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                CLI Harness
-              </button>
-              <button
-                type="button"
-                data-testid="agent-kind-custom-program"
-                disabled={submitting}
-                onClick={(): void => {
-                  setValues((prev) => ({
-                    ...prev,
-                    agentKind: 'custom_program',
-                  }));
-                  clearLocalErrors([
-                    'runtime.provider',
-                    'runtime.model',
-                    'runtime.effort',
-                  ]);
-                }}
-                className={joinClassNames(
-                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
-                  values.agentKind === 'custom_program'
-                    ? 'bg-card text-foreground shadow-card'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                Custom Program (Source File)
-              </button>
+            <div role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+              {AGENT_KINDS.map((entry) => {
+                const active = values.agentKind === entry.kind;
+                return (
+                  <button
+                    key={entry.kind}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={entry.testId}
+                    disabled={submitting || kindFixed}
+                    onClick={(): void => {
+                      setValues((prev) => withAgentKind(prev, entry.kind, projectAssetSubdir));
+                      clearLocalErrors(entry.clears);
+                    }}
+                    className={joinClassNames(
+                      'h-7 rounded-sm px-3 text-xs font-medium transition-colors',
+                      active ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground',
+                      kindFixed ? 'cursor-default' : 'cursor-pointer',
+                      !active && !kindFixed ? 'hover:text-foreground' : '',
+                    )}
+                  >
+                    {entry.label}
+                  </button>
+                );
+              })}
             </div>
+            {kindFixed ? (
+              <p data-testid="agent-kind-fixed-hint" className="text-[11px] leading-4 text-muted-foreground">
+                Fixed once the agent is saved. Make a new agent to get another kind.
+              </p>
+            ) : null}
           </div>
 
           {/* Category Pill Bar */}

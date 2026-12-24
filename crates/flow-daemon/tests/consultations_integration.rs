@@ -300,6 +300,8 @@ fn asker(
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,
         workspace_root: fx.ws.clone(),
+        working_dir: fx.ws.clone(),
+        asset_worker: None,
         grants: ToolGrantSet {
             tools: vec![AgentToolName::AskAgent],
             ..ToolGrantSet::default()

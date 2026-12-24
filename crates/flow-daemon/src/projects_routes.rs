@@ -2004,6 +2004,19 @@ pub(crate) fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec0
     Spec002ApiError::unprocessable(detail, errors)
 }
 
+/// The runtime a save over the `stored` agent writes (an update, an import over its id, a
+/// restore): a missing `asset_worker` block is kept, and another kind is refused with 422
+/// `runtime.runtime_kind` / `agent_kind_fixed`.
+pub(crate) fn locked_agent_runtime(
+    stored: &AgentRuntimeConfig,
+    asked: AgentRuntimeConfig,
+) -> Result<AgentRuntimeConfig, Spec002ApiError> {
+    let runtime = flow_engine::asset_worker::keep_asset_worker(stored, asked);
+    flow_engine::asset_worker::immutable_agent_kind(stored, &runtime)
+        .map_err(|err| agent_validation_error(vec![err]))?;
+    Ok(runtime)
+}
+
 /// An agent as its history keeps it: its config file, or the profile when it has none.
 fn agent_history_value(
     agent: &AgentProfile,
@@ -2245,6 +2258,7 @@ async fn update_agent(
     }
     crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
         .await?;
+    let runtime = locked_agent_runtime(&existing.runtime, req.runtime)?;
 
     let existing_avatar_file = existing
         .ui_meta
@@ -2275,7 +2289,7 @@ async fn update_agent(
         name: req.name,
         role: req.role,
         avatar_cas_hash: req.avatar_cas_hash,
-        runtime: req.runtime,
+        runtime,
         output_contract: req.output_contract,
         budgets: req.budgets,
         ui_meta,

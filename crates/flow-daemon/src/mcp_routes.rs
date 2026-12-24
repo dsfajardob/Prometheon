@@ -79,6 +79,12 @@ pub(crate) fn tool_result(reply: ToolReply) -> Value {
 /// The `tools/list` entry of a tool: its name, one sentence and the JSON schema of its arguments.
 fn tool_def(tool: AgentToolName) -> Value {
     let string = json!({ "type": "string" });
+    let side = json!({ "type": "integer", "minimum": 16, "maximum": 4096 });
+    let size = json!({
+        "type": "object",
+        "properties": { "width": side, "height": side },
+        "required": ["width", "height"]
+    });
     let (description, properties, required): (String, Value, Value) = match tool {
         AgentToolName::SubmitOutput => (
             format!(
@@ -181,16 +187,58 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["name", "value"]),
         ),
+        AgentToolName::ListTemplates => (
+            "List the templates you may fill: each one's id, what it draws and its values."
+                .to_owned(),
+            json!({}),
+            json!([]),
+        ),
+        AgentToolName::FillTemplate => (
+            "Make an SVG file from a template: it is written at <your asset folder>/<name>.svg."
+                .to_owned(),
+            json!({
+                "template_id": string,
+                "name": { "type": "string", "description": "1 to 80 letters, digits, '-' or '_'." },
+                "values": { "type": "object", "additionalProperties": string }
+            }),
+            json!(["template_id", "name"]),
+        ),
+        AgentToolName::MakePicture => (
+            "Say which picture you make with your own CLI's picture maker; hand its files in with save_asset."
+                .to_owned(),
+            json!({
+                "name": string, "prompt": string, "seed": string,
+                "size": size,
+                "references": { "type": "array", "items": string }
+            }),
+            json!(["name", "prompt"]),
+        ),
+        AgentToolName::AskForPicture => (
+            "Ask the person to make a picture, then stop: you are run again when it is there."
+                .to_owned(),
+            json!({
+                "name": string, "prompt": string,
+                "size": size,
+                "references": { "type": "array", "items": string }
+            }),
+            json!(["name", "prompt"]),
+        ),
+        AgentToolName::SaveAsset => (
+            "Hand in the files you made for one asset; take says which one is kept (from 0)."
+                .to_owned(),
+            json!({
+                "name": string,
+                "files": { "type": "array", "items": string },
+                "take": { "type": "integer", "minimum": 0 },
+                "way": { "type": "string", "enum": ["code", "tool"] }
+            }),
+            json!(["name", "files"]),
+        ),
         AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
         | AgentToolName::PluginTool
-        | AgentToolName::ListTemplates
-        | AgentToolName::FillTemplate
-        | AgentToolName::MakePicture
-        | AgentToolName::AskForPicture
-        | AgentToolName::SaveAsset
         | AgentToolName::CoordinatorCommand => (
             "Not served by this daemon yet.".to_owned(),
             json!({}),

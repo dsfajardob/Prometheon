@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import type { AgentProfile, DefaultCli, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
 import { InsideAgentEditor } from '../InsideAgentEditor';
-import { createInitialFormValues } from './helpers';
+import { buildSubmissionPayload, createInitialFormValues } from './helpers';
 
 const CAPS: HarnessCapabilities = {
   structured_stream: true, system_prompt: true, resume: false, fork: false, reasoning_stream: false, mcp: false, sub_agents: false,
@@ -83,6 +83,21 @@ describe('a new agent starts from the default CLI (1440x900)', () => {
       fireEvent.change(select, { target: { value: select.value } });
       expect(note(container)).toBeNull();
       expect(select.getAttribute('aria-describedby') ?? '').not.toContain('agent-provider-fallback-note');
+    });
+
+    it("an agent's asset settings go back unchanged when the form saves it, and a plain agent sends none", () => {
+      const block = { ways: ['template' as const], output_path: 'art', max_tries: 3, candidate_count: 1 };
+      const plain = existing.runtime;
+      if (plain.runtime_kind !== 'cli_harness') throw new Error('the fixture is a CLI agent');
+      for (const [runtime, expected] of [
+        [{ ...plain, asset_worker: block }, block],
+        [plain, undefined],
+      ] as const) {
+        const values = createInitialFormValues({ ...existing, runtime }, null, HARNESSES);
+        const sent = buildSubmissionPayload(values, true, null, null, existing.ui_meta).runtime;
+        expect(sent.runtime_kind === 'cli_harness' ? sent.asset_worker : 'not a CLI agent').toEqual(expected);
+        expect('asset_worker' in sent).toBe(expected !== undefined);
+      }
     });
   });
 });

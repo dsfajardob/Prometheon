@@ -435,6 +435,7 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         no_appetite: std::collections::BTreeSet::new(),
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
+        handed_in: Default::default(),
     };
     let started = daemon
         .state()

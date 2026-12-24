@@ -15,6 +15,9 @@ pub mod appetite_overrun;
 pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
+pub mod asset_templates;
+pub mod asset_tools;
+pub mod asset_tries_db;
 pub mod attention_routes;
 pub mod attention_watch;
 pub mod avatar;
@@ -84,6 +87,8 @@ pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod picture_requests_db;
+pub mod picture_requests_routes;
 pub mod plugin_check;
 pub mod plugin_context;
 pub mod plugin_definitions;
@@ -431,6 +436,7 @@ async fn start_daemon_inner(
     // The host modules compiled into this daemon, built once; dormant until their plugin is on.
     let mut tool_service = tool_service::AgentToolService::default();
     tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
+    tool_service.data_dir = Some(config.data_dir.clone());
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));

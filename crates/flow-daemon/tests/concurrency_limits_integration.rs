@@ -57,6 +57,7 @@ fn ask(session: &str, node: &str, lane: ExecutionLane) -> ExecutionPermitRequest
         local_model: false,
         lane,
         bypass: None,
+        exclusive_items: Vec::new(),
     }
 }
 

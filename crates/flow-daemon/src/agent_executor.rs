@@ -26,6 +26,7 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
+    asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
@@ -46,6 +47,7 @@ use crate::{
     live_progress::telemetry_note,
     overrides_db::merge_agent_override,
     plugin_context::{PinnedContext, plugin_still_allowed},
+    tool_service::SERVED_TOOLS,
 };
 
 /// A plugin MCP server wired into a node's command line at run start: the plugin, the source the
@@ -67,6 +69,9 @@ const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
 const TALK_ROSTER_VAR: &str = "talk.peers";
+
+/// The template value that tells an asset worker how it makes assets with its tools.
+const ASSET_TOOLS_VAR: &str = "asset.tools";
 
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
@@ -270,7 +275,9 @@ pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Plann
             Some(plan),
         ) = (&node.kind, planned.get_mut(&node.id))
         {
-            plan.prompt.main_parts = parts(PromptPartOrigin::MainTemplate, prompt_template);
+            let main = &mut plan.prompt.main_parts;
+            main.retain(|p| p.origin != PromptPartOrigin::MainTemplate);
+            main.splice(0..0, parts(PromptPartOrigin::MainTemplate, prompt_template));
         }
     }
 }
@@ -338,6 +345,60 @@ pub fn grant_talk_lines(
     });
 }
 
+/// Grants each asset worker's node the asset tools its settings and its step's `app_tools`
+/// allow (`asset_tool_grants`, the ones this daemon serves), beside what [`grant_talk_lines`]
+/// granted (call it after that, which replaces a node's grants). Its prompt is told about
+/// exactly those tools, from the same list, so the grant and the words never disagree.
+pub fn grant_asset_tools(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    in_session: bool,
+) {
+    let has_prompt_in = prompt_in_targets(flow);
+    let steps = flow
+        .ui_meta
+        .as_ref()
+        .map_or(&[][..], |m| m.turns.as_slice());
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let Some(config) = &plan.snapshot.asset_worker else {
+            continue;
+        };
+        let step = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let step = step.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let app_tools = step.and_then(|s| s.app_tools.as_deref());
+        let granted: Vec<AgentToolName> =
+            asset_tool_grants(config, InvocationKind::Work, in_session, app_tools)
+                .into_iter()
+                .filter(|tool| SERVED_TOOLS.contains(tool))
+                .collect();
+        if granted.is_empty() {
+            continue;
+        }
+        for tool in &granted {
+            if !plan.grants.tools.contains(tool) {
+                plan.grants.tools.push(*tool);
+            }
+        }
+        let part = asset_worker_instructions(config, &granted);
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ASSET_TOOLS_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ASSET_TOOLS_VAR, prompt_in);
+        plan.prompt.main_parts.push(part);
+    }
+}
+
 /// Grants each planned node of `flow` the app tools its step lists in `app_tools` that the tool
 /// service answers, before its command line is built. `ask_agent` still comes only with talk
 /// lines ([`grant_talk_lines`]) and `ask_user` only where [`is_ask_user_enabled`] holds
@@ -358,7 +419,17 @@ pub fn grant_step_app_tools(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Pla
             .and_then(|s| s.app_tools.as_deref())
             .unwrap_or_default();
         for tool in listed {
-            let own_rule = matches!(tool, AgentToolName::AskAgent | AgentToolName::AskUser);
+            // `ask_agent`, `ask_user` and the asset tools each come only through their own rule.
+            let own_rule = matches!(
+                tool,
+                AgentToolName::AskAgent
+                    | AgentToolName::AskUser
+                    | AgentToolName::ListTemplates
+                    | AgentToolName::FillTemplate
+                    | AgentToolName::MakePicture
+                    | AgentToolName::AskForPicture
+                    | AgentToolName::SaveAsset
+            );
             let served = crate::tool_service::SERVED_TOOLS.contains(tool);
             if served && !own_rule && !plan.grants.tools.contains(tool) {
                 plan.grants.tools.push(*tool);
@@ -541,6 +612,9 @@ pub struct SessionRunContext {
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// The pictures the person handed in for this unit, by the node that asked: each is put in
+    /// place in its node's folder before the CLI starts, and named in its prompt.
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -567,6 +641,8 @@ pub struct BridgeSession {
     pub session_id: SessionId,
     pub turn_id: TurnId,
     pub card_id: Option<CardId>,
+    /// [`SessionRunContext::handed_in`].
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
 }
 
 /// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
@@ -706,6 +782,7 @@ pub fn apply_session_context_with_answers(
                 .get(&node.id)
                 .and_then(|rows| flow_engine::answers_part(rows)),
         );
+        extra.extend(ctx.handed_in.get(&node.id).and_then(|r| handed_in_part(r)));
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -738,6 +815,7 @@ pub fn apply_session_context_with_answers(
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
         card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+        handed_in: ctx.handed_in.clone(),
     }
 }
 
@@ -976,6 +1054,12 @@ impl HarnessAdapter for InvocationBridge {
             .await
             .map_err(ContractError::Other)?;
         let session = self.session.as_ref();
+        // The pictures the person handed in for this node are in its folder before its CLI starts.
+        if let Some(pictures) = session.and_then(|s| s.handed_in.get(&req.node_id)) {
+            let put =
+                crate::asset_tools::put_handed_in_pictures(&self.store, &req.workdir, pictures);
+            put.await.map_err(ContractError::Other)?;
+        }
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
             .filter_map(|l| {

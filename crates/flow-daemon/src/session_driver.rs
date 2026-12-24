@@ -22,15 +22,15 @@ use flow_contracts::{
     FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
-    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunKeyScope,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft,
-    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
-    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig,
-    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
+    PictureRequest, PictureRequestState, PortId, QuotaStatus, RoundTeamSummary, RunDetailsResponse,
+    RunEvent, RunId, RunKeyScope, RunResultBranch, RunStatus, Session, SessionAssetRecord,
+    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId,
+    StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
+    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -3405,6 +3405,12 @@ impl Driver {
         {
             return Ok(());
         }
+        // A picture still wanted keeps it waiting too, YOLO and answers by the agent or not.
+        let db = self.store.db();
+        let pictures = db.list_pending_picture_requests(Some(&self.sid)).await?;
+        if (pictures.iter()).any(|p| p.turn_id == turn_id && p.card_id == card_id) {
+            return Ok(());
+        }
         self.apply(EngineEvent::QuestionsAnswered {
             turn_id: turn_id.clone(),
             card_id: card_id.clone(),
@@ -4828,6 +4834,8 @@ impl Driver {
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
+            handed_in: handed_in_pictures(self.store.db(), &self.sid, &key, unit_card_id.as_ref())
+                .await?,
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -6037,6 +6045,7 @@ impl Driver {
                 }
             }
         }
+        self.say_pictures_asked(&key, unit_run_id.as_ref()).await?;
         self.apply(EngineEvent::QuestionsAsked { key: key.clone() })?;
         self.save_attempt(&key, Cp::Failed, None, None).await?;
         let slot = (key.turn_id.clone(), key.card_id.clone());
@@ -6062,6 +6071,40 @@ impl Driver {
             self.picks_up.insert(slot, run_id);
         }
         Ok(())
+    }
+
+    /// Says on the turn which pictures the run asked the person for (so the session's time moves
+    /// and its waiting line shows at once); nothing for a run that asked only questions.
+    async fn say_pictures_asked(
+        &mut self,
+        key: &UnitKey,
+        run_id: Option<&RunId>,
+    ) -> Result<(), DaemonError> {
+        let Some(run_id) = run_id else {
+            return Ok(());
+        };
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM picture_requests WHERE run_id = ?1 AND state = 'pending'
+             ORDER BY asked_at_utc_ms ASC, rowid ASC",
+        )
+        .bind(run_id.as_str())
+        .fetch_all(self.store.db().pool())
+        .await?;
+        if names.is_empty() {
+            return Ok(());
+        }
+        let card = (key.card_id.as_ref())
+            .and_then(|id| self.state.cards.iter().find(|c| &c.id == id))
+            .map(|c| format!("{} asked", c.code));
+        let text = format!(
+            "{} for a picture: {}",
+            card.as_deref().unwrap_or("Asked"),
+            names.join(", ")
+        );
+        self.edit_turn(&key.turn_id, |t, now| {
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        })
+        .await
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -7012,7 +7055,9 @@ impl Driver {
         } else {
             TurnStatus::WaitingForYou
         };
-        let text = format!("On hold: {}", self.hold_note(&reason));
+        let pictures = matches!(reason, HoldReason::Answers(_))
+            && self.waits_for_pictures_only(turn_id).await?;
+        let text = format!("On hold: {}", self.hold_note(&reason, pictures));
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turns = session.map(|s| s.turns).unwrap_or_default();
         if turns
@@ -7040,8 +7085,20 @@ impl Driver {
         self.event(event, None).await
     }
 
-    /// Why the turn waits, in plain words.
-    fn hold_note(&self, reason: &HoldReason) -> String {
+    /// Whether the units of `turn_id` that asked wait for pictures and for no answer.
+    async fn waits_for_pictures_only(&self, turn_id: &TurnId) -> Result<bool, DaemonError> {
+        let db = self.store.db();
+        let questions = db.list_pending_questions(Some(&self.sid)).await?;
+        if questions.iter().any(|q| &q.turn_id == turn_id) {
+            return Ok(false);
+        }
+        let pictures = db.list_pending_picture_requests(Some(&self.sid)).await?;
+        Ok(pictures.iter().any(|p| &p.turn_id == turn_id))
+    }
+
+    /// Why the turn waits, in plain words; `pictures`: what its units that asked wait for are
+    /// pictures.
+    fn hold_note(&self, reason: &HoldReason, pictures: bool) -> String {
         match reason {
             HoldReason::MissingOutputs(names) => format!("waiting for {}", names.join(", ")),
             HoldReason::Failed => "a step failed; retry it to go on".to_owned(),
@@ -7062,15 +7119,18 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
-            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
             // Every card may wait at once (a card that asked holds no place): name the first five.
             HoldReason::Answers(codes) => {
                 const SHOWN: usize = 5;
+                let what = if pictures { "picture" } else { "answer" };
+                if codes.is_empty() {
+                    return format!("waiting for your {what}");
+                }
                 let more = codes.len().saturating_sub(SHOWN);
                 let more = (more > 0).then(|| format!(" and {more} more"));
                 let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
                 format!(
-                    "waiting for your answer on {shown}{}",
+                    "waiting for your {what} on {shown}{}",
                     more.unwrap_or_default()
                 )
             }
@@ -8214,6 +8274,7 @@ impl Driver {
                 .collect(),
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
+            handed_in: BTreeMap::new(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -10662,6 +10723,22 @@ async fn session_question_runs(
             None => {}
         }
     }
+    // A run that asked for a picture asked as one that asked a question does.
+    let pictures: Vec<(String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT turn_id, card_id, run_id, state = 'pending' FROM picture_requests
+         WHERE session_id = ?1",
+    )
+    .bind(sid.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    for (turn_raw, card_raw, run_raw, is_pending) in pictures {
+        let run_id = RunId::new(run_raw);
+        out.ever_asked_runs.insert(run_id.clone());
+        if is_pending {
+            let slot = (TurnId(turn_raw), card_raw.map(CardId));
+            out.pending_by_run.insert((slot.0, slot.1, run_id));
+        }
+    }
     if !out.pending_orphans.is_empty() {
         let starts: Vec<(String, i64)> = sqlx::query_as("SELECT id, started_at_ms FROM runs")
             .fetch_all(db.pool())
@@ -10701,7 +10778,41 @@ async fn run_pending_question_nodes(
     .bind(card_id.map(CardId::as_str))
     .fetch_all(db.pool())
     .await?;
-    Ok(nodes.into_iter().map(NodeId).collect())
+    // And the nodes of the run that wait for a picture they asked for.
+    let pictures: Vec<String> = sqlx::query_scalar(
+        "SELECT node_id FROM picture_requests
+         WHERE session_id = ?1 AND run_id = ?2 AND turn_id = ?3
+           AND ((?4 IS NULL AND card_id IS NULL) OR card_id = ?4) AND state = 'pending'
+         ORDER BY asked_at_utc_ms ASC, rowid ASC",
+    )
+    .bind(sid.as_str())
+    .bind(run_id.as_str())
+    .bind(turn_id.as_str())
+    .bind(card_id.map(CardId::as_str))
+    .fetch_all(db.pool())
+    .await?;
+    Ok(nodes.into_iter().chain(pictures).map(NodeId).collect())
+}
+
+/// The pictures the person handed in for the unit of `key` (its step, and the card it works
+/// on), by the node that asked for each.
+async fn handed_in_pictures(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    key: &UnitKey,
+    card_id: Option<&CardId>,
+) -> Result<BTreeMap<NodeId, Vec<PictureRequest>>, DaemonError> {
+    let mut by_node: BTreeMap<NodeId, Vec<PictureRequest>> = BTreeMap::new();
+    for request in db.list_session_picture_requests(sid).await? {
+        let fulfilled = matches!(request.state, PictureRequestState::Fulfilled { .. });
+        if fulfilled && request.turn_id == key.turn_id && request.card_id.as_ref() == card_id {
+            by_node
+                .entry(request.node_id.clone())
+                .or_default()
+                .push(request);
+        }
+    }
+    Ok(by_node)
 }
 
 /// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)

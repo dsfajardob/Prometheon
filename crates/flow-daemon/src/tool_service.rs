@@ -57,6 +57,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
+    asset_tools::{
+        AssetWorkerTools, ask_for_picture, fill_template, list_templates, make_picture, save_asset,
+    },
     consultations::ConsultationService,
     coordinator_tools::CoordinatorScope,
     error::DaemonError,
@@ -70,13 +73,18 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 6] = [
+pub const SERVED_TOOLS: [AgentToolName; 11] = [
     AgentToolName::AskAgent,
     AgentToolName::AskUser,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
     AgentToolName::GetArtifact,
     AgentToolName::ReportKpi,
+    AgentToolName::ListTemplates,
+    AgentToolName::FillTemplate,
+    AgentToolName::MakePicture,
+    AgentToolName::AskForPicture,
+    AgentToolName::SaveAsset,
 ];
 
 /// Everything the service knows about the invocation a ticket stands for.
@@ -92,6 +100,11 @@ pub struct ToolContext {
     pub card_id: Option<CardId>,
     /// The invocation's workspace: every path a tool reads or writes stays inside it.
     pub workspace_root: PathBuf,
+    /// The invocation's own folder (its run worktree, or the workspace): an asset tool writes
+    /// its file under it, so the file is part of the run's work.
+    pub working_dir: PathBuf,
+    /// The agent and its asset settings when it is an asset worker; the asset tools read them.
+    pub asset_worker: Option<AssetWorkerTools>,
     pub grants: ToolGrantSet,
     /// What `submit_output` is checked against.
     pub output_contract: OutputContract,
@@ -529,6 +542,8 @@ pub struct AgentToolService {
     pub plugin_offers: Arc<PluginOffers>,
     /// The per-plugin in-flight guard every run and plugin call holds; uninstall waits for it.
     pub plugin_inflight: Arc<PluginInFlight>,
+    /// The app's data folder, where the person's own asset templates are; `None`: no templates.
+    pub data_dir: Option<PathBuf>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -769,8 +784,15 @@ impl AgentToolService {
             .open(&ctx.workspace_root)
             .await
             .map_err(ToolCallError::Internal)?;
+        // A picture's prompt is kept on its try; the log keeps its size and hash, so a prompt
+        // refused for a key-shaped value is stored nowhere.
         let args_body = if tool == AgentToolName::SaveArtifact {
             "text"
+        } else if matches!(
+            tool,
+            AgentToolName::MakePicture | AgentToolName::AskForPicture
+        ) {
+            "prompt"
         } else {
             ""
         };
@@ -822,16 +844,18 @@ impl AgentToolService {
                 Err(reply) => reply,
             },
             AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
+            AgentToolName::ListTemplates => list_templates(self.data_dir.as_deref()).await,
+            AgentToolName::FillTemplate => {
+                fill_template(&store, &ctx, self.data_dir.as_deref(), args).await
+            }
+            AgentToolName::MakePicture => make_picture(&store, &ctx, args).await,
+            AgentToolName::AskForPicture => ask_for_picture(&store, &ctx, args).await,
+            AgentToolName::SaveAsset => save_asset(&store, &ctx, args).await,
             AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
-            | AgentToolName::ListTemplates
-            | AgentToolName::FillTemplate
-            | AgentToolName::MakePicture
-            | AgentToolName::AskForPicture
-            | AgentToolName::SaveAsset
             | AgentToolName::CoordinatorCommand => {
                 refused("This tool is not served by this daemon yet.")
             }
@@ -2054,6 +2078,8 @@ mod tests {
             turn_id: None,
             card_id: None,
             workspace_root: PathBuf::from("/w"),
+            working_dir: PathBuf::from("/w"),
+            asset_worker: None,
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
@@ -2112,6 +2138,8 @@ mod tests {
             turn_id: None,
             card_id: None,
             workspace_root: tmp.path().to_path_buf(),
+            working_dir: tmp.path().to_path_buf(),
+            asset_worker: None,
             grants: ToolGrantSet {
                 tools: vec![
                     AgentToolName::HostModuleTool,
@@ -2240,6 +2268,8 @@ mod tests {
             turn_id: None,
             card_id: None,
             workspace_root: tmp.path().to_path_buf(),
+            working_dir: tmp.path().to_path_buf(),
+            asset_worker: None,
             grants: ToolGrantSet {
                 tools: vec![AgentToolName::AskAgent],
                 ask_agents: vec!["peer".into()],
@@ -2284,6 +2314,8 @@ mod tests {
             turn_id: Some(TurnId::from("trn_1")),
             card_id: None,
             workspace_root: tmp.path().to_path_buf(),
+            working_dir: tmp.path().to_path_buf(),
+            asset_worker: None,
             grants: ToolGrantSet {
                 tools: vec![AgentToolName::AskUser],
                 ask_agents: Vec::new(),

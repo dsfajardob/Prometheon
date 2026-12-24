@@ -150,6 +150,13 @@ pub fn load_agent_definition_entries() -> Vec<(String, String)> {
     load_agent_definition_entries_from(None)
 }
 
+/// Loads raw `(filename, json)` entries for the shipped asset templates from disk or embedded
+/// fallback.
+#[must_use]
+pub fn load_asset_template_definition_entries() -> Vec<(String, String)> {
+    load_definition_entries_from(None, "asset-templates", embedded_fallback::ASSET_TEMPLATES)
+}
+
 /// Loads raw `(filename, json)` entries for flow template definitions from disk or embedded fallback.
 #[must_use]
 pub fn load_flow_definition_entries() -> Vec<(String, String)> {
@@ -1041,6 +1048,7 @@ mod tests {
             ("flows", embedded_fallback::FLOWS),
             ("harnesses", embedded_fallback::HARNESSES),
             ("sessions", embedded_fallback::SESSIONS),
+            ("asset-templates", embedded_fallback::ASSET_TEMPLATES),
         ] {
             let disk_entries = read_json_dir_sync(&defs_root.join(subdir));
             assert!(

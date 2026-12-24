@@ -30,7 +30,9 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
-    ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
+    ValidationContext, assemble_library_injection,
+    asset_worker::{AgentKind, agent_kind},
+    bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_runtime_parts,
     coordinator::{
@@ -61,9 +63,9 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
-        apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
-        grant_step_app_tools, grant_talk_lines, plan_answer_only_peers, plan_nodes,
-        refresh_main_parts, set_system_prompts, talk_lines,
+        apply_session_context_with_answers, apply_talk_roster, grant_asset_tools,
+        grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
+        plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -2052,9 +2054,11 @@ impl RunManager {
                 if let NodeKind::Harness {
                     agent_id: Some(id), ..
                 } = &node.kind
-                    && agents_btree
-                        .get(id)
-                        .is_some_and(|p| p.output_contract.kind() == OutputKind::Asset)
+                    && agents_btree.get(id).is_some_and(|p| {
+                        // An asset worker names its own folder (`output_path`): never nested.
+                        p.output_contract.kind() == OutputKind::Asset
+                            && agent_kind(&p.runtime) != AgentKind::AssetWorker
+                    })
                 {
                     node_output_subdirs.insert(node.id.clone(), sub.to_owned());
                 }
@@ -2087,6 +2091,9 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
+        if !is_trial {
+            grant_asset_tools(&mut flow, &mut planned, session.is_some());
+        }
         grant_step_app_tools(&flow, &mut planned);
         let question_parts = Box::new(match authored_session_flow.take() {
             Some(authored) => {
@@ -3240,6 +3247,7 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
                     ExecutionLane::Normal
                 },
                 local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
+                exclusive_items: Vec::new(),
             };
             (id.clone(), facts)
         })

@@ -920,6 +920,9 @@ pub enum AttentionKind {
     UnreadProgram,
     /// A flow holds code nodes whose script the person has not read and approved.
     UnreadCodeNode,
+    /// An agent asked the person to make a picture and hand it in: one item per request, and
+    /// the card or turn it stands for gives no item of its own.
+    PictureWanted,
 }
 
 /// One row of "Needs you". Derived, never stored: it is there while its record waits and gone

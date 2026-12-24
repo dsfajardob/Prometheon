@@ -56,6 +56,8 @@ export * from './estimateApiClient';
 export * from './labApiClient';
 export * from './storageApiClient';
 export * from './cardKinds';
+export * from './pictureRequestApiClient';
+export * from './pictureRequestStore';
 export * from './environmentApiClient';
 export * from './chatApiClient';
 export * from './chatStore';

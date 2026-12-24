@@ -324,6 +324,7 @@ mod tests {
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
             key_scope,
+            handed_in: BTreeMap::new(),
         }
     }
 

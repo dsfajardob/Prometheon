@@ -27,12 +27,17 @@ pub const URL_VAR: &str = "PROMETHEON_TOOL_URL";
 pub const HELPER_NAME: &str = "prometheon-tool";
 
 /// The helper subcommand of each tool the helper offers, as the agent types it.
-pub const HELPER_COMMANDS: [(&str, AgentToolName); 5] = [
+pub const HELPER_COMMANDS: [(&str, AgentToolName); 10] = [
     ("submit", AgentToolName::SubmitOutput),
     ("ask", AgentToolName::AskAgent),
     ("ask-user", AgentToolName::AskUser),
     ("save-artifact", AgentToolName::SaveArtifact),
     ("get-artifact", AgentToolName::GetArtifact),
+    ("list-templates", AgentToolName::ListTemplates),
+    ("fill-template", AgentToolName::FillTemplate),
+    ("make-picture", AgentToolName::MakePicture),
+    ("ask-for-picture", AgentToolName::AskForPicture),
+    ("save-asset", AgentToolName::SaveAsset),
 ];
 
 /// The tool's name on `/mcp` (its snake_case wire name).
@@ -150,7 +155,7 @@ mod tests {
 
     #[test]
     fn helper_commands_include_ask_user_and_emit_path_helper_prompt_note() {
-        assert_eq!(HELPER_COMMANDS.len(), 5);
+        assert_eq!(HELPER_COMMANDS.len(), 10);
         assert!(HELPER_COMMANDS.contains(&("ask-user", AgentToolName::AskUser)));
         assert_eq!(tool_wire_name(AgentToolName::AskUser), "ask_user");
 

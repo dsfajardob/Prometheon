@@ -26,7 +26,7 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath, validateDataFields } from '@prometheon/contracts';
+import { isSafeRelativePath, validateAssetWorker, validateDataFields } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -283,6 +283,9 @@ export function agentConfigFileToProfile(
         web: config.tools.web,
         library_item_ids: [...config.tools.library_item_ids],
       },
+      ...(config.asset_worker != null
+        ? { asset_worker: { ...config.asset_worker, ways: [...config.asset_worker.ways] } }
+        : {}),
     },
     output_contract: cloneOutputContract(config.output_contract),
     budgets: {
@@ -402,6 +405,16 @@ export function parseAndValidateAgentConfigJson(
 
   if (config.budgets.timeout_secs <= 0) {
     errors.push('Agent budgets.timeout_secs must be greater than 0.');
+  }
+  // The asset settings as the daemon reads and checks them; the CLI's capabilities are not
+  // known here, so the Picture way is judged by the daemon only.
+  if (config.asset_worker != null) {
+    if (config.runtime_kind === 'custom_program') {
+      errors.push('asset_worker: A custom program cannot be an asset worker.');
+    }
+    for (const problem of validateAssetWorker(config.asset_worker, config.tools, config.output_contract, null)) {
+      errors.push(`${problem.field.replace(/^runtime\./, '')}: ${problem.message}`);
+    }
   }
   // As the daemon refuses it: a custom program runs no CLI, so it cannot answer a session's chat.
   if (config.runtime_kind === 'custom_program' && (config.coordinator_commands?.length ?? 0) > 0) {
@@ -1568,6 +1581,9 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
     ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
     ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
+    ...(agent.runtime.asset_worker != null
+      ? { asset_worker: { ...agent.runtime.asset_worker, ways: [...agent.runtime.asset_worker.ways] } }
+      : {}),
     ...(agent.ui_meta?.plugins != null
       ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }
       : {}),

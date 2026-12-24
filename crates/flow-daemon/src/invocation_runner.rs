@@ -549,7 +549,10 @@ async fn consume(
                         if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
                             && matches!(
                                 stored.payload,
-                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                                EventPayload::Session(
+                                    SessionEvent::QuestionAsked { .. }
+                                        | SessionEvent::PictureRequested { .. }
+                                )
                             )
                         {
                             asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
@@ -1268,6 +1271,18 @@ impl InvocationRunner {
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
+            working_dir: invocation.working_dir.clone(),
+            asset_worker: (plan.agent_snapshot.asset_worker.clone()).map(|config| {
+                let (agent_id, makes_pictures) = (
+                    plan.agent_id.clone(),
+                    b.harness_capabilities().asset_generation,
+                );
+                crate::asset_tools::AssetWorkerTools {
+                    agent_id,
+                    config,
+                    makes_pictures,
+                }
+            }),
             grants: grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
@@ -1899,10 +1914,13 @@ fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEv
         .with_invocation(&p.invocation_id)
 }
 
-/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+/// Whether `invocation_id` asked the person: at least one `user_questions` row via `ask_user`,
+/// or one picture request it stored via `ask_for_picture` (a request it was only answered with
+/// was asked by an earlier run). Such a run ends without a repair and its unit waits.
 pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
-        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1)
+             OR EXISTS(SELECT 1 FROM picture_requests WHERE invocation_id = ?1)",
     )
     .bind(invocation_id)
     .fetch_one(db.pool())

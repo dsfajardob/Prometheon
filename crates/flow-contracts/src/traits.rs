@@ -413,6 +413,10 @@ pub struct ExecutionPermitRequest {
     pub lane: ExecutionLane,
     /// Set when the invocation runs without taking a place.
     pub bypass: Option<PermitBypassReason>,
+    /// Library tools only one run may use at a time. The invocation waits until no running one
+    /// holds any of them, takes them all at once with its place and gives them back with it. A
+    /// request with `bypass` holds none of them.
+    pub exclusive_items: Vec<crate::LibraryItemId>,
 }
 
 /// A place to run, held while the invocation runs. Dropping it gives the place back.
@@ -1287,6 +1291,7 @@ mod tests {
                     local_model: false,
                     lane,
                     bypass,
+                    exclusive_items: Vec::new(),
                 })
                 .await?;
             assert_eq!(permit.lane(), lane);

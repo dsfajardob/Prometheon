@@ -128,6 +128,9 @@ function cloneRuntime(runtime: AgentRuntimeConfig): AgentRuntimeConfig {
           web: runtime.tools.web,
           library_item_ids: [...runtime.tools.library_item_ids],
         },
+        ...(runtime.asset_worker != null
+          ? { asset_worker: { ...runtime.asset_worker, ways: [...runtime.asset_worker.ways] } }
+          : {}),
       };
     case 'custom_program':
       return {

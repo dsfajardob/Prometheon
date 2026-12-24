@@ -186,6 +186,8 @@ fn context(f: &Fixture) -> ToolContext {
         turn_id: None,
         card_id: None,
         workspace_root: f.ws.path().to_path_buf(),
+        working_dir: f.ws.path().to_path_buf(),
+        asset_worker: None,
         grants: ToolGrantSet::default(),
         output_contract: OutputContract::Any,
     }
