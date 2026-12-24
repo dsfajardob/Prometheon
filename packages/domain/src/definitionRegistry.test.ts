@@ -17,6 +17,7 @@ import {
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
   parseHarnessEstimateDefaults,
+  parseSubAgentTokenAccounting,
   validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
@@ -112,6 +113,28 @@ describe('definitionRegistry definition_version', () => {
           if (result.ok) expect(result.config.definition_version ?? null, label).toBe(expected);
         }
       }
+    }
+  });
+});
+
+describe('definitionRegistry agent data fields', () => {
+  it('refuses an agent file whose field list breaks the rule and takes data with no field list', () => {
+    const entry = BUNDLED_AGENT_DEFINITION_FILES[0];
+    if (entry === undefined) throw new Error('bundled definition missing');
+    const field = (name: string): object => ({ name, field_type: 'text' });
+    const cases: readonly (readonly [string, object, string | null])[] = [
+      ['no list', { kind: 'data', json_schema: null }, null],
+      ['a good list', { kind: 'data', json_schema: null, fields: [field('total_eur')] }, null],
+      ['an empty list', { kind: 'data', json_schema: null, fields: [] }, 'output_contract.fields: Data output contract must declare at least one field.'],
+      ['a bad name', { kind: 'data', json_schema: null, fields: [field('Total')] }, "output_contract.fields[0].name: Data field name 'Total' must start"],
+      ['41 fields', { kind: 'data', json_schema: null, fields: Array.from({ length: 41 }, (_, i) => field(`f${String(i)}`)) }, 'output_contract.fields: A data output has at most 40 fields.'],
+    ];
+    for (const [label, outputContract, refusal] of cases) {
+      const parsed: unknown = JSON.parse(entry.rawJson);
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+      const result = parseAndValidateAgentConfigJson(JSON.stringify({ ...parsed, output_contract: outputContract }));
+      expect(result.ok, label).toBe(refusal === null);
+      if (!result.ok) expect(result.errors.join(' '), label).toContain(refusal);
     }
   });
 });
@@ -269,6 +292,56 @@ describe('definitionRegistry step check fields', () => {
   });
 });
 
+describe('definitionRegistry question fields', () => {
+  it('carries question_policy and max_questions_per_asking and refuses a bad name or a cap outside 1 to 8', () => {
+    const shipped = checkedFlow();
+    const withFields = (fields: object, stepFields: object): string => {
+      const flow: unknown = JSON.parse(shipped.rawJson);
+      if (typeof flow !== 'object' || flow === null || !('turns' in flow) || !Array.isArray(flow.turns)) {
+        throw new Error('shipped flow has no turns');
+      }
+      const [first, ...rest]: unknown[] = flow.turns;
+      if (typeof first !== 'object' || first === null) throw new Error('shipped flow has no first step');
+      return JSON.stringify({ ...flow, ...fields, turns: [{ ...first, ...stepFields }, ...rest] });
+    };
+    const capRefused = 'Flow max_questions_per_asking must be an integer from 1 to 8.';
+    // (flow fields, first step fields, the refusal; `null` is accepted).
+    const cases: readonly (readonly [object, object, string | null])[] = [
+      [{}, {}, null],
+      [{ question_policy: 'when_unclear', max_questions_per_asking: 1 }, { question_policy: 'never' }, null],
+      [{ question_policy: 'always', max_questions_per_asking: 8 }, { question_policy: 'when_unclear' }, null],
+      [{ max_questions_per_asking: 0 }, {}, capRefused],
+      [{ max_questions_per_asking: 9 }, {}, capRefused],
+      [{ max_questions_per_asking: 2.5 }, {}, capRefused],
+      [{ question_policy: 'sometimes' }, {}, 'FlowConfigFile.question_policy'],
+      [{}, { question_policy: 'ask' }, 'FlowConfigFile.turns[0].question_policy'],
+    ];
+    for (const [fields, stepFields, expected] of cases) {
+      const label = JSON.stringify([fields, stepFields]);
+      const result = parseAndValidateFlowConfigJson(withFields(fields, stepFields), { knownAgents: shipped.agents });
+      if (expected !== null) {
+        expect(result.ok ? '' : result.errors.join(' '), label).toContain(expected);
+        continue;
+      }
+      expect(result.ok, label).toBe(true);
+      if (!result.ok) continue;
+      expect(result.config, label).toMatchObject({ ...fields, turns: [stepFields] });
+      expect(result.graph.ui_meta, label).toMatchObject({ ...fields, turns: [stepFields] });
+      if (!('question_policy' in fields)) {
+        expect(result.config, label).not.toHaveProperty('question_policy');
+        expect(result.config.turns[0], label).not.toHaveProperty('question_policy');
+      }
+    }
+  });
+
+  it('lets the agents of the shipped team and verification templates ask when unclear, at flow level only', () => {
+    const configs = loadBuiltInFlowConfigDefinitions();
+    const asking = configs.filter((c) => c.question_policy === 'when_unclear').map((c) => c.flow_id);
+    expect(asking.sort()).toEqual(['tpl_code_qa_loop', 'tpl_software_factory']);
+    expect(configs.flatMap((c) => c.turns).filter((t) => t.question_policy !== undefined)).toEqual([]);
+  });
+});
+
 describe('definitionRegistry harness estimate defaults', () => {
   it('reads estimate_defaults strictly and names the field that breaks a rule', () => {
     const size = { duration_secs: { min: 60, max: 600 }, tokens: { min: 1000, max: 9000 } };
@@ -287,6 +360,17 @@ describe('definitionRegistry harness estimate defaults', () => {
         expect(() => parseHarnessEstimateDefaults(value)).toThrow(field);
       }
     }
+  });
+});
+
+describe('definitionRegistry harness sub-agent token accounting', () => {
+  it('keeps the key a harness file declares and refuses any value but the three', () => {
+    expect(defaultDefinitionRegistry.getHarness('ClaudeCode')?.sub_agent_token_accounting).toBe('included_in_parent');
+    expect(defaultDefinitionRegistry.getHarness('Hermes')).not.toHaveProperty('sub_agent_token_accounting');
+    for (const value of ['included_in_parent', 'added_separately', 'not_reported']) {
+      expect(parseSubAgentTokenAccounting(value)).toBe(value);
+    }
+    expect(() => parseSubAgentTokenAccounting('both')).toThrow('sub_agent_token_accounting');
   });
 });
 
@@ -343,6 +427,31 @@ describe('definitionRegistry default_pins validation', () => {
       }
     }
   });
+
+  it('keeps a safe default_responder_agent_id, unknown agents included, and refuses unsafe or key-shaped ones', () => {
+    const shipped = checkedFlow();
+    const baseObj: unknown = JSON.parse(shipped.rawJson);
+    if (typeof baseObj !== 'object' || baseObj === null) throw new Error('expected flow object');
+    const cases: readonly (readonly [string, string | null])[] = [
+      ['agt_not_in_this_flow', null],
+      ['../escape', 'Invalid default_responder_agent_id "../escape"'],
+      [' agt_lead', 'Invalid default_responder_agent_id " agt_lead"'],
+      ['', 'Invalid default_responder_agent_id ""'],
+      ['sk-live-a1a1a1a1a1a1a1a1a1a1', 'sk-*'],
+    ];
+    for (const [responder, expectedError] of cases) {
+      const result = parseAndValidateFlowConfigJson(
+        JSON.stringify({ ...baseObj, default_responder_agent_id: responder }),
+        { knownAgents: shipped.agents },
+      );
+      if (expectedError === null) {
+        expect(result.ok, responder).toBe(true);
+        if (result.ok) expect(result.graph.ui_meta?.default_responder_agent_id).toBe(responder);
+      } else {
+        expect(result.ok ? '' : result.errors.join(' '), responder).toContain(expectedError);
+      }
+    }
+  });
 });
 
 // Keys of `AgentConfigFile` that the daemon's CLI-harness export (`export_agent_config_file`)
@@ -393,6 +502,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     brain_write: true,
     loop_guard: loopGuardOff,
     plugins: { plg_notes: pluginOverride },
+    coordinator_commands: ['session_state', 'create_card'],
   } satisfies CliProfileAgentFile;
 
   it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index', () => {
@@ -404,6 +514,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     expect(imported.profile.ui_meta).toMatchObject({
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
+      coordinator_commands: ['session_state', 'create_card'],
       brain_write: true,
       context_mode: 'resume',
       env_names: ['HOME', 'OPENAI_API_KEY'],
@@ -427,12 +538,25 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     if (reimported.ok) expect(reimported.profile).toEqual(imported.profile);
   });
 
+  it('refuses coordinator_commands on a custom program agent and accepts repeats on a CLI agent', () => {
+    const custom = { ...fullCliAgent, runtime_kind: 'custom_program', source_path: 'agent.py' };
+    for (const [label, input, refused] of [
+      ['custom program with commands', custom, true],
+      ['custom program without commands', { ...custom, coordinator_commands: [] }, false],
+      ['repeated commands', { ...fullCliAgent, coordinator_commands: ['create_card', 'create_card'] }, false],
+    ] as const) {
+      const result = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors.some((e) => e.includes('coordinator_commands')), label).toBe(refused);
+    }
+  });
+
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, ...minimal
+      env_names: _en, sort_index: _si, brain_write: _bw, coordinator_commands: _cc, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'coordinator_commands'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [
@@ -453,5 +577,32 @@ describe('definitionRegistry agent config import/export round-trip', () => {
         expect(key in parsed, `${label}: ${key}`).toBe(false);
       }
     }
+  });
+
+  it('ships agt_coordinator with read-only ClaudeCode tools and all seven coordinator_commands', () => {
+    const entry = BUNDLED_AGENT_DEFINITION_FILES.find((f) => f.fileName === 'agents/agt_coordinator.json');
+    expect(entry).toBeDefined();
+    if (entry === undefined) return;
+    const parsed = parseAndValidateAgentConfigJson(entry.rawJson, 1);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.config.agent_id).toBe('agt_coordinator');
+    expect(parsed.config.provider).toBe('ClaudeCode');
+    expect(parsed.config.tools).toEqual({
+      read: true,
+      edit: false,
+      shell: false,
+      web: false,
+      library_item_ids: [],
+    });
+    expect(parsed.config.coordinator_commands).toEqual([
+      'session_state',
+      'read_artifact',
+      'pause_session',
+      'resume_session',
+      'create_card',
+      'return_card_to_backlog',
+      'request_cards_step',
+    ]);
   });
 });

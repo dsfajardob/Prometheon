@@ -35,7 +35,8 @@ type AssetFetchState =
   | { readonly kind: 'loaded'; readonly content: string }
   | { readonly kind: 'error'; readonly message: string };
 
-const MAX_INLINE_PREVIEW_CHARS = 65_536;
+export const INLINE_TRUNCATION_THRESHOLD_BYTES: number = 65_536;
+const MAX_INLINE_PREVIEW_CHARS = INLINE_TRUNCATION_THRESHOLD_BYTES;
 
 export function extractWorkspaceSnapshots(
   runtime: NodeRuntimeState | undefined,
@@ -113,6 +114,18 @@ export function formatBytes(bytes: number): string {
 export function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
   const trimmedBase = apiBaseUrl.replace(/\/+$/, '');
   return `${trimmedBase}/api/assets/${encodeURIComponent(hash)}`;
+}
+
+export function resolveBlobDownloadUrl(apiBaseUrl: string, downloadUrlOrHash: string): string {
+  const trimmed = downloadUrlOrHash.trim();
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  if (trimmed.startsWith('/api/') && !trimmed.startsWith('//') && !trimmed.includes('://')) {
+    return base.length > 0 ? `${base}${trimmed}` : trimmed;
+  }
+  if (/^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return buildAssetUrl(apiBaseUrl, trimmed);
+  }
+  return buildAssetUrl(apiBaseUrl, '');
 }
 
 export function formatShortHash(hash: Blake3Hash): string {

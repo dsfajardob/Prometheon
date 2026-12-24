@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
+    Blake3Hash, CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
     DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, OutputFinding,
     SessionId, SessionStatus, StructuredCardDraft, YoloConfig,
 };
@@ -834,6 +834,13 @@ pub struct AgentConfigFile {
     /// Plugins this agent turns on or off, or whose settings it changes, by plugin id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
+    /// The coordinator commands this agent has when it answers a session's chat as the
+    /// coordinator (FTR-ORCHESTRATOR), by wire name. The definition file is the only place they
+    /// are declared: no code lists them for an agent. `None` or empty: the agent declares none,
+    /// so it is not offered as the app's coordinator; as a flow's default responder it still
+    /// answers, with no command. Order and repeats mean nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_commands: Option<Vec<crate::CoordinatorCommandKind>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -889,6 +896,11 @@ pub struct AgentUiMetadata {
     /// for shipped and user agents. Read-only: an edit writes the user's own copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_plugin_id: Option<crate::PluginId>,
+    /// The agent file's `AgentConfigFile::coordinator_commands`, kept through reads and writes
+    /// as `plugins` is: the daemon fills it when it loads the file and writes it back to the
+    /// file. `None`: the file has no such key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_commands: Option<Vec<crate::CoordinatorCommandKind>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1197,7 +1209,33 @@ pub enum PromptPartOrigin {
     MainTemplate,
     HandoffBrief,
     CardContext,
+    PeerQuestion,
     RuntimeFooter,
+}
+
+/// Which prompt slot a [`PromptPartRecord`] belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSection {
+    System,
+    Main,
+}
+
+/// One persisted, origin-labeled prompt part for invocation inspection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PromptPartRecord {
+    pub section: PromptSection,
+    pub origin: PromptPartOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_hash: Option<Blake3Hash>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1223,6 +1261,32 @@ pub struct ComposedPromptBundle {
     /// failed. Shown with the invocation; never part of a prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl ComposedPromptBundle {
+    /// Maps `system_parts` ([`PromptSection::System`]) followed by `main_parts`
+    /// ([`PromptSection::Main`]) into untruncated [`PromptPartRecord`] entries.
+    #[must_use]
+    pub fn to_prompt_part_records(&self) -> Vec<PromptPartRecord> {
+        let mut records = Vec::with_capacity(self.system_parts.len() + self.main_parts.len());
+        for (section, parts) in [
+            (PromptSection::System, self.system_parts.as_slice()),
+            (PromptSection::Main, self.main_parts.as_slice()),
+        ] {
+            for part in parts {
+                records.push(PromptPartRecord {
+                    section,
+                    origin: part.origin,
+                    source: part.source.clone(),
+                    content: part.content.clone(),
+                    truncated: false,
+                    size_bytes: u64::try_from(part.content.len()).ok(),
+                    blob_hash: None,
+                });
+            }
+        }
+        records
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1705,26 +1769,72 @@ mod tests {
             PromptPartOrigin::AgentSystem,
             PromptPartOrigin::ProjectInstruction,
             PromptPartOrigin::ProjectFolders,
+            PromptPartOrigin::SkillsAndRules,
             PromptPartOrigin::LibrarySkills,
             PromptPartOrigin::PinnedContext,
             PromptPartOrigin::PluginContext,
             PromptPartOrigin::MainTemplate,
             PromptPartOrigin::HandoffBrief,
             PromptPartOrigin::CardContext,
+            PromptPartOrigin::PeerQuestion,
             PromptPartOrigin::RuntimeFooter,
         ];
         let part = |origin| ComposedPromptPart {
             origin,
-            source: None,
+            source: Some("src".to_owned()),
             content: "x".to_owned(),
         };
         let bundle = ComposedPromptBundle {
-            system_parts: origins[..4].iter().copied().map(part).collect(),
-            main_parts: origins[4..].iter().copied().map(part).collect(),
+            system_parts: origins[..6].iter().copied().map(part).collect(),
+            main_parts: origins[6..].iter().copied().map(part).collect(),
             warnings: vec!["w".to_owned()],
         };
         let back: ComposedPromptBundle = serde_json::from_str(&serde_json::to_string(&bundle)?)?;
         assert_eq!(back, bundle);
+
+        let records = bundle.to_prompt_part_records();
+        assert_eq!(records.len(), origins.len());
+        assert!(
+            records[..6]
+                .iter()
+                .all(|rec| rec.section == PromptSection::System && !rec.truncated)
+        );
+        assert!(
+            records[6..]
+                .iter()
+                .all(|rec| rec.section == PromptSection::Main && !rec.truncated)
+        );
+        assert_eq!(
+            records.iter().map(|rec| rec.origin).collect::<Vec<_>>(),
+            origins
+        );
+        assert_eq!(records[0].size_bytes, Some(1));
+        assert_eq!(records[0].blob_hash, None);
+
+        let minimal: PromptPartRecord = serde_json::from_str(
+            r#"{"section":"main","origin":"PeerQuestion","content":"Which API?"}"#,
+        )?;
+        assert_eq!(minimal.section, PromptSection::Main);
+        assert_eq!(minimal.origin, PromptPartOrigin::PeerQuestion);
+        assert!(!minimal.truncated);
+        assert_eq!(minimal.size_bytes, None);
+        assert_eq!(minimal.blob_hash, None);
+        let minimal_json = serde_json::to_string(&minimal)?;
+        for absent in ["source", "truncated", "size_bytes", "blob_hash"] {
+            assert!(!minimal_json.contains(absent), "{absent} in {minimal_json}");
+        }
+
+        let truncated = PromptPartRecord {
+            section: PromptSection::Main,
+            origin: PromptPartOrigin::HandoffBrief,
+            source: Some("Planner".to_owned()),
+            content: "preview".to_owned(),
+            truncated: true,
+            size_bytes: Some(70_000),
+            blob_hash: Some(Blake3Hash::new("deadbeef")),
+        };
+        let decoded: PromptPartRecord = serde_json::from_str(&serde_json::to_string(&truncated)?)?;
+        assert_eq!(decoded, truncated);
         Ok(())
     }
 }

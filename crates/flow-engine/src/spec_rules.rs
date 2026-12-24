@@ -887,6 +887,8 @@ mod tests {
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }
     }
 
@@ -905,6 +907,8 @@ mod tests {
             appetite: None,
             resolved_appetite: None,
             appetite_warned_at_utc_ms: None,
+            repeat_state: None,
+            stop: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
@@ -1247,7 +1251,11 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::new("step_1"),
                         order_index: 1,
                         title: "Phase Alpha".to_owned(),
@@ -1274,7 +1282,11 @@ mod tests {
                         forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::new("step_2"),
                         order_index: 2,
                         title: "Phase Beta".to_owned(),

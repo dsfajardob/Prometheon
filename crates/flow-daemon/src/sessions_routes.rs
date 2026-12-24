@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -23,23 +24,25 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
-    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
-    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, RouteTarget, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session,
-    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet,
-    TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AvailableRoutesResponse,
+    Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
+    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
+    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
+    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouteTarget,
+    SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
+    SessionPlanResponse, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument, StepId,
+    StepMode, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+};
+use flow_contracts::{
+    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -53,7 +56,12 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
+        progress::{
+            active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
+        },
+        rounds::{
+            RepeatProblem, repeat_problem_text, repeat_problems, resolved_repeat, round_plan,
+        },
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -90,16 +98,15 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, SessionDrivers, StoredCheck, edit_session, findings_note,
-        remove_session_card_worktrees,
+        Answer, RUN_GONE, ReturnCardOutcome, SessionDrivers, StoredCheck, edit_session,
+        findings_note, remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
-        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
-        build_session_turn, check_answer_gate, compute_session_status, derive_attention_items,
-        find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
-        next_card_code,
+        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
+        check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
+        keeps_ended_status, make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -119,8 +126,8 @@ struct RoutesQuery {
     folder: Option<String>,
 }
 
-/// Builds the sub-router for SPEC-003 sessions, personalized turns, board cards, and home
-/// attention items (nested under `/api`).
+/// Builds the sub-router for SPEC-003 sessions, personalized turns and board cards (nested
+/// under `/api`).
 pub fn sessions_router() -> Router<AppState> {
     Router::new()
         .route("/session-templates", get(list_session_templates))
@@ -187,6 +194,9 @@ pub fn sessions_router() -> Router<AppState> {
             post(retry_card_merge),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
+        .route("/sessions/{id}/rounds", get(get_session_rounds))
+        .route("/sessions/{id}/rounds/start-now", post(start_round_now))
+        .route("/sessions/{id}/rounds/stop", post(stop_rounds))
         .route("/sessions/{id}/routes", get(get_session_routes))
         .route(
             "/sessions/{id}/cards/{card_id}/dependencies",
@@ -206,7 +216,6 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/resume", post(resume_session))
         .route("/sessions/{id}/cancel", post(cancel_session))
         .route("/sessions/{id}/finish", post(finish_session))
-        .route("/attention", get(list_attention_items))
         .merge(crate::gates_routes::gates_router())
         .merge(crate::breakpoints_routes::breakpoints_router())
 }
@@ -226,7 +235,7 @@ fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status
     }
 }
 
-async fn load_agents_vec_for_scope(
+pub(crate) async fn load_agents_vec_for_scope(
     state: &AppState,
     project_id: Option<&ProjectId>,
 ) -> Result<Vec<AgentProfile>, Spec002ApiError> {
@@ -958,7 +967,7 @@ struct LaunchBlobs {
 }
 
 /// The flow file as it is now: a created flow, else a template; `None` when neither exists.
-async fn load_launch_flow(
+pub(crate) async fn load_launch_flow(
     state: &AppState,
     flow_id: &FlowId,
 ) -> Result<Option<FlowConfigFile>, Spec002ApiError> {
@@ -971,6 +980,38 @@ async fn load_launch_flow(
         return Ok(None);
     }
     Ok(Some(template?.config))
+}
+
+/// What is wrong with a start's `repeat`, checked as a flow's is (it replaces the flow's
+/// whole), each with its field; and a flow that repeats takes its number of rounds from
+/// `repeat` only, never from `max_rounds`.
+fn repeat_start_errors(
+    flow: &FlowConfigFile,
+    req: &CreateSessionRequest,
+) -> Vec<FieldValidationError> {
+    let cards = (flow.turns.iter()).any(|t| t.step_mode == Some(StepMode::PerCardLoop));
+    let problems = req.repeat.iter().flat_map(|r| repeat_problems(r, cards));
+    let mut errors: Vec<_> = problems
+        .map(|problem| {
+            let field = match problem {
+                RepeatProblem::TooManyRounds => "repeat.mode".to_owned(),
+                RepeatProblem::DelayTooLong => "repeat.delay_secs".to_owned(),
+                RepeatProblem::LimitZero(limit) => format!("repeat.{limit}"),
+                RepeatProblem::WithCards => "repeat".to_owned(),
+                RepeatProblem::TooManyRules => "repeat.rules".to_owned(),
+            };
+            field_err(field, problem.code(), repeat_problem_text(&problem))
+        })
+        .collect();
+    let repeats = resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()).is_some();
+    if repeats && req.max_rounds.is_some() {
+        errors.push(field_err(
+            "max_rounds",
+            "max_rounds_with_repeat",
+            "This flow repeats. Set its number of rounds under Repeat.",
+        ));
+    }
+    errors
 }
 
 /// `top` laid over `base`: every field `top` sets wins.
@@ -1023,6 +1064,12 @@ async fn check_flow_launch(
         .compile_config_to_graph(&flow)
         .map_err(|err| unprocessable_field("flow_id", "flow_invalid", err.to_string()))?;
     let mut errors = Vec::new();
+    // A start's repeat holds text (rules and their reasons) that the records keep.
+    if let Err(mut err) = ensure_no_secret(&req.repeat) {
+        err.field = format!("repeat.{}", err.field);
+        errors.push(err);
+    }
+    errors.extend(repeat_start_errors(&flow, req));
     for (idx, change) in req.node_overrides.iter().flatten().enumerate() {
         let prefix = format!("node_overrides.{idx}.changes");
         if let Err(mut err) = ensure_no_secret(&change.changes) {
@@ -1114,6 +1161,7 @@ async fn check_flow_launch(
         limit_holds: &holds,
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
+        repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
     });
     Ok(Some(FlowLaunch {
         flow,
@@ -1153,14 +1201,14 @@ fn decode_base64(raw: &str) -> Option<Vec<u8>> {
 
 /// The MIME type of a `data:<mime>;base64,` prefix when it is an allow-listed passive type;
 /// anything else (HTML, SVG, unknown) is stored as a download.
-fn data_url_mime(raw: &str) -> Option<&'static str> {
+pub(crate) fn data_url_mime(raw: &str) -> Option<&'static str> {
     let mime = raw.strip_prefix("data:")?.split_once(";base64,")?.0;
     passive_mime(mime)
 }
 
 /// The launch's files, decoded and checked; nothing is written. A file is named by a plain
 /// file name and carries its content as base64 in `path`.
-fn decode_attachments(
+pub(crate) fn decode_attachments(
     list: &[SessionAttachment],
 ) -> Result<Vec<(SessionAttachment, Vec<u8>)>, Spec002ApiError> {
     if list.len() > MAX_ATTACHMENTS {
@@ -1756,6 +1804,7 @@ pub(crate) async fn create_session_as(
         skipped_step_ids: l.report.skipped_step_ids.clone(),
         yolo: req.yolo.clone(),
         max_rounds: req.max_rounds,
+        repeat: req.repeat.clone(),
         cards_by: req.cards_by,
         input_is_spec: req.input_is_spec,
         selected_folder_ids: req.selected_folder_ids.clone(),
@@ -1800,6 +1849,8 @@ pub(crate) async fn create_session_as(
         appetite: Some(appetite),
         resolved_appetite,
         appetite_warned_at_utc_ms: None,
+        repeat_state: None,
+        stop: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -1985,7 +2036,8 @@ async fn fill_card_work(
     if !card_runs.is_empty() {
         let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
         let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
-        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let work = graph.into_iter().filter(|n| works_on_cards(&n.kind));
+        let flow_nodes: BTreeSet<NodeId> = work.map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
         node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
         let active = active_nodes(&card_runs, &node_runs);
@@ -2303,6 +2355,7 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
+    crate::coordinator_tools::cut_cards_step_run(&state, &session_id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let deleted = store.db().delete_session(&session_id).await?;
     if !deleted {
@@ -2822,6 +2875,9 @@ enum SessionControl {
     Resume,
     Cancel,
     Finish,
+    /// The person's stop now of a session that repeats: what runs is cut as a cancel cuts it,
+    /// and it ends `Stopped` ([`stop_rounds`]).
+    Stop,
 }
 
 type Controlled = Result<(StatusCode, Json<Session>), Spec002ApiError>;
@@ -2887,7 +2943,25 @@ pub(crate) async fn open_gates_state(
 /// them); then the driver is woken. Answers 202, or
 /// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
-    control_session_as(state, sid, control, PauseReason::User).await
+    // Boxed: the future holds whole sessions, and stays off the caller's stack.
+    Box::pin(control_session_as(state, sid, control, PauseReason::User)).await
+}
+
+/// The Pause asked for in the session's chat: the user's own Pause. `true` when the session's
+/// lifecycle moved; `false` when a pause was already under way or held (read under the lock).
+pub(crate) async fn pause_session_as_coordinator(
+    state: &AppState,
+    sid: SessionId,
+) -> Result<bool, Spec002ApiError> {
+    let control = SessionControl::Pause;
+    let moved = Box::pin(control_session_moved(
+        state,
+        sid,
+        control,
+        PauseReason::User,
+    ))
+    .await;
+    moved.map(|(moved, _)| moved)
 }
 
 /// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
@@ -2897,7 +2971,13 @@ pub(crate) async fn stop_session_now_as(
     sid: SessionId,
     reason: PauseReason,
 ) -> Controlled {
-    control_session_as(state, sid, SessionControl::StopNow, reason).await
+    Box::pin(control_session_as(
+        state,
+        sid,
+        SessionControl::StopNow,
+        reason,
+    ))
+    .await
 }
 
 async fn control_session_as(
@@ -2906,6 +2986,24 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
+    let moved = Box::pin(control_session_moved(state, sid, control, reason)).await;
+    moved.map(|(_, controlled)| controlled)
+}
+
+async fn control_session_moved(
+    state: &AppState,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
+    // A chat reply in flight is cut once the control is accepted, and again once the status is
+    // written (for a message that came in between): it leaves one note, never half an answer.
+    let cut_replies = || {
+        if matches!(control, SessionControl::StopNow | SessionControl::Cancel) {
+            crate::coordinator_tools::cut_cards_step_run(state, &sid);
+            state.run_manager.coordinator_runs().cut(&sid);
+        }
+    };
     if control == SessionControl::Resume {
         crate::disclaimer::require_accepted(state).await?;
     }
@@ -2929,13 +3027,13 @@ async fn control_session_as(
             reason: reason.clone(),
         }),
         SessionControl::Resume => Some(LifecycleRequest::Resume),
-        SessionControl::Cancel => Some(LifecycleRequest::Cancel),
+        SessionControl::Cancel | SessionControl::Stop => Some(LifecycleRequest::Cancel),
         SessionControl::Finish => None,
     };
     // A stop, cancel or finish ends the session's breakpoint holds (one already paused also
     // when the session stays as it is); the runs it cuts take their waiting holds along.
     let release = match control {
-        SessionControl::StopNow => {
+        SessionControl::StopNow | SessionControl::Stop => {
             Some(flow_contracts::session_runtime::BreakpointRelease::Stopped)
         }
         SessionControl::Cancel => {
@@ -3010,20 +3108,35 @@ async fn control_session_as(
             };
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
+        cut_replies();
+        let next = match control {
+            SessionControl::Stop => Lifecycle {
+                status: SessionStatus::Stopped,
+                ..next
+            },
+            SessionControl::Pause
+            | SessionControl::StopNow
+            | SessionControl::Resume
+            | SessionControl::Cancel
+            | SessionControl::Finish => next,
+        };
         if next == current {
             release_holds(false).await;
-            return Ok((
-                StatusCode::ACCEPTED,
-                Json(with_stopped_by(&store, &state.session_drivers, session).await?),
-            ));
+            let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
         let ending = match control {
             SessionControl::Finish => Some("Skipped: the session was finished"),
             SessionControl::Cancel => Some("Skipped: the session was cancelled"),
+            SessionControl::Stop => Some("Skipped: the session was stopped"),
             SessionControl::Pause | SessionControl::StopNow | SessionControl::Resume => None,
         };
         if let Some(text) = ending {
+            // An end takes away the wait for a next round.
+            if let Some(repeat) = &mut session.repeat_state {
+                repeat.next_round_at_utc_ms = None;
+            }
             // A turn whose run is going finishes first (or is cut); the driver skips it if it
             // is not done. A cancel leaves a failed turn as it failed.
             let open = session.turns.iter_mut().filter(|t| match t.status {
@@ -3045,6 +3158,9 @@ async fn control_session_as(
         if control == SessionControl::Finish {
             session.finished_by_user_at_utc_ms = Some(now);
         }
+        if control == SessionControl::Stop {
+            session.stop = Some(stopped_by_you(StopWhen::Now, session.current_round, now));
+        }
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
         session.updated_at_utc_ms = now;
@@ -3062,6 +3178,7 @@ async fn control_session_as(
             Vec::new(),
         ));
     };
+    cut_replies();
     let event = match control {
         SessionControl::Pause if next.status == SessionStatus::Pausing => {
             SessionEvent::SessionPausing {
@@ -3073,21 +3190,37 @@ async fn control_session_as(
             reason: next.pause_reason.clone().unwrap_or(reason),
         },
         SessionControl::Resume => SessionEvent::SessionResumed { by: Actor::User },
-        SessionControl::Cancel | SessionControl::Finish => SessionEvent::SessionFinished {
-            status: next.status,
-        },
+        SessionControl::Cancel | SessionControl::Finish | SessionControl::Stop => {
+            SessionEvent::SessionFinished {
+                status: next.status,
+            }
+        }
     };
     let runs = &state.run_manager;
+    if control == SessionControl::Stop {
+        let (when, round) = (StopWhen::Now, session.current_round);
+        let asked = SessionEvent::StopAsked {
+            when,
+            round,
+            by: by.clone(),
+        };
+        crate::session_driver::commit_session_event(&store, runs, &sid, None, asked).await?;
+    }
     crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
-    let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
+    let cancels = matches!(
+        control,
+        SessionControl::StopNow | SessionControl::Cancel | SessionControl::Stop
+    );
     release_holds(cancels).await;
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
             SessionControl::StopNow => state.run_manager.stop_run_now(run_id).await,
-            SessionControl::Cancel => state.run_manager.signal_cancel(run_id).await,
+            SessionControl::Cancel | SessionControl::Stop => {
+                state.run_manager.signal_cancel(run_id).await;
+            }
             SessionControl::Resume | SessionControl::Finish => {}
         }
     }
@@ -3096,10 +3229,8 @@ async fn control_session_as(
         let _ = state.run_manager.cancel_run(run_id).await;
     }
     wake_driver(state, &store, &sid).await;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(with_stopped_by(&store, &state.session_drivers, session).await?),
-    ))
+    let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+    Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 
 async fn delete_session_turn(
@@ -3169,12 +3300,12 @@ async fn delete_session_turn_once(
 const MAX_CARD_TITLE_CHARS: usize = 300;
 const MAX_CARD_BRIEF_CHARS: usize = 32_000;
 const MAX_CARD_CRITERIA_CHARS: usize = 32_000;
-const MAX_CARD_COMMENT_CHARS: usize = 4_000;
+pub(crate) const MAX_CARD_COMMENT_CHARS: usize = 4_000;
 
 /// Checks one text field a card route writes: refuses secrets (422, `forbidden_secret`),
 /// control characters other than line breaks and tabs (`control_characters`), and values over
 /// `max_chars` characters (`too_long`), naming `field`.
-fn check_card_text(
+pub(crate) fn check_card_text(
     field: impl Into<String>,
     text: &str,
     max_chars: usize,
@@ -3323,30 +3454,43 @@ async fn create_session_card(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CreateSessionCardRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    let session_id = SessionId::new(id);
-    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let (saved, _) = Box::pin(add_session_card(&state, &SessionId::new(id), req)).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+/// Adds a card to the Backlog of `session_id` as the user's New card does and wakes the
+/// session's driver (unless the card is a chat draft waiting for acceptance); answers the
+/// session and the new card's code.
+pub(crate) async fn add_session_card(
+    state: &AppState,
+    session_id: &SessionId,
+    req: CreateSessionCardRequest,
+) -> Result<(Session, String), Spec002ApiError> {
+    let is_chat_draft = req.chat_draft == Some(true);
+    let (store, session) = find_session_store_for_write(state, session_id).await?;
     let mut tries = SessionTries::new(&store, session);
-    let saved = loop {
+    let (saved, code) = loop {
         let session = tries.next().await?;
         if let Some(saved) = create_session_card_once(&store, session, req.clone()).await? {
             break saved;
         }
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    wake_driver(&state, &store, &session_id).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
-    ))
+    if !is_chat_draft {
+        wake_driver(state, &store, session_id).await;
+    }
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((saved, code))
 }
 
 /// One try of [`create_session_card`]: its code, dependency check, folder and owner route are
-/// worked out on `session` as read; `Ok(None)` when its write met another write.
+/// worked out on `session` as read; `Ok(None)` when its write met another write. Answers the
+/// session as written and the new card's code.
 async fn create_session_card_once(
     store: &WorkspaceStore,
     mut session: Session,
     req: CreateSessionCardRequest,
-) -> Result<Option<Session>, Spec002ApiError> {
+) -> Result<Option<(Session, String)>, Spec002ApiError> {
     let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
@@ -3449,6 +3593,8 @@ async fn create_session_card_once(
         kind: None,
         related_card_ids: None,
         chosen_for_round: None,
+        chat_draft: req.chat_draft.filter(|&b| b),
+        pending_chat_return: None,
     };
 
     let code = card.code.clone();
@@ -3469,7 +3615,8 @@ async fn create_session_card_once(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    write_session(store, &session, read).await
+    let written = write_session(store, &session, read).await?;
+    Ok(written.map(|saved| (saved, code)))
 }
 
 async fn update_session_card(
@@ -3502,6 +3649,7 @@ async fn change_card(
     dependency: Option<CardDependencyEdit>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = session.id.clone();
+    let accepted_draft = req.chat_draft == Some(false);
     if session.launch_snapshot.is_some() {
         let command = SessionCommand::EditCard {
             card_id: card_id.clone(),
@@ -3519,6 +3667,9 @@ async fn change_card(
                 break;
             }
         }
+    }
+    if accepted_draft {
+        wake_driver(state, store, &session_id).await;
     }
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
@@ -3645,6 +3796,16 @@ pub(crate) async fn update_session_card_once(
         }
     }
 
+    if req.chat_draft == Some(true) && card_snapshot.chat_draft != Some(true) {
+        let why =
+            "Only a draft card from the chat can hold chat_draft; it cannot be turned back on.";
+        return Err(unprocessable_field(
+            "chat_draft",
+            "cannot_mark_chat_draft",
+            why,
+        ));
+    }
+
     let now = now_utc_ms();
     if let Some(card) = session.cards.get_mut(card_idx) {
         if let Some(raw_title) = req.title {
@@ -3701,13 +3862,22 @@ pub(crate) async fn update_session_card_once(
         if let Some(preselected) = req.preselected {
             card.preselected = Some(preselected);
         }
+        if let Some(chat_draft) = req.chat_draft {
+            card.chat_draft = chat_draft.then_some(true);
+        }
+        if req.dismiss_chat_return == Some(true) {
+            card.pending_chat_return = None;
+        }
         card.updated_at_utc_ms = now;
     }
-    // A write that changes nothing on the card is no edit: the run may hold the card.
+    // A write that changes nothing on the card (or only clears a pending chat return request)
+    // is no edit: the run may hold the card.
     let edited = session.cards.get(card_idx).is_some_and(|c| {
         let updated_at_utc_ms = card_snapshot.updated_at_utc_ms;
+        let pending_chat_return = card_snapshot.pending_chat_return.clone();
         SessionCard {
             updated_at_utc_ms,
+            pending_chat_return,
             ..c.clone()
         } != card_snapshot
     });
@@ -3799,6 +3969,143 @@ async fn get_session_plan(
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     Ok(Json(plan))
+}
+
+/// `GET /api/sessions/{id}/rounds`: the record of each round of the session, read from its
+/// workspace store, and how many rounds keep their details. Read only.
+async fn get_session_rounds(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionRoundsResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let project = Some((&entry.id, entry.name.as_str()));
+                if store.db().get_session(&sid, project).await?.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some(store.db().list_session_rounds(&sid).await?))
+            }
+        })
+        .await?;
+    let rounds = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let kept = user_settings(&state).await.kept_rounds;
+    let kept_rounds = (kept.or(NonZeroU32::new(DEFAULT_KEPT_ROUNDS))).unwrap_or(NonZeroU32::MIN);
+    Ok(Json(SessionRoundsResponse {
+        rounds,
+        kept_rounds,
+    }))
+}
+
+/// The person's stop of a session that repeats, in `round`.
+fn stopped_by_you(when: StopWhen, round: u32, at_utc_ms: i64) -> SessionStop {
+    SessionStop {
+        cause: StopCause::User { when },
+        round,
+        turn_id: None,
+        reason: "Stopped by you.".to_owned(),
+        at_utc_ms,
+    }
+}
+
+/// Why the person's stop of `session`'s rounds is refused: it has ended, or it runs once.
+fn stop_refusal(session: &Session) -> Option<Spec002ApiError> {
+    let snap = session.launch_snapshot.as_ref();
+    let repeat = snap.and_then(|s| resolved_repeat(s.flow.repeat.as_ref(), s.repeat.as_ref()));
+    let why = if is_ended(session.status) {
+        "The session has ended."
+    } else if !repeat.is_some_and(|r| round_plan(r).max_rounds > NonZeroU32::MIN) {
+        "This session does not repeat. Use Finish or Cancel."
+    } else {
+        return None;
+    };
+    Some(Spec002ApiError::conflict(why, Vec::new()))
+}
+
+/// `POST /api/sessions/{id}/rounds/start-now`: a session waiting between two rounds starts the
+/// next one now (its driver starts it once woken). Answers the session.
+async fn start_round_now(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    let sid = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        let waits = (session.repeat_state).is_some_and(|r| r.next_round_at_utc_ms.is_some());
+        let why = if waits && session.pause_reason.is_some() {
+            "Resume the session first."
+        } else if !waits || session.status != SessionStatus::BetweenRounds {
+            "This session is not between rounds."
+        } else {
+            let read = session.updated_at_utc_ms;
+            session.updated_at_utc_ms = now_utc_ms();
+            let repeat = session.repeat_state.get_or_insert_default();
+            repeat.next_round_at_utc_ms = Some(session.updated_at_utc_ms);
+            match write_session(&store, &session, read).await? {
+                Some(saved) => break saved,
+                None => continue,
+            }
+        };
+        return Err(Spec002ApiError::conflict(why, Vec::new()));
+    };
+    wake_driver(&state, &store, &sid).await;
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
+}
+
+/// `POST /api/sessions/{id}/rounds/stop`: the person stops a session that repeats. After this
+/// round: the round going (or the one that ended, between rounds) finishes, then the session
+/// ends `Stopped`. Now: what runs is cut, the steps not done are skipped and it ends `Stopped`.
+/// Answers the session.
+async fn stop_rounds(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<StopRoundsRequest>,
+) -> Controlled {
+    let sid = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    if let Some(refused) = stop_refusal(&session) {
+        return Err(refused);
+    }
+    if req.when == StopWhen::Now {
+        return Box::pin(control_session(&state, sid, SessionControl::Stop)).await;
+    }
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        if let Some(refused) = stop_refusal(&session) {
+            return Err(refused);
+        }
+        let read = session.updated_at_utc_ms;
+        let round = session.current_round.max(1);
+        let repeat = session.repeat_state.get_or_insert_default();
+        if repeat.stop_after_round.is_some() {
+            break session;
+        }
+        repeat.stop_after_round = NonZeroU32::new(round);
+        session.updated_at_utc_ms = now_utc_ms();
+        let (when, by) = (StopWhen::AfterRound, Actor::User);
+        let asked = SessionEvent::StopAsked { when, round, by };
+        let events = vec![NewEvent::session(sid.clone(), None, asked)];
+        match store
+            .db()
+            .update_session_logged(&session, read, events)
+            .await
+        {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => {
+                let missing = || Spec002ApiError::not_found(format!("Session '{sid}' not found"));
+                break written?.ok_or_else(missing)?;
+            }
+        }
+    };
+    wake_driver(&state, &store, &sid).await;
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
 /// The graph a session runs and the per-card steps whose owners take its cards.
@@ -4057,6 +4364,8 @@ async fn edit_card_dependencies(
         keep_unfinished_branch: None,
         later: None,
         preselected: None,
+        chat_draft: None,
+        dismiss_chat_return: None,
     };
     Box::pin(change_card(
         state,
@@ -4165,10 +4474,6 @@ async fn delete_session_card(
     ))
 }
 
-/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
-/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
-/// work is cut and the round goes on without it. Without a flow only the board changes, under
-/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
 async fn return_session_card(
     State(state): State<AppState>,
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
@@ -4176,7 +4481,65 @@ async fn return_session_card(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let raw_comment = body.and_then(|Json(b)| b.comment);
-    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    Box::pin(return_card_to_backlog(
+        &state,
+        &session_id,
+        card_id,
+        raw_comment,
+    ))
+    .await
+    .map(Json)
+}
+
+/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
+/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
+/// work is cut and the round goes on without it. Without a flow only the board changes, under
+/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
+pub(crate) async fn return_card_to_backlog(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+) -> Result<Session, Spec002ApiError> {
+    let (saved, _) = Box::pin(return_card_to_backlog_inner(
+        state,
+        session_id,
+        card_id,
+        raw_comment,
+        false,
+    ))
+    .await?;
+    Ok(saved)
+}
+
+/// Returns `card_id` on behalf of the chat coordinator (`from_chat = true`): on a driven
+/// session, `Driver::return_card` atomically checks whether the card has running work inside the
+/// driver's actor loop and stages `pending_chat_return` without cutting runs if so; on a
+/// driverless session, checks live work and `InProgress` under `SessionTries`.
+pub(crate) async fn return_card_from_chat(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+) -> Result<(Session, ReturnCardOutcome), Spec002ApiError> {
+    Box::pin(return_card_to_backlog_inner(
+        state,
+        session_id,
+        card_id,
+        raw_comment,
+        true,
+    ))
+    .await
+}
+
+async fn return_card_to_backlog_inner(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+    from_chat: bool,
+) -> Result<(Session, ReturnCardOutcome), Spec002ApiError> {
+    let (store, session) = find_session_store_for_write(state, session_id).await?;
     let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
     if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(missing());
@@ -4184,24 +4547,26 @@ async fn return_session_card(
     if let Some(ref raw) = raw_comment {
         check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
     }
-    let comment = raw_comment
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
+    let staged_comment = raw_comment
+        .as_deref()
+        .map_or_else(String::new, |c| c.trim().to_owned());
+    let comment = (!staged_comment.is_empty()).then(|| staged_comment.clone());
     let refused = |why: String| {
         let field = field_err("card_id", "card_not_returned", why.clone());
         Spec002ApiError::conflict(why, vec![field])
     };
-    if session.launch_snapshot.is_some() {
+    let outcome = if session.launch_snapshot.is_some() {
         let command = SessionCommand::ReturnCard {
             card_id: card_id.clone(),
             comment,
+            from_chat: from_chat.then_some(true),
         };
         let runs = Arc::clone(&state.run_manager);
         let drivers = &state.session_drivers;
         let answers =
             (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
         match answers.into_iter().next() {
-            Some(Answer::Requeued(Ok(()))) => {}
+            Some(Answer::Requeued(Ok(outcome))) => outcome,
             Some(Answer::Requeued(Err((_, why)))) => return Err(refused(why)),
             Some(
                 Answer::Delivered(_)
@@ -4216,14 +4581,55 @@ async fn return_session_card(
             | None => return Err(crate::delivery_routes::unexpected()),
         }
     } else {
-        // No driver: the same rule, and the card with its `CardMoved` in one write. This repeats
-        // the body of the driver's `move_card`: the two change together.
+        let mut live_work = false;
+        if from_chat {
+            let checkpoints = store.db().list_checkpoints(session_id).await?;
+            for (cid, run_id) in running_card_runs(&checkpoints) {
+                if cid == card_id
+                    && let Ok(Some(sub)) = state.run_manager.subscribe_run(&run_id).await
+                    && sub.done_rx.is_some()
+                {
+                    live_work = true;
+                    break;
+                }
+            }
+            if !live_work {
+                let refreshed =
+                    refreshed_session(&store, &state.run_manager, session.clone()).await;
+                if let Ok(filled) = with_stopped_by(&store, &state.session_drivers, refreshed).await
+                {
+                    live_work = filled
+                        .active_nodes
+                        .as_ref()
+                        .is_some_and(|ns| ns.iter().any(|n| n.card_ids.contains(&card_id)));
+                }
+            }
+        }
+        // No driver: the same rule, and the card with its `CardMoved` in one write (or staged
+        // `pending_chat_return` when `from_chat` meets running work).
         let mut tries = SessionTries::new(&store, session);
-        loop {
+        let (outcome, staged_changed) = loop {
             let mut session = tries.next().await?;
             let read = session.updated_at_utc_ms;
             let card = session.cards.iter_mut().find(|c| c.id == card_id);
             let card = card.ok_or_else(missing)?;
+            let kind = card.kind.unwrap_or_default();
+            if from_chat
+                && kind != flow_contracts::CardKind::Integration
+                && card.column != BoardColumn::Done
+                && (card.column == BoardColumn::InProgress || live_work)
+            {
+                let prev = card.pending_chat_return.clone();
+                let next = Some(staged_comment.clone());
+                let now = now_utc_ms();
+                card.pending_chat_return.clone_from(&next);
+                card.updated_at_utc_ms = now;
+                session.updated_at_utc_ms = now;
+                if write_session(&store, &session, read).await?.is_some() {
+                    break (ReturnCardOutcome::StagedPendingConfirm, prev != next);
+                }
+                continue;
+            }
             let from = card.column;
             let reason = CardMoveReason::Returned;
             let to = check_move(reason, Mover::Person, from).map_err(|r| refused(r.to_string()))?;
@@ -4233,6 +4639,7 @@ async fn return_session_card(
                 card.column_entered_at_utc_ms,
                 card.updated_at_utc_ms,
             ) = (to, Some(now), now);
+            card.pending_chat_return = None;
             recompute_status_preserving_explicit_pause(&mut session, false);
             let event = SessionEvent::CardMoved {
                 card_id: card_id.clone(),
@@ -4252,16 +4659,32 @@ async fn return_session_card(
                 Err(DaemonError::Conflict { .. }) => {}
                 written => {
                     written?.ok_or_else(missing)?;
-                    break;
+                    break (ReturnCardOutcome::Returned, false);
                 }
             }
+        };
+        if staged_changed {
+            let ev = SessionEvent::CardUpdated {
+                card_id: card_id.clone(),
+                changed_fields: vec!["pending_chat_return".to_owned()],
+            };
+            let _ = crate::session_driver::commit_session_event(
+                &store,
+                &state.run_manager,
+                session_id,
+                None,
+                ev,
+            )
+            .await;
         }
-    }
-    let saved = store.db().get_session(&session_id, None).await?;
+        outcome
+    };
+    let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(Json(
+    Ok((
         with_stopped_by(&store, &state.session_drivers, saved).await?,
+        outcome,
     ))
 }
 
@@ -4313,7 +4736,7 @@ async fn requeue_taken_back_cards(
     let drivers = &state.session_drivers;
     let asked = drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command]);
     match asked.await?.into_iter().next() {
-        Some(Answer::Requeued(Ok(()))) => {
+        Some(Answer::Requeued(Ok(_))) => {
             let saved = store.db().get_session(&session_id, None).await?;
             let saved = saved.ok_or_else(|| {
                 Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
@@ -4585,6 +5008,8 @@ pub(crate) fn apply_card_drafts(
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         });
     }
 
@@ -4627,6 +5052,155 @@ pub(crate) fn apply_card_drafts(
         }
     }
     Ok(())
+}
+
+pub(crate) enum RequestedCardsError {
+    SessionStopped,
+    BoardRejected,
+}
+
+pub(crate) const fn cards_step_session_eligible(session: &Session) -> Result<(), &'static str> {
+    match session.status {
+        SessionStatus::Running | SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou => Ok(()),
+        SessionStatus::Paused if session.pause_reason.is_none() => Ok(()),
+        SessionStatus::Paused | SessionStatus::Pausing => {
+            Err("This session is paused, so no cards run was started.")
+        }
+        SessionStatus::BetweenRounds => {
+            Err("This session waits for its next round, so no cards run was started.")
+        }
+        SessionStatus::Completed
+        | SessionStatus::Failed
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Cancelled => Err("This session has ended, so no cards run was started."),
+    }
+}
+
+fn normalized_card_title(title: &str) -> String {
+    let words: Vec<_> = title.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// Puts coordinator-requested card drafts into `Backlog` through [`apply_card_drafts`]: drops
+/// empty/secret/invalid drafts, deduplicates by title and code, and aborts if stopped or ended.
+pub(crate) async fn add_requested_card_drafts(
+    state: &AppState,
+    sid: &SessionId,
+    step_id: &StepId,
+    step_idx: u32,
+    drafts: Vec<flow_contracts::StructuredCardDraft>,
+    author: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Vec<String>, RequestedCardsError> {
+    fn rej<E>(_: E) -> RequestedCardsError {
+        RequestedCardsError::BoardRejected
+    }
+    let (store, session) = find_session_store_for_write(state, sid)
+        .await
+        .map_err(|_| RequestedCardsError::SessionStopped)?;
+    let mut tries = SessionTries::new(&store, session);
+    let (saved, turn_id, added, emitted) = loop {
+        let mut s = tries.next().await.map_err(rej)?;
+        if cancel.is_cancelled() || is_ended(s.status) {
+            return Err(RequestedCardsError::SessionStopped);
+        }
+        let mut titles = HashSet::with_capacity(s.cards.len());
+        let mut codes = HashMap::with_capacity(s.cards.len());
+        for c in &s.cards {
+            titles.insert(normalized_card_title(&c.title));
+            codes.insert(c.code.trim().to_lowercase(), c.code.clone());
+        }
+        let mut deduped = Vec::with_capacity(drafts.len());
+        for mut d in drafts.clone() {
+            d.title = d.title.trim().to_owned();
+            if d.title.is_empty() {
+                continue;
+            }
+            if d.brief.trim().is_empty() {
+                d.brief.clone_from(&d.title);
+            }
+            // The runner masks a key before the cards are read: a draft that holds the mark is
+            // already free of it and is kept as it is.
+            if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err() {
+                continue;
+            }
+            let nt = normalized_card_title(&d.title);
+            if nt.is_empty() || !titles.insert(nt) {
+                continue;
+            }
+            if let Some(code) = d.code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                let lower = code.to_lowercase();
+                if codes.contains_key(&lower) {
+                    continue;
+                }
+                codes.insert(lower, code.to_owned());
+            }
+            deduped.push(d);
+        }
+        for d in &mut deduped {
+            d.depends_on_codes
+                .retain_mut(|dep| match codes.get(&dep.trim().to_lowercase()) {
+                    Some(c) => {
+                        dep.clone_from(c);
+                        true
+                    }
+                    None => false,
+                });
+        }
+        if deduped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (read, now) = (s.updated_at_utc_ms, now_utc_ms());
+        let pid = s.project_id.as_ref();
+        let linked = load_probed_project_folders(&store, pid, now)
+            .await
+            .map_err(rej)?;
+        let issued = store.db().card_code_high(sid).await.map_err(rej)?;
+        let ts = &s.turns;
+        let idx = ts
+            .iter()
+            .position(|t| t.step_id.as_ref() == Some(step_id))
+            .or_else(|| ts.iter().position(|t| t.order_index == step_idx))
+            .unwrap_or(usize::MAX);
+        let tid = ts
+            .get(idx)
+            .map(|t| t.id.clone())
+            .or_else(|| s.active_turn_id.clone());
+        let tid = tid.or_else(|| ts.first().map(|t| t.id.clone()));
+        let (before, emitted) = (s.cards.len(), deduped.clone());
+        apply_card_drafts(&mut s, idx, deduped, author, &linked, now, issued, None).map_err(rej)?;
+        if let Some(new_cards) = s.cards.get_mut(before..) {
+            for card in new_cards {
+                card.chat_draft = Some(true);
+            }
+        }
+        let added = s.cards.get(before..).unwrap_or_default().to_vec();
+        if !(matches!(s.status, SessionStatus::Paused | SessionStatus::Pausing)
+            && s.pause_reason.is_some())
+        {
+            recompute_status_preserving_explicit_pause(&mut s, false);
+        }
+        s.updated_at_utc_ms = now;
+        if let Some(saved) = write_session(&store, &s, read).await.map_err(rej)? {
+            break (saved, tid, added, emitted);
+        }
+    };
+    if let Some(turn_id) = turn_id {
+        let emit = crate::session_driver::commit_session_event;
+        for (c, mut draft) in added.iter().zip(emitted) {
+            (draft.code, draft.size) = (Some(c.code.clone()), Some(c.size));
+            let ev = SessionEvent::CardCreated {
+                card_id: c.id.clone(),
+                turn_id: turn_id.clone(),
+                code: c.code.clone(),
+                draft,
+            };
+            let _ = emit(&store, &state.run_manager, sid, None, ev).await;
+        }
+    }
+    let _ = refreshed_session(&store, &state.run_manager, saved).await;
+    Ok(added.into_iter().map(|c| c.code).collect())
 }
 
 async fn sync_turn_cards(
@@ -5084,56 +5658,6 @@ async fn export_session_template(
     Err(Spec002ApiError::not_found(format!(
         "Session template '{id}' not found"
     )))
-}
-
-// ─── HOME ATTENTION ─────────────────────────────────────────────────────────
-
-async fn list_attention_items(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
-    // One unreadable workspace is skipped: the others still show in "Needs you".
-    let (mut sessions, mut gates) = (Vec::new(), Vec::new());
-    for entry in state.db.list_workspaces().await? {
-        let read = async {
-            let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
-            else {
-                return Ok::<_, DaemonError>((Vec::new(), Vec::new()));
-            };
-            let db = store.db();
-            let listed = db.list_sessions(Some((&entry.id, &entry.name))).await?;
-            let open = db.list_gates(None).await?.into_iter();
-            let open = open.filter_map(|(gate, is_open)| is_open.then_some(gate));
-            Ok((listed, open.collect()))
-        };
-        match read.await {
-            Ok((listed, open)) => {
-                sessions.extend(listed);
-                gates.extend(open);
-            }
-            Err(err) => {
-                tracing::warn!(workspace = %entry.root_path.display(), error = %err, "workspace unreadable; skipped in Needs you");
-            }
-        }
-    }
-    sessions.sort_by(|a, b| {
-        b.updated_at_utc_ms
-            .cmp(&a.updated_at_utc_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let mut items = derive_attention_items(&sessions);
-    attach_open_gates(&mut items, &sessions, gates);
-    let held = &state.session_drivers.held;
-    items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
-    items.extend(crate::appetite_overrun::appetite_attention_items(&sessions));
-    items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
-    // A broken catalog.json must not hide the rest of "Needs you".
-    match crate::catalog_routes::removed_model_attention_items(&state).await {
-        Ok(removed) => items.extend(removed),
-        Err(err) => {
-            tracing::warn!(error = ?err, "catalog unreadable; skipping removed-model items");
-        }
-    }
-    Ok(Json(items))
 }
 
 // ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────

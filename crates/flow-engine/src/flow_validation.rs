@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, EdgeInteraction, EdgeKind, FlowEdge,
     FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, HarnessDescriptor, HarnessId, NodeId,
-    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, ValidateFlowResponse,
+    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, StepMode, ValidateFlowResponse,
     ValidationDiagnostic, ValidationError, ValidationSeverity,
 };
 use petgraph::{algo::tarjan_scc, graph::DiGraph};
@@ -13,8 +13,11 @@ use serde_json::Value;
 
 use crate::{
     agent_binding::resolve_agent,
+    break_rules::break_rule_problems,
     custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
+    flow_context::node_contracts,
+    session_engine::rounds::{repeat_problem_text, repeat_problems},
     validator::validate_flow,
 };
 
@@ -73,6 +76,21 @@ pub fn validate_flow_diagnostics(
     v.check_branches();
     v.check_loops();
     v.check_agents();
+    if let Some(repeat) = graph.ui_meta.as_ref().and_then(|m| m.repeat.as_ref()) {
+        let cards = turns
+            .iter()
+            .any(|t| t.step_mode == Some(StepMode::PerCardLoop));
+        for problem in repeat_problems(repeat, cards) {
+            err!(v, problem.code(), repeat_problem_text(&problem));
+        }
+        let contracts = node_contracts(graph, ctx.agents, &|n| v.disabled(n));
+        for found in break_rule_problems(repeat.rules.as_deref().unwrap_or(&[]), &contracts) {
+            match found.severity {
+                ValidationSeverity::Error => v.errors.push(found),
+                ValidationSeverity::Warning => v.warnings.push(found),
+            }
+        }
+    }
     ValidateFlowResponse {
         valid: v.errors.is_empty(),
         errors: v.errors,
@@ -317,6 +335,18 @@ impl<'a> V<'a> {
                 err!(self, "turn_requires_cycle", "Circular req", turn_id: Some(tid.clone()));
             }
         }
+        let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
+            self.disabled(n)
+        });
+        for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
+            .into_iter()
+            .chain(named)
+        {
+            match found.severity {
+                ValidationSeverity::Error => self.errors.push(found),
+                ValidationSeverity::Warning => self.warnings.push(found),
+            }
+        }
         for turn in self.turns {
             if turn
                 .output_name
@@ -332,9 +362,9 @@ impl<'a> V<'a> {
                 .iter()
                 .filter(|n| in_turn_active(n, &turn.id, self.disabled(n)))
                 .collect();
-            if act.is_empty() {
-                err!(self, "turn_missing_active_node", "No enabled agent", turn_id: Some(turn.id.clone()));
-            } else if let Some(exp) = turn.output_kind
+            // A step with no enabled agent is reported by `step_problems`, declared output or not.
+            if let Some(exp) = turn.output_kind
+                && !act.is_empty()
                 && !act
                     .iter()
                     .any(|n| matches_kind(exp, self.node_kind(n, &turn.id)))
@@ -829,7 +859,7 @@ fn expr_uses_verdict(expr: &Expr) -> bool {
             root: ExprRoot::Output,
             fields,
         } => fields.first().map(String::as_str) == Some("verdict"),
-        Expr::Path { .. } | Expr::Literal(_) => false,
+        Expr::Path { .. } | Expr::Name(_) | Expr::Literal(_) => false,
         Expr::List(xs) => xs.iter().any(expr_uses_verdict),
         Expr::Not(inner) => expr_uses_verdict(inner),
         Expr::Binary { left, right, .. } => expr_uses_verdict(left) || expr_uses_verdict(right),
@@ -926,7 +956,11 @@ mod tests {
         out_kind: Option<OutputKind>,
     ) -> FlowTurnDef {
         FlowTurnDef {
+            wait_for_me: None,
+            inputs: None,
+            allow_subflow: None,
             allow_off_round_consults: None,
+            question_policy: None,
             id: StepId::from(id),
             order_index: order,
             title: id.to_owned(),
@@ -1207,6 +1241,18 @@ mod tests {
         );
         assert!(res.errors.is_empty());
         assert!(res.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_step_name_that_breaks_the_rule_warns_and_the_flow_stays_valid() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(step) = g.ui_meta.as_mut().and_then(|m| m.turns.first_mut()) {
+            step.title = "Implement & Verify".to_owned();
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.valid, "errors: {:?}", res.errors);
+        assert!(res.warnings.iter().any(|w| w.code == "step_name_invalid"));
     }
 
     #[test]
@@ -1676,6 +1722,7 @@ mod tests {
                     timeout_secs,
                     env_names: env_names.into_iter().map(str::to_owned).collect(),
                     reviewed: true,
+                    data_fields: None,
                 },
                 turn,
             )
@@ -1784,5 +1831,81 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "missing_node_turn")
         );
+    }
+
+    #[test]
+    fn a_repeat_out_of_bounds_or_beside_a_per_card_step_is_reported() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(
+            serde_json::json!({ "mode": { "kind": "rounds", "count": 10_001 }, "max_tokens": 0 }),
+        )
+        .map_err(|e| e.to_string())?;
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let got: Vec<_> = (res.errors.iter())
+            .filter(|e| e.code.starts_with("repeat_"))
+            .map(|e| (e.code.as_str(), e.message.as_str()))
+            .collect();
+        let zero =
+            "A limit of 0 would stop the session before it starts. Leave it empty for no limit.";
+        let many = "A flow repeats at most 10,000 rounds.";
+        assert_eq!(
+            got,
+            [
+                ("repeat_rounds_too_many", many),
+                ("repeat_limit_zero", zero)
+            ]
+        );
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(serde_json::json!({ "mode": { "kind": "once" } }))
+            .map_err(|e| e.to_string())?;
+        let first = meta.turns.first_mut().ok_or("a step")?;
+        first.step_mode = Some(StepMode::PerCardLoop);
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
+    }
+
+    #[test]
+    fn break_rules_out_of_bounds_are_refused_with_their_sentences() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let rule = |when: String, reason: String| serde_json::json!({ "when": when, "ends": "round", "reason": reason });
+        let mut rules = vec![
+            rule("  ".to_owned(), String::new()),
+            rule(format!("round > {}", "1".repeat(510)), String::new()),
+            rule("qa.verdict == 'fail'".to_owned(), "x".repeat(201)),
+        ];
+        rules.resize(
+            21,
+            rule("round >= 2".to_owned(), "Round {round}".to_owned()),
+        );
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(
+            serde_json::json!({ "mode": { "kind": "rounds", "count": 3 }, "rules": rules }),
+        )
+        .map_err(|e| e.to_string())?;
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let got: Vec<_> = (res.errors.iter())
+            .filter(|e| e.code.starts_with("break_rule"))
+            .map(|e| (e.code.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("break_rules_too_many", "A flow has at most 20 break rules."),
+                ("break_rule_empty", "Rule 1: write a condition."),
+                (
+                    "break_rule_too_long",
+                    "Rule 2: the condition is longer than 512 characters."
+                ),
+                (
+                    "break_rule_reason_too_long",
+                    "Rule 3: the reason is longer than 200 characters."
+                ),
+            ]
+        );
+        Ok(())
     }
 }

@@ -1,20 +1,24 @@
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AssetHandle, AssetKind, AssetStore, BackupContentCounts, Blake3Hash, BreakReason,
-    CommitAuthorMode, ComposedSystemPrompt, ContractError, ContractResult, DeliveryPolicy,
-    EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, LabRunRef, NewEvent,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult, PortId, ProjectId,
-    QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, RunSummary,
-    Session, SessionId, TimelineSpanKind, TokenUsage, TrialRunSummary, TrialRunView,
-    generate_prefixed_ulid,
+    AgentId, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AssetStore, BackupContentCounts,
+    Blake3Hash, BreakReason, CardId, CommitAuthorMode, ComposedSystemPrompt, ContractError,
+    ContractResult, DeliveryPolicy, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue,
+    LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
+    TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
+use flow_engine::{mask_json_text, mask_secrets};
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
     Connection, Row, SqliteConnection, SqlitePool,
@@ -23,7 +27,12 @@ use sqlx::{
     },
 };
 
-use crate::{error::DaemonError, event_store::WorkspaceEventStore, storage_compat};
+use crate::{
+    error::DaemonError,
+    event_store::WorkspaceEventStore,
+    old_text_scrub::{self, ScrubStop},
+    storage_compat,
+};
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
@@ -83,13 +92,36 @@ const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
     include_str!("../migrations/epc008_card_file_views.sql");
 const MIGRATION_EPC008_REVIEW_COMMENTS: &str =
     include_str!("../migrations/epc008_review_comments.sql");
+const MIGRATION_EPC012_EVENT_SCOPE: &str = "\
+ALTER TABLE events ADD COLUMN turn_id TEXT; \
+ALTER TABLE events ADD COLUMN card_id TEXT; \
+ALTER TABLE events ADD COLUMN node_id TEXT; \
+ALTER TABLE events ADD COLUMN invocation_id TEXT; \
+ALTER TABLE events ADD COLUMN top_session_id TEXT; \
+ALTER TABLE events ADD COLUMN session_path_json TEXT; \
+CREATE INDEX IF NOT EXISTS idx_events_invocation_id ON events(invocation_id, seq); \
+ALTER TABLE invocations ADD COLUMN final_text TEXT; \
+ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
+const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
+const MIGRATION_EPC018_ENV_AUDIT: &str = include_str!("../migrations/epc018_env_audit.sql");
+const MIGRATION_EPC011_SESSION_CHATS: &str = include_str!("../migrations/epc011_session_chats.sql");
+const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_questions.sql");
+const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
+    include_str!("../migrations/epc011_events_kind_index.sql");
+const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_runs.sql");
+const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
+const MIGRATION_EPC006_SESSION_ROUNDS: &str =
+    include_str!("../migrations/epc006_session_rounds.sql");
+const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
+    include_str!("../migrations/epc018_old_text_scrub.sql");
+
 const MIGRATION_EPC008_TEST_RESULTS: &str = include_str!("../migrations/epc008_test_results.sql");
 const MIGRATION_EPC008_FOLDER_PREVIEW: &str =
     include_str!("../migrations/epc008_folder_preview.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 37;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 48;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -381,6 +413,55 @@ impl DaemonDb {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+
+    /// Created flows with unreviewed `NodeKind::Code` scripts (`reviewed: false`), with how many
+    /// such scripts each holds and when the flow was last updated.
+    pub async fn flows_with_unread_code(
+        &self,
+    ) -> Result<Vec<flow_engine::attention::UnreadCodeFact>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, name, updated_at_ms, graph_json FROM flows
+             WHERE graph_json LIKE '%\"reviewed\":false%'
+             ORDER BY updated_at_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut facts = Vec::new();
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let graph_json: String = row.try_get("graph_json")?;
+            let graph = match flow_engine::authored_graph_from_json(&graph_json) {
+                Ok(graph) => graph,
+                Err(err) => {
+                    tracing::warn!(flow = %id, error = %err, "unreadable flow skipped in Needs you");
+                    continue;
+                }
+            };
+            let count = graph
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(
+                        n.kind,
+                        NodeKind::Code {
+                            reviewed: false,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            let Some(unread) = std::num::NonZeroU32::new(usize_to_u32(count)) else {
+                continue;
+            };
+            facts.push(flow_engine::attention::UnreadCodeFact {
+                flow_id: FlowId::new(id),
+                flow_name: row.try_get("name")?,
+                unread,
+                since_utc_ms: row.try_get("updated_at_ms")?,
+            });
+        }
+        Ok(facts)
+    }
 }
 
 /// Per-workspace SQLite WAL store rooted at `<workspace>/.prometheon/store.db`
@@ -399,8 +480,20 @@ impl WorkspaceDb {
     /// workspace store schema migrations.
     ///
     /// Like [`DaemonDb::connect`], a newer store is refused untouched and an older one is backed
-    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700.
+    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700. An
+    /// upgraded store then has the texts it held from before masking cleaned, once
+    /// ([`crate::old_text_scrub`]).
     pub async fn connect(store_db_path: &Path) -> Result<Self, DaemonError> {
+        Self::connect_scrubbing(store_db_path, ScrubStop::Never).await
+    }
+
+    /// [`Self::connect`] whose cleaning of old texts stops at `stop`, as a daemon stopped there
+    /// leaves it (for tests).
+    #[doc(hidden)]
+    pub async fn connect_scrubbing(
+        store_db_path: &Path,
+        stop: ScrubStop,
+    ) -> Result<Self, DaemonError> {
         if let Some(parent) = store_db_path.parent() {
             storage_compat::create_private_dirs(parent)?;
         }
@@ -422,6 +515,7 @@ impl WorkspaceDb {
             run_workspace_migrations,
         )
         .await?;
+        old_text_scrub::run(&pool, store_db_path, stored.is_none(), stop).await;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Self {
             pool,
@@ -502,6 +596,7 @@ impl WorkspaceDb {
         .fetch_all(&self.pool)
         .await?;
 
+        let masked_reason = mask_secrets(reason);
         let mut failed = Vec::new();
         for run_id in rows.into_iter().map(RunId::new) {
             if active_run_ids.contains(&run_id) {
@@ -512,7 +607,7 @@ impl WorkspaceDb {
                 run_id: run_id.clone(),
                 status: RunStatus::Failed,
                 timestamp_unix_ms: finished_at_ms,
-                error: Some(reason.to_owned()),
+                error: Some(masked_reason.as_ref().to_owned()),
             };
             self.event_store
                 .append(NewEvent::run(run_id.clone(), None, event))
@@ -525,7 +620,7 @@ impl WorkspaceDb {
             )
             .bind(run_status_to_str(RunStatus::Failed))
             .bind(u64_to_i64(finished_at_ms))
-            .bind(reason)
+            .bind(masked_reason.as_ref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -557,7 +652,8 @@ impl WorkspaceDb {
         status: RunStatus,
         started_at_ms: u64,
     ) -> Result<(), DaemonError> {
-        let flow_snapshot_json = serde_json::to_string(flow)?;
+        let raw_snapshot_json = serde_json::to_string(flow)?;
+        let flow_snapshot_json = mask_json_text(&raw_snapshot_json);
         let healthy_quota_json = serde_json::to_string(&QuotaStatus::Healthy)?;
         let empty_outputs_json = "{}";
 
@@ -571,7 +667,7 @@ impl WorkspaceDb {
         )
         .bind(run_id.as_str())
         .bind(flow.id.as_str())
-        .bind(&flow_snapshot_json)
+        .bind(flow_snapshot_json.as_ref())
         .bind(run_status_to_str(status))
         .bind(u64_to_i64(started_at_ms))
         .execute(&mut *tx)
@@ -612,12 +708,13 @@ impl WorkspaceDb {
         }
         let mut tx = self.pool.begin().await?;
         for (node_id, prompt) in composed_prompts {
-            let json = serde_json::to_string(prompt)?;
+            let raw_json = serde_json::to_string(prompt)?;
+            let json = mask_json_text(&raw_json);
             sqlx::query(
                 "UPDATE node_runs SET composed_prompt_json = ?1
                  WHERE run_id = ?2 AND node_id = ?3 AND iteration = 0",
             )
-            .bind(&json)
+            .bind(json.as_ref())
             .bind(run_id.as_str())
             .bind(node_id.as_str())
             .execute(&mut *tx)
@@ -634,9 +731,10 @@ impl WorkspaceDb {
         status: RunStatus,
         error: Option<&str>,
     ) -> Result<(), DaemonError> {
+        let masked_err = error.map(mask_secrets);
         sqlx::query("UPDATE runs SET status = ?1, error = ?2 WHERE id = ?3")
             .bind(run_status_to_str(status))
-            .bind(error)
+            .bind(masked_err.as_deref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -670,9 +768,10 @@ impl WorkspaceDb {
         result_branches: Option<&[RunResultBranch]>,
     ) -> Result<(), DaemonError> {
         let result_branches_json = match result_branches.filter(|b| !b.is_empty()) {
-            Some(branches) => Some(serde_json::to_string(branches)?),
+            Some(branches) => Some(mask_json_text(&serde_json::to_string(branches)?).into_owned()),
             None => None,
         };
+        let masked_err = error.map(mask_secrets);
         sqlx::query(
             "UPDATE runs
              SET status = ?1,
@@ -687,7 +786,7 @@ impl WorkspaceDb {
         .bind(u64_to_i64(finished_at_ms))
         .bind(u64_to_i64(total_tokens.input_tokens))
         .bind(u64_to_i64(total_tokens.output_tokens))
-        .bind(error)
+        .bind(masked_err.as_deref())
         .bind(result_branches_json.as_deref())
         .bind(run_id.as_str())
         .execute(&self.pool)
@@ -701,21 +800,24 @@ impl WorkspaceDb {
         run_id: &RunId,
         snapshot: &NodeExecutionSnapshot,
     ) -> Result<(), DaemonError> {
-        let quota_json = serde_json::to_string(&snapshot.quota_status)?;
+        let quota_json =
+            mask_json_text(&serde_json::to_string(&snapshot.quota_status)?).into_owned();
         let break_reason_json = match &snapshot.break_reason {
-            Some(reason) => Some(serde_json::to_string(reason)?),
+            Some(reason) => Some(mask_json_text(&serde_json::to_string(reason)?).into_owned()),
             None => None,
         };
-        let outputs_json = serde_json::to_string(&snapshot.outputs)?;
+        let outputs_json = mask_json_text(&serde_json::to_string(&snapshot.outputs)?).into_owned();
         let log_asset_json = match &snapshot.log_asset {
-            Some(asset) => Some(serde_json::to_string(asset)?),
+            Some(asset) => Some(mask_json_text(&serde_json::to_string(asset)?).into_owned()),
             None => None,
         };
         let composed_prompt_json = snapshot
             .composed_prompt
             .as_ref()
             .map(serde_json::to_string)
-            .transpose()?;
+            .transpose()?
+            .map(|raw| mask_json_text(&raw).into_owned());
+        let masked_error = snapshot.error.as_deref().map(mask_secrets);
 
         sqlx::query(
             "INSERT INTO node_runs (
@@ -744,7 +846,7 @@ impl WorkspaceDb {
         .bind(break_reason_json.as_deref())
         .bind(&outputs_json)
         .bind(log_asset_json.as_deref())
-        .bind(snapshot.error.as_deref())
+        .bind(masked_error.as_deref())
         .bind(composed_prompt_json.as_deref())
         .execute(&self.pool)
         .await?;
@@ -921,11 +1023,12 @@ impl WorkspaceDb {
         aid: &AgentId,
         brief: &str,
     ) -> Result<(), DaemonError> {
+        let masked_brief = mask_secrets(brief);
         let sql = "INSERT INTO trial_runs (run_id, agent_id, brief, output_check_json) VALUES (?1, ?2, ?3, NULL)";
         sqlx::query(sql)
             .bind(id.as_str())
             .bind(aid.as_str())
-            .bind(brief)
+            .bind(masked_brief.as_ref())
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -933,8 +1036,24 @@ impl WorkspaceDb {
 
     /// Marks a trial as the run of one Prompt Lab cell.
     pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(lab)?;
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(lab)?)
+            .bind(masked.as_ref())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Marks a trial as the one run of a Prompt Lab review.
+    pub async fn set_trial_review(
+        &self,
+        id: &RunId,
+        review: &LabReviewId,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE trial_runs SET review_id = ?1 WHERE run_id = ?2")
+            .bind(review.as_str())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -946,8 +1065,10 @@ impl WorkspaceDb {
         id: &RunId,
         check: &OutputCheckResult,
     ) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(check)?;
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET output_check_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(check)?)
+            .bind(masked.as_ref())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -979,24 +1100,25 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row6 = (
+        type Row7 = (
             String,
             String,
             i64,
             Option<i64>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let sql =
-            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json
-                   FROM trial_runs t JOIN runs r ON r.id = t.run_id
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json,
+                   t.review_id FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row6> = sqlx::query_as(sql)
+        let rows: Vec<Row7> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw, lab)| {
+            .map(|(rid, st, started, finished, raw, lab, review)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -1008,6 +1130,7 @@ impl WorkspaceDb {
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
                     lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
+                    review: review.map(LabReviewId::new),
                 })
             })
             .collect()
@@ -1016,6 +1139,7 @@ impl WorkspaceDb {
     /// Persists an [`AssetHandle`]'s metadata row into the `assets` table (idempotent on `hash`).
     pub async fn insert_asset(&self, handle: &AssetHandle) -> Result<(), DaemonError> {
         let created_at_ms = now_unix_ms();
+        let filename = mask_secrets(&handle.filename);
 
         sqlx::query(
             "INSERT INTO assets (
@@ -1027,7 +1151,7 @@ impl WorkspaceDb {
         .bind(asset_kind_to_str(handle.kind))
         .bind(&handle.mime)
         .bind(u64_to_i64(handle.size_bytes))
-        .bind(&handle.filename)
+        .bind(filename.as_ref())
         .bind(handle.producer_node.as_str())
         .bind(u64_to_i64(created_at_ms))
         .execute(&self.pool)
@@ -1289,9 +1413,38 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC008_CARD_FILE_VIEWS).await?;
     // Line-anchored inline diff review comments on a card (step 35).
     apply_additive_migration(pool, MIGRATION_EPC008_REVIEW_COMMENTS).await?;
-    // Per-folder JUnit path plus test_runs and test_results tables (step 36).
+    // Durable event scope/nested-session columns and joined invocation stream columns (step 36).
+    apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
+    // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
+    apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
+    // The environment audit of each invocation, names only (EPC-018 FTR-ENVIRONMENT, step 38).
+    apply_additive_migration(pool, MIGRATION_EPC018_ENV_AUDIT).await?;
+    // A session's chat threads and messages (EPC-011 FTR-CHAT, step 39).
+    apply_additive_migration(pool, MIGRATION_EPC011_SESSION_CHATS).await?;
+    // The questions agents ask the person and their answers (EPC-011 FTR-QUESTIONS, step 40).
+    apply_additive_migration(pool, MIGRATION_EPC011_QUESTIONS).await?;
+    // Indexes for Needs you and What happened reads (EPC-011 FTR-ATTENTION, step 41).
+    apply_additive_migration(pool, MIGRATION_EPC011_EVENTS_KIND_INDEX).await?;
+    // The Prompt Lab review a trial ran for (`TrialRunSummary::review`) (step 42; written as 38
+    // on the EPC-014 branch while `dev` took 38 to 41 for EPC-018 and EPC-011).
+    apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN review_id TEXT").await?;
+    // The sub-agents a CLI started inside one invocation and the processes kept below a run
+    // (EPC-012 FTR-INSIDE, step 43; written as 38 on its own branch).
+    apply_additive_migration(pool, MIGRATION_EPC012_SUB_RUNS).await?;
+    // The run key and the handoff hash of a recorded node (EPC-006 FTR-KEYS, step 44; written
+    // as 38 on the epic branch while `dev` took 38 to 43).
+    apply_additive_migration(pool, MIGRATION_EPC006_REPLAY_KEYS).await?;
+    // One row per round of a session (EPC-006 FTR-ROUND, step 45; written as 39 on the epic
+    // branch).
+    apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
+    // Where the cleaning of the texts stored before masking stands (EPC-018 FTR-MASKING, step 46;
+    // written as 44 on its own branch).
+    apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
+    // Per-folder JUnit path plus test_runs and test_results tables (EPC-008 FTR-RESULTS, step 47;
+    // written as 36 on lane-b).
     apply_additive_migration(pool, MIGRATION_EPC008_TEST_RESULTS).await?;
-    // Per-folder preview settings and approval timestamps (step 37).
+    // Per-folder preview settings and approval timestamps (EPC-008 FTR-PREVIEW, step 48; written
+    // as 37 on lane-b).
     apply_additive_migration(pool, MIGRATION_EPC008_FOLDER_PREVIEW).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1472,7 +1625,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
     }
 }
 
-fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
+pub(crate) fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
     let node_id: String = row.try_get("node_id")?;
     let status_raw: String = row.try_get("status")?;
     let iteration: i64 = row.try_get("iteration")?;
@@ -1535,26 +1688,134 @@ fn row_to_asset_handle(row: &SqliteRow) -> Result<AssetHandle, DaemonError> {
     })
 }
 
-/// Thin [`AssetStore`] wrapper around [`FsAssetStore`] that persists sealed asset metadata rows
-/// into the workspace SQLite `assets` table whenever `put_file` or `put_bytes` stores a blob.
+pub type AssetSavedFuture = Pin<Box<dyn Future<Output = ContractResult<()>> + Send>>;
+pub type AssetSavedCallback = Arc<dyn Fn(AssetHandle) -> AssetSavedFuture + Send + Sync>;
+
+/// Session scope attached to [`SessionEvent::ArtifactCreated`] events from [`PersistingAssetStore`].
 #[derive(Clone, Debug)]
+pub struct ArtifactEventScope {
+    pub session_id: SessionId,
+    pub run_id: Option<RunId>,
+    pub turn_id: TurnId,
+    pub card_id: Option<CardId>,
+    pub invocation_id: Option<String>,
+    pub iteration: u32,
+}
+
+const fn artifact_type_for_asset_kind(kind: AssetKind) -> ArtifactType {
+    match kind {
+        AssetKind::Image => ArtifactType::Image,
+        AssetKind::Log => ArtifactType::LogBundle,
+        AssetKind::Code => ArtifactType::CodeDiff,
+        AssetKind::Text => ArtifactType::Document,
+        AssetKind::Video | AssetKind::Model3d | AssetKind::Binary => ArtifactType::Attachment,
+    }
+}
+
+/// [`AssetStore`] wrapper around [`FsAssetStore`] persisting `assets` rows and running `on_saved`.
+#[derive(Clone)]
 pub struct PersistingAssetStore {
     inner: FsAssetStore,
     db: WorkspaceDb,
+    on_saved: Option<AssetSavedCallback>,
+}
+
+impl fmt::Debug for PersistingAssetStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistingAssetStore")
+            .field("inner", &self.inner)
+            .field("has_on_saved", &self.on_saved.is_some())
+            .finish()
+    }
 }
 
 impl PersistingAssetStore {
-    /// Creates a new [`PersistingAssetStore`] storing blobs under `assets_dir`
-    /// (`<workspace>/.prometheon/assets`) and recording metadata rows in the workspace `db`.
     #[must_use]
     pub fn new(assets_dir: impl AsRef<Path>, db: WorkspaceDb) -> Self {
         Self {
             inner: FsAssetStore::new(assets_dir),
             db,
+            on_saved: None,
         }
     }
 
-    /// Returns a reference to the underlying [`FsAssetStore`].
+    #[must_use]
+    pub fn without_on_saved(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            db: self.db.clone(),
+            on_saved: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_on_saved<F, Fut>(mut self, on_saved: F) -> Self
+    where
+        F: Fn(AssetHandle) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ContractResult<()>> + Send + 'static,
+    {
+        self.on_saved = Some(Arc::new(move |handle| Box::pin(on_saved(handle))));
+        self
+    }
+
+    /// Publishes [`SessionEvent::ArtifactCreated`] to [`WorkspaceEventStore`] whenever an asset saves.
+    /// Sealed raw log blobs ([`AssetKind::Log`]) are excluded so invocation log sealing never emits
+    /// spurious artifact events.
+    #[must_use]
+    pub fn with_artifact_events(self, scope: ArtifactEventScope) -> Self {
+        let events = Arc::clone(self.db.event_store());
+        self.with_on_saved(move |h| {
+            let (events, s) = (Arc::clone(&events), scope.clone());
+            async move {
+                if h.kind == flow_contracts::AssetKind::Log {
+                    return Ok(());
+                }
+                let artifact = ArtifactRecord {
+                    id: generate_prefixed_ulid("art"),
+                    session_id: s.session_id.clone(),
+                    turn_id: s.turn_id.clone(),
+                    card_id: s.card_id.clone(),
+                    chat_id: None,
+                    invocation_id: s.invocation_id.clone(),
+                    producer: h.producer_node.as_str().to_owned(),
+                    iteration: s.iteration,
+                    name: h.filename.clone(),
+                    relative_path: format!("assets/{}", h.filename),
+                    artifact_type: artifact_type_for_asset_kind(h.kind),
+                    mime: h.mime,
+                    blake3_hash: h.hash,
+                    size_bytes: h.size_bytes,
+                    created_at_utc_ms: now_utc_ms(),
+                };
+                let mut ev = NewEvent::session(
+                    s.session_id,
+                    s.run_id,
+                    SessionEvent::ArtifactCreated { artifact },
+                )
+                .with_turn(s.turn_id)
+                .with_node(h.producer_node);
+                if let Some(c) = s.card_id {
+                    ev = ev.with_card(c);
+                }
+                if let Some(inv) = s.invocation_id {
+                    ev = ev.with_invocation(inv);
+                }
+                events.append(ev).await.map(|_| ())
+            }
+        })
+    }
+
+    async fn persist_saved(&self, handle: AssetHandle) -> ContractResult<AssetHandle> {
+        self.db
+            .insert_asset(&handle)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        if let Some(on_saved) = &self.on_saved {
+            on_saved(handle.clone()).await?;
+        }
+        Ok(handle)
+    }
+
     #[must_use]
     pub fn inner(&self) -> &FsAssetStore {
         &self.inner
@@ -1570,12 +1831,8 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let handle = self.inner.put_file(path, kind, mime, producer).await?;
-        self.db
-            .insert_asset(&handle)
+        self.persist_saved(self.inner.put_file(path, kind, mime, producer).await?)
             .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-        Ok(handle)
     }
 
     async fn put_bytes(
@@ -1586,15 +1843,12 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let handle = self
-            .inner
-            .put_bytes(bytes, filename, kind, mime, producer)
-            .await?;
-        self.db
-            .insert_asset(&handle)
-            .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-        Ok(handle)
+        self.persist_saved(
+            self.inner
+                .put_bytes(bytes, filename, kind, mime, producer)
+                .await?,
+        )
+        .await
     }
 
     async fn open_read(&self, hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
@@ -2475,6 +2729,10 @@ mod tests {
                 "is_error",
                 "started_at_utc_ms",
                 "duration_ms",
+                "args_blob_hash",
+                "args_size_bytes",
+                "result_size_bytes",
+                "consult_invocation_id",
             ]
         );
         Ok(())
@@ -2613,7 +2871,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2664,6 +2922,93 @@ mod tests {
         Ok(())
     }
 
+    /// A store at 38 gets `user_questions` (unique per session and dedup key, two indexes) and
+    /// no table of decisions; a second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_38_upgrades_with_user_questions() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE user_questions; PRAGMA user_version = 38")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
+             ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected = [
+            "idx_user_questions_session_answered",
+            "idx_user_questions_session_card",
+            "sqlite_autoindex_user_questions_1",
+            "sqlite_autoindex_user_questions_2",
+            "user_questions",
+        ];
+        assert_eq!(names, expected);
+        let unique: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_index_info('sqlite_autoindex_user_questions_2') ORDER BY seqno",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(unique, ["session_id", "dedup_key"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_39_upgrades_with_attention_indexes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP INDEX idx_events_kind_seq;
+             DROP INDEX idx_sessions_waiting_updated;
+             DROP INDEX idx_session_gates_open;
+             DROP INDEX idx_trigger_runs_outcome_fired;
+             PRAGMA user_version = 39",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                'idx_events_kind_seq', 'idx_sessions_waiting_updated',
+                'idx_session_gates_open', 'idx_trigger_runs_outcome_fired'
+             ) ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_events_kind_seq",
+                "idx_session_gates_open",
+                "idx_sessions_waiting_updated",
+                "idx_trigger_runs_outcome_fired",
+            ]
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_store_at_35_upgrades_with_test_results() -> Result<(), Box<dyn std::error::Error>> {
         let data_tmp = TempDir::new()?;
@@ -2682,7 +3027,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -2747,7 +3092,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -2843,6 +3188,15 @@ mod tests {
                     "start_ref",
                     "output_validation_json",
                     "error_class",
+                    "agent_definition_snapshot_json",
+                    "prompt_records_json",
+                    "prompt_blob_hash",
+                    "prompt_size_bytes",
+                    "reasoning_blob_hash",
+                    "reasoning_size_bytes",
+                    "output_blob_hash",
+                    "output_size_bytes",
+                    "log_size_bytes",
                 ][..],
             ),
             (
@@ -2951,6 +3305,142 @@ mod tests {
         )
         .execute(ws_db.pool())
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_43_gains_the_replay_key_columns() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use flow_contracts::{RunKeyScope, SessionId, TurnId};
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        // A store as schema 43 left it, with a node recorded before run keys existed.
+        sqlx::raw_sql(
+            "DROP INDEX idx_node_runs_run_key;
+             ALTER TABLE node_runs DROP COLUMN handoff_hash;
+             ALTER TABLE node_runs DROP COLUMN run_key;
+             INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json, outputs_json)
+             VALUES ('run_old', 'writer', 'succeeded', 1, '{}', '{}');
+             PRAGMA user_version = 43",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let old: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT run_key, handoff_hash FROM node_runs WHERE run_id = 'run_old'")
+                .fetch_one(upgraded.pool())
+                .await?;
+        assert_eq!(
+            old,
+            (None, None),
+            "an earlier row has no key and is never reused"
+        );
+
+        // The rows of a unit's work are read by the bounds of its scope, whatever run wrote them.
+        let scope = |turn: &str| RunKeyScope {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            turn_id: TurnId::new(turn),
+            card_id: None,
+            revision: std::num::NonZeroU32::MIN,
+        };
+        let node = flow_contracts::NodeId::from("writer");
+        for (run, turn) in [
+            ("run_a", "trn_build"),
+            ("run_b", "trn_build"),
+            ("run_c", "trn_b"),
+        ] {
+            sqlx::query(
+                "INSERT INTO node_runs (run_id, node_id, status, iteration, quota_json,
+                    outputs_json, run_key, handoff_hash)
+                 VALUES (?1, 'writer', 'succeeded', 1, '{}', '{}', ?2, 'h1')",
+            )
+            .bind(run)
+            .bind(scope(turn).node_key(&node, 1).to_string())
+            .execute(upgraded.pool())
+            .await?;
+        }
+        let (from, before) = scope("trn_build").key_range();
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM node_runs WHERE run_key >= ?1 AND run_key < ?2 ORDER BY run_id",
+        )
+        .bind(from)
+        .bind(before)
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(runs, ["run_a", "run_b"]);
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%run_key%' OR name = 'node_runs'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: run keys live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_44_gains_the_session_rounds_table() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // `apply_additive_migration` splits on `;`, so no comment may hold one.
+        let commented = MIGRATION_EPC006_SESSION_ROUNDS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE session_rounds; PRAGMA user_version = 44")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Twice: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('session_rounds') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(key, ["session_id", "number"]);
+        let insert = "INSERT INTO session_rounds (session_id, number, started_at_utc_ms)
+                      VALUES ('ses_1', 1, 10)";
+        sqlx::query(insert).execute(upgraded.pool()).await?;
+        assert!(sqlx::query(insert).execute(upgraded.pool()).await.is_err());
+
+        let in_state_db: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'session_rounds'")
+                .fetch_one(daemon_db.pool())
+                .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: rounds live only in the workspace store"
+        );
         Ok(())
     }
 }

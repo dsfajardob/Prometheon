@@ -1,9 +1,13 @@
 use std::{cmp::Ordering, collections::BTreeMap};
 
-use flow_contracts::{FlowValue, NodeId, PortId, ports};
+use flow_contracts::{ContextRef, FlowValue, NodeId, PortId, ports};
 use serde_json::{Value, json};
 
-use crate::output_checks::{answer_approval, verdict_approval};
+use crate::{
+    conditions::{ConditionError, MAX_CONDITION_LEN},
+    flow_context::{context_ref_problem_text, parse_context_ref},
+    output_checks::{answer_approval, verdict_approval},
+};
 
 /// Whitelisted top-level root identifiers permitted in safe flow expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +73,9 @@ pub enum Expr {
         root: ExprRoot,
         fields: Vec<String>,
     },
+    /// A name of the flow context (`risk.verdict`, `round`). Only [`parse_rule`] reads one; an
+    /// edge condition never holds one.
+    Name(ContextRef),
     List(Vec<Expr>),
     Not(Box<Expr>),
     Binary {
@@ -301,13 +308,11 @@ fn lex_number(chars: &[char], start: usize) -> Result<(f64, usize), String> {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    /// A break rule: every dotted name is one name of the flow context.
+    rule: bool,
 }
 
-impl<'a> Parser<'a> {
-    fn new(tokens: &'a [Token]) -> Self {
-        Self { tokens, pos: 0 }
-    }
-
+impl Parser<'_> {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
     }
@@ -420,6 +425,7 @@ impl<'a> Parser<'a> {
                 Ok(inner)
             }
             Token::LBracket => self.parse_list(),
+            Token::Ident(name) if self.rule => self.parse_name(name),
             Token::Ident(name) => {
                 let Some(root) = ExprRoot::from_ident(&name) else {
                     return Err(format!(
@@ -449,6 +455,19 @@ impl<'a> Parser<'a> {
             | Token::In
             | Token::Contains => Err(format!("unexpected token {tok:?} in expression")),
         }
+    }
+
+    /// A dotted name of the flow context, read whole by [`parse_context_ref`].
+    fn parse_name(&mut self, head: String) -> Result<Expr, String> {
+        let mut text = head;
+        while matches!(self.peek(), Some(Token::Dot)) {
+            self.next();
+            text.push('.');
+            text.push_str(&self.parse_field_segment()?);
+        }
+        parse_context_ref(&text)
+            .map(Expr::Name)
+            .map_err(|problem| context_ref_problem_text(&problem, &text))
     }
 
     fn parse_field_segment(&mut self) -> Result<String, String> {
@@ -538,13 +557,62 @@ pub fn parse_expr(raw: &str) -> Result<Expr, String> {
     if trimmed.is_empty() {
         return Err("empty expression".to_owned());
     }
+    parse_tokens(trimmed, false)
+}
+
+fn parse_tokens(trimmed: &str, rule: bool) -> Result<Expr, String> {
     let tokens = tokenize(trimmed)?;
-    let mut parser = Parser::new(&tokens);
+    let mut parser = Parser {
+        tokens: &tokens,
+        pos: 0,
+        rule,
+    };
     let expr = parser.parse_or()?;
     if let Some(trailing) = parser.peek() {
         return Err(format!("unexpected trailing token {trailing:?}"));
     }
     Ok(expr)
+}
+
+/// Reads a break rule (ROUND-02B): the grammar of [`parse_expr`], where every dotted name is one
+/// name of the flow context ([`parse_context_ref`]) and the roots of an edge condition mean
+/// nothing. Bounded as a condition is ([`MAX_CONDITION_LEN`]).
+///
+/// # Errors
+/// An empty or too long rule, or the sentence of its first problem.
+pub fn parse_rule(raw: &str) -> Result<Expr, ConditionError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConditionError::Empty);
+    }
+    let len = trimmed.chars().count();
+    if len > MAX_CONDITION_LEN {
+        return Err(ConditionError::TooLong {
+            len,
+            max: MAX_CONDITION_LEN,
+        });
+    }
+    parse_tokens(trimmed, true).map_err(|message| ConditionError::Syntax { message })
+}
+
+/// Every name of the flow context `expr` reads, in the order written.
+#[must_use]
+pub fn rule_names(expr: &Expr) -> Vec<&ContextRef> {
+    fn walk<'a>(expr: &'a Expr, out: &mut Vec<&'a ContextRef>) {
+        match expr {
+            Expr::Name(name) => out.push(name),
+            Expr::Literal(_) | Expr::Path { .. } => {}
+            Expr::List(items) => items.iter().for_each(|item| walk(item, out)),
+            Expr::Not(inner) => walk(inner, out),
+            Expr::Binary { left, right, .. } => {
+                walk(left, out);
+                walk(right, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(expr, &mut out);
+    out
 }
 
 /// Evaluates a parsed [`Expr`] against a JSON context object.
@@ -563,6 +631,8 @@ fn eval_value(expr: &Expr, ctx: &Value) -> Value {
     match expr {
         Expr::Literal(val) => val.clone(),
         Expr::Path { root, fields } => lookup_path(ctx, *root, fields).clone(),
+        // A rule's names are given their values before it is evaluated (`break_rules`).
+        Expr::Name(_) => Value::Null,
         Expr::List(items) => Value::Array(items.iter().map(|item| eval_value(item, ctx)).collect()),
         Expr::Not(inner) => Value::Bool(!is_truthy(&eval_value(inner, ctx))),
         Expr::Binary { op, left, right } => eval_binary(*op, left, right, ctx),

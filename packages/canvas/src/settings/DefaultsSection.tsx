@@ -14,6 +14,7 @@ import {
 import type { DefaultCliOption } from '@prometheon/domain';
 import { Button, FIELD_CLASS, SectionHeading, SettingRow } from '@prometheon/ui';
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
+import { BuilderKeysSettings } from './BuilderKeysSettings';
 import { SettingsClientsContext } from './SettingsPage';
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
@@ -145,6 +146,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
           </div>
         ) : null}
       </div>
+      <BuilderKeysSettings harnesses={harnesses} />
       <div className="flex flex-col">
         <SectionHeading title="New sessions" hint="A session takes these once, when it starts; changing them later never alters a running or past session." />
         <SettingRow

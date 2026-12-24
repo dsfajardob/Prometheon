@@ -18,6 +18,7 @@ import {
 import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
+import { AnswerGatePanel } from './AnswerGatePanel';
 import { formatDateTimeStamp } from './sessionFormatters';
 
 export interface CardReviewPanelProps {
@@ -325,7 +326,8 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   return (
     <>
-      <CardDiffPage {...props} topBar={topBar} onCommentsChange={setComments} commentsVersion={commentsVersion} />
+      {/* The card's questions come first: its work waits on them. */}
+      <CardDiffPage {...props} topBar={<><AnswerGatePanel sessionId={session.id} scope={{ kind: 'card', cardId: card.id }} />{topBar}</>} onCommentsChange={setComments} commentsVersion={commentsVersion} />
       <AlertDialog open={openCommentsDialog !== null && openGate !== null} onOpenChange={(open) => { if (!open) setOpenCommentsDialog(null); }}>
         <AlertDialogContent testId="card-review-open-comments-dialog">
           <AlertDialogHeader>

@@ -12,6 +12,7 @@
 //! moved to a fallback (never for a judge) or ended as stuck.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -28,6 +29,7 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
+    SubRunChange,
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
         FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
@@ -37,10 +39,15 @@ use flow_engine::{
         effective_tool_permissions, may_consult, remaining_timeout,
     },
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
+    mask_json_text, mask_secrets,
     output_checks::{RepairDecision, decide_repair},
+    secret_mask::MaskedStream,
 };
 use flow_git_cas::GitWorktreeDriver;
-use flow_harnesses::{runner::StreamSummary, tool_transport::plan_tool_run};
+use flow_harnesses::{
+    runner::StreamSummary,
+    tool_transport::{ToolRunPlan, plan_coordinator_run, plan_tool_run},
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior},
@@ -49,7 +56,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
+    env_policy::{EnvFor, StartupEnvironment, workspace_process_env},
+    event_store::WorkspaceEventStore,
+    inside_db::InvocationInsideColumns,
+    inside_fold::{InsidePersistContext, InsideTracker, inside_note, new_sub_run_id},
     limit_holds::{LimitHoldScheduler, Resume},
+    live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
     trial_runs::classify_file,
@@ -60,10 +73,13 @@ const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 /// How long the linked folder's check command may run in the final output check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
+/// How long the ticket outlives the time budget, so a late tool call is refused, not lost.
 const TICKET_GRACE: Duration = Duration::from_secs(30);
 /// How often the guard looks at a silent attempt.
 const GUARD_TICK: Duration = Duration::from_secs(10);
+/// How long a CLI that accepted `ask_user` is given to emit its final stream lines and exit on its
+/// own before its attempt is stopped cleanly.
+const ASK_STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// What the caller knows about the node besides the plan.
 #[derive(Clone, Debug)]
@@ -77,6 +93,18 @@ pub struct InvocationRequest {
     /// consults). A flow run's coordinator owns its nodes' events, so its bridge passes `false`.
     pub publish_node_events: bool,
     pub cancel: CancellationToken,
+    /// A session chat reply: its CLI is given the coordinator's tool server when it declares
+    /// commands. `None` for every other run.
+    pub coordinator: Option<CoordinatorReply>,
+}
+
+/// A coordinator run's session, the served commands its agent declares and, for a chat reply,
+/// the message it answers (`None`: its commands' notes go to no chat).
+#[derive(Clone, Debug)]
+pub struct CoordinatorReply {
+    pub session_id: SessionId,
+    pub commands: Vec<CoordinatorCommandKind>,
+    pub chat: Option<CoordinatorChatRef>,
 }
 
 /// Runs invocations. Harness classes come from a swappable [`HarnessRegistry`] and processes
@@ -96,6 +124,9 @@ pub struct InvocationRunner {
     /// found does not run), and a fallback that is not installed or is signed out is never
     /// chosen. `None`: no CLI runs at all.
     pub detection: Option<HarnessDetectionCache>,
+    /// The run environment catalog in effect: with the project's rules, read at each attempt,
+    /// it decides which of the user's variables the CLI and a check command inherit.
+    pub environment: Arc<StartupEnvironment>,
 }
 
 type Failure = (Class, String);
@@ -118,10 +149,40 @@ struct Trace {
     stuck: Option<StuckDetails>,
     /// When the last attempt's CLI said its quota comes back, if it said.
     reset_at: Option<i64>,
+    /// Which of the user's variables the last started CLI was given and which were held back.
+    env_audit: Option<EnvAuditSummary>,
+    /// The changes a chat reply's commands made so far, across its attempts.
+    coordinator_changes: u32,
+    /// Whether the chat was told that the reply runs without its commands.
+    commands_unreached: bool,
+    /// Whether the CLI exited cleanly on its own after recording an `ask_user` asking.
+    asked_clean_exit: bool,
+    /// The live picture of the invocation, sent as progress frames (FTR-LIVE).
+    live: Box<LiveProgress>,
+    /// The sub-agents of the invocation across attempts (FTR-INSIDE).
+    inside: Box<InsideTracker>,
+}
+
+/// How an incoming usage entry replaces earlier entries of the current attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageReplace {
+    /// Append as a delta (`UsageScope::Delta` and reconciled sub-agent deltas).
+    None,
+    /// Replace current-attempt entries of `entry.model` (`UsageScope::Total` naming a model).
+    Model,
+    /// Replace all current-attempt entries (`UsageScope::Total` with no model name).
+    Attempt,
+}
+
+/// The monotonic clock (ms) of the live picture's 500 ms rule; the wall clock only stamps frames.
+fn live_now() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What the guard makes of one stream event.
-fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
+pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
     use HarnessStreamEvent as E;
     match event {
         E::ToolCall {
@@ -164,10 +225,19 @@ fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
 /// The live loop and stall guard of one attempt, and where its warnings go.
 struct Watch {
     tracker: LoopGuardTracker,
-    events: Arc<dyn EventStore>,
+    guard_settings: LoopGuardSettings,
+    db: crate::WorkspaceDb,
+    assets_dir: PathBuf,
+    events: Arc<WorkspaceEventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
+    scope: (Option<TurnId>, Option<CardId>),
     started: Instant,
     last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
+    /// The live picture's limits and time budget clock, whether an output check follows the
+    /// CLI, and the `task_progress` calls and open questions of the attempt's ticket.
+    budgets: (InvocationBudgets, Instant),
+    checks: bool,
+    live: mpsc::Receiver<LiveInput>,
 }
 
 impl Watch {
@@ -229,17 +299,144 @@ impl Watch {
             tracing::warn!(error = %err, "guard warning not stored");
         }
     }
+
+    fn ephemeral(&self, payload: EphemeralPayload) -> EphemeralEvent {
+        let (run_id, node_id, inv_id, sid) = &self.plan;
+        let mut f = EphemeralEvent::new(now_utc_ms(), inv_id.as_str(), payload);
+        (f.session_id, f.run_id, f.node_id) =
+            (sid.clone(), Some(run_id.clone()), Some(node_id.clone()));
+        (f.turn_id, f.card_id) = self.scope.clone();
+        f
+    }
+
+    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+        self.events.publish_ephemeral(self.ephemeral(payload));
+    }
+
+    /// The live picture `ahead` ms from now, as a progress frame; it counts as sent then.
+    fn live_frame(&self, trace: &mut Trace, ahead: u64) -> EphemeralPayload {
+        let stream = trace.usage.iter().map(|u| u.usage);
+        let stream = stream.reduce(|a, b| a.saturating_add(&b));
+        let (budgets, clock) = &self.budgets;
+        let used = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (now, used) = (live_now().saturating_add(ahead), used.saturating_add(ahead));
+        let frame = trace.live.frame(now, used, stream, trace.turns, budgets);
+        EphemeralPayload::Progress(InvocationProgressEvent {
+            active_card_id: self.scope.1.clone(),
+            ..frame
+        })
+    }
+
+    /// Sends the live picture when a frame is due; the guard's verdict comes first.
+    fn progress(&self, trace: &mut Trace) {
+        if trace.stuck.is_some() {
+            trace.live.stuck();
+        }
+        if trace.live.due(live_now()) {
+            let frame = self.live_frame(trace, 0);
+            self.publish_ephemeral(frame);
+        }
+    }
+
+    /// Sends `inside.changed` when the live sub-agent picture differs and 500 ms have passed.
+    fn inside_progress(&self, trace: &mut Trace) {
+        let now = live_now();
+        if trace.inside.due(now) {
+            let frame = EphemeralPayload::InsideChanged(trace.inside.frame(now));
+            self.publish_ephemeral(frame);
+        }
+    }
+
+    async fn persist_inside(&self, inside: &InsideTracker, changes: &[SubRunChange]) {
+        if changes.is_empty() {
+            return;
+        }
+        let (run_id, node_id, inv_id, sid) = &self.plan;
+        let ctx = InsidePersistContext {
+            run_id,
+            node_id,
+            invocation_id: inv_id,
+            session_id: sid.as_ref(),
+            turn_id: self.scope.0.as_ref(),
+            card_id: self.scope.1.as_ref(),
+        };
+        inside
+            .persist_changes(
+                &self.db,
+                &self.assets_dir,
+                self.events.as_ref(),
+                &ctx,
+                changes,
+            )
+            .await;
+    }
+
+    async fn observe_sub_events(&mut self, trace: &mut Trace, events: Vec<SubAgentStreamEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let (now_utc, guard_now) = (now_utc_ms(), self.now());
+        let mut changes = Vec::new();
+        for event in events {
+            changes.extend(trace.inside.observe(
+                event,
+                now_utc,
+                guard_now,
+                &mut self.tracker,
+                &mut new_sub_run_id,
+            ));
+        }
+        self.persist_inside(&trace.inside, &changes).await;
+        self.inside_progress(trace);
+    }
+
+    /// One input of the attempt's ticket: a sub-agent its agent named goes to the inside fold,
+    /// as a line of its CLI would; the rest to the live picture.
+    async fn input(&mut self, trace: &mut Trace, input: LiveInput) {
+        if let LiveInput::SubAgent(event) = input {
+            self.observe_sub_events(trace, vec![*event]).await;
+        } else {
+            trace.live.input(input);
+        }
+    }
+
+    async fn observe_inside_note(&mut self, trace: &mut Trace, note: HarnessInsideNote) {
+        self.observe_sub_events(trace, note.sub_agents).await;
+        trace
+            .inside
+            .observe_processes(&self.db, &self.plan.2, note.processes, note.processes_more)
+            .await;
+        // A newly kept process changes the live picture's count: a page of processes reads again.
+        self.inside_progress(trace);
+    }
+
+    fn publish_stream(&self, event: &HarnessStreamEvent) {
+        use HarnessStreamEvent as E;
+        if let E::Text { text } | E::TextDelta { text } = event
+            && !text.is_empty()
+        {
+            self.publish_ephemeral(EphemeralPayload::TextDelta { text: text.clone() });
+        } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event
+            && !text.is_empty()
+        {
+            self.publish_ephemeral(EphemeralPayload::ReasoningDelta { text: text.clone() });
+        }
+    }
 }
 
 impl Trace {
-    /// A Total report replaces what the current attempt said for that model, never what an
-    /// earlier attempt (repair, hinted retry, retry after a wait) used.
-    fn record_usage(&mut self, entry: InvocationModelUsage, total: bool) {
-        if total {
-            let from = self.attempt_usage_from.min(self.usage.len());
-            let mut current = self.usage.split_off(from);
-            current.retain(|u| u.model != entry.model);
-            self.usage.extend(current);
+    /// A Total report replaces what the current attempt said (for that model when named, or for
+    /// the whole attempt when unnamed), never what an earlier attempt used.
+    fn record_usage(&mut self, entry: InvocationModelUsage, replace: UsageReplace) {
+        let from = self.attempt_usage_from.min(self.usage.len());
+        match replace {
+            UsageReplace::None => {}
+            UsageReplace::Model => {
+                let mut current = self.usage.split_off(from);
+                current.retain(|u| u.model != entry.model);
+                self.usage.extend(current);
+            }
+            UsageReplace::Attempt => self.usage.truncate(from),
         }
         self.usage.push(entry);
     }
@@ -253,10 +450,21 @@ impl Trace {
         watch: &mut Watch,
     ) {
         use HarnessStreamEvent as E;
+        let log_s = if src == StreamSource::Stdout {
+            LogStream::Stdout
+        } else {
+            LogStream::Stderr
+        };
+        watch.publish_ephemeral(EphemeralPayload::Log {
+            stream: log_s,
+            line: line.to_owned(),
+        });
         let events = b.parse_stream_line(line.trim_end(), src);
         let now = watch.now();
         for event in &events {
             watch.tracker.observe(guard_signal(event), now);
+            watch.publish_stream(event);
+            self.live.observe(event);
             if let E::Usage {
                 usage,
                 scope,
@@ -275,7 +483,12 @@ impl Trace {
                     reasoning_tokens: reasoning_tokens.unwrap_or(0),
                     cost_usd: *cost_usd,
                 };
-                self.record_usage(entry, matches!(scope, UsageScope::Total));
+                let replace = match (scope, reported.is_some()) {
+                    (UsageScope::Delta, _) => UsageReplace::None,
+                    (UsageScope::Total, true) => UsageReplace::Model,
+                    (UsageScope::Total, false) => UsageReplace::Attempt,
+                };
+                self.record_usage(entry, replace);
             } else if let E::SessionStarted { session_id: id, .. } = event {
                 self.session_id = Some(id.clone());
             } else if let E::Conversation { conversation_id } = event {
@@ -297,13 +510,26 @@ async fn consume(
     backend: Arc<dyn CliHarnessBackend>,
     max_turns: Option<NonZeroU32>,
     cancel: CancellationToken,
-    model: String,
+    (model, declared_accounting): (String, SubAgentTokenAccounting),
     (mut trace, mut watch): (Trace, Watch),
 ) -> Trace {
     let (mut out, mut err) = (String::new(), String::new());
     let mut tick = tokio::time::interval(GUARD_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut events_rx = watch.events.subscribe();
+    let mut events_closed = false;
+    let mut asked_stop: Option<Instant> = None;
+    trace.live.begin(live_now(), backend.live_usage_reporting());
+    trace
+        .inside
+        .begin_attempt(&watch.plan.2, watch.guard_settings.clone());
+    watch.progress(&mut trace);
     loop {
+        let now = live_now();
+        let wait = match (trace.live.wait_ms(now), trace.inside.wait_ms(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let chunk = tokio::select! {
             chunk = rx.recv() => match chunk {
                 Some(chunk) => chunk,
@@ -311,9 +537,57 @@ async fn consume(
             },
             _ = tick.tick() => {
                 watch.check(&mut trace, &cancel).await;
+                watch.inside_progress(&mut trace);
+                watch.progress(&mut trace);
+                continue;
+            }
+            Some(input) = watch.live.recv() => {
+                watch.input(&mut trace, input).await;
+                watch.progress(&mut trace);
+                continue;
+            }
+            ev = events_rx.recv(), if !events_closed && asked_stop.is_none() => {
+                match ev {
+                    Ok(stored) => {
+                        if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
+                            && matches!(
+                                stored.payload,
+                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                            )
+                        {
+                            asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        events_closed = true;
+                    }
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(asked_stop.unwrap_or_else(Instant::now)), if asked_stop.is_some() => {
+                asked_stop = None;
+                cancel.cancel();
+                continue;
+            }
+            () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {
+                watch.inside_progress(&mut trace);
+                watch.progress(&mut trace);
                 continue;
             }
         };
+        // Telemetry and inside notes feed live state only, never the sealed log.
+        if let Some(note) = telemetry_note(&chunk) {
+            trace.live.observe_note(&note);
+            watch.progress(&mut trace);
+            continue;
+        }
+        if let Some(note) = inside_note(&chunk) {
+            watch.observe_inside_note(&mut trace, note).await;
+            watch.check(&mut trace, &cancel).await;
+            watch.progress(&mut trace);
+            continue;
+        }
         trace.raw.extend_from_slice(&chunk.bytes);
         let (pending, src) = match chunk.stream {
             LogStream::Stdout => (&mut out, StreamSource::Stdout),
@@ -326,19 +600,87 @@ async fn consume(
         while let Some(pos) = pending.find('\n') {
             let line: String = pending.drain(..=pos).collect();
             trace.line(backend.as_ref(), &line, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(line.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
         watch.check(&mut trace, &cancel).await;
         if max_turns.is_some_and(|cap| trace.turns > cap.get()) && !trace.turns_exceeded {
             trace.turns_exceeded = true;
             cancel.cancel();
         }
+        watch.progress(&mut trace);
+    }
+    // A sub-agent named in a call answered before the CLI ended is in the channel by now.
+    while let Ok(input) = watch.live.try_recv() {
+        if let LiveInput::SubAgent(event) = input {
+            watch.observe_sub_events(&mut trace, vec![*event]).await;
+        }
     }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
             trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
+            let sub_events = backend.parse_sub_agent_line(rest.trim_end(), src);
+            watch.observe_sub_events(&mut trace, sub_events).await;
         }
     }
+    if watch.checks && !cancel.is_cancelled() {
+        trace.live.checking();
+    }
+    if let Some(interim) = trace.live.take_interim(&model) {
+        trace.record_usage(interim, UsageReplace::Model);
+    }
+    let run_was_cut = cancel.is_cancelled()
+        || trace.turns_exceeded
+        || trace.stuck.is_some()
+        || matches!(trace.summary.quota_status, QuotaStatus::Exhausted { .. });
+    let (ended, sub_deltas) =
+        trace
+            .inside
+            .finish_attempt(run_was_cut, now_utc_ms(), declared_accounting, &model);
+    watch.persist_inside(&trace.inside, &ended).await;
+    for delta in sub_deltas {
+        trace.record_usage(delta, UsageReplace::None);
+    }
+    watch.inside_progress(&mut trace);
+    watch.progress(&mut trace);
+    if let Some(wait) = trace.inside.wait_ms(live_now()) {
+        let inside = trace.inside.frame(live_now().saturating_add(wait));
+        let (mut frame, events) = (
+            watch.ephemeral(EphemeralPayload::InsideChanged(inside)),
+            Arc::clone(&watch.events),
+        );
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
+    }
+    // The newest picture still goes out when it is due, unless the invocation has ended first.
+    if let Some(wait) = trace.live.wait_ms(live_now()) {
+        let frame = watch.live_frame(&mut trace, wait);
+        let (mut frame, events) = (watch.ephemeral(frame), Arc::clone(&watch.events));
+        frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            events.publish_ephemeral_if_open(frame);
+        });
+    }
     trace
+}
+
+/// The sub-agents setting a run's CLI is sent, and so the one its record keeps: a consult (a
+/// question or a chat reply) asks for none, a work run what its layers say; either only when the
+/// CLI offers the switch, else nothing is asked (`None`).
+const fn sent_sub_agents(
+    kind: InvocationKind,
+    layers_say: Option<bool>,
+    cli_offers_switch: bool,
+) -> Option<bool> {
+    let desired = match kind {
+        InvocationKind::Consult => Some(false),
+        InvocationKind::Work => layers_say,
+    };
+    flow_engine::invocation_sub_agents(desired, cli_offers_switch)
 }
 
 /// The agent's own contract when it is of the expected kind, else the plain one of that kind.
@@ -350,6 +692,33 @@ fn output_contract(plan: &InvocationPlan) -> Option<OutputContract> {
     }
     let plain = serde_json::json!({ "kind": kind, "expected_files": [], "accepted_mimes": [] });
     serde_json::from_value(plain).ok()
+}
+
+fn mask_serde<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(val: &T) -> T {
+    let Ok(raw) = serde_json::to_string(val) else {
+        return val.clone();
+    };
+    match mask_json_text(&raw) {
+        Cow::Borrowed(_) => val.clone(),
+        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or_else(|_| val.clone()),
+    }
+}
+
+fn mask_raw_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return match mask_secrets(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(bytes),
+            Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+        };
+    }
+    let mut stream = MaskedStream::default();
+    let mut out = stream.push(bytes);
+    out.extend(stream.finish());
+    if stream.take_removed() {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(bytes)
+    }
 }
 
 fn classify_error(err: &ContractError) -> Class {
@@ -397,6 +766,16 @@ async fn node_state(
     emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await
 }
 
+/// Takes the invocation out of the store's running list when `run` ends, however it ends: a
+/// panic or an early return never reaches the end of its stream, which does it otherwise.
+struct ForgetRunning<'a>(&'a crate::event_store::WorkspaceEventStore, String);
+
+impl Drop for ForgetRunning<'_> {
+    fn drop(&mut self) {
+        self.0.forget_running(&self.1);
+    }
+}
+
 impl InvocationRunner {
     /// Runs `req.plan` once (plus at most one same-session repair) and records it in `store`.
     /// A quota or outage cut moves the work to the agent's next usable fallback (a consult once),
@@ -406,6 +785,7 @@ impl InvocationRunner {
     /// prepared command line, which cannot carry the hint, so it ends as stuck at once.
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
+        let _running = ForgetRunning(store.db().event_store(), req.plan.invocation_id.clone());
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, mut clock) = (now_utc_ms(), Instant::now());
         let mut tried_at = started_at;
@@ -413,6 +793,32 @@ impl InvocationRunner {
         let contract = output_contract(&req.plan);
         let (mut trace, mut output) = (Trace::default(), None);
         let mut execution = started.map_err(|msg| (Class::InternalError, msg));
+        if execution.is_ok()
+            && let Some(sid) = &req.plan.session_id
+        {
+            let p = &req.plan;
+            let m = p
+                .invocation
+                .model
+                .as_deref()
+                .unwrap_or(&p.agent_snapshot.model);
+            let ev = SessionEvent::InvocationStarted {
+                invocation_id: p.invocation_id.clone(),
+                kind: p.kind,
+                run_id: p.run_id.clone(),
+                node_id: p.node_id.clone(),
+                agent_id: p.agent_id.clone(),
+                turn_id: p.turn_id.clone(),
+                card_id: p.card_id.clone(),
+                iteration: p.iteration,
+                harness_id: p.agent_snapshot.provider.clone(),
+                model: (!m.is_empty()).then(|| m.to_owned()),
+                expected_output: contract.as_ref().map(OutputContract::kind),
+            };
+            execution = emit(events, NewEvent::session(sid.clone(), None, ev))
+                .await
+                .map_err(|msg| (Class::InternalError, msg));
+        }
         let mut moves = Moves::new(store, &req.plan).await;
         if execution.is_ok() {
             execution = moves.held_at_start(&req.plan);
@@ -442,6 +848,14 @@ impl InvocationRunner {
                     holds
                         .record_hit(store, agent, &cut_on, why, tried_at, reset)
                         .await;
+                    if let Some(sid) = &req.plan.session_id {
+                        let ev = SessionEvent::LimitHit {
+                            harness_id: cut_on.clone(),
+                            reset_at_utc_ms: reset,
+                            detail: Some(format!("{why:?}").to_lowercase()),
+                        };
+                        let _ = emit(events, scoped_inv_ev(sid, &req.plan, ev)).await;
+                    }
                 }
                 if let (None, Some(cache)) = (&moves.detected, &self.detection) {
                     moves.detected = Some(cache.get().await);
@@ -509,10 +923,13 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
-        let cut = matches!(
-            outcome.error_class(),
-            Some(Class::Timeout | Class::Cancelled | Class::Stuck)
-        );
+        // A cut run's usage, and a failed run's that holds an interim count, may fall short.
+        let incomplete = (!trace.asked_clean_exit
+            && matches!(
+                outcome.error_class(),
+                Some(Class::Timeout | Class::Cancelled | Class::Stuck)
+            ))
+            || (outcome.error_class().is_some() && trace.live.interim_kept());
         let stuck = (outcome.error_class() == Some(Class::Stuck))
             .then(|| trace.stuck.clone())
             .flatten()
@@ -520,28 +937,81 @@ impl InvocationRunner {
                 patch_artifact_id: moves.patch.clone(),
                 previous_patch_artifact_ids: moves.previous_patches.clone(),
                 ..details
-            });
+            })
+            .map(|s| mask_serde(&s));
         let mut result = InvocationResult {
             invocation_id: plan.invocation_id.clone(),
             error_class: outcome.error_class(),
-            error_message,
+            error_message: error_message.map(|m| mask_secrets(&m).into_owned()),
             started_at_utc_ms: started_at,
             first_output_at_utc_ms: trace.first_output_at,
             duration_ms: u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX),
-            cli_session_id: trace.session_id.clone(),
-            final_text: Some(trace.summary.text.clone()).filter(|t| !t.is_empty()),
-            reasoning_text: Some(trace.reasoning.clone()).filter(|t| !t.is_empty()),
-            output_validation: trace.records.clone(),
-            usage: usage.into_iter().map(|(_, u)| u).collect(),
+            cli_session_id: trace
+                .session_id
+                .as_deref()
+                .map(|s| mask_secrets(s).into_owned()),
+            final_text: Some(trace.summary.text.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            reasoning_text: Some(trace.reasoning.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            output_validation: mask_serde(&trace.records),
+            usage: usage
+                .into_iter()
+                .map(|(_, mut u)| {
+                    u.model = mask_secrets(&u.model).into_owned();
+                    u
+                })
+                .collect(),
             meant_harness_id: moves.reason.map(|_| moves.meant.harness_id.clone()),
-            meant_model: moves.reason.map(|_| moves.meant.model.clone()),
+            meant_model: moves
+                .reason
+                .map(|_| mask_secrets(&moves.meant.model).into_owned()),
             moved_reason: moves.reason,
             attempt: None,
-            usage_incomplete: cut.then_some(true),
+            usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
-        let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
+        let inside_ctx = InsidePersistContext {
+            run_id: &plan.run_id,
+            node_id: &plan.node_id,
+            invocation_id: &plan.invocation_id,
+            session_id: plan.session_id.as_ref(),
+            turn_id: plan.turn_id.as_ref(),
+            card_id: plan.card_id.as_ref(),
+        };
+        trace
+            .inside
+            .emit_left_running_events(events, &inside_ctx)
+            .await;
+        let inside_usage = trace
+            .inside
+            .usage_or_default(self.harnesses.sub_agent_token_accounting(harness_id));
+        let inside_columns = InvocationInsideColumns {
+            sub_agent_count: Some(inside_usage.sub_agents),
+            accounting: Some(inside_usage.accounting),
+            // What the CLI was asked, not the raw plan: a CLI with no switch was asked nothing.
+            sub_agents_setting: sent_sub_agents(
+                plan.kind,
+                plan.invocation.sub_agents,
+                (self.harnesses.get(harness_id))
+                    .is_some_and(|b| b.harness_capabilities().sub_agents),
+            ),
+            processes_more: trace.inside.processes_more(),
+        };
+        let traced = (trace.raw.as_slice(), trace.env_audit.as_ref());
+        let mut stored = persist(
+            store,
+            events,
+            &req,
+            contract.as_ref(),
+            &result,
+            traced,
+            &inside_columns,
+        )
+        .await;
         if let Some(payload) = &output
             && let Err(err) = store
                 .db()
@@ -561,7 +1031,7 @@ impl InvocationRunner {
         if let Err(message) = stored {
             // A lost event fails the invocation, as a lost event fails a flow run.
             result.error_class = Some(Class::InternalError);
-            result.error_message = Some(message);
+            result.error_message = Some(mask_secrets(&message).into_owned());
         }
         result
     }
@@ -578,14 +1048,37 @@ impl InvocationRunner {
         clock: Instant,
     ) -> Result<(), Failure> {
         let mut repair = None;
+        // The check command inherits what the project's rules for checks pass, read now.
+        let check_env = match req.check_command.as_deref().map(str::trim) {
+            Some(cmd) if !cmd.is_empty() && contract.is_some() => {
+                let check = EnvFor {
+                    scope: EnvScope::Check,
+                    agent_id: None,
+                    keep_names: &[],
+                    own_names: &[],
+                    harness: None,
+                    only: None,
+                };
+                Box::pin(self.process_env(store, check)).await?.passed
+            }
+            Some(_) | None => Vec::new(),
+        };
         for attempt in [1, 2].into_iter().filter_map(NonZeroU32::new) {
             let fix = repair.take();
-            let submitted = self
-                .attempt(store, req, contract, fix, trace, clock)
-                .await?;
+            let submitted = match self.attempt(store, req, contract, fix, trace, clock).await {
+                Ok(submitted) => submitted,
+                Err(err) => {
+                    if invocation_asked(store.db(), &req.plan.invocation_id).await {
+                        *output = None;
+                        trace.records.clear();
+                    }
+                    return Err(err);
+                }
+            };
             *output = submitted.clone().or(output.take());
             let Some(contract) = contract else { break };
-            let record = final_check(req, contract, submitted.as_ref(), attempt).await;
+            let checked = (submitted.as_ref(), check_env.as_slice());
+            let record = final_check(req, contract, checked, attempt).await;
             let decision = decide_repair(&record);
             trace.records.push(record);
             match decision {
@@ -594,6 +1087,21 @@ impl InvocationRunner {
             }
         }
         Ok(())
+    }
+
+    /// Which of the user's variables a process for `target` in `store`'s workspace inherits,
+    /// under the project's rules read now. Boxed: it lives across the attempt's awaits.
+    async fn process_env(
+        &self,
+        store: &WorkspaceStore,
+        target: EnvFor<'_>,
+    ) -> Result<Box<EnvAuditSummary>, Failure> {
+        let (catalog, root) = (&self.environment.catalog, &store.paths().workspace_root);
+        let registry = Some(self.harnesses.as_ref());
+        let audit = workspace_process_env(catalog, registry, root, &target).await;
+        audit
+            .map(Box::new)
+            .map_err(|msg| (Class::InternalError, msg))
     }
 
     /// What the fallback rules know about one harness. Without `detected`, a registered harness
@@ -766,6 +1274,11 @@ impl InvocationRunner {
         }
         let mut invocation = plan.invocation.clone();
         invocation.permissions = effective_tool_permissions(plan.kind, &invocation.permissions);
+        invocation.sub_agents = sent_sub_agents(
+            plan.kind,
+            invocation.sub_agents,
+            backend.harness_capabilities().sub_agents,
+        );
         if let Some(message) = repair {
             invocation.prompt = match trace.session_id.clone() {
                 Some(conversation_id) => {
@@ -779,7 +1292,6 @@ impl InvocationRunner {
             invocation.stdin_prompt = invocation.stdin_prompt.as_ref().map(|_| prompt.clone());
         }
         let (b, ep) = (&*backend, &self.endpoint);
-        let mut run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
         // The CLI runs from where detection found it, never by its bare name from `PATH`; with
         // no detection at all, nothing runs.
         let detected = match &self.detection {
@@ -793,7 +1305,6 @@ impl InvocationRunner {
             );
             return Err((Class::ProviderNotSupported, msg));
         };
-        run.command_line.program = program.to_string_lossy().into_owned();
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
@@ -803,35 +1314,87 @@ impl InvocationRunner {
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
-            grants: run.grants.clone(),
+            grants: grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
-        // A ticket only when the run has a tool it could call with it: a granted one, a host
-        // module's offered to this node for this kind of invocation, or a plugin's.
         let ttl = remaining.saturating_add(TICKET_GRACE);
+        // A chat reply declaring commands gets the coordinator's tool server and ticket; when
+        // neither can be had it runs without commands, its prompt says so and so does the chat.
+        let reply = req.coordinator.as_ref().filter(|r| !r.commands.is_empty());
+        let coordinated = reply.and_then(|reply| {
+            let at = trace.coordinator_changes;
+            self.coordinated(b, &invocation, reply, ctx.clone(), ttl, at)
+        });
+        if let (Some(reply), None) = (reply, &coordinated) {
+            let note = crate::coordinator_runner::NO_COMMANDS_THIS_REPLY;
+            invocation.system_prompt = format!("{}\n\n{note}", invocation.system_prompt);
+            if !std::mem::replace(&mut trace.commands_unreached, true) {
+                let id = &plan.invocation_id;
+                Box::pin(crate::coordinator_runner::note_no_commands(
+                    store, reply, id,
+                ))
+                .await;
+            }
+        }
+        let (mut run, chat_ticket, scope) = match coordinated {
+            Some((run, ticket, scope)) => (run, Some(ticket), Some(scope)),
+            None => {
+                let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+                (run, None, None)
+            }
+        };
+        run.command_line.program = program.to_string_lossy().into_owned();
+        // Only the names the run environment filter passes reach the CLI; the run's own
+        // variables (ids, scratch folder, tool server and ticket) are set after them. Kept: the
+        // agent's own names and those the MCP servers wired into its work declare.
+        let work = matches!(plan.kind, InvocationKind::Work);
+        let servers = work
+            .then_some(&invocation.mcp_servers)
+            .into_iter()
+            .flatten();
+        // A plugin's server also lists the OS basics: those meet the project's rules instead.
+        let keep: Vec<String> = (servers.flat_map(|server| &server.env_names))
+            .filter(|name| !flow_harnesses::is_os_baseline_env(name))
+            .cloned()
+            .collect();
+        let agent = EnvFor {
+            scope: EnvScope::Agent,
+            agent_id: Some(&plan.agent_id),
+            keep_names: &keep,
+            own_names: plan.agent_snapshot.env_names.as_deref().unwrap_or_default(),
+            harness: Some(provider),
+            only: None,
+        };
+        let env_audit = Box::pin(self.process_env(store, agent)).await?;
+        run.command_line.env.inherit_only = Some(env_audit.passed.clone());
+        // A ticket only when the run has a tool it could call with it: a granted one, a host
+        // module's offered to this node for this kind of invocation, or a plugin's. A chat
+        // reply has the coordinator's ticket or none.
         let kind = crate::plugin_modules::run_kind(plan.kind);
         let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
         // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
         let plugins = !b.harness_capabilities().mcp
             && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
         let has_tools = !run.grants.tools.is_empty() || offered || plugins;
-        let ticket = has_tools.then(|| self.tools.issue(ctx, ttl));
+        let worker = has_tools && req.coordinator.is_none();
+        let ticket = chat_ticket.or_else(|| worker.then(|| self.tools.issue(ctx, ttl)));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
         trace.attempt_usage_from = trace.usage.len();
-        let watch = self.watch(store, plan, backend.as_ref()).await;
+        let watch = self.watch(store, plan, backend.as_ref(), clock).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
         let model = model.unwrap_or_else(|| plan.agent_snapshot.model.clone());
+        let declared_accounting = self.harnesses.sub_agent_token_accounting(provider);
         let consumer = tokio::spawn(consume(
             log_rx,
             Arc::clone(&backend),
             budgets.max_turns,
             cancel.clone(),
-            model,
+            (model, declared_accounting),
             (std::mem::take(trace), watch),
         ));
         let harness_req = HarnessRequest {
@@ -865,6 +1428,10 @@ impl InvocationRunner {
         };
         let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
+        trace.env_audit = Some(*env_audit);
+        if let Some(scope) = scope {
+            trace.coordinator_changes = scope.changes_made();
+        }
         trace.reset_at = match &executed {
             Ok(HarnessOutcome {
                 quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
@@ -872,6 +1439,14 @@ impl InvocationRunner {
             }) => reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
             Ok(_) | Err(_) => None,
         };
+        if invocation_asked(store.db(), &plan.invocation_id).await {
+            trace.asked_clean_exit = matches!(&executed, Ok(HarnessOutcome { exit_code: 0, .. }))
+                && !cancel.is_cancelled();
+            return Err((
+                Class::Cancelled,
+                "Asked the person and stopped for the answers.".to_owned(),
+            ));
+        }
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
@@ -904,12 +1479,41 @@ impl InvocationRunner {
         }
     }
 
+    /// A chat reply's tool server and ticket, its scope starting at `changes` made; `None`
+    /// when the CLI takes no MCP server or no ticket is issued (the session is not the run's).
+    fn coordinated(
+        &self,
+        backend: &dyn CliHarnessBackend,
+        invocation: &AgentInvocation,
+        reply: &CoordinatorReply,
+        ctx: ToolContext,
+        ttl: Duration,
+        changes: u32,
+    ) -> Option<(ToolRunPlan, RunTicket, Arc<CoordinatorScope>)> {
+        let base = self.endpoint.base_url.trim_end_matches('/');
+        let url = format!("{base}{}", crate::coordinator_tools::COORDINATOR_MCP_PATH);
+        let run = plan_coordinator_run(backend, invocation, &url, &self.helper)?;
+        let scope = CoordinatorScope::new(
+            reply.session_id.clone(),
+            reply.chat.clone(),
+            reply.commands.clone(),
+            changes,
+        );
+        let ticket = self.tools.issue_coordinator(ctx, scope, ttl)?;
+        let Some((_, scope)) = self.tools.coordinator_context(ticket.expose()) else {
+            self.tools.revoke(&ticket);
+            return None;
+        };
+        Some((run, ticket, scope))
+    }
+
     /// The guard of one attempt, from the agent's loop guard and the app's stall settings.
     async fn watch(
         &self,
         store: &WorkspaceStore,
         plan: &InvocationPlan,
         backend: &dyn CliHarnessBackend,
+        clock: Instant,
     ) -> Watch {
         let app = app_settings(self.data_dir.as_deref()).await;
         let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
@@ -918,17 +1522,26 @@ impl InvocationRunner {
             .unwrap_or_default();
         let caps = backend.harness_capabilities();
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
+        let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
+        self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
-            tracker: LoopGuardTracker::new(settings, 0),
-            events: store.db().event_store().clone(),
+            tracker: LoopGuardTracker::new(settings.clone(), 0),
+            guard_settings: settings,
+            db: store.db().clone(),
+            assets_dir: store.paths().assets.clone(),
+            events: Arc::clone(store.db().event_store()),
             plan: (
                 plan.run_id.clone(),
                 plan.node_id.clone(),
                 plan.invocation_id.clone(),
                 plan.session_id.clone(),
             ),
+            scope: (plan.turn_id.clone(), plan.card_id.clone()),
             started: Instant::now(),
             last: None,
+            budgets: (plan.budgets.clone(), clock),
+            checks: plan.expected_output.is_some(),
+            live,
         }
     }
 }
@@ -1119,11 +1732,12 @@ async fn cut_back(store: &WorkspaceStore, plan: &InvocationPlan) -> Option<Strin
     id
 }
 
-/// The real check at the end of an attempt, with the folder's files, Git and check command.
+/// The real check at the end of an attempt, with the folder's files, Git and check command
+/// (which inherits only `check_env` of the user's variables).
 async fn final_check(
     req: &InvocationRequest,
     contract: &OutputContract,
-    submitted: Option<&SubmitOutputPayload>,
+    (submitted, check_env): (Option<&SubmitOutputPayload>, &[String]),
     attempt: NonZeroU32,
 ) -> OutputValidationRecord {
     let plan = &req.plan;
@@ -1140,6 +1754,7 @@ async fn final_check(
         expected_files,
         owned_paths: req.owned_paths.clone(),
         check_command: req.check_command.as_deref(),
+        check_env,
         check_timeout: CHECK_TIMEOUT,
     };
     let output = submitted.map(|p| &p.output);
@@ -1157,7 +1772,8 @@ async fn final_check(
     })
 }
 
-/// Keeps the raw log (CAS), the row and usage, a passed text output's files as artifacts, events.
+/// Keeps the raw log (CAS), the row (with the environment audit) and usage, a passed text
+/// output's files as artifacts, events.
 /// The raw log and the sealed log event only when the runner publishes the node's events for
 /// work: a flow node's log is the coordinator's, and a consult runs under the peer's node id,
 /// whose own sealed log it must not replace. A lost event is returned as the error.
@@ -1167,17 +1783,21 @@ async fn persist(
     req: &InvocationRequest,
     contract: Option<&OutputContract>,
     result: &InvocationResult,
-    raw_log: &[u8],
+    (raw_log, env_audit): (&[u8], Option<&EnvAuditSummary>),
+    inside_columns: &InvocationInsideColumns,
 ) -> Result<(), String> {
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
     let work = plan.kind == InvocationKind::Work;
+    let mut sealed_log = None;
     if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
-        let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
+        let masked_log = mask_raw_bytes(raw_log);
+        let put = assets.put_bytes(&masked_log, &name, AssetKind::Log, "text/plain", node_id);
         match put.await {
             Ok(log_asset) => {
+                sealed_log = Some(log_asset.clone());
                 let event = RunEvent::NodeLogSealed {
                     run_id: run_id.clone(),
                     node_id: node_id.clone(),
@@ -1189,9 +1809,37 @@ async fn persist(
             Err(err) => tracing::warn!(error = %err, "invocation log not stored"),
         }
     }
-    if let Err(err) = store.db().record_invocation(plan, result).await {
+    if let Err(err) = store
+        .db()
+        .record_invocation_with_assets(
+            Some(&store.paths().assets),
+            sealed_log.as_ref(),
+            plan,
+            result,
+            env_audit,
+        )
+        .await
+    {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
     }
+    if let Err(err) = store
+        .db()
+        .record_invocation_inside(&plan.invocation_id, inside_columns)
+        .await
+    {
+        tracing::warn!(
+            invocation_id = %plan.invocation_id,
+            error = %err,
+            "invocation inside columns not recorded"
+        );
+    }
+    let a_store = (sealed_log.is_none() && (session.is_some() || req.publish_node_events))
+        .then(|| (store.asset_store().as_ref() as &dyn AssetStore, node_id));
+    let _ = store
+        .db()
+        .event_store()
+        .finish_invocation_stream(&plan.invocation_id, a_store)
+        .await;
     let Some(session_id) = session else {
         return Ok(());
     };
@@ -1241,8 +1889,19 @@ async fn persist(
                 created_at_utc_ms: now_utc_ms(),
             };
             let (db, assets) = (store.db(), &store.paths().assets);
-            if let Err(err) = db.store_text_with_64k_offload(assets, record, &text).await {
-                tracing::warn!(error = %err, "text output artifact not stored");
+            match db.store_text_with_64k_offload(assets, record, &text).await {
+                Ok(s) => {
+                    emit(
+                        events,
+                        scoped_inv_ev(
+                            session_id,
+                            plan,
+                            SessionEvent::ArtifactCreated { artifact: s.record },
+                        ),
+                    )
+                    .await?
+                }
+                Err(err) => tracing::warn!(error = %err, "text output artifact not stored"),
             }
         }
     }
@@ -1258,10 +1917,45 @@ async fn persist(
             reasoning_tokens: Some(u.reasoning_tokens),
             cost_usd: u.cost_usd,
         };
-        let new = NewEvent::session(session_id.clone(), Some(run_id.clone()), event);
+        let new = scoped_inv_ev(session_id, plan, event);
         emit(events, new).await?;
     }
-    Ok(())
+    let raw_out = result
+        .final_text
+        .as_deref()
+        .or(result.error_message.as_deref());
+    let summary = raw_out
+        .map(crate::event_store::preview_240)
+        .filter(|s| !s.is_empty());
+    let finished = SessionEvent::InvocationFinished {
+        invocation_id: plan.invocation_id.clone(),
+        run_id: run_id.clone(),
+        node_id: node_id.clone(),
+        succeeded: result.error_class.is_none(),
+        duration_ms: result.duration_ms,
+        error_class: result.error_class,
+        output_summary: summary,
+    };
+    emit(events, scoped_inv_ev(session_id, plan, finished)).await
+}
+
+fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEvent {
+    let sc = (Some(&p.run_id), p.turn_id.as_ref(), p.card_id.as_ref());
+    crate::event_store::scoped_ev(sid, sc, ev)
+        .with_node(p.node_id.clone())
+        .with_invocation(&p.invocation_id)
+}
+
+/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+    )
+    .bind(invocation_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap_or(0)
+        != 0
 }
 
 #[cfg(test)]
@@ -1319,8 +2013,8 @@ mod tests {
 
     #[test]
     fn a_total_usage_report_keeps_earlier_attempts_usage() {
-        let total = |input_tokens| InvocationModelUsage {
-            model: "m".to_owned(),
+        let entry = |model: &str, input_tokens| InvocationModelUsage {
+            model: model.to_owned(),
             usage: TokenUsage {
                 input_tokens,
                 output_tokens: 1,
@@ -1331,12 +2025,13 @@ mod tests {
             cost_usd: None,
         };
         let mut trace = Trace::default();
-        trace.record_usage(total(5), true);
-        trace.record_usage(total(10), true);
-        // The second attempt starts here.
+        trace.record_usage(entry("m", 5), UsageReplace::Model);
+        trace.record_usage(entry("m", 10), UsageReplace::Model);
+        // The second attempt starts here: an unnamed whole-attempt Total replaces all models
+        // of the second attempt without touching the first attempt.
         trace.attempt_usage_from = trace.usage.len();
-        trace.record_usage(total(20), true);
-        trace.record_usage(total(30), true);
+        trace.record_usage(entry("m-sub", 20), UsageReplace::None);
+        trace.record_usage(entry("m", 30), UsageReplace::Attempt);
         let sum: u64 = trace.usage.iter().map(|u| u.usage.input_tokens).sum();
         assert_eq!(sum, 40);
     }

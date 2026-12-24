@@ -24,11 +24,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowTemplateId,
-    FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState,
-    NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
-    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, Session, StartRunResponse,
-    WorkspacePaths, default_ports_for_kind,
+    CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX, FlowGraph, FlowId,
+    FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection,
+    HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding,
+    ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus,
+    Session, StartRunResponse, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -122,7 +122,12 @@ fn discover_source_get_routes() -> TestResult<BTreeSet<String>> {
                 let route_path = &snippet[q1 + 1..q1 + 1 + q2];
                 let after_path = &snippet[q1 + 2 + q2..];
                 if after_path.contains("get(") {
-                    routes.insert(format!("/api{route_path}"));
+                    let full = if route_path.starts_with("/ws/") {
+                        route_path.to_owned()
+                    } else {
+                        format!("/api{route_path}")
+                    };
+                    routes.insert(full);
                 }
             }
         }
@@ -454,6 +459,25 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     assert_eq!(enable_st, StatusCode::NO_CONTENT);
+    // The Prompt Lab's host module on for the project, so its gated GETs are audited too.
+    let lab_pkg = tmp.path().join("lab_pkg");
+    tokio::fs::create_dir_all(&lab_pkg).await?;
+    let lab = json!({ "schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
+        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab" });
+    std::fs::write(lab_pkg.join("prometheon-plugin.json"), lab.to_string())?;
+    let source = json!({ "kind": "local_folder", "path": lab_pkg });
+    let preview = Some(source.clone());
+    let (_, shown) = send_raw(&daemon, Method::POST, "/api/plugins/preview", preview).await?;
+    let shown: serde_json::Value = serde_json::from_slice(&shown)?;
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let (lab_st, _) =
+        send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
+    assert_eq!(lab_st, StatusCode::CREATED);
+    let enable =
+        json!({ "scope": { "kind": "project", "workspace": project.root_path }, "enabled": true });
+    let lab_on = "/api/plugins/prompt-lab/enablement";
+    let (lab_st, _) = send_raw(&daemon, Method::PUT, lab_on, Some(enable)).await?;
+    assert_eq!(lab_st, StatusCode::NO_CONTENT);
     let plugin_data = WorkspacePaths::of(&project.root_path)
         .plugin_data_dir("echo-plugin")
         .ok_or("plugin data dir")?;
@@ -713,6 +737,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/projects/{}/agents/{}/resolved", project.id, agent.id),
             StatusCode::OK,
         ),
+        (
+            "/api/projects/{id}/environment",
+            format!("/api/projects/{}/environment", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/environment/preview",
+            format!("/api/projects/{}/environment/preview", project.id),
+            StatusCode::OK,
+        ),
         ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
         (
             "/api/agents/cards",
@@ -781,6 +815,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),
         (
+            "/api/environment/harnesses",
+            "/api/environment/harnesses".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/settings/effective",
             format!("/api/settings/effective?project_id={}", project.id),
             StatusCode::OK,
@@ -808,6 +847,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/settings/concurrency",
             "/api/settings/concurrency".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/settings/orchestrator",
+            "/api/settings/orchestrator".to_owned(),
             StatusCode::OK,
         ),
         ("/api/catalog", "/api/catalog".to_owned(), StatusCode::OK),
@@ -877,6 +921,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/rounds",
+            format!("/api/sessions/{}/rounds", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/deliveries",
             format!("/api/sessions/{}/deliveries", session.id),
             StatusCode::OK,
@@ -939,6 +988,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::BAD_REQUEST,
         ),
         (
+            "/ws/sessions/{id}",
+            format!("/ws/sessions/{}", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ws/global",
+            "/ws/global".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ws/invocations/{id}",
+            "/ws/invocations/inv_missing".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
             "/api/artifacts",
             format!("/api/artifacts?session_id={}", session.id),
             StatusCode::OK,
@@ -948,6 +1012,32 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/artifacts/art_missing/content".to_owned(),
             StatusCode::NOT_FOUND,
         ),
+        // The default thread is listed, and its messages read, before it is stored.
+        (
+            "/api/sessions/{id}/chats",
+            format!("/api/sessions/{}/chats", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/chats/{id}/messages",
+            format!("/api/chats/{DEFAULT_CHAT_ID_PREFIX}{}/messages", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/questions",
+            format!("/api/sessions/{}/questions", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/questions",
+            format!("/api/sessions/{}/cards/{}/questions", session.id, card_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/decisions",
+            format!("/api/sessions/{}/decisions", session.id),
+            StatusCode::OK,
+        ),
         (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
@@ -956,6 +1046,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/runs/{id}/invocations",
             format!("/api/runs/{}/invocations", started.run_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/invocations",
+            format!("/api/sessions/{}/invocations", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/invocations/running",
+            format!("/api/sessions/{}/invocations/running", session.id),
             StatusCode::OK,
         ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
@@ -987,6 +1087,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/invocations/{id}/tool-calls",
             "/api/invocations/inv_missing/tool-calls".to_owned(),
             StatusCode::OK,
+        ),
+        (
+            "/api/invocations/{id}/inside",
+            "/api/invocations/inv_missing/inside".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/sub-runs/{id}",
+            "/api/sub-runs/sub_missing".to_owned(),
+            StatusCode::NOT_FOUND,
         ),
         (
             "/api/conversations",
@@ -1080,7 +1190,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         discover_source_get_routes()?,
         "every daemon GET route must be listed"
     );
-    for (pattern, uri, expected) in &cases {
+    // Host module GETs, behind their module's gate (outside the scan of `src/*.rs` above).
+    let module_cases: Vec<(&str, String, StatusCode)> = vec![(
+        "/api/modules/prompt_lab/proposals",
+        format!(
+            "/api/modules/prompt_lab/proposals?project_id={}&session_id={}",
+            project.id, session.id
+        ),
+        StatusCode::OK,
+    )];
+    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
@@ -1132,7 +1251,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .collect();
     assert_eq!(after_project, expected_project, "GET touched project_dir");
     let warm_before_project = snapshot_tree(&project_dir)?;
-    for (pattern, uri, expected) in &cases {
+    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "warm GET {pattern} ({uri})");
     }
@@ -1348,7 +1467,11 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     legacy_pool.close().await;
     let before_bytes = std::fs::read(&paths.store_db)?;
 
+    // The start-up upgrade of older stores skips a folder whose lock another process holds.
+    let held = acquire_dir_lock(&paths.root)?;
     let restarted = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    restarted.boot_upgrades_done().await;
+    held.release();
     let (p_st, fetched): (_, Project) = send_json(
         &restarted,
         Method::GET,
@@ -1489,8 +1612,11 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     reset_user_version(store_db.clone()).await?;
     let before_bytes = std::fs::read(&store_db)?;
 
-    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
+    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db
+    // byte-identical. The start-up upgrade of older stores skips it while its lock is held.
+    let held = acquire_dir_lock(&WorkspacePaths::of(&proj.root_path).root)?;
     let daemon2 = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    daemon2.boot_upgrades_done().await;
     let (_, fetched): (_, Project) = send_json(
         &daemon2,
         Method::GET,
@@ -1500,6 +1626,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     .await?;
     assert_eq!(fetched.available, Some(false));
     assert_eq!(std::fs::read(&store_db)?, before_bytes);
+    held.release();
 
     // PATCH /api/projects/{id} opens for write first, upgrades, and preserves existing fields.
     let (patch_st, patched): (_, Project) = send_json(

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { AttentionItem, BreakpointActionRequest, FlowConfigFile, FlowGraph, HeldBreakpoint, OutputKind, Project, RunOverrideAudit, SessionViewProps } from '@prometheon/contracts';
-import { createSpec003ApiClient, parseSession, parseSessionEventFrame, useSessionStore } from '@prometheon/domain';
-import type { SessionEventHandlers } from '@prometheon/domain';
+import { createSpec003ApiClient, parseSession, useAttentionStore, useSessionStore } from '@prometheon/domain';
+import type { AttentionFrame } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { BreakpointInspectorDrawer } from './BreakpointInspectorDrawer';
@@ -165,22 +165,20 @@ describe('session breakpoints', () => {
     };
     vi.stubGlobal('fetch', (url: string): Promise<Response> =>
       Promise.resolve(new Response(url.endsWith('/breakpoints/held') ? JSON.stringify([heldAt('Text')]) : '[]')));
-    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4999'), listAttention: async () => [item] });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4999'), listAttention: async () => ({ items: [item], notices: [], activity: [] }) });
     await useSessionStore.getState().loadGates();
     const onOpenSession = vi.fn();
     render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={onOpenSession} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
     expect(screen.queryByTestId('attention-open-session-att_bkp_1')).toBeNull();
     fireEvent.click(screen.getByTestId('attention-inspect-breakpoint-att_bkp_1'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_b', 'graph');
-    // A released hold leaves Needs you on its event, with no refresh.
-    let handlers: SessionEventHandlers | null = null;
-    useSessionStore.getState().setClient({
-      ...createSpec003ApiClient('http://127.0.0.1:4999'), listAttention: async () => [], getSession: async () => makeSession({ id: 'ses_b' }),
-      connectSessionEvents: (_id: string, h: SessionEventHandlers): (() => void) => { handlers = h; return (): void => {}; },
-    });
-    const stop = useSessionStore.getState().watchSession('ses_b');
-    act(() => { handlers?.onEvent(parseSessionEventFrame({ seq: 1, payload: { stream: 'session', event: { type: 'breakpoint_resolved', breakpoint_id: 'bkp_1', run_id: 'run_1', node_id: 'n_dev', by: { kind: 'system' }, released: 'stopped' } } })); });
+    // A released hold leaves Needs you with the daemon's next attention frame, with no read.
+    let onAttention: ((frame: AttentionFrame) => void) | undefined;
+    const listAttention = vi.fn(async () => ({ items: [item], notices: [], activity: [] }));
+    const stop = useAttentionStore.getState().watch({ listAttention }, { subscribeGlobal: (l) => { onAttention = l.onAttention; return (): void => {}; } });
+    act(() => { onAttention?.({ seq: 0, ts_utc_ms: 2, attention: { items: [], notices: [], activity: [] } }); });
     await waitFor(() => { expect(screen.queryByTestId('attention-item-att_bkp_1')).toBeNull(); });
+    expect(listAttention).not.toHaveBeenCalled();
     stop();
     cleanup();
     // The session no longer pauses anywhere (its breakpoint was removed while the node was

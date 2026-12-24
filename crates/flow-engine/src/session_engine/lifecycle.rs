@@ -60,7 +60,8 @@ pub const fn is_ended(status: SessionStatus) -> bool {
         | SessionStatus::NeedsYou
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Pausing
-        | SessionStatus::Paused => false,
+        | SessionStatus::Paused
+        | SessionStatus::BetweenRounds => false,
     }
 }
 
@@ -162,6 +163,7 @@ pub fn keep_block(resumed: Lifecycle, blocked: bool) -> Lifecycle {
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Pausing
         | SessionStatus::Paused
+        | SessionStatus::BetweenRounds
         | SessionStatus::Completed
         | SessionStatus::Failed
         | SessionStatus::Stopped
@@ -278,8 +280,8 @@ mod tests {
         let decided = state_with_gate(Some(GateDecision::Approve));
         use LifecycleError::{Ended, NotPaused};
         use SessionStatus::{
-            Cancelled, Completed, Failed, NeedsYou, Paused, Pausing, Running, Stopped,
-            StoppedAtLimit,
+            BetweenRounds, Cancelled, Completed, Failed, NeedsYou, Paused, Pausing, Running,
+            Stopped, StoppedAtLimit,
         };
         // (from, finishing runs, request, gates, expected status or error, runs left)
         let cases = [
@@ -301,6 +303,16 @@ mod tests {
                 0,
             ),
             (NeedsYou, 0, pause(0), &decided, Ok(Paused), 0),
+            // Between rounds no run is going: a pause holds at once, a cancel ends it.
+            (BetweenRounds, 0, pause(0), &decided, Ok(Paused), 0),
+            (
+                BetweenRounds,
+                0,
+                LifecycleRequest::Cancel,
+                &decided,
+                Ok(Cancelled),
+                0,
+            ),
             (Pausing, 1, pause(3), &decided, Ok(Pausing), 1),
             (Pausing, 2, stop.clone(), &decided, Ok(Paused), 0),
             (Running, 0, stop, &decided, Ok(Paused), 0),

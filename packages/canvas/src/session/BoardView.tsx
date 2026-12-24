@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
@@ -25,8 +25,13 @@ import {
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
+  isQuestionPending,
   isWaitingToResume,
+  runningInvocationOf,
+  selectCardQuestions,
+  selectPendingByCard,
   useProjectStore,
+  useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
@@ -55,7 +60,9 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
+import { AnswerContext } from './AnswerGatePanel';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -186,10 +193,15 @@ function findFirstCardProducingTurn(
 }
 
 /** Asks for an optional comment, then returns the card to the Backlog (or takes a held Backlog card out of this round); a refusal stays here in the daemon's words. */
-function ReturnDialog(props: { readonly session: Session; readonly card: SessionCard; readonly onClose: () => void }): ReactElement {
-  const { session, card, onClose } = props;
+function ReturnDialog(props: {
+  readonly session: Session;
+  readonly card: SessionCard;
+  readonly initialComment?: string | undefined;
+  readonly onClose: () => void;
+}): ReactElement {
+  const { session, card, initialComment, onClose } = props;
   const takingOut = card.column === 'Backlog' && card.chosen_for_round === true;
-  const [comment, setComment] = useState('');
+  const [comment, setComment] = useState(initialComment ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
@@ -394,9 +406,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [takenBackOnly, setTakenBackOnly] = useState<boolean>(false);
   // The card dialog: `card: null` creates a Backlog card.
   const [editing, setEditing] = useState<{ readonly card: SessionCard | null } | null>(null);
-  const [returning, setReturning] = useState<SessionCard | null>(null);
+  const [returning, setReturning] = useState<{ readonly card: SessionCard; readonly initialComment: string } | null>(null);
   const [deleting, setDeleting] = useState<SessionCard | null>(null);
   const [dragging, setDragging] = useState<SessionCard | null>(null);
+  const [chatCardBusyId, setChatCardBusyId] = useState<CardId | null>(null);
   // A refusal shows in the open dialog, else in the banner.
   const bannerMessage = editing !== null ? null : (errorMessage ?? ownerRouteRefusal);
   // Back to Backlog: what is being sent (a card id, or 'all') and the refusal it got.
@@ -426,12 +439,35 @@ export function BoardView(props: SessionViewProps): ReactElement {
     </p>
   ) : null);
 
+  const pendingByCard = useQuestionStore(selectPendingByCard(session.id));
+  const answerContext = useContext(AnswerContext);
+  // The card's panel opens with the focus on its first question.
+  const openQuestions = (card: SessionCard): void => {
+    answerContext?.focusQuestion(selectCardQuestions(session.id, card.id)(useQuestionStore.getState()).find(isQuestionPending)?.id ?? null);
+    useSessionStore.getState().openCardDiff(session.id, card.id);
+  };
+
   const retryMerge = (card: SessionCard): void => {
     setMergeBusy(card.id);
     setMergeError(null);
     void useSessionStore.getState().retryCardMerge(session.id, card.id).then((refused) => {
       setMergeBusy(null);
       if (refused !== null) setMergeError({ cardId: card.id, text: refused });
+    });
+  };
+
+  const acceptChatDraft = (card: SessionCard): void => {
+    setChatCardBusyId(card.id);
+    void useSessionStore.getState().updateCard(session.id, card.id, { chat_draft: false }).then((saved) => {
+      setChatCardBusyId(null);
+      if (saved !== null) void useSessionStore.getState().loadGates();
+    });
+  };
+
+  const dismissChatReturn = (card: SessionCard): void => {
+    setChatCardBusyId(card.id);
+    void useSessionStore.getState().updateCard(session.id, card.id, { dismiss_chat_return: true }).finally(() => {
+      setChatCardBusyId(null);
     });
   };
 
@@ -462,6 +498,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   };
   const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
   const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
+  const running = useRunningInvocations(session.id);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -554,7 +591,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     setDragging(null);
     // A drop on the card's own column is the cancel gesture.
     if (card === null || card.column === column) return;
-    if (column === 'Backlog') setReturning(card);
+    if (column === 'Backlog') setReturning({ card, initialComment: card.pending_chat_return ?? '' });
     else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
   };
 
@@ -795,7 +832,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                     >
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                          {selectGate !== null && card.column === 'Backlog' ? (
+                          {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
                             <input
                               type="checkbox"
                               aria-label={`Choose ${card.code}`}
@@ -838,6 +875,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {(pendingByCard[card.id] ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            data-testid={`board-card-question-${card.code}`}
+                            onClick={() => { openQuestions(card); }}
+                            className={`${PILL_CLASS} cursor-pointer bg-status-warning/14 font-medium text-status-warning transition-colors hover:bg-status-warning/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}
+                          >
+                            Waits for your answer
+                          </button>
+                        ) : null}
                         {kindLabel !== null ? <Badge tone="neutral" testId={`board-card-kind-${card.code}`}>{kindLabel}</Badge> : null}
                         {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
                         {card.sent_back_count > 0 ? (
@@ -860,7 +907,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             Waiting to resume
                           </span>
                         ) : null}
-                        {card.column === 'Backlog' ? (
+                        {card.column === 'Backlog' && card.chat_draft === true ? (
+                          <span
+                            data-testid={`board-card-chat-draft-${card.code}`}
+                            className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
+                          >
+                            Draft from chat
+                          </span>
+                        ) : card.column === 'Backlog' ? (
                           <span
                             data-testid={`board-card-wave-${card.code}`}
                             className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
@@ -898,9 +952,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       {loop !== null || age !== null || card.assigned_agent_name != null ? (
-                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
-                          <span data-testid={`board-card-line-${card.code}`} className="shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                          {/* A live line takes a row of its own: beside the loop it had room for one word. */}
+                          <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null} widthClassName="basis-full" withAction={false}>
+                            <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
+                          </LiveActivityLine>
+                          <span data-testid={`board-card-line-${card.code}`} className="ml-auto shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
                             {loop}
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
@@ -936,8 +993,52 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>Send</Button>
                         </form>
                       ) : null}
+                      {card.pending_chat_return != null && card.column !== 'Backlog' && card.column !== 'Done' ? (
+                        <div
+                          data-testid={`board-chat-return-request-${card.code}`}
+                          className="mt-2 space-y-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-2.5 py-2 text-[11px] leading-snug"
+                        >
+                          <p className="font-medium text-foreground">
+                            Chat asked to return this running card to the Backlog
+                          </p>
+                          {card.pending_chat_return.trim().length > 0 ? (
+                            <p className="text-muted-foreground">{card.pending_chat_return}</p>
+                          ) : null}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              testId={`board-confirm-chat-return-${card.code}`}
+                              disabled={chatCardBusyId === card.id}
+                              onClick={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}
+                            >
+                              Return…
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              testId={`board-dismiss-chat-return-${card.code}`}
+                              disabled={chatCardBusyId === card.id}
+                              onClick={() => { dismissChatReturn(card); }}
+                            >
+                              Keep running
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {reviewGate !== null && reviewGate.kind === 'approve_card' ? (
+                        {card.column === 'Backlog' && card.chat_draft === true ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            testId={`board-accept-draft-${card.code}`}
+                            disabled={chatCardBusyId === card.id}
+                            onClick={() => { acceptChatDraft(card); }}
+                          >
+                            Accept
+                          </Button>
+                        ) : reviewGate !== null && reviewGate.kind === 'approve_card' ? (
                           <Button
                             variant="secondary"
                             size="xs"
@@ -987,13 +1088,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         {showMenu ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
                             {heldForRound ? (
-                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Take out of this round</DropdownMenuItem>
+                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>Take out of this round</DropdownMenuItem>
                             ) : (
                               <>
                                 {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
-                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
+                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>Return to the Backlog</DropdownMenuItem> : null}
                               </>
                             )}
                           </ActionMenu>
@@ -1013,7 +1114,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {editing !== null ? (
         <CardEditDialog session={session} agents={agents} card={editing.card} folders={writableScopedFolders} onClose={() => { setEditing(null); }} />
       ) : null}
-      {returning !== null ? <ReturnDialog session={session} card={returning} onClose={() => { setReturning(null); }} /> : null}
+      {returning !== null ? <ReturnDialog session={session} card={returning.card} initialComment={returning.initialComment} onClose={() => { setReturning(null); }} /> : null}
       {deleting !== null ? <DeleteCardDialog session={session} card={deleting} onClose={() => { setDeleting(null); }} /> : null}
     </div>
   );

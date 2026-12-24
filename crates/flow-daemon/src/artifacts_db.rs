@@ -8,13 +8,16 @@
 //! Artifact provenance rows in the workspace store (`<workspace>/.prometheon/store.db`). Text
 //! above 64 KB keeps a prefix in the row and its full bytes in the workspace BLAKE3 CAS (HC8).
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use flow_contracts::{
     ArtifactFilter, ArtifactRecord, ArtifactType, AssetKind, AssetStore, Blake3Hash, CardId,
     NodeId, SessionId, TurnId,
 };
-use flow_engine::artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8};
+use flow_engine::{
+    artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
+    mask_secrets,
+};
 use flow_git_cas::FsAssetStore;
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -85,6 +88,16 @@ impl WorkspaceDb {
         mut record: ArtifactRecord,
         text: &str,
     ) -> Result<StoredArtifact, DaemonError> {
+        let masked_body: Cow<'_, str> = if record.artifact_type == ArtifactType::CodeDiff {
+            Cow::Borrowed(text)
+        } else {
+            record.name = mask_secrets(&record.name).into_owned();
+            record.relative_path = mask_secrets(&record.relative_path).into_owned();
+            record.producer = mask_secrets(&record.producer).into_owned();
+            record.mime = mask_secrets(&record.mime).into_owned();
+            mask_secrets(text)
+        };
+        let text = masked_body.as_ref();
         let offloaded = text.len() > ARTIFACT_DB_MAX_BYTES;
         record.size_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
         record.blake3_hash = if offloaded {

@@ -6,18 +6,18 @@ use specta_util::Remapper;
 
 use crate::{
     Actor, AgentBackingKind, AgentCardMove, AgentCategory, AgentConfigFile,
-    AgentConfigFileDocument, AgentId, AgentInvocation, AgentLevelInfo, AgentLevelTier,
-    AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload, AgentPerformanceRecord,
-    AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName, AgentToolResult,
-    AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, ArtifactFilter,
-    ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash,
-    BoardColumn, BreakReason, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
-    BuilderConflictChoice, BuilderDraft, BuilderDraftAgent, BuilderDraftFlow, BuilderDraftId,
-    BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
-    BuilderMessageId, BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission,
-    BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse,
-    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile, CardDiffResponse,
-    CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
+    AgentConfigFileDocument, AgentDefinitionSnapshot, AgentId, AgentInvocation, AgentLevelInfo,
+    AgentLevelTier, AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload,
+    AgentPerformanceRecord, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
+    AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
+    ArtifactFilter, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AttentionItem,
+    AttentionKind, Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, BuilderChat,
+    BuilderChatId, BuilderConflictChoice, BuilderDraft, BuilderDraftAgent, BuilderDraftFlow,
+    BuilderDraftId, BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale,
+    BuilderMessage, BuilderMessageId, BuilderMessageRole, BuilderPermissionKind,
+    BuilderProposedPermission, BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest,
+    BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile,
+    CardDiffResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
     CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
     ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
@@ -29,32 +29,34 @@ use crate::{
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffHunk,
     DiffLinesResponse, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges,
-    EventFilter, EventPayload, ExecutionContext, ExportSecretWarning, FieldProvenance,
-    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile,
-    FlowConfigFileDocument, FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef,
-    FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
-    FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse,
-    FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef, FlowRouterBindingDef, FlowSettings,
-    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTalkLineDef, FlowTemplate, FlowTemplateId,
-    FlowTemplateListEntry, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
-    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
-    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
-    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
-    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId,
-    NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
-    PredictDisabledEffectsRequest, PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus,
-    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    EphemeralEvent, EphemeralPayload, EventFilter, EventPayload, ExecutionContext,
+    ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
+    FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
+    FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph,
+    FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
+    FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
+    FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
+    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTemplateListEntry, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry,
+    FsShortcut, GateDecision, GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview,
+    GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
+    HarnessReportSection, HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest,
+    ImportQuarantineReport, InspectableBlobRef, InspectedToolCall, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, InvocationBudgets, InvocationDetailResponse, InvocationPreview,
+    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
+    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate,
+    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OverrideLayer, PauseReason, PinDashboardMetricRequest, PlanQuotaWindow,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, PreviewInstance,
+    PreviewLogResponse, PreviewMode, PreviewStatus, Project, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    PromptPartRecord, PromptSection, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
     QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter,
     ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus,
     ReviewCommentId, ReviewCommentPatch, ReviewCommentSide, ReviewCommentState,
@@ -79,6 +81,7 @@ use crate::{
     UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
     ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
     VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths,
+    WsClientCommand,
 };
 
 use crate::AppSettings;
@@ -86,6 +89,11 @@ use crate::catalog::{
     CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelChange,
     CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, MergedHarnessCatalog,
     ModelCatalogOverridesFile, RemovedModelWarning,
+};
+use crate::environment::{
+    BillingEnvVar, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName, EnvHeldBack,
+    EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy,
+    ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
 };
 use crate::invocations::*;
 use crate::library::*;
@@ -208,6 +216,8 @@ pub fn collect_types() -> Types {
         .register::<CreateAgentProfileRequest>()
         .register::<UpdateAgentProfileRequest>()
         .register::<PromptPartOrigin>()
+        .register::<PromptSection>()
+        .register::<PromptPartRecord>()
         .register::<ComposedPromptPart>()
         .register::<ComposedSystemPrompt>()
         .register::<ComposedPromptBundle>()
@@ -267,6 +277,11 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionPreflightResponse>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
+        // ATTENTION-01: the snapshot of "Needs you" and "What happened", and its stream frame
+        .register::<crate::attention::ActivityKind>()
+        .register::<crate::attention::ActivityFeedItem>()
+        .register::<crate::attention::AttentionSnapshot>()
+        .register::<crate::attention::AttentionChangedFrame>()
         .register::<CreateSessionTurnInput>()
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
@@ -321,6 +336,7 @@ pub fn collect_types() -> Types {
         .register::<CatalogRefreshDiff>()
         .register::<RemovedModelWarning>()
         .register::<StepGateDef>()
+        .register::<crate::StepInputDef>()
         .register::<FlowSettings>()
         .register::<HandoffMode>()
         .register::<TalkDirection>()
@@ -408,6 +424,9 @@ pub fn collect_types() -> Types {
         .register::<EventPayload>()
         .register::<StoredEvent>()
         .register::<EventFilter>()
+        .register::<EphemeralPayload>()
+        .register::<EphemeralEvent>()
+        .register::<WsClientCommand>()
         .register::<GitIdentity>()
         .register::<SessionBranch>()
         .register::<CardWorktree>()
@@ -481,6 +500,10 @@ pub fn collect_types() -> Types {
         .register::<PreviewInstance>()
         .register::<StartPreviewRequest>()
         .register::<PreviewLogResponse>()
+        .register::<InspectableBlobRef>()
+        .register::<InspectedToolCall>()
+        .register::<AgentDefinitionSnapshot>()
+        .register::<InvocationDetailResponse>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
@@ -763,6 +786,126 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // COACH-01: improvement proposal contracts
+        .register::<crate::lab_proposals::LabReviewId>()
+        .register::<crate::lab_proposals::CoachTrigger>()
+        .register::<crate::lab_proposals::LabCoachSettings>()
+        .register::<crate::lab_proposals::ProposalLimit>()
+        .register::<crate::lab_proposals::ProposalTarget>()
+        .register::<crate::lab_proposals::LabReviewSource>()
+        .register::<crate::lab_proposals::ProposalEvidence>()
+        .register::<crate::lab_proposals::ProposalStatus>()
+        .register::<crate::lab_proposals::Proposal>()
+        .register::<crate::lab_proposals::ImpactRecord>()
+        .register::<crate::lab_proposals::ProposalImpact>()
+        .register::<crate::lab_proposals::LabReviewStatus>()
+        .register::<crate::lab_proposals::LabReview>()
+        .register::<crate::lab_proposals::LabReviewRequest>()
+        .register::<crate::lab_proposals::LabReviewPreflight>()
+        .register::<crate::lab_proposals::ProposalAcceptRequest>()
+        .register::<crate::lab_proposals::ProposalView>()
+        .register::<crate::lab_proposals::LabProposalsResponse>()
+        // ENVIRONMENT-01: environment catalog, project policy, invocation audit and route bodies
+        .register::<EnvCatalogFile>()
+        .register::<EnvNameRules>()
+        .register::<ProjectEnvPolicy>()
+        .register::<EnvScope>()
+        .register::<EnvHeldBackReason>()
+        .register::<EnvHeldBack>()
+        .register::<EnvAuditSummary>()
+        .register::<BillingEnvVar>()
+        .register::<HarnessEnvFacts>()
+        .register::<ProjectEnvironmentResponse>()
+        .register::<EnvCliReadName>()
+        .register::<EnvStartPreview>()
+        .register::<StartupWarningKind>()
+        .register::<StartupWarning>()
+        .register::<DaemonHealth>()
+        // CHAT-01: session chat threads, messages, routing and route bodies
+        .register::<crate::chat::ChatId>()
+        .register::<crate::chat::ChatMessageId>()
+        .register::<crate::chat::ChatThread>()
+        .register::<crate::chat::ChatRole>()
+        .register::<crate::chat::ChatMessage>()
+        .register::<crate::chat::ChatMentionTarget>()
+        .register::<crate::chat::ChatRoute>()
+        .register::<crate::chat::ChatLimits>()
+        .register::<crate::chat::SessionChatsResponse>()
+        .register::<crate::chat::CreateChatThreadRequest>()
+        .register::<crate::chat::PostChatMessageRequest>()
+        .register::<crate::chat::PostChatMessageResponse>()
+        .register::<crate::chat::ChatMessagesResponse>()
+        // ORCHESTRATOR-01: coordinator commands, settings and attribution
+        .register::<crate::coordinator::CoordinatorCommandKind>()
+        .register::<crate::coordinator::CoordinatorForbiddenAction>()
+        .register::<crate::coordinator::CoordinatorCommand>()
+        .register::<crate::coordinator::AgentAttribution>()
+        .register::<crate::coordinator::CoordinatorSettings>()
+        .register::<crate::coordinator::CoordinatorUnavailable>()
+        .register::<crate::coordinator::CoordinatorSettingsResponse>()
+        // QUESTIONS-01: questions an agent asks the person, their answers and route bodies
+        .register::<crate::questions::QuestionAskingPolicy>()
+        .register::<crate::questions::QuestionAnswerMode>()
+        .register::<crate::questions::QuestionAnsweredBy>()
+        .register::<crate::questions::UserQuestion>()
+        .register::<crate::questions::AskUserQuestionInput>()
+        .register::<crate::questions::AskUserToolInput>()
+        .register::<crate::questions::AgentDecisionRecord>()
+        .register::<crate::questions::SessionQuestionsResponse>()
+        .register::<crate::questions::SessionDecisionsResponse>()
+        .register::<crate::questions::QuestionAnswerInput>()
+        .register::<crate::questions::AnswerQuestionsRequest>()
+        .register::<crate::questions::AnswerQuestionsResponse>()
+        // LIVE-01: live activity
+        .register::<crate::live::LiveWorkerState>()
+        .register::<crate::live::TelemetryReportingState>()
+        .register::<crate::live::LiveLimitKind>()
+        .register::<crate::live::LiveToolCall>()
+        .register::<crate::live::InvocationProgressEvent>()
+        .register::<crate::live::TaskProgressToolArgs>()
+        // INSIDE-01: sub-agents and watched processes
+        .register::<crate::catalog::SubAgentTokenAccounting>()
+        .register::<crate::inside::SubRunId>()
+        .register::<crate::inside::SubRunState>()
+        .register::<crate::inside::SubRunMode>()
+        .register::<crate::inside::SubRunTokens>()
+        .register::<crate::inside::SubRunRecord>()
+        .register::<crate::inside::InvocationSubAgentUsage>()
+        .register::<crate::inside::SubAgentStart>()
+        .register::<crate::inside::SubAgentEnd>()
+        .register::<crate::inside::ProcessKind>()
+        .register::<crate::inside::ProcessEndedBy>()
+        .register::<crate::inside::RunProcessRecord>()
+        .register::<crate::inside::ProcessWatchSettings>()
+        .register::<crate::inside::SubRunLive>()
+        .register::<crate::inside::InsideChangedEvent>()
+        .register::<crate::inside::InvocationInsideResponse>()
+        .register::<crate::inside::SubRunDetailResponse>()
+        .register::<crate::inside::ProcessCommandLineRequest>()
+        .register::<crate::inside::ProcessCommandLineResponse>()
+        // LIVE-07: the invocations that run now
+        .register::<crate::live::LiveRunningInvocation>()
+        // KEYS-01: the key of a piece of work in a session run.
+        .register::<crate::RunKey>()
+        // CONTEXT-01: the names of a flow's values and what one round holds under them.
+        .register::<crate::ContextRef>()
+        .register::<crate::ContextNodeValue>()
+        .register::<crate::FlowContextSnapshot>()
+        // ROUND-01: how a flow repeats its rounds, and why a session stopped.
+        .register::<crate::RepeatMode>()
+        .register::<crate::OnFailedStep>()
+        .register::<crate::RuleEnds>()
+        .register::<crate::BreakRule>()
+        .register::<crate::FlowRepeat>()
+        .register::<crate::RoundEnding>()
+        .register::<crate::StopWhen>()
+        .register::<crate::StopCause>()
+        .register::<crate::SessionStop>()
+        .register::<crate::SessionRepeatState>()
+        .register::<crate::RoundSummary>()
+        .register::<crate::SessionRoundRecord>()
+        .register::<crate::SessionRoundsResponse>()
+        .register::<crate::StopRoundsRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

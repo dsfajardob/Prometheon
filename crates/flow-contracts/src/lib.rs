@@ -6,21 +6,32 @@
 )]
 
 pub mod agent_cards;
+pub mod attention;
 pub mod builder;
 pub mod catalog;
+pub mod chat;
+pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
+pub mod environment;
 pub mod export;
+mod flow_context;
 pub mod flow_schema;
 pub mod harness;
+pub mod inside;
 pub mod invocations;
+pub mod lab_proposals;
 pub mod library;
+pub mod live;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod questions;
+pub mod repeat;
+pub mod run_keys;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -37,10 +48,25 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use attention::{
+    ACTIVITY_FEED_MAX_ITEMS, ACTIVITY_FEED_WINDOW_MS, ActivityFeedItem, ActivityKind,
+    AttentionChangedFrame, AttentionSnapshot,
+};
 pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
-    ModelPrice,
+    ModelPrice, SubAgentTokenAccounting,
+};
+pub use chat::{
+    CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
+    ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
+    ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
+    DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
+};
+pub use coordinator::{
+    AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
+    CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
+    CoordinatorSettingsResponse, CoordinatorUnavailable,
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
@@ -57,6 +83,13 @@ pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
     DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
+pub use environment::{
+    BillingEnvVar, DaemonHealth, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile,
+    EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope,
+    EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning,
+    StartupWarningKind,
+};
+pub use flow_context::*;
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
@@ -69,8 +102,11 @@ pub use harness::{
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
     RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
+pub use inside::*;
 pub use invocations::*;
+pub use lab_proposals::*;
 pub use library::*;
+pub use live::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -117,26 +153,37 @@ pub use projects_agents::{
     LinkedFolderInput, MAX_FALLBACKS, OutputContract, OutputKind, OutputValidationRecord,
     PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    RagStrategyInfo, RecordedDecision, RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts,
-    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, SubmitOutputPayload,
-    SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
-    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    PromptPartRecord, PromptSection, RagStrategyInfo, RecordedDecision, RunProjectFlowRequest,
+    SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument,
+    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    SubmitOutputPayload, SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use questions::{
+    AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
+    AskUserToolInput, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_CHOICES_MIN,
+    QUESTION_ID_PREFIX, QUESTION_ROUNDS_MAX, QUESTION_TEXT_MAX_CHARS, QUESTIONS_PER_ASKING_DEFAULT,
+    QUESTIONS_PER_ASKING_MAX, QuestionAnswerInput, QuestionAnswerMode, QuestionAnsweredBy,
+    QuestionAskingPolicy, SessionDecisionsResponse, SessionQuestionsResponse, UserQuestion,
+};
+pub use repeat::*;
+pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
 pub use session_runtime::{
-    ActiveNodeState, Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord,
-    AvailableRoutesResponse, CardDependencyEdge, CardMoveReason, CardReviewEntry,
-    CheckCommandEvidence, ConversationRecord, ConversationsResponse, CutRunReason, DeliveryId,
-    DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport, EventFilter, EventPayload,
-    FindingSeverity, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
-    GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
+    ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
+    AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
+    CardReviewEntry, CheckCommandEvidence, ConversationRecord, ConversationsResponse, CutRunReason,
+    DeliveryId, DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport, EphemeralEvent,
+    EphemeralPayload, EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason,
+    GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence,
+    InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
     PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, QuestionId, QuestionTarget,
     ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
     RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse,
     StartPreviewRequest, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
+    WsClientCommand,
 };
 pub use sessions_turns::{
     AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
@@ -179,8 +226,8 @@ pub use traits::{
     ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
-    WorktreeMergeOutcome, WorktreeOptions,
+    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
+    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
@@ -551,6 +598,11 @@ pub enum NodeKind {
         env_names: Vec<String>,
         #[serde(default = "default_true")]
         reviewed: bool,
+        /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+        /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+        /// type fails the node. Fields beyond the list are kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     },
     Harness {
         cli_bin: String,
@@ -743,6 +795,53 @@ where
     Ok(Some(out))
 }
 
+/// The longest name a step may have, in characters (`FlowTurnDef::title`).
+pub const STEP_NAME_MAX_CHARS: usize = 40;
+
+/// Names the flow protocol keeps for itself; no step id is one of them. `input`, `round`,
+/// `previous` and `given` open a name of the flow context; `none`, `end` and `next_round` are
+/// where a route may point.
+pub const RESERVED_STEP_IDS: [&str; 7] = [
+    "input",
+    "round",
+    "previous",
+    "given",
+    "none",
+    "end",
+    "next_round",
+];
+
+/// What the session was asked, as a source a step takes from (`StepInputDef`).
+pub const FLOW_INPUT_SOURCE: &str = "input";
+
+/// How much a step takes of one value in its reach (`FlowTurnDef::inputs`). `source` is
+/// [`FLOW_INPUT_SOURCE`] or the id of a node of an earlier step. An entry narrows a value and
+/// never brings one in reach: a forward edge into the step does that, and what the session was
+/// asked is always in reach. A value with no entry is taken whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StepInputDef {
+    /// The whole value.
+    Whole { source: String },
+    /// Only the named top-level fields of a structured value. A field the value does not have
+    /// is left out; a value that is not structured hands nothing.
+    SelectedFields { source: String, fields: Vec<String> },
+    /// Nothing of it. The edge still orders the two steps.
+    None { source: String },
+}
+
+impl StepInputDef {
+    /// The value this entry narrows.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Whole { source }
+            | Self::SelectedFields { source, .. }
+            | Self::None { source } => source,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTurnDef {
     pub id: StepId,
@@ -758,6 +857,19 @@ pub struct FlowTurnDef {
     /// The decision this step waits for once its output is in. `None` means it goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<StepGateDef>,
+    /// "Wait for me": the session waits before this step starts, in every round, until the
+    /// person says Continue or Stop here. Nothing decides it for them, YOLO included. Continue
+    /// lets the step run for that round, reruns included (a repair, a review's re-entry, a card
+    /// sent back, a resume after a cut): none asks again; a new round always asks. `None` means
+    /// no. Read it through [`FlowTurnDef::waits_for_me`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_me: Option<bool>,
+    /// How much this step takes of each value in its reach. `None` means all of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<StepInputDef>>,
+    /// Whether a node of this step may run another flow. `None` means yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subflow: Option<bool>,
     /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
     #[serde(
         default,
@@ -816,6 +928,20 @@ pub struct FlowTurnDef {
     /// (D-028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_off_round_consults: Option<bool>,
+    /// Whether this step's agents may ask the person. `None` means the flow's
+    /// `question_policy` ([`QuestionAskingPolicy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+}
+
+impl FlowTurnDef {
+    /// Whether the session waits for the person before this step starts: `wait_for_me`, or the
+    /// older spelling, a `gate` of kind `PreTurnWaitForMe`.
+    #[must_use]
+    pub fn waits_for_me(&self) -> bool {
+        self.wait_for_me == Some(true)
+            || matches!(&self.gate, Some(gate) if gate.kind == GateKind::PreTurnWaitForMe)
+    }
 }
 
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
@@ -867,6 +993,21 @@ pub struct FlowGraphUiMeta {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// `FlowConfigFile::default_responder_agent_id`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
+    /// `FlowConfigFile::question_policy`, carried on the graph so saving the graph keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// `FlowConfigFile::max_questions_per_asking`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
+    /// How the flow repeats its steps (`FlowConfigFile::repeat`), carried both ways so the
+    /// editor saves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -976,6 +1117,11 @@ pub struct FlowCodeBindingDef {
     pub env_names: Vec<String>,
     #[serde(default = "default_true")]
     pub reviewed: bool,
+    /// The fields this code node's data must hold. Read only when `output_kind` is `Data`;
+    /// `None` means any JSON object. Checked when the node ends: a missing field or a wrong
+    /// type fails the node. Fields beyond the list are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_fields: Option<Vec<projects_agents::DataFieldDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1112,6 +1258,25 @@ pub struct FlowConfigFile {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// The agent that answers a session chat message that mentions nobody, by the id of its
+    /// definition (`agents/<id>.json`); it need not be a node of the flow. `None`: the flow
+    /// names none and the app's coordinator answers. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
+    /// Whether the flow's agents may ask the person; a step's own `question_policy` wins.
+    /// `None` means [`QuestionAskingPolicy::Never`]. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// The most questions one `ask_user` call of this flow's agents may hold. `None` means
+    /// [`QUESTIONS_PER_ASKING_DEFAULT`]; a value above [`QUESTIONS_PER_ASKING_MAX`] is refused
+    /// when the flow is written. Read from the flow as launched, like `question_policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
+    /// How a session of this flow repeats its steps; missing means once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2008,10 +2173,62 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_file_and_its_graph_keep_repeat_and_refuse_one_without_a_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = include_str!("../../../definitions/flows/tpl_parallel_fanout.json");
+        let file: serde_json::Value = serde_json::from_str(raw)?;
+        let plain: FlowConfigFile = serde_json::from_value(file.clone())?;
+        assert!(plain.repeat.is_none());
+        assert!(serde_json::to_value(&plain)?.get("repeat").is_none());
+        let meta = serde_json::json!({"turns": [], "is_template": false});
+        for (repeat, ok) in [
+            (serde_json::json!({"mode": {"kind": "once"}}), true),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 3}, "delay_secs": 30}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped", "max_rounds": 20},
+                    "on_failed_step": "go_on", "max_tokens": 5000,
+                    "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round"}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 0}}),
+                false,
+            ),
+        ] {
+            let (mut with_file, mut with_meta) = (file.clone(), meta.clone());
+            with_file["repeat"] = repeat.clone();
+            with_meta["repeat"] = repeat.clone();
+            let parsed_file = serde_json::from_value::<FlowConfigFile>(with_file);
+            let parsed_meta = serde_json::from_value::<FlowGraphUiMeta>(with_meta);
+            assert_eq!(
+                (parsed_file.is_ok(), parsed_meta.is_ok()),
+                (ok, ok),
+                "{repeat}"
+            );
+            if let (Ok(parsed_file), Ok(parsed_meta)) = (parsed_file, parsed_meta) {
+                assert_eq!(serde_json::to_value(&parsed_file)?["repeat"], repeat);
+                assert_eq!(serde_json::to_value(&parsed_meta)?["repeat"], repeat);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
+            repeat: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2056,7 +2273,11 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
                     title: "Plan".to_owned(),
@@ -2080,7 +2301,11 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
                     title: "Build".to_owned(),

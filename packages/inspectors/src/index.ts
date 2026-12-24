@@ -5,6 +5,7 @@ import type {
 } from '@prometheon/contracts';
 import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 import type { CardDiffViewerProps } from './diff/CardDiffViewer';
+import type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
@@ -39,9 +40,12 @@ export {
 
 export {
   AssetAndDiffPanel,
+  INLINE_TRUNCATION_THRESHOLD_BYTES,
+  buildAssetUrl,
   extractAssetHandles,
   extractWorkspaceSnapshots,
   formatBytes,
+  resolveBlobDownloadUrl,
   summarizeUnifiedDiff,
 } from './AssetAndDiffPanel';
 export type {
@@ -97,3 +101,10 @@ export type { ReviewAdvicePanelProps } from './diff/ReviewAdvicePanel';
 export const loadCardDiffViewer = (): Promise<{
   readonly default: ComponentType<CardDiffViewerProps>;
 }> => import('./diff/CardDiffViewer');
+
+export type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
+
+/** The invocation inspector drawer, loaded lazily when inspecting one invocation. */
+export const loadInvocationInspectorDrawer = (): Promise<{
+  readonly default: ComponentType<InvocationInspectorDrawerProps>;
+}> => import('./InvocationInspectorDrawer');

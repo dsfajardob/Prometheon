@@ -1,63 +1,56 @@
 # STATUS
 
-Updated 2026-12-20. Live status of **Line A** (Claude Code). Line B's is `docs/plan/LANE-B-STATUS.md`
-on branch `lane-b`. Read `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. **Progress board for both
-lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, gate, verdict and merge). History up to
-2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
+Updated 2026-12-24. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+`docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
+History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
+
+## RESUME HERE (active Line A session, 2026-12-24, Opus only)
+Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
+- **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
+  FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
+- **EPC-014 DONE:** on `dev` (`4e3b4228`, **schema 42**). Epic gate: full gate green x2, review R1-R2 and browser
+  check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
+- **H6 DELIVERED:** EPC-012 INSIDE on `dev` (`e95da540`, **schema 43**). Epic gate: full gate green, review R1-R3
+  and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
+- **H8 DELIVERED:** EPC-006 KEYS, CUSTOM, CONTEXT, ROUND on `dev` (`181a8533`, **schema 45**). Epic gate: full gate
+  green, review R1-R2 and browser check R1-R7 fixed (`_orchestration/captures/EPC-006/REPORT.md`). Epic fast-forwarded to dev.
+- **MASKING DELIVERED:** EPC-018 on `dev` (`1392eb4c`, **schema 46**). Epic gate: full gate green, review R1-R4 and
+  browser check R1-R3 fixed (`_orchestration/captures/EPC-018/REPORT.md`); older stores upgrade at daemon start.
+- **Building:** dev -> feature/EPC-006-CHANGES (step 47), then CHANGES-04; ASSET-08B; ASSET into ASSETPATH (sync);
+  ASSETPATH-05B; MIXED-05 (last MIXED row, then the MIXED epic checks).
+- **Then:** dev into ASSET/ASSETPATH/MIXED; ASSETPATH-03/03B/04..; NESTED-01, HANDOVER, TREE; ASSET-07B (one real run).
 
 ## User directives active
-1. **Two lines of work (2026-12-19):** Line A (Fable orchestrates and validates, Opus implements
-   and reviews) keeps the core spine and reviews Line B before `dev`; Line B (Antigravity: strongest
-   model orchestrates, Neon/Opus implement) runs `docs/plan/LANE-B.md`. Quality stays with Line A.
-2. **Quota (2026-12-16):** no daily slices; pause only at 90% of a 5-hour window or 95% weekly.
+1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
+2. **Quota (2026-12-22):** check `agy usage`; wait at **95% of 5-hour window** (`<= 5%` remaining) and **stop all work at 97% weekly** (`<= 3%` remaining). Deliver high-level summary table at 1:00 PM.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
-5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
-   fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
-   merges (`RULES.md`, the 2026-12-20 section).
-6. **Shared machine (2026-12-20):** one full gate at a time across both lines (lock in
-   `gate.sh`), capped and niced builds, narrow verification in every agy brief (`RULES.md`).
-   **Line B's M1 is on `dev`** (a1bccaea, 2026-12-20; reviewed in tab 3). B4 waits for H2.
+5. **Routing & CPU caps (`RULES.md`):** 16 shared cores; start nothing while 5-min load > 12; at most 3 building agents, 2 fast gates, 1 full gate; independent review on contracts, engine, storage, or security.
 
-## Line A now
-- **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
-- **EPC-008 Card completion is on `dev`** (ff6bede5, 2026-12-20): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered to Line B**, **workspace schema 35** (`card_file_views` = 34, `review_comments` = 35). Final part 12 (`c38bcc04`, full gate `--rust` green, vitest 1253) included `ADVICE-04` (`c68e526f`), `ADVICE-05`, `WORK-11` (`ed373500`), `INTEGRATION-08`, and `INTEGRATION-09` (`ed0f6cb5`, all 4 must-fix + 5 should-fix + 2 polish findings from the critical `FTR-INTEGRATION` review plus `card_review_integration` wait fix). Line B builds B4 (`PREVIEW`, `RESULTS`).
-- **Next on Line A:** A3, EPC-012 (`EVENTS`, `INSPECT`, `LIVE`) — delivers H3.
-- **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5; then split `exec`'s arms).
-- Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
-
-## Handoffs to Line B
-- **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
-- **H2 delivered 2026-12-20:** EPC-008 Card completion on `dev` (ff6bede5; schema 35: `COMMENT`, `INTEGRATION`, `BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `ADVICE`). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked.
+## Line A state & active user decisions
+- **On `dev`:** EPC-007 (`a5c678f4`), EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3, schema 37), EPC-018 `ENVIRONMENT` (`e7397636`, **workspace schema 38**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
+- **All 5 product decisions settled (2026-12-21 23:36):**
+  1. Chat-made cards wait as drafts until user click before any agent takes them; returning a running card to Backlog asks for confirmation first (`ORCHESTRATOR`).
+  2. Codex allowed in chat under its read-only sandbox (`holds_tool_limits = true`) with UI note that local Codex MCP/plugins remain reachable (`ORCHESTRATOR`).
+  3. Plain editor Run refuses flows containing `HumanReview` steps with `"Start it as a session"` (shipped in `CUSTOM-02B`).
+  4. Single `agy` recording run approved for `ASSET-07B` only.
+  5. Compact rounds > 200 (configurable in Settings), keeping one-line summary, pinned KPIs, and usage totals (`ROUND-03D`).
+- **Earlier 2026-12-21 rulings still binding:** only the user resumes a session (`resume_session` unserved); unreadable project `settings.json` refuses the run; Settings app-level env-name tick for Builder (`ENVIRONMENT-06B`, merged); process watch shows program name only (`INSIDE`); run texts masked before storage with `[secret removed]` (`MASKING`); "Size" replaces "Appetite" on screen.
+- **Handoffs:** H1-H4 and H6 delivered (H6 2026-12-24). H8 delivered 2026-12-24. Next: **H9** (all of 006).
 
 ## Waiting on the user
-1. Merge `dev` into `main` (nothing is pushed; `dev` is about 1900 commits ahead).
-2. The commit identity fallback when no Git identity is set (IDENTITY-FALLBACK).
-3. Whether to close the Emergency Stop window gap (flow and trial runs started in the 5 s before a
-   stop takes hold escape it).
-4. The word for a session's size: "Appetite" (kept) or "Size".
-5. Estimates from history: cards "on the same model" as a preference (kept) or as a rule.
+1. Merge `dev` into `main` when ready (nothing is pushed).
 
-## Line A backlog (small, not in the plan rows)
-- `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
-- Resolve a conflict fix card's owner before `bring_target_in`; a routing test through
-  `compile_turn_slice`; PlanView `ownerLabel` step titles in `describe_routes`.
-- A route listing a workspace's past invocations (lab recorded-run picker).
-- FTR-RECOVERY: CLI conversation resume is never planned; TURN later items; QUEUE QueueWait gap
-  (see the archive for details).
+## Small Line A backlog (not in plan rows)
+- EPC-011 polish (browser check): questions of one asking sorted by ULID not server seq; Turn view says "No question ... exchanged" while questions wait; too many actions on a waiting Turn; native radios white in dark.
+- `projects_routes` `evict()` pool close race on workspace removal; conflict-fix card owner resolution before `bring_target_in`; workspace past-invocations route for lab picker; Claude per-block repeated usage & Codex resumed cumulative token baseline (`INSIDE-03`); join dual open-session WebSockets (`LIVE-06`); live activity on standalone workbench runs; Emergency Stop window race; `delete_session` cleanup of events/checkpoints/runs/logs (pair with `CHANGES-04B`); untaken CAS sweep.
 
-## Known flaky tests (rerun once; a second failure is real)
+## Known flaky tests (rerun once; second failure is real)
 `steps_progress_in_order_and_prerequisites_hold`, `turn_transitions_integration::a_stopped_daemons…`,
-`provider_detect::timeout_guard_aborts_hanging_probe…` (Line B's B0-02 takes them).
-
-## Process lessons
-- Never `git stash` (shared by every worktree); never `while pgrep -f` loops (they match
-  themselves); in zsh quote `"${B}:path"` and split pid lists with `${=pids}`.
-- Make check worktrees with `wt-new.sh`; read gate results from its own exit line and `== ` lines.
-- Run vitest from the worktree root (the root `vitest.config.ts` gives jsdom).
-- Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
+`provider_detect::timeout_guard_aborts_hanging_probe…`, `coordinator_chat_integration::a_plain_message_is_answered…`, `ws_routes::tests::global_stream_replays_discovers…` (hangs: evict race), `cards_board_integration::card_text_routes_refuse_secrets…`,
+`card_review_integration::a_verdict_of_the_gated_step…`, `card_progress_integration::the_read_shows_the_cards_at_work…`,
+`lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `attention_integration::a_cli_limit_hold_lists…` (lock files caught mid-release), `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-455 of 674 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
-In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS remain), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
-Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
+637 of 844 plan rows done (75%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012 (Line B part), 015, 018.

@@ -627,6 +627,59 @@ async fn profile_put_preserves_avatar_file_and_avatar_get_sets_no_cache() -> Tes
     Ok(())
 }
 
+/// The agent form rebuilds `ui_meta` without `coordinator_commands`: a PUT that leaves the key
+/// out keeps the stored list, a list replaces it and an empty list clears it.
+#[tokio::test]
+async fn profile_put_keeps_coordinator_commands_unless_the_request_names_them() -> TestResult {
+    use flow_contracts::CoordinatorCommandKind as Command;
+    let tmp = TempDir::new()?;
+    let daemon = boot_daemon(&tmp.path().join("data")).await?;
+    let meta = |commands: Option<Vec<Command>>| AgentUiMetadata {
+        coordinator_commands: commands,
+        ..AgentUiMetadata::default()
+    };
+    let declared = vec![Command::SessionState, Command::CreateCard];
+    let create = sample_agent_req(None, "Coordinates", Some(meta(Some(declared.clone()))));
+    let (st, agent): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(create)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let uri = format!("/api/agents/{}", agent.id);
+    let put = |commands| UpdateAgentProfileRequest {
+        name: agent.name.clone(),
+        role: agent.role.clone(),
+        avatar_cas_hash: None,
+        runtime: agent.runtime.clone(),
+        output_contract: agent.output_contract.clone(),
+        budgets: agent.budgets.clone(),
+        ui_meta: Some(meta(commands)),
+        loop_guard: None,
+        origin: None,
+    };
+    for (sent, kept) in [
+        (None, declared),
+        (
+            Some(vec![Command::PauseSession]),
+            vec![Command::PauseSession],
+        ),
+        (Some(Vec::new()), Vec::new()),
+    ] {
+        let label = format!("{sent:?}");
+        let body = serde_json::to_value(put(sent))?;
+        let (st, _): (_, AgentProfile) = send_json(&daemon, Method::PUT, &uri, Some(body)).await?;
+        assert_eq!(st, StatusCode::OK, "{label}");
+        let (_, stored): (_, AgentProfile) = send_json(&daemon, Method::GET, &uri, None).await?;
+        let stored = stored.ui_meta.and_then(|m| m.coordinator_commands);
+        assert_eq!(stored.unwrap_or_default(), kept, "{label}");
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn settings_put_refuses_secret_in_existing_unknown_key_without_modifying_file() -> TestResult
 {

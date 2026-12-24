@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    CardId, GateKind, YoloConfig,
+    CardId, FlowSettings, GateKind, QuestionId, UserQuestion, YoloConfig,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -120,20 +120,19 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
                     None
                 }
             },
+            (GateKind::ApproveOutput | GateKind::ApproveFix | GateKind::NodeHumanReview, true) => {
+                Some(GateDecision::Approve)
+            }
+            // Delivery, limits and "wait for me" always wait for the user: a "wait for me" an
+            // old flow file or the API lists among the switches is ignored there.
             (
-                GateKind::ApproveOutput
-                | GateKind::ApproveFix
-                | GateKind::PreTurnWaitForMe
-                | GateKind::NodeHumanReview,
-                true,
-            ) => Some(GateDecision::Approve),
-            // Delivery and limits always wait for the user.
-            (GateKind::ConfirmDelivery | GateKind::LimitDecision, _)
+                GateKind::ConfirmDelivery | GateKind::LimitDecision | GateKind::PreTurnWaitForMe,
+                _,
+            )
             | (
                 GateKind::SelectItems
                 | GateKind::ApproveOutput
                 | GateKind::ApproveFix
-                | GateKind::PreTurnWaitForMe
                 | GateKind::NodeHumanReview,
                 false,
             ) => None,
@@ -167,6 +166,29 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
         commands,
         later_summary,
     })
+}
+
+/// The askings (by the run that asked, oldest first) to hand to the agent that answers for the
+/// person, each once: those with a pending question, none of whose pending questions was handed
+/// to it already (`routed`, also those it left to the person). None unless the session's
+/// `auto_answer_questions` is on.
+#[must_use]
+pub fn askings_to_auto_answer(
+    pending: &[UserQuestion],
+    settings: &FlowSettings,
+    routed: &BTreeSet<QuestionId>,
+) -> Vec<String> {
+    let mut askings: Vec<(&str, bool)> = Vec::new();
+    let on = settings.auto_answer_questions == Some(true);
+    for q in pending.iter().filter(|q| on && q.answered_by.is_none()) {
+        let handed = routed.contains(&q.id);
+        match askings.iter_mut().find(|(id, _)| *id == q.invocation_id) {
+            Some((_, seen)) => *seen |= handed,
+            None => askings.push((&q.invocation_id, handed)),
+        }
+    }
+    let fresh = askings.into_iter().filter(|(_, handed)| !handed);
+    fresh.map(|(id, _)| id.to_owned()).collect()
 }
 
 /// Delivered work waits for the user while a delivery gate is open (YOLO's delivery stop).
@@ -223,7 +245,11 @@ fn deadlock(
         };
         match reason {
             HoldReason::Gate(gate_id) if held_gates.contains(gate_id) => {}
-            HoldReason::Gate(_) | HoldReason::WaitingDelivery | HoldReason::PlanLimit => {
+            // A question waits for its answer, from the person or the agent answering for them.
+            HoldReason::Gate(_)
+            | HoldReason::WaitingDelivery
+            | HoldReason::PlanLimit
+            | HoldReason::Answers(_) => {
                 return None;
             }
             // Only the user can add cards to a plan that made none.
@@ -252,7 +278,9 @@ mod tests {
     use flow_contracts::{SessionStatus, TurnId};
     use serde_json::json;
 
-    use super::super::decide::tests::{Res, card, card_opened, key, opened, pass, run, sess, turn};
+    use super::super::decide::tests::{
+        Res, card, card_opened, decided, key, next_round, opened, pass, run, sess, turn,
+    };
     use super::*;
 
     fn yolo(kinds: &[GateKind]) -> YoloConfig {
@@ -374,12 +402,13 @@ mod tests {
                 &[],
                 &[],
             ),
+            // "Wait for me" is never YOLO's, also with its kind among the switches.
             (
                 GateKind::PreTurnWaitForMe,
                 true,
                 none.clone(),
                 &[],
-                approve.clone(),
+                None,
                 &[],
                 &[],
             ),
@@ -472,7 +501,7 @@ mod tests {
             let last = out.commands.last();
             assert_eq!(last, Some(&want), "max {max} {delivery} {plan_limit}");
         }
-        // A plan limit still lets YOLO pass a wait-for-me gate, but the turn does not start.
+        // A plan limit with its switch on leaves a wait-for-me gate to the person: it holds.
         let plan = vec![turn(
             "b",
             1,
@@ -488,8 +517,12 @@ mod tests {
             ..YoloContext::default()
         };
         let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
-        assert_eq!(out.decided.len(), 1);
-        assert_eq!(out.commands, [hold(HoldReason::PlanLimit)]);
+        assert!(out.decided.is_empty());
+        let waits = EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_b")),
+            reason: HoldReason::Gate(GateId::new("g1")),
+        };
+        assert_eq!(out.commands, [waits]);
         // An empty Backlog selects nothing, the step that reviews each card opens no gate and
         // completes, and the session ends.
         let plan = vec![
@@ -556,6 +589,139 @@ mod tests {
                 (out.commands.iter()).any(|c| matches!(c, EngineCommand::StartRound { .. }));
             assert_eq!((out.decided.len(), starts), (0, !open));
         }
+        Ok(())
+    }
+
+    /// With the session's auto answer on, each asking with a pending question is handed to the
+    /// answering agent once, oldest first; off, none is.
+    #[test]
+    fn askings_go_to_the_answering_agent_once_and_only_with_auto_answer_on() -> Res<()> {
+        let q = |id: &str, invocation: &str, answered: bool| -> Res<UserQuestion> {
+            let mut raw = json!({ "id": id, "session_id": "ses_1", "turn_id": "trn_t",
+                "node_id": "n", "invocation_id": invocation, "round_number": 1, "dedup_key": id,
+                "prompt_text": "Which?", "rationale": "Why.", "choices": [],
+                "default_answer": "A", "asked_at_utc_ms": 1 });
+            if answered {
+                raw["answer_mode"] = json!("default");
+                raw["answered_by"] = json!("human");
+            }
+            serde_json::from_value(raw).map_err(|e| e.to_string())
+        };
+        let pending = [
+            q("q1", "inv_1", false)?,
+            q("q2", "inv_1", false)?,
+            q("q3", "inv_2", false)?,
+            q("q4", "inv_3", true)?,
+        ];
+        // (auto answer, handed to the agent already, askings to hand)
+        for (auto, routed, want) in [
+            (None, &[][..], &[][..]),
+            (Some(false), &[], &[]),
+            (Some(true), &[], &["inv_1", "inv_2"]),
+            (Some(true), &["q2"], &["inv_2"]),
+            (Some(true), &["q1", "q3"], &[]),
+        ] {
+            let settings = FlowSettings {
+                auto_answer_questions: auto,
+                ..FlowSettings::default()
+            };
+            let routed: BTreeSet<QuestionId> = routed.iter().map(|i| QuestionId::new(*i)).collect();
+            let got = askings_to_auto_answer(&pending, &settings, &routed);
+            assert_eq!(got, want, "{auto:?} {routed:?}");
+        }
+        Ok(())
+    }
+
+    /// An old flow file that lists "wait for me" among its YOLO switches reads as before; with
+    /// every switch on, the step still waits for the person before it starts in each round of
+    /// its loop, while YOLO passes the approval after its output.
+    #[test]
+    fn every_switch_on_leaves_wait_for_me_to_the_person_in_every_round() -> Res<()> {
+        use flow_contracts::{FlowConfigFile, FlowEngineBackend};
+        let file: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_old", "name": "Old", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "s", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "e", "label": "End", "position": { "x": 9.0, "y": 0.0 } },
+            "turns": [], "inputs": [], "agents": [], "loops": [], "connections": [],
+            "settings": { "auto_resolve_gates": ["select_items", "approve_output", "approve_card",
+                "approve_fix", "confirm_delivery", "limit_decision", "pre_turn_wait_for_me",
+                "node_human_review"] }
+        }))
+        .map_err(|e| e.to_string())?;
+        let engine = crate::default_flow_engine();
+        let graph = engine
+            .compile_config_to_graph(&file)
+            .map_err(|e| e.to_string())?;
+        let flow = graph.ui_meta.and_then(|m| m.default_yolo);
+        let config = resolve_yolo_config(None, None, flow.as_ref(), None);
+        let listed = config.auto_resolve_gates.as_deref().unwrap_or_default();
+        assert!(listed.contains(&GateKind::PreTurnWaitForMe), "{listed:?}");
+        let ctx = YoloContext {
+            config,
+            ..YoloContext::default()
+        };
+        let step = json!({ "step_mode": "per_card_loop", "wait_for_me": true,
+            "gate": { "kind": "approve_output" } });
+        let mut s = sess(vec![turn("b", 1, step)?], &[card("C1", &[])])?;
+        let auto = |s: SessionState| auto_decide(s, &ctx).map_err(|e| format!("{e:?}"));
+        let open = |kind| EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_b"),
+            kind,
+            card_id: None,
+        };
+        for round in 1..=3u32 {
+            let wait = format!("w{round}");
+            let out = auto(s)?;
+            assert_eq!(
+                out.commands,
+                [open(GateKind::PreTurnWaitForMe)],
+                "round {round}"
+            );
+            let out = auto(run(
+                out.state,
+                &[opened(&wait, "b", GateKind::PreTurnWaitForMe)?],
+            )?)?;
+            let waits = EngineCommand::Hold {
+                turn_id: Some(TurnId::new("trn_b")),
+                reason: HoldReason::Gate(GateId::new(wait.as_str())),
+            };
+            assert_eq!(
+                (out.decided.len(), out.commands),
+                (0, vec![waits]),
+                "round {round}"
+            );
+            // Only the person's Continue lets the step start.
+            let s1 = run(out.state, &[decided(&wait, 1, GateDecision::Approve)?])?;
+            let out = auto(pass(s1, &key("b", Some(&format!("C{round}")), 1)?)?)?;
+            assert!(out.commands.contains(&open(GateKind::ApproveOutput)));
+            let review = opened(&format!("r{round}"), "b", GateKind::ApproveOutput)?;
+            let out = auto(run(out.state, &[review])?)?;
+            assert_eq!(
+                out.decided.len(),
+                1,
+                "YOLO passes the approval after the output"
+            );
+            s = next_round(out.state, "b", round)?;
+        }
+        Ok(())
+    }
+
+    /// A step that waits for answers is no deadlock: YOLO keeps the hold and never blocks.
+    #[test]
+    fn a_wait_for_answers_never_blocks_a_yolo_session() -> Res<()> {
+        let k = key("spec", None, 1)?;
+        let events = [
+            EngineEvent::TurnStarted { key: k.clone() },
+            EngineEvent::QuestionsAsked { key: k },
+        ];
+        let s = run(sess(vec![turn("spec", 1, json!({}))?], &[])?, &events)?;
+        let out = auto_decide(s, &YoloContext::default()).map_err(|e| format!("{e:?}"))?;
+        let waits = EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_spec")),
+            reason: HoldReason::Answers(Vec::new()),
+        };
+        assert_eq!(out.commands, [waits]);
         Ok(())
     }
 

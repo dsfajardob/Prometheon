@@ -1327,7 +1327,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     };
     const onSelectTurn = vi.fn<(turnId: string) => void>();
     const onAddAgentToTurn = vi.fn<(turnId: string) => void>();
-    const onRenameTurn = vi.fn<(turnId: string, nextTitle: string) => void>();
+    const onRenameTurn = vi.fn<(turnId: string, nextTitle: string) => string | null>(() => null);
 
     render(
       <TurnGroupContainer
@@ -1375,7 +1375,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(onRenameTurn).not.toHaveBeenCalled();
     expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
 
-    // Inline rename: Enter commits trimmed non-empty title
+    // Inline rename: Enter hands the written name to the store, which trims it
     fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn-build'));
     const commitInput = screen.getByTestId(
       'turn-group-rename-input-turn-build',
@@ -1383,7 +1383,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     fireEvent.change(commitInput, { target: { value: '  Backend Build  ' } });
     fireEvent.keyDown(commitInput, { key: 'Enter' });
     expect(onRenameTurn).toHaveBeenCalledTimes(1);
-    expect(onRenameTurn).toHaveBeenCalledWith('turn-build', 'Backend Build');
+    expect(onRenameTurn).toHaveBeenCalledWith('turn-build', '  Backend Build  ');
     expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
   });
 

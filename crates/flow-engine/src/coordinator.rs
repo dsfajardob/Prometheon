@@ -211,6 +211,13 @@ fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
     }
 }
 
+/// Pure map from each `LoopController` node ID in `graph` to the set of member node IDs inside
+/// that loop's body.
+#[must_use]
+pub fn loop_body_nodes_map(graph: &FlowGraph) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    GraphTopology::from_graph(graph).loop_body_nodes
+}
+
 /// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
 /// from round 1, so the caller can say so where the person reads it.
 pub fn continuations_restarting_with_loop(
@@ -1497,9 +1504,16 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
         let mut state = hold.state.lock().await;
         let target = state.plan.hold_target(&req.node)?;
         let merges = req.workspace_inputs.len() > 1;
-        state
-            .plan
-            .held_state(target, &req.node, &req.inputs, req.iteration, merges, now())
+        let scratch = req.workspace.run_scratch_dir(&req.run_id, &req.node.id);
+        state.plan.held_state(
+            target,
+            &req.node,
+            &req.inputs,
+            scratch.as_deref(),
+            req.iteration,
+            merges,
+            now(),
+        )
     };
     let started = clock_now();
     let mut refusal: Option<String> = None;

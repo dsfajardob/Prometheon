@@ -12,6 +12,10 @@ use super::{
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
+///
+/// Clean runs: no switch is passed. Hermes was not installed where this class was checked, so
+/// nothing about what its runs read from the machine is known. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HermesHarness;
 

@@ -164,6 +164,7 @@ pub(crate) async fn run_unit_folder_checks(
     node_id: &NodeId,
     card_worktree: Option<&Path>,
     branch_repo: Option<&Path>,
+    data_dir: Option<&Path>,
 ) -> Result<Option<CheckCommandEvidence>, DaemonError> {
     let Some(session) = store.db().get_session(session_id, None).await? else {
         return Ok(None);
@@ -198,6 +199,14 @@ pub(crate) async fn run_unit_folder_checks(
             (!cmd.is_empty()).then_some((f, cmd))
         })
         .collect();
+    if runnable.is_empty() {
+        return Ok(None);
+    }
+    // The check command inherits only what the project's rules for checks pass (EPC-018).
+    let root = &store.paths().workspace_root;
+    let env = crate::env_policy::workspace_hook_env(data_dir, root)
+        .await
+        .map_err(DaemonError::Unprocessable)?;
     let ctx = CheckCtx {
         store,
         session_id,
@@ -218,7 +227,7 @@ pub(crate) async fn run_unit_folder_checks(
         } else {
             folder_wt.as_deref().unwrap_or(&folder.path)
         };
-        let ev = execute_and_persist(&ctx, folder, workdir, cmd).await?;
+        let ev = execute_and_persist(&ctx, folder, workdir, cmd, &env).await?;
         if chosen.is_none() || (check_failed(&ev) && !chosen.as_ref().is_some_and(check_failed)) {
             chosen = Some(ev);
         }
@@ -231,9 +240,11 @@ async fn execute_and_persist(
     folder: &LinkedFolder,
     workdir: &Path,
     command: &str,
+    env: &[String],
 ) -> Result<CheckCommandEvidence, DaemonError> {
     let (ev, raw_bytes) =
-        run_check_command_captured(workdir, command, CHECK_CMD_TIMEOUT, MAX_CAPTURE_BYTES).await;
+        run_check_command_captured(workdir, command, env, CHECK_CMD_TIMEOUT, MAX_CAPTURE_BYTES)
+            .await;
     let exit = (!ev.timed_out).then_some(ev.exit_code).flatten();
     let xml = match folder.junit_report_path.as_deref() {
         Some(rel) => read_junit_xml(workdir, rel).await,
@@ -607,6 +618,7 @@ mod tests {
                 &NodeId::from("qa"),
                 Some(&ws),
                 None,
+                None,
             )
             .await?;
             assert_eq!(ev.as_ref().and_then(|e| e.exit_code), Some(1));
@@ -661,6 +673,7 @@ mod tests {
                 &NodeId::from("dev"),
                 Some(&ws),
                 None,
+                None,
             )
             .await?;
 
@@ -685,6 +698,7 @@ mod tests {
                 &NodeId::from("dev"),
                 Some(&ws),
                 None,
+                None,
             )
             .await?;
 
@@ -707,6 +721,7 @@ mod tests {
                 &TurnId::new("trn_1"),
                 &NodeId::from("dev"),
                 Some(&ws),
+                None,
                 None,
             )
             .await?;
@@ -767,6 +782,7 @@ mod tests {
                 &NodeId::from("qa"),
                 Some(&ws),
                 None,
+                None,
             )
             .await?;
 
@@ -789,6 +805,7 @@ mod tests {
                 &TurnId::new("trn_1"),
                 &NodeId::from("qa"),
                 Some(&ws),
+                None,
                 None,
             )
             .await?;

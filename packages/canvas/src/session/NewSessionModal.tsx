@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   ALL_TURN_OUTPUT_REQUIREMENTS,
+  repeatProblems,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -15,6 +16,7 @@ import type {
   DeliveryPolicy,
   DisabledImpactSeverity,
   DisabledNodeEffect,
+  FieldValidationError,
   FlowGraph,
   FlowId,
   FlowNode,
@@ -49,6 +51,7 @@ import {
   isDisclaimerRequired,
   isYoloOn,
   parseAndValidateSessionTemplateJson,
+  Spec002ApiError,
   useAppSettingsStore,
   useDisclaimerStore,
   usePluginsStore,
@@ -81,7 +84,8 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
-import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
+import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
+import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -89,6 +93,7 @@ import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityC
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
 import { deriveActivePluginGrants } from '../workspace/ProjectAgentsOverridesView';
+import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
 function setSessionNodeGrant(
   req: CreateSessionRequest,
@@ -118,6 +123,11 @@ function setSessionNodeGrant(
 function seedYoloEnabled(project: boolean | null | undefined, flowDefault: boolean): boolean {
   return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
 }
+
+/** What the start checks said: the daemon's answer, or why it refused these choices (a 422). */
+type CheckOutcome =
+  | { readonly answer: SessionPreflightResponse; readonly refusal: null }
+  | { readonly answer: null; readonly refusal: string };
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -181,7 +191,7 @@ const IMPACT_BY_STATUS: Record<FolderPreflightStatus, DisabledImpactSeverity> = 
   Pass: 'no_effect',
 };
 
-function attachmentKind(mime: string): AssetKind {
+export function attachmentKind(mime: string): AssetKind {
   if (mime.startsWith('image/')) return 'Image';
   if (mime.startsWith('video/')) return 'Video';
   return mime.startsWith('text/') ? 'Text' : 'Binary';
@@ -199,7 +209,7 @@ function attachmentLimitError(held: number, files: readonly File[]): string | nu
 }
 
 /** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
-function readAttachment(file: File): Promise<SessionAttachment> {
+export function readAttachment(file: File): Promise<SessionAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (): void => {
@@ -399,9 +409,13 @@ function NewSessionModalBody(
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
   const [attachments, setAttachments] = useState<readonly SessionAttachment[]>([]);
   const [preflight, setPreflight] = useState<SessionPreflightResponse | null>(null);
+  // Why the daemon refused the checks of these choices (a 422), in its words.
+  const [preflightRefusal, setPreflightRefusal] = useState<string | null>(null);
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  // The fields a refused start named; the repeat part says its own at its field.
+  const [launchFields, setLaunchFields] = useState<readonly FieldValidationError[]>([]);
   const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
   // Opening the form reads whether the disclaimer is accepted; unaccepted, it shows inline.
   const disclaimerView = useDisclaimerStore((s) => s.view);
@@ -650,9 +664,21 @@ function NewSessionModalBody(
 
   const selectedFlowProducesCode = useMemo<boolean>(() => {
     const flow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
-    if (flow !== undefined) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+    if (flow !== undefined) {
+      if (!flowLaunch) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+      const projOff = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
+      const repOff = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
+      const offIds = flow.nodes
+        .filter((node) => {
+          const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
+          if (override === true) return false;
+          return override === false || choices.disabled_node_ids?.includes(node.id) === true || isFlowNodeDisabled(node) || projOff.has(node.id) || repOff.has(node.id);
+        })
+        .map((n) => n.id);
+      return flowOutputsCode(flow, agents, offIds);
+    }
     return turns.some((t) => (t.requirement !== 'None' && t.expectedKind === 'Code') || t.agentNames.some((n) => agents.find((a) => a.name === n)?.output_contract.kind === 'code'));
-  }, [selectedFlowId, resolvedFlows, agents, chosenProject, turns]);
+  }, [selectedFlowId, resolvedFlows, flowLaunch, choices, preflight, agents, chosenProject, turns]);
 
   const folderScopeError = useMemo<string | null>(() => {
     if (chosenProject === undefined) return null;
@@ -790,6 +816,22 @@ function NewSessionModalBody(
     launchReqRef.current = launchReq;
   });
 
+  /**
+   * The checks of `req`: the daemon's answer, or its refusal (a 422, in its words), which takes
+   * the place of the answer before it. `null` when nothing new is known (no daemon, or it could
+   * not be reached). The caller applies it, so an answer that came too late is dropped.
+   */
+  const runChecks = useCallback((req: CreateSessionRequest): Promise<CheckOutcome | null> => {
+    const client = spec003Client ?? useSessionStore.getState().client;
+    if (client?.preflightSession === undefined) return Promise.resolve(null);
+    return client.preflightSession(req).then(
+      (answer): CheckOutcome => ({ answer, refusal: null }),
+      (err: unknown): CheckOutcome | null => (err instanceof Spec002ApiError && err.status === 422
+        ? { answer: null, refusal: err.fields.length > 0 ? err.fields.map((f) => f.message).join(' ') : err.detail }
+        : null),
+    );
+  }, [spec003Client]);
+
   // Checks run again whenever a launch choice changes; typed text does not re-run them.
   useEffect(() => {
     const current = launchReqRef.current;
@@ -798,10 +840,12 @@ function NewSessionModalBody(
     const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
-    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => {
-      if (cancelled || res === null) return;
-      setPreflight(res);
-      if (seededLaunchRef.current === seedKey) return;
+    void runChecks(req).then((checked) => {
+      if (cancelled || checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+      const res = checked.answer;
+      if (res === null || seededLaunchRef.current === seedKey) return;
       seededLaunchRef.current = seedKey;
       // The choices of the latest session of this project and flow are the starting point.
       const d = res.defaults;
@@ -822,7 +866,7 @@ function NewSessionModalBody(
     return () => {
       cancelled = true;
     };
-  }, [preflightKey, spec003Client, launchReqRef]);
+  }, [preflightKey, runChecks, launchReqRef]);
 
   // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
   // latest session a person started of this project and flow.
@@ -834,7 +878,7 @@ function NewSessionModalBody(
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
-  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title]))) : [];
+  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title])), selectedFlow?.ui_meta?.repeat ?? null) : [];
   const impactEffects: DisabledNodeEffect[] = offNodes.map((node) => {
     const found = preflight?.report.checks.find((c) => c.node_id === node.id && c.id.startsWith('node_turned_off'));
     return {
@@ -852,14 +896,22 @@ function NewSessionModalBody(
     const current = launchReqRef.current;
     if (current === null) return;
     const { attachments: _files, ...req } = current;
-    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => { if (res !== null) setPreflight(res); });
+    void runChecks(req).then((checked) => {
+      if (checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+    });
   };
-  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
+  // A repeat the form already refuses (too many rounds, too long a wait) never starts.
+  const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
+    repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
     setLaunchError(null);
     setLaunchIdentityBlockers([]);
+    setLaunchFields([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
@@ -870,7 +922,11 @@ function NewSessionModalBody(
       const refused = isDisclaimerRequired(err);
       if (refused) await useDisclaimerStore.getState().load();
       const latest = useDisclaimerStore.getState().view;
-      if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      const fields = err instanceof Spec002ApiError ? err.fields : [];
+      const atRepeat = fields.length > 0 && fields.every((f) => isRepeatField(f.field));
+      setLaunchFields(fields);
+      if (atRepeat) setShowChange(true);
+      else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
@@ -890,6 +946,7 @@ function NewSessionModalBody(
   const resetLaunch = (): void => {
     setChoices(EMPTY_CHOICES);
     setPreflight(null);
+    setPreflightRefusal(null);
     seededLaunchRef.current = '';
   };
 
@@ -1135,6 +1192,12 @@ function NewSessionModalBody(
                     </AlertDescription>
                   </Alert>
                 ) : null}
+                {preflightRefusal !== null ? (
+                  <Alert variant="destructive" testId="new-session-preflight-refused">
+                    <AlertTitle>The session cannot start like this</AlertTitle>
+                    <AlertDescription>{preflightRefusal}</AlertDescription>
+                  </Alert>
+                ) : null}
                 {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
@@ -1150,21 +1213,7 @@ function NewSessionModalBody(
                 </div>
                 {showChange ? (
                   <div data-testid="new-session-change-panel" className="space-y-2 border-t border-border pt-3">
-                    <label className="flex items-center gap-2">
-                      <span className={LABEL_CLASS}>Stop after rounds</span>
-                      <input
-                        type="number"
-                        min={1}
-                        data-testid="new-session-max-rounds"
-                        value={choices.max_rounds ?? ''}
-                        placeholder="Flow limit"
-                        onChange={(e) => {
-                          const n = Number.parseInt(e.target.value, 10);
-                          setChoices((c) => ({ ...c, max_rounds: Number.isFinite(n) && n > 0 ? n : null }));
-                        }}
-                        className={`${FIELD_CLASS} w-24 tabular-nums`}
-                      />
-                    </label>
+                    <RepeatLaunchSection key={selectedFlowId ?? ''} flow={selectedFlow} choices={choices} errors={launchFields} onChange={(update) => { setLaunchFields([]); setChoices(update); }} />
                     {agentNodes.map((node) => {
                       const sessionOv = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes;
                       const flowOv = ('Agent' in node.kind ? node.kind.Agent.overrides : null) ?? node.ui_meta?.override_patch ?? null;
@@ -1321,9 +1370,16 @@ function NewSessionModalBody(
             )}
 
             <section className="space-y-2" data-testid="new-session-folder-scope">
-              <SectionHeading title="Linked folders" count={chosenProject?.linked_folders.length ?? 0} />
+              <SectionHeading
+                title={selectedFlowProducesCode ? 'Linked folders' : 'Folders its agents may read'}
+                count={chosenProject?.linked_folders.length ?? 0}
+              />
               {chosenProject === undefined ? (
-                <p className="text-[11px] text-muted-foreground">Choose a project to configure folder scope and target branches.</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {selectedFlowProducesCode
+                    ? 'Choose a project to configure folder scope and target branches.'
+                    : 'Choose a project to configure folder scope.'}
+                </p>
               ) : chosenProject.linked_folders.length === 0 ? (
                 <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">No linked folders on this project.</p>
               ) : (
@@ -1365,7 +1421,7 @@ function NewSessionModalBody(
               ) : null}
             </section>
 
-            {chosenProject !== undefined ? (
+            {chosenProject !== undefined && selectedFlowProducesCode ? (
               <section className="space-y-1.5" data-testid="new-session-delivery">
                 <button
                   type="button"
@@ -1667,6 +1723,7 @@ function NewSessionModalBody(
                   {`Author: ${chosenProject.settings.commit_author_mode}`}
                 </span>
               ) : null}
+              <EnvironmentStartLine projectId={chosenProject?.id ?? null} harnessIds={sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames))} />
               {!hasChosenProject ? (
                 <p
                   data-testid="new-session-project-hint"

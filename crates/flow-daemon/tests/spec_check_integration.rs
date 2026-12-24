@@ -330,7 +330,7 @@ async fn exhausted_checks_hold_yolo_and_go_on_anyway_after_a_restart() -> TestRe
     );
     let tid = spec_turn(&s)?;
     let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
-    let item = items
+    let item = items["items"]
         .as_array()
         .into_iter()
         .flatten()

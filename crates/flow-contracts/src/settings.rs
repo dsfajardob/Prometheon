@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    HarnessId, YoloConfig,
+    HarnessId, ProcessWatchSettings, YoloConfig,
     preferences::{
         AppearancePreferences, ConfirmationPreferences, DefaultCli, LocalePreferences,
         NotificationPreferences, StartPage, UserProfile,
@@ -81,6 +81,18 @@ pub struct AppSettings {
     /// The confirmations the user turned off (only those of actions with an undo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<ConfirmationPreferences>,
+    /// The billing variables the person ticked for the Builder, which works in no project: by
+    /// NAME only, never a value, each one a CLI declares. The Builder's CLI is passed a ticked
+    /// name it is held to; nothing is ticked when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_billing_opt_in: Option<Vec<String>>,
+    /// How a run's processes are watched. [`ProcessWatchSettings::default`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_watch: Option<ProcessWatchSettings>,
+    /// How many of a session's latest rounds keep their details; older rounds keep one line.
+    /// [`crate::DEFAULT_KEPT_ROUNDS`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_rounds: Option<NonZeroU32>,
     /// The execution disclaimer version the user accepted on this computer. Written only by
     /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +132,12 @@ impl AppSettings {
         self.stall_stop_minutes
             .unwrap_or(DEFAULT_STALL_STOP_MINUTES)
     }
+
+    /// The process watch settings in force, with the defaults applied.
+    #[must_use]
+    pub fn process_watch_or_default(&self) -> ProcessWatchSettings {
+        self.process_watch.unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +164,30 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<AppSettings>(r#"{"stall_stop_minutes":0}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn process_watch_absent_or_empty_takes_defaults() -> Result<(), serde_json::Error> {
+        for raw in ["{}", r#"{"process_watch":{}}"#] {
+            let settings: AppSettings = serde_json::from_str(raw)?;
+            let pw = settings.process_watch_or_default();
+            assert_eq!(
+                (pw.poll_secs.get(), pw.min_duration_secs, pw.max_per_run),
+                (2, 5, 200),
+                "{raw}"
+            );
+        }
+        let custom: AppSettings =
+            serde_json::from_str(r#"{"process_watch":{"poll_secs":4,"min_duration_secs":1}}"#)?;
+        let pw = custom.process_watch_or_default();
+        assert_eq!(
+            (pw.poll_secs.get(), pw.min_duration_secs, pw.max_per_run),
+            (4, 1, 200)
+        );
+        assert!(
+            serde_json::from_str::<AppSettings>(r#"{"process_watch":{"poll_secs":0}}"#).is_err()
+        );
         Ok(())
     }
 }

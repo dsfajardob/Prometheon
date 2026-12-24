@@ -1,13 +1,18 @@
 //! `POST /api/local-models/check`: asks the user's own OpenAI-compatible model server which
-//! models it offers (`GET <url>/models`).
+//! models it offers (`GET <url>/models`). And `GET /api/environment/harnesses`: what each CLI
+//! declares about the run environment, for the app's Settings (the Builder's ticks).
 //!
 //! The server is an address only (hard constraint 2): no key is sent or stored. The check
 //! starts and stops nothing, and every step of it has a bounded timeout.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use axum::{Json, Router, extract::State, routing::post};
-use flow_contracts::{FieldValidationError, LocalServerProbe};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use flow_contracts::{FieldValidationError, HarnessEnvFacts, HarnessId, LocalServerProbe};
 use flow_engine::{classify_openai_models_response, validate_local_server_url};
 use flow_harnesses::runner::{LOCAL_SERVER_CONNECT_TIMEOUT, split_local_server_url};
 use serde::Deserialize;
@@ -17,16 +22,30 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{error::Spec002ApiError, routes::AppState, settings::read_local_model_server_url};
+use crate::{
+    env_policy::harness_facts, error::Spec002ApiError, routes::AppState,
+    settings::read_local_model_server_url,
+};
 
 /// How long the server may take to send its model list once connected.
 const MODELS_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most of the server's answer that is read.
 const MAX_MODELS_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// The sub-router of the local model routes (nested under `/api`).
+/// The sub-router of the local model routes and the app-wide environment facts (nested under
+/// `/api`).
 pub fn local_models_router() -> Router<AppState> {
-    Router::new().route("/local-models/check", post(check_local_models))
+    Router::new()
+        .route("/local-models/check", post(check_local_models))
+        .route("/environment/harnesses", get(get_harness_env_facts))
+}
+
+/// The environment facts of every registered CLI that declares any (the map a project's
+/// environment answers): names and sentences only. Reads nothing and starts nothing.
+async fn get_harness_env_facts(
+    State(state): State<AppState>,
+) -> Json<BTreeMap<HarnessId, HarnessEnvFacts>> {
+    Json(harness_facts(state.harness_registry.as_ref()))
 }
 
 /// An address to check before it is saved; without one the saved address is checked.

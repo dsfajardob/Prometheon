@@ -2,25 +2,40 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
   AttemptEnd,
   CardMoveReason,
   FlowConfigFile,
+  InvocationDetailResponse,
+  InvocationRecord,
   Session,
   SessionStatus,
   TurnId,
 } from '@prometheon/contracts';
 import {
+  createEventStreamClient,
   createSpec003ApiClient,
   createStarterAgents,
   parseSession,
   parseSessionEventFrame,
   useAgentRosterStore,
+  useAttentionStore,
+  useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { SessionEventHandlers } from '@prometheon/domain';
+import type {
+  AttentionRow,
+  ConversationsApiClient,
+  ConversationsListing,
+  DurableEventFrame,
+  EventStreamClient,
+  EventStreamListener,
+  EventWebSocketLike,
+  SessionEventHandlers,
+} from '@prometheon/domain';
+import { ConversationsClientContext } from './ConversationThreadsPanel';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SessionWorkspace } from './SessionWorkspace';
 import { TurnView } from './TurnView';
@@ -42,6 +57,9 @@ import {
   GRAPH_TURN_CARD_WIDTH,
   SessionGraphView,
   buildSessionGraphTopology,
+  consultsAskedNow,
+  keepMeasuredSizes,
+  withKeptLayout,
 } from './SessionGraphView';
 
 function makeStarterCalcSession(): Session {
@@ -916,6 +934,39 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
   });
 });
 
+describe('the Graph keeps its nodes and its talk lines (LIVE browser check)', () => {
+  const topologyOf = (session: Session): ReturnType<typeof buildSessionGraphTopology> => buildSessionGraphTopology({
+    session, filterMode: 'ALL', selectedTurnId: session.turns[0]?.id ?? null, heatMode: 'none', showTalkLines: true,
+    onInspect: () => {}, onInspectAgent: () => {},
+  });
+
+  it('puts the measured size back on the nodes a session change rebuilds, so none is hidden', () => {
+    const session = makeStarterCalcSession();
+    const sizes = keepMeasuredSizes(new Map(), topologyOf(session).nodes.map((n) => ({ id: n.id, type: 'dimensions' as const, dimensions: { width: 320, height: 140 } })));
+    expect(keepMeasuredSizes(sizes, [{ id: 'graph-start', type: 'dimensions', dimensions: { width: 320, height: 140 } }])).toBe(sizes);
+    // A new frame changes the session: the topology's nodes are new objects without a size.
+    const rebuilt = topologyOf({ ...session, status: 'Paused' }).nodes;
+    expect(rebuilt.some((n) => n.measured !== undefined)).toBe(false);
+    const shown = withKeptLayout(rebuilt, new Map([['graph-start', { x: 5, y: 6 }]]), sizes);
+    expect(shown.every((n) => n.measured?.width === 320 && n.measured.height === 140)).toBe(true);
+    expect(shown.find((n) => n.id === 'graph-start')?.position).toEqual({ x: 5, y: 6 });
+  });
+
+  it('draws a talk line for a question asked before the view opened while its recipient still answers', () => {
+    const question = { id: 'm1', conversation_id: 'talk_1', thread_id: 'conv_1', sender: 'agt_starter_architect', recipient: 'agt_starter_backend', kind: 'question' as const, content: 'API shape?', invocation_id: 'inv_arch_1', created_at_utc_ms: 11 };
+    const answer = { ...question, id: 'm2', sender: question.recipient, recipient: question.sender, kind: 'answer' as const, invocation_id: 'inv_be_1', created_at_utc_ms: 12 };
+    const consult = { invocationId: 'inv_be_1', turnId: 't1', cardId: null, agentId: null, nodeId: 'agt_starter_backend', kind: 'consult' as const };
+    expect(consultsAskedNow([question], [consult])).toEqual([{
+      key: 'conv_1', conversationId: 'talk_1', threadId: 'conv_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend',
+      consultInvocationId: 'inv_be_1', turnId: 't1', fromInvocationId: 'inv_arch_1',
+    }]);
+    // Answered, or no consult runs for the recipient (its work run does not count): no line.
+    expect(consultsAskedNow([question, answer], [consult])).toEqual([]);
+    expect(consultsAskedNow([question], [{ ...consult, kind: 'work' }])).toEqual([]);
+    expect(consultsAskedNow([question], [])).toEqual([]);
+  });
+});
+
 describe('waiting to resume after a pause or restart (RECOVERY-06)', () => {
   afterEach(() => {
     cleanup();
@@ -1118,19 +1169,469 @@ describe('where each card is (WORK-04)', () => {
     stop();
   });
 
-  it("counts in the header's Needs you the rows Home lists for the session", () => {
-    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
-    const session = makeSession({
-      id: 'ses_n', status: 'NeedsYou',
-      turns: [makeTurn({ id: 'trn_f', session_id: 'ses_n', status: 'Failed' })],
-      cards: ['Blocked', 'Blocked', 'HumanReview', 'HumanReview'].map((column, i) => makeCard({ code: `N-${String(i)}`, session_id: 'ses_n', column: column === 'Blocked' ? 'Blocked' : 'HumanReview' })),
+  it("counts in the header's Needs you the rows Home lists for the session, never its notices", () => {
+    // The daemon's lists: five rows of this session, one of another, and a notice that is not counted.
+    const row = (id: string, sessionId: string): AttentionRow => ({
+      id, kind: 'BlockedCard', session_id: sessionId, session_title: 'N', project_name: 'P', sentence: `Card ${id} is blocked`, action_label: 'Look', waiting_since_utc_ms: 1,
     });
+    const attention = { items: [...['a', 'b', 'c', 'd', 'e'].map((id) => row(id, 'ses_n')), row('f', 'ses_o')], notices: [{ ...row('g', 'ses_n'), kind: 'AppetiteExceeded' as const }], activity: [] };
+    vi.stubGlobal('fetch', vi.fn(async (url: string): Promise<Response> => new Response(JSON.stringify(url.endsWith('/api/attention') ? attention : []), { status: 200 })));
+    const session = makeSession({ id: 'ses_n', status: 'NeedsYou' });
     useSessionStore.setState({ sessions: [session] });
+    useAttentionStore.setState({ ...attention, loaded: true });
     render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
-    const rows = document.querySelectorAll('[data-testid^="attention-item-"]').length;
-    expect(rows).toBe(5);
+    expect(document.querySelectorAll('[data-testid^="attention-item-"]').length).toBe(7);
     cleanup();
     render(<SessionWorkspace session={session} activeTab="summary" agents={[]} flows={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
-    expect(screen.getByTestId('session-needs-you').textContent).toBe(`Needs you: ${String(rows)}`);
+    expect(screen.getByTestId('session-needs-you').textContent).toBe('Needs you: 5');
+  });
+});
+
+describe('live consult animation, counters, and invocation drill-down (INSPECT-05)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+  });
+  const TOKEN_VIOLATION = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+
+  function makeFakeEventStream(): {
+    readonly client: EventStreamClient;
+    readonly emit: (eventType: string, event: Readonly<Record<string, unknown>>, seq: number) => void;
+  } {
+    // Like the real shared socket: every open listener of the session gets each frame.
+    const listeners = new Set<EventStreamListener>();
+    const client: EventStreamClient = {
+      openSessionStream: (sessionId, listener) => {
+        listeners.add(listener);
+        return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: () => { listeners.delete(listener); } };
+      },
+      follow: vi.fn(), unfollow: vi.fn(), subscribeGlobal: () => () => {}, subscribeInvocation: () => () => {},
+      getSessionLastSeq: () => 0, getGlobalLastSeq: () => 0, closeAll: vi.fn(),
+    };
+    return {
+      client,
+      emit: (eventType, event, seq) => {
+        const frame: DurableEventFrame = {
+          seq, ts_utc_ms: 1_765_000_000_000 + seq, session_id: 'ses_01JCALC_ROUND3', run_id: 'run_calc_1',
+          turn_id: null, card_id: null, node_id: null, invocation_id: null, top_session_id: null, session_path: null,
+          stream: 'session', eventType, event,
+        };
+        act(() => { for (const listener of [...listeners]) listener.onEvent?.(frame); });
+      },
+    };
+  }
+
+  function makeInvocation(id: string, nodeId: string, agentId: string, iteration: number): InvocationRecord {
+    return {
+      id, run_id: 'run_calc_1', node_id: nodeId, agent_id: agentId, iteration, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1_765_000_000_000 + iteration * 1000, duration_ms: 4200, input_tokens: 1800, output_tokens: 600,
+      incomplete_metrics: false,
+    };
+  }
+
+  function makeDetail(id: string, agentId: string, agentName: string, consultInvId?: string, parentInvId?: string): InvocationDetailResponse {
+    return {
+      ...makeInvocation(id, agentId, agentId, 1),
+      kind: parentInvId !== undefined ? 'consult' : 'work',
+      harness_id: 'claude', model: 'claude-opus-4-6', effort: 'high',
+      ...(parentInvId !== undefined ? { parent_invocation_id: parentInvId } : {}),
+      agent_definition_snapshot: {
+        agent_id: agentId, name: agentName, role: 'Engineer', harness_id: 'claude', model: 'claude-opus-4-6',
+        system_prompt: 'System', main_prompt: 'Main', output_contract: { kind: 'text', expected_files: [] },
+      },
+      prompt_parts: [{ section: 'main', origin: 'MainTemplate', content: `Prompt for ${agentName}` }],
+      tool_calls: consultInvId !== undefined ? [{
+        id: 'tc_consult_1', invocation_id: id, seq: 1, tool: 'ask_agent', args_json: '{"to":"Backend Dev"}',
+        result_preview: 'Use v2 schema', is_error: false, started_at_utc_ms: 1_765_000_001_000, duration_ms: 900,
+        consult_invocation_id: consultInvId,
+      }] : [],
+      output_text: `Output from ${agentName}`,
+    };
+  }
+
+  it('animates the talk line on consult_asked, stops on consult_answered, and renders deduplicated tabular-nums counters', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const session = makeStarterCalcSession();
+    const activeTopology = buildSessionGraphTopology({
+      session, filterMode: 'ALL', selectedTurnId: 'trn_calc_2', heatMode: 'none', showTalkLines: true,
+      activeConsults: [{ key: 'conv_live_1', conversationId: 'talk_1', threadId: 'conv_live_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend' }],
+      onInspect: () => {}, onInspectAgent: () => {},
+    });
+    const activeEdge = activeTopology.edges.find((e) => e.id === 'talk-trn_calc_2-trn_calc_r1');
+    expect(activeEdge?.animated).toBe(true);
+    expect(activeEdge?.data).toEqual({ isTalkLine: true, consultActive: true });
+
+    const stream = makeFakeEventStream();
+    const convClient: ConversationsApiClient = {
+      listConversations: vi.fn(async (): Promise<ConversationsListing> => ({
+        conversations: [
+          { id: 'talk_1', run_id: 'run_calc_1', session_id: session.id, talk_line_id: 'tl_1', from_node: 'agt_starter_architect', to_node: 'agt_starter_backend', from_agent_id: 'agt_starter_architect', to_agent_id: 'agt_starter_backend', max_messages: 4, used: 2, created_at_utc_ms: 10 },
+          { id: 'talk_2', run_id: 'run_calc_1', session_id: session.id, talk_line_id: 'tl_2', from_node: 'agt_starter_architect', to_node: 'agt_starter_frontend', from_agent_id: 'agt_starter_architect', to_agent_id: 'agt_starter_frontend', max_messages: 4, used: 2, created_at_utc_ms: 20 },
+        ],
+        messages: [
+          { id: 'm1', conversation_id: 'talk_1', thread_id: 'conv_live_1', sender: 'agt_starter_architect', recipient: 'agt_starter_backend', kind: 'question', content: 'API shape?', invocation_id: 'inv_arch_1', created_at_utc_ms: 11 },
+          { id: 'm2', conversation_id: 'talk_2', thread_id: 'conv_hist_2', sender: 'agt_starter_architect', recipient: 'agt_starter_frontend', kind: 'question', content: 'Layout?', invocation_id: 'inv_arch_1', created_at_utc_ms: 21 },
+          { id: 'm3', conversation_id: 'talk_2', thread_id: 'conv_hist_2', sender: 'agt_starter_frontend', recipient: 'agt_starter_architect', kind: 'answer', content: 'Grid.', invocation_id: 'inv_fe_1', created_at_utc_ms: 22 },
+        ],
+      })),
+    };
+    const onInspectInvocation = vi.fn<(id: string) => void>();
+    const graph = (invocations: readonly InvocationRecord[]): ReactElement => (
+      <ConversationsClientContext value={convClient}>
+        <SessionGraphView
+          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client} invocations={invocations}
+          onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
+        />
+      </ConversationsClientContext>
+    );
+    const { container, rerender } = render(graph([]));
+    await waitFor(() => { expect(screen.getByTestId('graph-agent-asked-count-trn_calc_2-agt_starter_architect').textContent).toBe('Asked 2'); });
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+
+    stream.emit('consult_asked', {
+      conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_architect', to_node: 'agt_starter_backend',
+      from_invocation_id: 'inv_arch_1', consult_invocation_id: 'inv_be_1', preview: 'API shape?',
+    }, 1);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('talk-trn_calc_2-trn_calc_r1');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBe('true');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
+    expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBe('true');
+
+    stream.emit('consult_answered', {
+      conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_backend', to_node: 'agt_starter_architect',
+      consult_invocation_id: 'inv_be_1', preview: 'Use v2.',
+    }, 2);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBeNull();
+    expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBeNull();
+
+    const archCounts = screen.getByTestId('graph-agent-consult-counts-trn_calc_2-agt_starter_architect');
+    expect(archCounts.className).toContain('tabular-nums');
+    expect(archCounts.textContent).toBe('Asked 2·Answered 0');
+    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_backend').textContent).toBe('Asked 0·Answered 1');
+    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_frontend').textContent).toBe('Asked 0·Answered 1');
+
+    fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect'));
+    expect(onInspectInvocation).toHaveBeenCalledWith('inv_arch_1');
+    // Backend Dev later ran on its own and ended: its stored record is newer than the consult the events named.
+    rerender(graph([makeInvocation('inv_be_own', 'agt_starter_backend', 'agt_starter_backend', 2)]));
+    fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend'));
+    expect(onInspectInvocation).toHaveBeenLastCalledWith('inv_be_own');
+    expect(TOKEN_VIOLATION.test(container.innerHTML)).toBe(false);
+  });
+
+  it('opens lazy InvocationInspectorDrawer from SessionGraphView node link, jumps to consult, and opens directly from TurnView rows', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const base = makeStarterCalcSession();
+    const session: Session = { ...base, active_turn_id: 'trn_calc_2', linked_run_id: 'run_calc_1' };
+    const invocations = [
+      makeInvocation('inv_arch_1', 'agt_starter_architect', 'agt_starter_architect', 1),
+      makeInvocation('inv_be_1', 'agt_starter_backend', 'agt_starter_backend', 1),
+    ];
+    const details: Readonly<Record<string, InvocationDetailResponse>> = {
+      inv_arch_1: makeDetail('inv_arch_1', 'agt_starter_architect', 'Architect', 'inv_be_1'),
+      inv_be_1: makeDetail('inv_be_1', 'agt_starter_backend', 'Backend Dev', undefined, 'inv_arch_1'),
+    };
+    const getInvocationDetail = vi.fn(async (id: string): Promise<InvocationDetailResponse> => {
+      const found = details[id];
+      if (found === undefined) throw new Error(`Missing ${id}`);
+      return found;
+    });
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
+    const { rerender } = render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={invocations} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    const inspectBtn = await screen.findByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect');
+    fireEvent.click(inspectBtn);
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
+    expect(getInvocationDetail).toHaveBeenCalledWith('inv_arch_1');
+
+    fireEvent.click(screen.getByTestId('tool-call-consult-tc_consult_1'));
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Backend Dev'); });
+    expect(getInvocationDetail).toHaveBeenCalledWith('inv_be_1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+
+    rerender(
+      <SessionWorkspace
+        session={session} activeTab="turn" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={invocations} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    const row = await screen.findByTestId('turn-invocation-row-inv_arch_1');
+    expect(row.textContent).toContain('Architect');
+    expect(row.textContent).toContain('Iteration 1');
+    fireEvent.click(row);
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
+    expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('loads session invocations when linked_run_id is null, omits intra-turn self-loop edges, and clears pulse on failed consult finish', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const stream = makeFakeEventStream();
+    useSessionStore.getState().setEventStreamClient(stream.client);
+    const base = makeStarterCalcSession();
+    const session: Session = { ...base, active_turn_id: 'trn_calc_r1', linked_run_id: null };
+    const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [
+      { ...makeInvocation('inv_r1_be', 'agt_starter_backend', 'agt_starter_backend', 1), session_id: session.id, turn_id: 'trn_calc_r1' },
+    ]);
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), listSessionInvocations };
+
+    render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    await waitFor(() => { expect(listSessionInvocations).toHaveBeenCalledWith(session.id); });
+    await screen.findByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend');
+
+    // Intra-turn consult inside trn_calc_r1 activates agent badges without adding a self-loop talk edge.
+    stream.emit('consult_asked', {
+      conversation_id: 'talk_intra', thread_id: 'conv_intra',
+      from_node: 'agt_starter_backend', to_node: 'agt_starter_frontend',
+      from_invocation_id: 'inv_r1_be', consult_invocation_id: 'inv_consult_fail', preview: 'Prop shape?',
+    }, 1);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
+
+    // Consult invocation finishes without consult_answered (timeout/cancel) -> active pulse clears.
+    stream.emit('invocation_finished', {
+      invocation_id: 'inv_consult_fail', run_id: 'run_1', node_id: 'agt_starter_frontend', succeeded: false, duration_ms: 300,
+    }, 2);
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBeNull();
+  });
+});
+
+describe('live activity on graph nodes and in the invocation inspector (LIVE-04B)', () => {
+  const SESSION_ID = 'ses_live_graph';
+  const TOKEN_VIOLATION = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+
+  class FakeSocket implements EventWebSocketLike {
+    readyState = 0;
+    readonly sent: string[] = [];
+    private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+    constructor(readonly url: string) {}
+    send(data: string): void { this.sent.push(data); }
+    close(): void { this.readyState = 3; }
+    addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
+    /** A session socket's replay is empty: the daemon says at once that it is over. */
+    open(): void {
+      this.readyState = 1;
+      for (const l of this.listeners.get('open') ?? []) l({});
+      if (this.url.includes('/ws/sessions/')) this.emit({ seq: 0, ts_utc_ms: 1, invocation_id: '', session_id: SESSION_ID, payload: { type: 'replay_done' } });
+    }
+    emit(frame: unknown): void { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }
+    /** The invocations followed now, from the follow and unfollow commands sent. */
+    followed(): ReadonlySet<string> {
+      const now = new Set<string>();
+      for (const command of this.sent.map((s): unknown => JSON.parse(s))) {
+        if (typeof command !== 'object' || command === null) continue;
+        if ('follow' in command && typeof command.follow === 'string') now.add(command.follow);
+        if ('unfollow' in command && typeof command.unfollow === 'string') now.delete(command.unfollow);
+      }
+      return now;
+    }
+  }
+  let sockets: FakeSocket[] = [];
+  const sessionSocket = (): FakeSocket => {
+    const found = sockets.find((s) => s.url.includes('/ws/sessions/'));
+    if (found === undefined) throw new Error('no session socket');
+    return found;
+  };
+  const send = (frame: unknown): void => { act(() => { sessionSocket().emit(frame); }); };
+  const durable = (seq: number, id: string, event: Readonly<Record<string, unknown>>): unknown =>
+    ({ seq, ts_utc_ms: seq, session_id: SESSION_ID, invocation_id: id, payload: { stream: 'session', event: { invocation_id: id, ...event } } });
+  const started = (seq: number, id: string, agentId: string): unknown => durable(seq, id, { type: 'invocation_started', node_id: agentId, agent_id: agentId });
+  const ephemeral = (id: string, payload: Readonly<Record<string, unknown>>): unknown => ({ seq: 0, ts_utc_ms: 1, invocation_id: id, session_id: SESSION_ID, payload });
+  const progress = (id: string, body: Readonly<Record<string, unknown>>): unknown => ephemeral(id, { type: 'progress', ...body });
+  const calls = (from: number, to: number, ok: boolean | null): unknown[] =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ seq: from + i, name: 'Read', summary: `file ${String(from + i)}`, ok }));
+  const toolSeqs = (): string[] => screen.getAllByTestId(/^live-tool-call-/).map((el) => el.getAttribute('data-testid') ?? '');
+
+  function makeLiveSession(): Session {
+    return makeSession({
+      id: SESSION_ID, status: 'Running', linked_run_id: 'run_live', active_turn_id: 'trn_live', cards: [makeCard({ code: 'C-7' })],
+      turns: [makeTurn({
+        id: 'trn_live', session_id: SESSION_ID, order_index: 0, title: '1 Build', status: 'Running',
+        agents: [
+          makeExec({ agent_id: 'agt_arch', agent_name: 'Architect', status: 'Running' }),
+          makeExec({ agent_id: 'agt_be', agent_name: 'Backend Dev', status: 'Running' }),
+        ],
+      })],
+    });
+  }
+
+  beforeEach(() => {
+    sockets = [];
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4310',
+      webSocketFactory: (url): EventWebSocketLike => { const s = new FakeSocket(url); sockets.push(s); return s; },
+    }));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useSessionStore.getState().reset();
+  });
+
+  it('shows state, elapsed time, the tightest-limit ring and the card on each running agent from one shared ticker, and lets go when it leaves', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(100_000);
+    const view = render(<SessionGraphView session={makeLiveSession()} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(started(2, 'inv_be', 'agt_be'));
+    expect(sessionSocket().followed()).toEqual(new Set(['inv_arch', 'inv_be']));
+    expect(screen.queryByTestId('graph-live-badge-inv_arch')).toBeNull();
+
+    send(progress('inv_arch', {
+      state: { kind: 'tool_call', tool_name: 'Bash' }, elapsed_ms: 61_000, tightest_limit_ratio: 0.85, tightest_limit: 'turns',
+      active_card_id: 'crd_C-7', telemetry: 'unreported',
+    }));
+    send(progress('inv_be', { state: { kind: 'thinking' }, elapsed_ms: 5_000 }));
+    expect(screen.getByTestId('graph-live-badge-inv_arch').className).toContain('tabular-nums');
+    expect(screen.getByTestId('graph-live-state-inv_arch').textContent).toBe('Using Bash');
+    expect(screen.getByTestId('graph-live-card-inv_arch').textContent).toBe('C-7');
+    expect(screen.getByTestId('graph-live-ring-inv_arch').getAttribute('data-limit-tone')).toBe('warning');
+    expect(screen.getByTestId('graph-live-ring-inv_arch').getAttribute('aria-label')).toBe('Turn limit: 85% used');
+    expect(screen.queryByTestId('graph-live-ring-inv_be')).toBeNull();
+
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(screen.getByTestId('graph-live-elapsed-inv_arch').textContent).toBe('1:03');
+    expect(screen.getByTestId('graph-live-elapsed-inv_be').textContent).toBe('0:07');
+
+    const states: ReadonlyArray<readonly [Readonly<Record<string, unknown>>, string | null]> = [
+      [{ kind: 'starting' }, 'Starting'], [{ kind: 'writing' }, 'Writing'], [{ kind: 'waiting_answer' }, 'Waiting for an answer'],
+      [{ kind: 'waiting_plan' }, 'Waiting for the plan'], [{ kind: 'checking_output' }, 'Checking the output'], [{ kind: 'stuck' }, 'Stuck'],
+      [{ kind: 'compacting' }, null],
+    ];
+    states.forEach(([state, label], i) => {
+      send(progress('inv_be', { state, elapsed_ms: 8_000 + i * 600, tightest_limit_ratio: 0.96, tightest_limit: 'time' }));
+      expect(screen.queryByTestId('graph-live-state-inv_be')?.textContent ?? null).toBe(label);
+    });
+    expect(screen.getByTestId('graph-live-ring-inv_be').getAttribute('data-limit-tone')).toBe('error');
+
+    expect(screen.queryByTestId('graph-live-overflow')).toBeNull();
+    act(() => { useRunTelemetryStore.setState({ liveOverflow: 2 }); });
+    expect(screen.getAllByTestId('graph-live-overflow').map((el) => el.textContent)).toEqual(['2 more running without live detail']);
+    act(() => { useRunTelemetryStore.setState({ liveOverflow: 0 }); });
+
+    send(durable(3, 'inv_be', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_be', succeeded: true, duration_ms: 9_000 }));
+    expect(screen.queryByTestId('graph-live-badge-inv_be')).toBeNull();
+    expect(useRunTelemetryStore.getState().liveByInvocationId['inv_be']).toBeUndefined();
+    expect(TOKEN_VIOLATION.test(view.container.innerHTML)).toBe(false);
+
+    view.unmount();
+    expect(sessionSocket().followed()).toEqual(new Set());
+    expect(useRunTelemetryStore.getState().liveByInvocationId).toEqual({});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('streams reasoning, the answer and a growing tool list in the inspector with no token number until one is reported, then reads the record of a cut run', async () => {
+    const getInvocationDetail = vi.fn(async (id: string): Promise<InvocationDetailResponse> => ({
+      id, run_id: 'run_live', node_id: 'agt_arch', agent_id: 'agt_arch', iteration: 1, is_demo: false, succeeded: false,
+      started_at_utc_ms: 1, duration_ms: 1_800, input_tokens: 900, output_tokens: 40, incomplete_metrics: true, error_class: 'cancelled',
+    }));
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
+    render(
+      <SessionWorkspace
+        session={makeLiveSession()} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    await screen.findByTestId('graph-node-trn_live');
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(progress('inv_arch', {
+      state: { kind: 'tool_call', tool_name: 'Read' }, telemetry: 'not_reported_until_end', elapsed_ms: 1_000,
+      last_action: 'Read src/app.ts', recent_tool_calls: calls(1, 2, null), tool_calls_total: 2,
+    }));
+    fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
+    await screen.findByTestId('live-activity-section');
+    // While it runs the drawer is titled with the agent and its card, not "Invocation" over an id.
+    send(progress('inv_arch', { state: { kind: 'tool_call', tool_name: 'Read' }, telemetry: 'not_reported_until_end', elapsed_ms: 1_200, active_card_id: 'crd_C-7', last_action: 'Read src/app.ts' }));
+    expect([document.querySelector('[data-testid="invocation-inspector-drawer"] h2')?.textContent, screen.getByTestId('invocation-card-badge').textContent]).toEqual(['Architect', 'C-7']);
+    send(ephemeral('inv_arch', { type: 'reasoning_delta', text: 'Check the layout' }));
+    send(ephemeral('inv_arch', { type: 'text_delta', text: 'Hello ' }));
+    send(ephemeral('inv_arch', { type: 'text_delta', text: 'world' }));
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Using Read');
+    expect(screen.getByTestId('live-activity-last-action').textContent).toBe('Read src/app.ts');
+    expect(screen.getByTestId('live-activity-tokens-unreported').textContent).toBe('Tokens not reported');
+    expect(screen.queryByTestId('live-activity-tokens')).toBeNull();
+    expect(screen.getByTestId('live-activity-reasoning').textContent).toBe('Check the layout');
+    expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
+    // Seven whole lines and one padding high: pinned to its newest line, no half line shows under the label.
+    expect(screen.getByTestId('live-activity-text').className.split(' ')).toEqual(expect.arrayContaining(['max-h-37', 'p-2', 'leading-5']));
+    expect(toolSeqs()).toEqual(['live-tool-call-1', 'live-tool-call-2']);
+    expect(screen.queryByTestId('live-activity-incomplete')).toBeNull();
+    expect(getInvocationDetail).not.toHaveBeenCalled();
+
+    send(progress('inv_arch', {
+      state: { kind: 'writing' }, telemetry: 'incomplete', reported_tokens: { input_tokens: 900, output_tokens: 40 }, elapsed_ms: 1_600,
+      recent_tool_calls: calls(2, 5, true), tool_calls_total: 5,
+    }));
+    expect(toolSeqs()).toEqual([1, 2, 3, 4, 5].map((n) => `live-tool-call-${String(n)}`));
+    expect(screen.getByTestId('live-activity-tool-total').textContent).toBe('5');
+    expect(screen.getByTestId('live-activity-tokens').textContent).toContain('900');
+    expect(screen.getByTestId('live-activity-incomplete').textContent).toBe('Incomplete');
+
+    send(durable(2, 'inv_arch', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_arch', succeeded: false, error_class: 'cancelled', duration_ms: 1_800 }));
+    expect(await screen.findByTestId('invocation-incomplete-badge')).toBeTruthy();
+    expect(screen.queryByTestId('live-activity-section')).toBeNull();
+    expect(getInvocationDetail).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('invocation-tokens').textContent).toContain('900');
+    expect(useRunTelemetryStore.getState().liveByInvocationId['inv_arch']).toBeUndefined();
+    expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('writes the card code once on a node: the live badge leaves it out when the node\'s card chip shows that card', () => {
+    const flow: FlowConfigFile = {
+      schema_version: 1, flow_id: 'flw_live', name: 'Live', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } }, end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+      turns: [], inputs: [], loops: [], connections: [], agents: [{ node_id: 'n_arch', label: 'Architect', agent_id: 'agt_arch', position: { x: 0, y: 0 } }],
+    };
+    const session: Session = {
+      ...makeLiveSession(), launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      active_nodes: [{ node_id: 'n_arch', card_ids: ['crd_C-7'], active_count: 1 }],
+    };
+    render(<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 48_000, active_card_id: 'crd_C-7' }));
+    expect(screen.getByTestId('graph-card-chip-C-7')).toBeTruthy();
+    expect(screen.getByTestId('graph-live-elapsed-inv_arch').textContent).toBe('0:48');
+    expect(screen.queryByTestId('graph-live-card-inv_arch')).toBeNull();
+  });
+
+  it('Inspect on a running node opens its running invocation when the graph opened after the start', async () => {
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail: vi.fn() };
+    const session = makeLiveSession();
+    const Workspace = (p: { readonly graph: boolean }): ReactElement => (
+      <SessionWorkspace
+        session={session} activeTab={p.graph ? 'graph' : 'summary'} agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />
+    );
+    const { rerender } = render(<Workspace graph={false} />);
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    // The graph's own listener joins the open socket: no replay, so only the store's list names the run.
+    rerender(<Workspace graph />);
+    await screen.findByTestId('graph-node-trn_live');
+    send(progress('inv_arch', { state: { kind: 'writing' }, elapsed_ms: 1_000 }));
+    fireEvent.click(await screen.findByTestId('graph-agent-inspect-trn_live-agt_arch'));
+    await screen.findByTestId('live-activity-section');
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Writing');
+    expect(spec003Client.getInvocationDetail).not.toHaveBeenCalled();
   });
 });

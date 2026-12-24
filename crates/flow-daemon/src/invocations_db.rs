@@ -6,18 +6,27 @@
 )]
 
 //! Invocation records in the workspace store (`<workspace>/.prometheon/store.db`, HC8): one row
-//! per invocation with its trace, and its tokens per model in `invocation_usage`.
+//! per invocation with its trace, immutable agent snapshot, >64 KB CAS blob offload refs, and its
+//! tokens per model in `invocation_usage`.
+
+use std::path::Path;
 
 use flow_contracts::{
-    HarnessId, TokenUsage,
+    AssetHandle, AssetKind, AssetStore, Blake3Hash, ComposedPromptBundle, ComposedPromptPart,
+    EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection, TokenUsage,
     session_runtime::{InvocationPlan, InvocationResult},
 };
+use flow_engine::{
+    ARTIFACT_DB_MAX_BYTES, mask_json_text, mask_secrets, snapshot_from_agent_config,
+    truncate_for_db_utf8,
+};
+use flow_git_cas::FsAssetStore;
 use serde::Serialize;
 
 use crate::{WorkspaceDb, error::DaemonError};
 
 /// The snake_case wire name of a unit enum value (`work`, `invalid_output`).
-fn wire_name(value: &impl Serialize) -> Option<String> {
+pub(crate) fn wire_name(value: &impl Serialize) -> Option<String> {
     serde_json::to_value(value)
         .ok()?
         .as_str()
@@ -25,11 +34,152 @@ fn wire_name(value: &impl Serialize) -> Option<String> {
 }
 
 fn json(value: &impl Serialize) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
+    mask_json_text(&raw).into_owned()
 }
 
 fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+type OffloadOut = (Option<String>, Option<Blake3Hash>, Option<u64>);
+
+pub(crate) async fn offload_opt(
+    db: &WorkspaceDb,
+    assets: Option<&Path>,
+    node: &NodeId,
+    name: &str,
+    mime: &str,
+    text: Option<&str>,
+) -> Result<OffloadOut, DaemonError> {
+    let Some(raw_text) = text else {
+        return Ok((None, None, None));
+    };
+    let masked = mask_secrets(raw_text);
+    let t = masked.as_ref();
+    if t.len() <= ARTIFACT_DB_MAX_BYTES {
+        return Ok((Some(masked.into_owned()), None, None));
+    }
+    let hash = match assets {
+        Some(dir) => {
+            let handle = FsAssetStore::new(dir)
+                .put_bytes(t.as_bytes(), name, AssetKind::Text, mime, node)
+                .await
+                .map_err(DaemonError::Contract)?;
+            db.insert_asset(&handle).await?;
+            Some(handle.hash)
+        }
+        None => None,
+    };
+    Ok((
+        Some(truncate_for_db_utf8(t).to_owned()),
+        hash,
+        Some(u64::try_from(t.len()).unwrap_or(u64::MAX)),
+    ))
+}
+
+async fn prepare_prompt(
+    db: &WorkspaceDb,
+    assets: Option<&Path>,
+    plan: &InvocationPlan,
+) -> Result<
+    (
+        ComposedPromptBundle,
+        Vec<PromptPartRecord>,
+        Option<Blake3Hash>,
+        Option<u64>,
+    ),
+    DaemonError,
+> {
+    let has_main = plan.prompt.main_parts.iter().any(|p| !p.content.is_empty());
+    let joined = plan
+        .prompt
+        .system_parts
+        .iter()
+        .chain(&plan.prompt.main_parts)
+        .map(|p| p.content.as_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let full_owned;
+    let full = if !has_main && !plan.invocation.prompt.is_empty() {
+        if joined.is_empty() {
+            plan.invocation.prompt.as_str()
+        } else {
+            full_owned = format!("{joined}\n\n{}", plan.invocation.prompt);
+            full_owned.as_str()
+        }
+    } else if joined.is_empty() {
+        plan.invocation.prompt.as_str()
+    } else {
+        joined.as_str()
+    };
+    let (_, blob_hash, size_bytes) = offload_opt(
+        db,
+        assets,
+        &plan.node_id,
+        &format!("{}.prompt.txt", plan.invocation_id),
+        "text/plain",
+        Some(full),
+    )
+    .await?;
+    let (mut sys, mut main, mut records) = (Vec::new(), Vec::new(), Vec::new());
+    let parts = plan
+        .prompt
+        .system_parts
+        .iter()
+        .map(|p| (PromptSection::System, p))
+        .chain(
+            plan.prompt
+                .main_parts
+                .iter()
+                .map(|p| (PromptSection::Main, p)),
+        );
+    for (idx, (section, part)) in parts.enumerate() {
+        let name = format!("{}.prompt-part-{idx}.txt", plan.invocation_id);
+        let (preview, hash, oversized) = offload_opt(
+            db,
+            assets,
+            &plan.node_id,
+            &name,
+            "text/plain",
+            Some(&part.content),
+        )
+        .await?;
+        let content = preview.unwrap_or_default();
+        let len = u64::try_from(content.len()).unwrap_or(u64::MAX);
+        let source = part.source.as_deref().map(|s| mask_secrets(s).into_owned());
+        records.push(PromptPartRecord {
+            section,
+            origin: part.origin,
+            source: source.clone(),
+            content: content.clone(),
+            truncated: oversized.is_some(),
+            size_bytes: Some(oversized.unwrap_or(len)),
+            blob_hash: hash,
+        });
+        let stored = ComposedPromptPart {
+            origin: part.origin,
+            source,
+            content,
+        };
+        if section == PromptSection::System {
+            sys.push(stored);
+        } else {
+            main.push(stored);
+        }
+    }
+    let bundle = ComposedPromptBundle {
+        system_parts: sys,
+        main_parts: main,
+        warnings: plan
+            .prompt
+            .warnings
+            .iter()
+            .map(|w| mask_secrets(w).into_owned())
+            .collect(),
+    };
+    Ok((bundle, records, blob_hash, size_bytes))
 }
 
 impl WorkspaceDb {
@@ -51,10 +201,50 @@ impl WorkspaceDb {
         plan: &InvocationPlan,
         result: &InvocationResult,
     ) -> Result<(), DaemonError> {
+        self.record_invocation_with_assets(None, None, plan, result, None)
+            .await
+    }
+
+    /// Stores how an invocation ran and ended, preserving an immutable agent snapshot and
+    /// offloading >64 KB prompt, reasoning, and output payloads into the workspace CAS. The
+    /// environment audit (variable names only) goes into the same row.
+    pub async fn record_invocation_with_assets(
+        &self,
+        assets_dir: Option<&Path>,
+        sealed_log: Option<&AssetHandle>,
+        plan: &InvocationPlan,
+        result: &InvocationResult,
+        env_audit: Option<&EnvAuditSummary>,
+    ) -> Result<(), DaemonError> {
+        let (prompt_bundle, prompt_records, prompt_hash, prompt_size) =
+            prepare_prompt(self, assets_dir, plan).await?;
+        let (reasoning_text, reasoning_hash, reasoning_size) = offload_opt(
+            self,
+            assets_dir,
+            &plan.node_id,
+            &format!("{}.reasoning.txt", plan.invocation_id),
+            "text/plain",
+            result.reasoning_text.as_deref(),
+        )
+        .await?;
+        let (final_text, output_hash, output_size) = offload_opt(
+            self,
+            assets_dir,
+            &plan.node_id,
+            &format!("{}.output.md", plan.invocation_id),
+            "text/markdown",
+            result.final_text.as_deref(),
+        )
+        .await?;
+        let agent_def = snapshot_from_agent_config(&plan.agent_id, &plan.agent_snapshot);
         let (zero, usages) = (TokenUsage::default(), result.usage.iter().map(|u| u.usage));
         let total = usages.fold(zero, |sum, u| sum.saturating_add(&u));
         let costs = result.usage.iter().filter_map(|u| u.cost_usd);
         let cost = costs.reduce(|a, b| a + b);
+        let cli_session_id = result.cli_session_id.as_deref().map(mask_secrets);
+        let start_ref = plan.start_ref.as_deref().map(mask_secrets);
+        let error_message = result.error_message.as_deref().map(mask_secrets);
+        let meant_model = result.meant_model.as_deref().map(mask_secrets);
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT OR REPLACE INTO invocations (id, run_id, node_id, agent_id, iteration, is_demo,
@@ -63,9 +253,13 @@ impl WorkspaceDb {
                 parent_invocation_id, conversation_id, agent_snapshot_json, prompt_parts_json,
                 first_output_at_utc_ms, cli_session_id, start_ref, output_validation_json,
                 error_class, error_message, meant_harness_id, meant_model, moved_reason,
-                cut_patch_artifact_id, stuck_json)
+                cut_patch_artifact_id, stuck_json, final_text, log_blob_hash, log_size_bytes,
+                agent_definition_snapshot_json, prompt_records_json, prompt_blob_hash,
+                prompt_size_bytes, reasoning_blob_hash, reasoning_size_bytes,
+                output_blob_hash, output_size_bytes, env_audit_json)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44)",
         )
         .bind(&plan.invocation_id)
         .bind(plan.run_id.as_str())
@@ -79,7 +273,7 @@ impl WorkspaceDb {
         .bind(int(total.output_tokens))
         .bind(cost)
         .bind(i64::from(result.usage_incomplete.unwrap_or(false)))
-        .bind(result.reasoning_text.as_deref())
+        .bind(reasoning_text.as_deref())
         .bind(wire_name(&plan.kind))
         .bind(plan.session_id.as_ref().map(|s| s.0.as_str()))
         .bind(plan.turn_id.as_ref().map(|t| t.0.as_str()))
@@ -87,28 +281,41 @@ impl WorkspaceDb {
         .bind(plan.parent_invocation_id.as_deref())
         .bind(plan.conversation_id.as_deref())
         .bind(json(&plan.agent_snapshot))
-        .bind(json(&plan.prompt))
+        .bind(json(&prompt_bundle))
         .bind(result.first_output_at_utc_ms)
-        .bind(result.cli_session_id.as_deref())
-        .bind(plan.start_ref.as_deref())
+        .bind(cli_session_id.as_deref())
+        .bind(start_ref.as_deref())
         .bind(json(&result.output_validation))
         .bind(result.error_class.as_ref().and_then(wire_name))
-        .bind(result.error_message.as_deref())
+        .bind(error_message.as_deref())
         .bind(result.meant_harness_id.as_ref().map(HarnessId::as_str))
-        .bind(result.meant_model.as_deref())
+        .bind(meant_model.as_deref())
         .bind(result.moved_reason.as_ref().and_then(wire_name))
         .bind(result.cut_patch_artifact_id.as_deref())
         .bind(result.stuck.as_ref().map(json))
+        .bind(final_text.as_deref())
+        .bind(sealed_log.map(|h| h.hash.as_str()))
+        .bind(sealed_log.map(|h| int(h.size_bytes)))
+        .bind(json(&agent_def))
+        .bind(json(&prompt_records))
+        .bind(prompt_hash.as_ref().map(Blake3Hash::as_str))
+        .bind(prompt_size.map(int))
+        .bind(reasoning_hash.as_ref().map(Blake3Hash::as_str))
+        .bind(reasoning_size.map(int))
+        .bind(output_hash.as_ref().map(Blake3Hash::as_str))
+        .bind(output_size.map(int))
+        .bind(env_audit.map(json))
         .execute(&mut *tx)
         .await?;
         for u in &result.usage {
+            let model = mask_secrets(&u.model);
             sqlx::query(
                 "INSERT OR REPLACE INTO invocation_usage (invocation_id, model, input_tokens, output_tokens,
                     cached_input_tokens, cache_write_tokens, reasoning_tokens, cost_usd)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .bind(&plan.invocation_id)
-            .bind(&u.model)
+            .bind(model.as_ref())
             .bind(int(u.usage.input_tokens))
             .bind(int(u.usage.output_tokens))
             .bind(int(u.cached_input_tokens))

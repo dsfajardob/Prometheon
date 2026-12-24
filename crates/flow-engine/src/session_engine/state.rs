@@ -9,13 +9,14 @@ use std::{
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
-    OutputFinding, OutputKind, OutputValidationRecord, StepId, StepMode, TurnId,
+    OutputFinding, OutputKind, OutputValidationRecord, RoundEnding, StepId, StepMode, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
 use super::{
     gates::{EngineGate, GateConflictError, apply_gate_decision},
     integration::{IntegrationEnd, all_settled, integration_due, integration_step},
+    rounds::{RoundPlan, fold_round_end},
 };
 use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
@@ -43,6 +44,9 @@ pub enum UnitPhase {
     Failed,
     /// The user asked for the failed unit again; it starts as the next attempt.
     Retry,
+    /// The run asked the person and ended: the unit waits for the answers, as long as they
+    /// take. It is no work going on, so its card's place among the cards run at once is free.
+    Asked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +102,8 @@ pub struct EngineCard {
     pub selected: bool,
     /// What kind of card this is (`Work` by default).
     pub kind: CardKind,
+    /// Waiting on the Backlog as an unaccepted chat draft until a person clicks Accept.
+    pub chat_draft: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +140,15 @@ pub struct SessionState {
     pub integration_cards: BTreeMap<u32, CardId>,
     /// How each integration attempt ended, once its run finished and was classified.
     pub integration_ends: BTreeMap<UnitKey, IntegrationEnd>,
+    /// How the session repeats its rounds (set by the driver after [`Self::new`]); `None` runs
+    /// as a session always did. Read through [`Self::repeating`].
+    pub repeat: Option<RoundPlan>,
+    /// The round a `RoundEnded` ended: the rest of its steps are left out.
+    pub ended_round: Option<u32>,
+    /// The round after which the person asked the session to stop.
+    pub stop_after: Option<u32>,
+    /// Rounds in a row that ended `Failed`.
+    pub failed_in_a_row: u32,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -148,6 +163,10 @@ pub struct Reopened {
 pub enum EngineEvent {
     CardAdded {
         card: EngineCard,
+    },
+    /// A person accepted a chat draft card on the Board so it may now join the session's work.
+    CardAccepted {
+        card_id: CardId,
     },
     CardMoved {
         card_id: CardId,
@@ -167,6 +186,15 @@ pub enum EngineEvent {
     /// The run of an attempt (or its repair) ended and its output is ready to check.
     RunFinished {
         key: UnitKey,
+    },
+    /// The run of an attempt (or its repair) asked the person and ended without output.
+    QuestionsAsked {
+        key: UnitKey,
+    },
+    /// No question of the unit's asking waits any more: it starts again as its next attempt.
+    QuestionsAnswered {
+        turn_id: TurnId,
+        card_id: Option<CardId>,
     },
     OutputChecked {
         key: UnitKey,
@@ -209,6 +237,16 @@ pub enum EngineEvent {
     /// card for the next round.
     CardBecameRegression {
         card_id: CardId,
+    },
+    /// The round ended before its steps were done (a rule or a stop), or the driver logged how
+    /// it ended: the rest of its steps are left out.
+    RoundEnded {
+        round: u32,
+        ending: RoundEnding,
+    },
+    /// The person asked a session that repeats to stop once `round` is over.
+    StopAsked {
+        round: u32,
     },
 }
 
@@ -258,7 +296,18 @@ impl SessionState {
             integration_turn: None,
             integration_cards: BTreeMap::new(),
             integration_ends: BTreeMap::new(),
+            repeat: None,
+            ended_round: None,
+            stop_after: None,
+            failed_in_a_row: 0,
         }
+    }
+
+    /// The plan of a session that repeats its rounds. A flow with a per-card step does not
+    /// (its rounds go on while cards are left), whatever `repeat` holds.
+    #[must_use]
+    pub fn repeating(&self) -> Option<&RoundPlan> {
+        (self.repeat.as_ref()).filter(|_| !self.turns.iter().any(PlannedTurn::per_card))
     }
 
     /// Marks the turn whose step id is `step_id` as this session's integration step (`None`
@@ -334,17 +383,19 @@ impl SessionState {
 
     /// Whether the turn completed this round. A Cards (planning) step that completed once
     /// stays completed: later rounds work on its cards and do not plan them again. A per-card
-    /// turn with a unit to run again this round (a card sent back at its gate) is open again,
-    /// unless [`Self::turn_done`] leaves that card out: not open (Done, returned to the Backlog,
-    /// deferred) or sent back by an earlier step to the next round. It will not run this round.
+    /// turn with a unit to run again this round (a card sent back at its gate), or one whose
+    /// rework waits for answers, is open again, unless [`Self::turn_done`] leaves that card out:
+    /// not open (Done, returned to the Backlog, deferred) or sent back by an earlier step to the
+    /// next round. It will not run this round.
+    /// In a session that repeats every step runs again in each round, a Cards step included.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
-        let plans = turn.step.output_kind == Some(OutputKind::Cards);
+        let plans = turn.step.output_kind == Some(OutputKind::Cards) && self.repeating().is_none();
         let reopened = turn.per_card()
             && (self.units.iter()).any(|((t, c), u)| {
                 t == &turn.turn_id
                     && u.round == self.round
-                    && u.phase == UnitPhase::Retry
+                    && matches!(u.phase, UnitPhase::Retry | UnitPhase::Asked)
                     && (self.open_cards()).any(|o| {
                         c.as_ref() == Some(&o.id)
                             && !self.deferred(o)
@@ -549,6 +600,7 @@ impl SessionState {
             return true;
         };
         card.selected
+            && !card.chat_draft
             && !self.returned.contains(&card.id)
             && self.whole_reviews().next().is_none()
             && !self.sent_back(&card.id, u32::MAX)
@@ -559,6 +611,29 @@ impl SessionState {
                         .iter()
                         .any(|d| &d.code == code && self.can_finish(d, depth))
             })
+    }
+
+    /// Whether `card` is an unaccepted chat draft itself or transitively waits on a non-Done
+    /// unaccepted chat draft card on the board.
+    #[must_use]
+    pub fn waits_on_chat_draft(&self, card: &EngineCard) -> bool {
+        if card.chat_draft {
+            return true;
+        }
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<&str> = card.depends_on_codes.iter().map(String::as_str).collect();
+        while let Some(code) = stack.pop() {
+            if self.code_done(code) || !seen.insert(code) {
+                continue;
+            }
+            for dep in self.cards.iter().filter(|d| d.code == code) {
+                if dep.chat_draft {
+                    return true;
+                }
+                stack.extend(dep.depends_on_codes.iter().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// Whether the card waits for a dependency that cannot reach `Done` this round.
@@ -627,7 +702,7 @@ impl SessionState {
     pub fn has_cards(&self) -> bool {
         self.cards
             .iter()
-            .any(|c| c.selected && c.kind != CardKind::Integration)
+            .any(|c| c.selected && !c.chat_draft && c.kind != CardKind::Integration)
     }
 
     /// Whether a card with this code is on the board and `Done`.
@@ -638,11 +713,12 @@ impl SessionState {
             .any(|c| c.code == code && c.column == BoardColumn::Done)
     }
 
-    /// The selected cards that still have per-card work, `Done` cards, `Integration` cards and
-    /// the cards returned to the Backlog this round left out.
+    /// The selected cards that still have per-card work, `Done` cards, `Integration` cards,
+    /// unaccepted chat drafts and the cards returned to the Backlog this round left out.
     pub fn open_cards(&self) -> impl Iterator<Item = &EngineCard> {
         self.cards.iter().filter(|c| {
             c.selected
+                && !c.chat_draft
                 && c.kind != CardKind::Integration
                 && c.column != BoardColumn::Done
                 && !self.returned.contains(&c.id)
@@ -706,7 +782,7 @@ impl SessionState {
                     self.succeeded(&turn.turn_id, Some(&c.id))
                 }) || self.blocked_out(c)
                     || self.sent_back(&c.id, order)
-                    || self.deferred(c)
+                    || (self.deferred(c) && !self.waits_on_chat_draft(c))
             })
         } else {
             self.succeeded(&turn.turn_id, None)
@@ -727,23 +803,51 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 }
             });
             let mut card = card.clone();
-            match card.kind {
-                CardKind::Integration => {
-                    card.selected = false;
-                    if state.round > 0 {
-                        state.integration_cards.insert(state.round, card.id.clone());
+            if card.chat_draft {
+                card.selected = false;
+            } else {
+                match card.kind {
+                    CardKind::Integration => {
+                        card.selected = false;
+                        if state.round > 0 {
+                            state.integration_cards.insert(state.round, card.id.clone());
+                        }
                     }
-                }
-                CardKind::FollowUp => {
-                    // A FollowUp card is never selected by a round on its own; only an explicit
-                    // selection decision that names it selects it.
-                    card.selected = chosen.is_some_and(|ids| ids.contains(&card.id.0));
-                }
-                CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
-                    card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+                    CardKind::FollowUp => {
+                        // A FollowUp card is never selected by a round on its own; only an explicit
+                        // selection decision that names it selects it.
+                        card.selected = chosen.is_some_and(|ids| ids.contains(&card.id.0));
+                    }
+                    CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+                        card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+                    }
                 }
             }
             state.cards.push(card);
+        }
+        EngineEvent::CardAccepted { card_id } => {
+            let chosen = state.gates.iter().rev().find_map(|g| {
+                if let Some(GateDecision::Select { item_ids }) = &g.decision {
+                    Some(item_ids)
+                } else {
+                    None
+                }
+            });
+            let card = state
+                .cards
+                .iter_mut()
+                .find(|c| &c.id == card_id)
+                .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?;
+            if card.chat_draft {
+                card.chat_draft = false;
+                card.selected = match card.kind {
+                    CardKind::Integration => false,
+                    CardKind::FollowUp => chosen.is_some_and(|ids| ids.contains(&card.id.0)),
+                    CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+                        chosen.is_none_or(|ids| ids.contains(&card.id.0))
+                    }
+                };
+            }
         }
         EngineEvent::CardMoved { card_id, to } => {
             let card = state.cards.iter_mut().find(|c| &c.id == card_id);
@@ -817,7 +921,30 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 UnitPhase::AwaitingCheck
                 | UnitPhase::Succeeded
                 | UnitPhase::Failed
-                | UnitPhase::Retry => return Err(ApplyError::UnexpectedUnit(key.clone())),
+                | UnitPhase::Retry
+                | UnitPhase::Asked => return Err(ApplyError::UnexpectedUnit(key.clone())),
+            }
+        }
+        EngineEvent::QuestionsAsked { key } => {
+            let unit = unit_mut(&mut state, key)?;
+            if !matches!(unit.phase, UnitPhase::Running | UnitPhase::Repairing { .. }) {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            unit.phase = UnitPhase::Asked;
+        }
+        EngineEvent::QuestionsAnswered { turn_id, card_id } => {
+            let round = state.round;
+            let unit = (state.units.get_mut(&(turn_id.clone(), card_id.clone())))
+                .filter(|u| u.round == round);
+            match unit {
+                Some(unit) if unit.phase == UnitPhase::Asked => unit.phase = UnitPhase::Retry,
+                other => {
+                    return Err(ApplyError::UnexpectedUnit(UnitKey {
+                        turn_id: turn_id.clone(),
+                        card_id: card_id.clone(),
+                        attempt: other.map_or(NonZeroU32::MIN, |u| u.attempt),
+                    }));
+                }
             }
         }
         EngineEvent::OutputChecked { key, record } => {
@@ -874,7 +1001,7 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             match decision {
                 GateDecision::Select { .. } => {
                     for card in &mut state.cards {
-                        if card.kind == CardKind::Integration {
+                        if card.kind == CardKind::Integration || card.chat_draft {
                             card.selected = false;
                         }
                     }
@@ -934,6 +1061,17 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             card.column = BoardColumn::Backlog;
             card.selected = true;
         }
+        EngineEvent::RoundEnded { round, ending } => {
+            if *round != state.round {
+                return Err(ApplyError::OutOfOrderRound {
+                    expected: state.round,
+                    got: *round,
+                });
+            }
+            let (ended, failed) = (&mut state.ended_round, &mut state.failed_in_a_row);
+            fold_round_end(ended, failed, *round, *ending);
+        }
+        EngineEvent::StopAsked { round } => state.stop_after = Some(*round),
     }
     Ok(state)
 }
@@ -1274,6 +1412,7 @@ mod tests {
                 column: BoardColumn::InProgress,
                 selected: false,
                 kind: CardKind::Integration,
+                chat_draft: false,
             },
         };
         let s = run(
@@ -1331,6 +1470,95 @@ mod tests {
         )?;
         let int_turn = done.turn(&int_key.turn_id).ok_or("int")?;
         assert!(done.turn_done(int_turn));
+        Ok(())
+    }
+
+    /// Accepting a dependent card `C-2` while its prerequisite `C-1` is still an unaccepted
+    /// `chat_draft` must keep `C-2` waiting calmly in `Backlog` (`HoldReason::NoCards`) rather
+    /// than vacuous-truth moving `C-2` to `Blocked` or finishing the turn prematurely; accepting
+    /// `C-1` afterwards runs `C-1` and then `C-2`.
+    #[test]
+    fn accepting_a_dependent_card_before_its_chat_draft_prerequisite_defers_cleanly_until_prerequisite_is_accepted()
+    -> Res<()> {
+        let build = turn("build", 1, json!({"step_mode": "per_card_loop"}))?;
+        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let draft = |code: &str, deps: &[&str]| EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(format!("crd_{code}")),
+                code: code.to_owned(),
+                kind: CardKind::Work,
+                column: BoardColumn::Backlog,
+                depends_on_codes: deps.iter().map(|s| (*s).to_owned()).collect(),
+                selected: false,
+                chat_draft: true,
+            },
+        };
+        let s = run(
+            SessionState::new(vec![build], rounds),
+            &[
+                draft("C-1", &[]),
+                draft("C-2", &["C-1"]),
+                EngineEvent::RoundStarted { round: 1 },
+            ],
+        )?;
+        assert!(s.prerequisites_lost().is_empty());
+        assert!(matches!(
+            decide(&s).as_slice(),
+            [EngineCommand::Hold {
+                reason: HoldReason::NoCards,
+                ..
+            }]
+        ));
+
+        // User accepts C-2 first while C-1 is still a chat_draft.
+        let s = run(
+            s,
+            &[EngineEvent::CardAccepted {
+                card_id: CardId::new("crd_C-2"),
+            }],
+        )?;
+        let c2 = s
+            .cards
+            .iter()
+            .find(|c| c.code == "C-2")
+            .ok_or("C-2 missing")?;
+        assert!(!c2.chat_draft && c2.selected);
+        assert!(
+            s.prerequisites_lost().is_empty(),
+            "unaccepted chat_draft prerequisite C-1 must NOT falsely block C-2"
+        );
+        assert!(
+            matches!(
+                decide(&s).as_slice(),
+                [EngineCommand::Hold {
+                    reason: HoldReason::NoCards,
+                    ..
+                }]
+            ),
+            "accepted C-2 waiting on chat_draft C-1 must hold on NoCards without completing the turn: {:?}",
+            decide(&s)
+        );
+
+        // User now accepts C-1: C-1 becomes selected and runs first, followed by C-2.
+        let s = run(
+            s,
+            &[EngineEvent::CardAccepted {
+                card_id: CardId::new("crd_C-1"),
+            }],
+        )?;
+        let k1 = key("build", Some("C-1"), 1)?;
+        let k2 = key("build", Some("C-2"), 1)?;
+        assert_eq!(starts(&s), std::slice::from_ref(&k1));
+
+        let s = pass(s, &k1)?;
+        let s = run(
+            s,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_C-1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        assert_eq!(starts(&s), std::slice::from_ref(&k2));
         Ok(())
     }
 }

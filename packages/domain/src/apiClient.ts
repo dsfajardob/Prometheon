@@ -21,8 +21,11 @@ import type {
   FallbackEntry,
   EdgeInteraction,
   EdgeKind,
+  BreakRule,
   FlowDefaultPinDef,
   FlowEdge,
+  FlowRepeat,
+  RepeatMode,
   FlowGateRole,
   FlowGraph,
   FlowGraphUiMeta,
@@ -62,9 +65,12 @@ import type {
   RunResultBranch,
   RunStatus,
   RunSummary,
+  SessionId,
   StartRunRequest,
   StartRunResponse,
   StepGateDef,
+  QuestionAskingPolicy,
+  StepInputDef,
   StepMode,
   StepSkipCondition,
   TalkDirection,
@@ -74,7 +80,10 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
+import { createEventStreamClient } from './eventStreamClient';
+import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
+  parseDataFieldDef,
   parseHarnessId,
   parseInvocationBudgets,
   parseNullableEffortId,
@@ -130,6 +139,10 @@ export interface FlowApiClient {
   fetchAssetText(hash: Blake3Hash): Promise<string>;
   connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void;
   getFlowRevision?: ((id: FlowId) => number | null) | undefined;
+  eventStreamClient?: (() => EventStreamClient) | undefined;
+  openSessionStream?: ((sessionId: SessionId, listener: EventStreamListener) => SessionStreamHandle) | undefined;
+  subscribeGlobalEvents?: ((listener: EventStreamListener) => () => void) | undefined;
+  subscribeInvocationEvents?: ((invocationId: string, listener: EventStreamListener) => () => void) | undefined;
 }
 
 export interface FullFlowApiClient extends FlowApiClient {
@@ -461,13 +474,27 @@ function parseGitSnapshot(value: unknown, field: string): GitSnapshot {
   };
 }
 
+const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
+  AgentSystem: true,
+  ProjectInstruction: true,
+  ProjectFolders: true,
+  SkillsAndRules: true,
+  LibrarySkills: true,
+  PinnedContext: true,
+  PluginContext: true,
+  MainTemplate: true,
+  HandoffBrief: true,
+  CardContext: true,
+  PeerQuestion: true,
+  RuntimeFooter: true,
+};
+
+function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {
+  return typeof value === 'string' && Object.hasOwn(PROMPT_PART_ORIGINS, value);
+}
+
 function parsePromptPartOrigin(value: unknown, field: string): PromptPartOrigin {
-  if (
-    value === 'AgentSystem' ||
-    value === 'ProjectInstruction' ||
-    value === 'ProjectFolders' ||
-    value === 'SkillsAndRules'
-  ) {
+  if (isPromptPartOrigin(value)) {
     return value;
   }
   throw new Error(`Invalid PromptPartOrigin for ${field}`);
@@ -746,6 +773,9 @@ export function parseNodeKind(value: unknown, field: string): NodeKind {
           ? { env_names: expectStringArray(payload.env_names, `${field}.Code.env_names`) }
           : {}),
         ...(reviewed !== null ? { reviewed } : {}),
+        ...(payload.data_fields !== undefined && payload.data_fields !== null
+          ? { data_fields: expectArray(payload.data_fields, `${field}.Code.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.Code.data_fields[${String(idx)}]`)) }
+          : {}),
       },
     };
   }
@@ -1015,6 +1045,21 @@ export function parseStepGateDef(value: unknown, field: string): StepGateDef {
   };
 }
 
+/** Reads one entry of a step's `inputs`: how much the step takes of one value in its reach. */
+export function parseStepInputDef(value: unknown, field: string): StepInputDef {
+  const rec = expectRecord(value, field);
+  const source = expectString(rec.source, `${field}.source`);
+  switch (rec.mode) {
+    case 'whole':
+    case 'none':
+      return { mode: rec.mode, source };
+    case 'selected_fields':
+      return { mode: 'selected_fields', source, fields: expectStringArray(rec.fields, `${field}.fields`) };
+    default:
+      throw new Error(`Invalid mode for ${field}`);
+  }
+}
+
 export function parseFlowTalkLineDef(value: unknown, field: string): FlowTalkLineDef {
   const rec = expectRecord(value, field);
   return {
@@ -1159,6 +1204,11 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`),
     conversation_turns: rawConversationTurns,
     ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+    ...(rec.wait_for_me !== undefined ? { wait_for_me: expectNullableBoolean(rec.wait_for_me, `${field}.wait_for_me`) } : {}),
+    ...(rec.inputs !== undefined
+      ? { inputs: rec.inputs === null ? null : expectArray(rec.inputs, `${field}.inputs`).map((item, idx) => parseStepInputDef(item, `${field}.inputs[${String(idx)}]`)) }
+      : {}),
+    ...(rec.allow_subflow !== undefined ? { allow_subflow: expectNullableBoolean(rec.allow_subflow, `${field}.allow_subflow`) } : {}),
     ...(rec.requires !== undefined ? { requires: rec.requires === null ? null : expectStringArray(rec.requires, `${field}.requires`) } : {}),
     ...(rec.optional !== undefined ? { optional: expectNullableBoolean(rec.optional, `${field}.optional`) } : {}),
     ...(rec.parallel_fan_out !== undefined ? { parallel_fan_out: expectNullableBoolean(rec.parallel_fan_out, `${field}.parallel_fan_out`) } : {}),
@@ -1185,13 +1235,22 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     ...(rec.allow_off_round_consults !== undefined
       ? { allow_off_round_consults: expectNullableBoolean(rec.allow_off_round_consults, `${field}.allow_off_round_consults`) }
       : {}),
+    ...(rec.question_policy !== undefined ? { question_policy: parseQuestionAskingPolicy(rec.question_policy, `${field}.question_policy`) } : {}),
   };
+}
+
+/** Whether a flow's or a step's agents may ask the person (`question_policy`). */
+export function parseQuestionAskingPolicy(value: unknown, field: string): QuestionAskingPolicy | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'never' || raw === 'when_unclear' || raw === 'always') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
 }
 
 /** Every tool name, keyed so the compiler refuses this list when the union gains or loses one. */
 const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
   ask_agent: true, ask_user: true, submit_output: true, save_artifact: true, get_artifact: true,
   state_get: true, state_set: true, open_context: true, report_kpi: true, host_module_tool: true, plugin_tool: true,
+  coordinator_command: true,
 };
 
 function isAgentToolName(value: string): value is AgentToolName {
@@ -1276,6 +1335,68 @@ export function parseFlowDefaultPinDef(
   };
 }
 
+/** A whole number of `min` or more: a count of rounds is never 0, and no limit or wait is negative. */
+function expectWholeNumber(value: unknown, field: string, min: number): number {
+  const n = expectNumber(value, field);
+  if (Number.isInteger(n) && n >= min) return n;
+  throw new Error(`Expected a whole number of ${String(min)} or more for ${field}`);
+}
+
+function parseRepeatMode(value: unknown, field: string): RepeatMode {
+  const rec = expectRecord(value, field);
+  const kind = expectString(rec.kind, `${field}.kind`);
+  switch (kind) {
+    case 'once':
+      return { kind: 'once' };
+    case 'rounds':
+      return { kind: 'rounds', count: expectWholeNumber(rec.count, `${field}.count`, 1) };
+    case 'until_stopped':
+      return { kind: 'until_stopped', max_rounds: expectWholeNumber(rec.max_rounds, `${field}.max_rounds`, 1) };
+    default:
+      throw new Error(`Invalid ${field}.kind: ${kind}`);
+  }
+}
+
+function parseBreakRule(value: unknown, field: string): BreakRule {
+  const rec = expectRecord(value, field);
+  const when = expectString(rec.when, `${field}.when`);
+  const reason = rec.reason !== undefined ? { reason: expectNullableString(rec.reason, `${field}.reason`) } : {};
+  switch (rec.ends) {
+    case 'round':
+      return { when, ends: 'round', ...reason };
+    case 'session':
+      return { when, ends: 'session', ...reason };
+    default:
+      throw new Error(`Invalid ${field}.ends`);
+  }
+}
+
+/** How a flow repeats its rounds (`FlowConfigFile.repeat`, `FlowGraphUiMeta.repeat`, a start's). */
+export function parseFlowRepeat(value: unknown, field: string): FlowRepeat {
+  const rec = expectRecord(value, field);
+  const whole = (raw: unknown, name: string): number | null =>
+    raw === null ? null : expectWholeNumber(raw, `${field}.${name}`, 0);
+  const onFailed = rec.on_failed_step;
+  if (onFailed !== undefined && onFailed !== null && onFailed !== 'wait_for_me' && onFailed !== 'go_on') {
+    throw new Error(`Invalid ${field}.on_failed_step`);
+  }
+  return {
+    mode: parseRepeatMode(rec.mode, `${field}.mode`),
+    ...(rec.delay_secs !== undefined ? { delay_secs: whole(rec.delay_secs, 'delay_secs') } : {}),
+    ...(onFailed !== undefined ? { on_failed_step: onFailed } : {}),
+    ...(rec.rules !== undefined
+      ? {
+          rules:
+            rec.rules === null
+              ? null
+              : expectArray(rec.rules, `${field}.rules`).map((item, idx) => parseBreakRule(item, `${field}.rules[${String(idx)}]`)),
+        }
+      : {}),
+    ...(rec.max_duration_ms !== undefined ? { max_duration_ms: whole(rec.max_duration_ms, 'max_duration_ms') } : {}),
+    ...(rec.max_tokens !== undefined ? { max_tokens: whole(rec.max_tokens, 'max_tokens') } : {}),
+  };
+}
+
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
   const rec = expectRecord(value, field);
   return {
@@ -1306,6 +1427,15 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     ...(rec.default_yolo !== undefined
       ? { default_yolo: rec.default_yolo === null ? null : parseYoloConfig(rec.default_yolo, `${field}.default_yolo`) }
       : {}),
+    // Dropped here, saving a flow from the editor would remove the flow's chat default responder.
+    ...(rec.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: expectNullableString(rec.default_responder_agent_id, `${field}.default_responder_agent_id`) }
+      : {}),
+    // Dropped here, saving a flow from the editor would remove who may ask the person, and how much.
+    ...(rec.question_policy !== undefined ? { question_policy: parseQuestionAskingPolicy(rec.question_policy, `${field}.question_policy`) } : {}),
+    ...(rec.max_questions_per_asking !== undefined
+      ? { max_questions_per_asking: expectNullableNumber(rec.max_questions_per_asking, `${field}.max_questions_per_asking`) }
+      : {}),
     ...(rec.default_pins !== undefined
       ? {
           default_pins:
@@ -1315,6 +1445,9 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
                   parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
                 ),
         }
+      : {}),
+    ...(rec.repeat !== undefined
+      ? { repeat: rec.repeat === null ? null : parseFlowRepeat(rec.repeat, `${field}.repeat`) }
       : {}),
   };
 }
@@ -2154,6 +2287,9 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const flowRevisions = new Map<FlowId, number>();
   const recordFlowEtag = (id: FlowId, rev: number | null): void => { if (rev !== null) flowRevisions.set(id, rev); };
+  let sharedEventStreamClient: EventStreamClient | null = null;
+  const getEventStreamClient = (): EventStreamClient =>
+    (sharedEventStreamClient ??= createEventStreamClient({ baseUrl: normalizedBase }));
 
   const assetUrl = (hash: Blake3Hash): string =>
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -2411,5 +2547,13 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
         notifyState('disconnected');
       };
     },
+
+    eventStreamClient: getEventStreamClient,
+    openSessionStream: (sessionId: SessionId, listener: EventStreamListener): SessionStreamHandle =>
+      getEventStreamClient().openSessionStream(sessionId, listener),
+    subscribeGlobalEvents: (listener: EventStreamListener): (() => void) =>
+      getEventStreamClient().subscribeGlobal(listener),
+    subscribeInvocationEvents: (invocationId: string, listener: EventStreamListener): (() => void) =>
+      getEventStreamClient().subscribeInvocation(invocationId, listener),
   };
 }

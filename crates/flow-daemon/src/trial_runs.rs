@@ -1,6 +1,7 @@
 //! Trial runs: `POST /api/agents/{id}/test` and the routes that read a trial back (FTR-TRIAL).
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -17,21 +18,23 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, AssetKind, AssetStore,
-    ContractError, FieldValidationError, FlowValue, GitEvidence, InvocationRecord,
-    NodeExecutionSnapshot, NodeId, NodeRunStatus, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputKind, PortId, QuotaStatus, RunId, RunStatus, StartRunResponse,
-    StartTrialRunRequest, StructuredCardDraft, TokenUsage, TrialRunSummary, TrialRunView,
-    ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
+    ContractError, EnvAuditSummary, EnvScope, FieldValidationError, FlowValue, GitEvidence,
+    InvocationRecord, NodeExecutionSnapshot, NodeId, NodeRunStatus, OutputCheckContext,
+    OutputContract, OutputEvidence, OutputKind, PortId, QuotaStatus, RunId, RunStatus,
+    StartRunResponse, StartTrialRunRequest, StructuredCardDraft, TokenUsage, TrialRunSummary,
+    TrialRunView, ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
 };
 use flow_engine::{
     LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID,
     custom_program::parse_custom_program_stdout,
+    mask_json_text, mask_json_value, mask_secrets,
     output_checks::{answer_verdict, is_result_envelope},
+    secret_mask::MaskedStream,
     trial_flow,
 };
 use flow_harnesses::{
     CustomInvocationKind, CustomProgramPaths, CustomProgramRequest, CustomProgramRunner,
-    CustomProgramStdinPayload,
+    CustomProgramStdinPayload, custom_program_runner::custom_program_basic_env_names,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -41,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     custom_agents_routes::{uv_bin_from_env, verify_approved_custom},
     db::{WorkspaceDb, now_unix_ms},
+    env_policy::{EnvFor, workspace_process_env},
     error::{DaemonError, Spec002ApiError},
     projects_routes::find_agent_location,
     routes::AppState,
@@ -102,18 +106,51 @@ async fn load_agent_ro(state: &AppState, id: &AgentId) -> Result<AgentProfile, S
     }
 }
 
-async fn insert_invocation_record(db: &WorkspaceDb, inv: &InvocationRecord) {
-    let tools = serde_json::to_string(&inv.reported_tool_calls).unwrap_or_else(|_| "[]".into());
-    let kpis = serde_json::to_string(&inv.custom_kpis).unwrap_or_else(|_| "[]".into());
+fn mask_trial_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return match mask_secrets(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(bytes),
+            Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+        };
+    }
+    let mut stream = MaskedStream::default();
+    let mut out = stream.push(bytes);
+    out.extend(stream.finish());
+    if stream.take_removed() {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(bytes)
+    }
+}
+
+fn mask_trial_value(value: Value) -> Value {
+    mask_json_value(value)
+}
+
+/// The invocation row of a custom program's trial, with the names of the variables it was given
+/// and held back.
+async fn insert_invocation_record(
+    db: &WorkspaceDb,
+    inv: &InvocationRecord,
+    env_audit: &EnvAuditSummary,
+) {
+    let tools_raw = serde_json::to_string(&inv.reported_tool_calls).unwrap_or_else(|_| "[]".into());
+    let tools = mask_json_text(&tools_raw);
+    let kpis_raw = serde_json::to_string(&inv.custom_kpis).unwrap_or_else(|_| "[]".into());
+    let kpis = mask_json_text(&kpis_raw);
+    let audit = serde_json::to_string(env_audit)
+        .ok()
+        .map(|raw| mask_json_text(&raw).into_owned());
+    let reasoning = inv.reasoning_text.as_deref().map(mask_secrets);
     if let Err(e) = sqlx::query(
-        "INSERT INTO invocations (id,run_id,node_id,agent_id,iteration,is_demo,succeeded,started_at_utc_ms,duration_ms,input_tokens,output_tokens,cost_usd,incomplete_metrics,reasoning_text,reported_tool_calls_json,custom_kpis_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+        "INSERT INTO invocations (id,run_id,node_id,agent_id,iteration,is_demo,succeeded,started_at_utc_ms,duration_ms,input_tokens,output_tokens,cost_usd,incomplete_metrics,reasoning_text,reported_tool_calls_json,custom_kpis_json,env_audit_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
     )
     .bind(&inv.id).bind(inv.run_id.as_str()).bind(inv.node_id.as_str()).bind(inv.agent_id.as_str())
     .bind(i64::from(inv.iteration)).bind(i64::from(inv.is_demo)).bind(i64::from(inv.succeeded))
     .bind(inv.started_at_utc_ms).bind(i64::try_from(inv.duration_ms).unwrap_or(i64::MAX))
     .bind(i64::try_from(inv.input_tokens).unwrap_or(i64::MAX)).bind(i64::try_from(inv.output_tokens).unwrap_or(i64::MAX))
-    .bind(inv.cost_usd).bind(i64::from(inv.incomplete_metrics)).bind(inv.reasoning_text.as_deref())
-    .bind(&tools).bind(&kpis).execute(db.pool()).await
+    .bind(inv.cost_usd).bind(i64::from(inv.incomplete_metrics)).bind(reasoning.as_deref())
+    .bind(tools.as_ref()).bind(kpis.as_ref()).bind(audit).execute(db.pool()).await
     {
         tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record invocation");
     }
@@ -135,6 +172,22 @@ async fn start_custom_program_trial(
         .await
         .map_err(Spec002ApiError::from)?;
     let (source_path, model_hint, decl) = verify_approved_custom(&agent).await?;
+    // It inherits what the run environment filter passes of its declared names (kept) and of
+    // the basics it needs to start (the project's rules decide those); its audit is kept with
+    // the invocation.
+    let inherits = [custom_program_basic_env_names(), decl.env_names.clone()].concat();
+    let program = EnvFor {
+        scope: EnvScope::Agent,
+        agent_id: Some(&agent.id),
+        keep_names: &decl.env_names,
+        own_names: &[],
+        harness: None,
+        only: Some(&inherits),
+    };
+    let (catalog, registry) = (&state.environment.catalog, state.harness_registry.as_ref());
+    let root = &workspace.workspace_root;
+    let env_audit = (workspace_process_env(catalog, Some(registry), root, &program).await)
+        .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
     let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
     let (store, run_guard) = state
         .workspaces
@@ -185,7 +238,7 @@ async fn start_custom_program_trial(
     let program_req = CustomProgramRequest {
         node_id: nid.clone(),
         source_path,
-        declared_env_names: decl.env_names,
+        declared_env_names: env_audit.passed.clone(),
         timeout,
         payload: CustomProgramStdinPayload {
             kind: CustomInvocationKind::Work,
@@ -264,6 +317,11 @@ async fn start_custom_program_trial(
             error_message: None,
             stuck: None,
             moved: None,
+            kind: None,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            sub_agent_count: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {
@@ -289,15 +347,17 @@ async fn start_custom_program_trial(
                             inv.output_tokens = p.output_tokens;
                             inv.cost_usd = p.cost_usd;
                             inv.incomplete_metrics = p.incomplete_metrics;
-                            inv.reasoning_text = p.reasoning;
+                            inv.reasoning_text = p.reasoning.map(|r| mask_secrets(&r).into_owned());
                             inv.reported_tool_calls = p.tool_calls;
                             inv.custom_kpis = p.kpis;
-                            let text = p.brief.unwrap_or_else(|| {
+                            let raw_text = p.brief.unwrap_or_else(|| {
                                 serde_json::to_string(&p.data).unwrap_or_default()
                             });
+                            let text = mask_secrets(&raw_text).into_owned();
+                            let data_val = mask_trial_value(Value::Object(p.data));
                             snap.outputs.insert(
                                 PortId::from(ports::HARNESS_OUT_RESULT),
-                                FlowValue::Json(Value::Object(p.data)),
+                                FlowValue::Json(data_val),
                             );
                             snap.outputs.insert(
                                 PortId::from(ports::HARNESS_OUT_TEXT),
@@ -312,16 +372,24 @@ async fn start_custom_program_trial(
             }
             Err(e) => err_msg = Some(e.to_string()),
         }
+        let err_msg = err_msg.map(|m| mask_secrets(&m).into_owned());
         let tokens = TokenUsage {
             input_tokens: inv.input_tokens,
             output_tokens: inv.output_tokens,
         };
-        insert_invocation_record(&db, &inv).await;
+        insert_invocation_record(&db, &inv, &env_audit).await;
         snap.log_asset = if log_bytes.is_empty() {
             None
         } else {
+            let masked_log = mask_trial_bytes(&log_bytes);
             asset_store
-                .put_bytes(&log_bytes, "trial.log", AssetKind::Text, "text/plain", &nid)
+                .put_bytes(
+                    &masked_log,
+                    "trial.log",
+                    AssetKind::Text,
+                    "text/plain",
+                    &nid,
+                )
                 .await
                 .ok()
         };
@@ -369,6 +437,7 @@ async fn start_agent_trial(
             brief: req.brief,
             agent: None,
             lab: None,
+            review: None,
         })
         .await?;
     Ok((StatusCode::ACCEPTED, Json(resp)))
@@ -437,7 +506,7 @@ pub(crate) fn map_trial_bind_errors(errors: Vec<ValidationError>) -> StartRunErr
     DaemonError::Validation(errors).into()
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, DaemonError> {
+pub(crate) async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, DaemonError> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
@@ -485,7 +554,9 @@ pub(crate) async fn start_trial_repo(
         .to_owned();
     db.insert_trial_run(run_id, &meta.0, &meta.1).await?;
 
-    let sql = "SELECT t.run_id FROM trial_runs t JOIN runs r ON r.id = t.run_id ORDER BY r.started_at_ms DESC, t.rowid DESC";
+    // A review's folder is removed when it ends, so its row keeps no place among the kept ones.
+    let sql = "SELECT t.run_id FROM trial_runs t JOIN runs r ON r.id = t.run_id \
+               WHERE t.review_id IS NULL ORDER BY r.started_at_ms DESC, t.rowid DESC";
     if let Ok(ids) = sqlx::query_scalar::<_, String>(sql)
         .fetch_all(db.pool())
         .await
@@ -666,8 +737,24 @@ pub(crate) async fn store_trial_check(
                 .is_ok_and(|m| m.file_type().is_file())
         {
             let (kind, mime) = classify_file(&full);
-            if let Ok(mut h) = asset_store.put_file(&full, kind, mime, &nid).await {
-                h.filename.clone_from(rel);
+            let put = match kind {
+                AssetKind::Text | AssetKind::Code | AssetKind::Log => {
+                    match tokio::fs::read_to_string(&full).await {
+                        Ok(text) => {
+                            let masked = mask_secrets(&text);
+                            asset_store
+                                .put_bytes(masked.as_bytes(), rel, kind, mime, &nid)
+                                .await
+                        }
+                        Err(_) => asset_store.put_file(&full, kind, mime, &nid).await,
+                    }
+                }
+                AssetKind::Image | AssetKind::Video | AssetKind::Model3d | AssetKind::Binary => {
+                    asset_store.put_file(&full, kind, mime, &nid).await
+                }
+            };
+            if let Ok(mut h) = put {
+                h.filename = mask_secrets(rel).into_owned();
                 assets.push(h);
             }
         }

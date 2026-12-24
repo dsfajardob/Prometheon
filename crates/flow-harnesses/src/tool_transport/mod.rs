@@ -27,9 +27,10 @@ pub const URL_VAR: &str = "PROMETHEON_TOOL_URL";
 pub const HELPER_NAME: &str = "prometheon-tool";
 
 /// The helper subcommand of each tool the helper offers, as the agent types it.
-pub const HELPER_COMMANDS: [(&str, AgentToolName); 4] = [
+pub const HELPER_COMMANDS: [(&str, AgentToolName); 5] = [
     ("submit", AgentToolName::SubmitOutput),
     ("ask", AgentToolName::AskAgent),
+    ("ask-user", AgentToolName::AskUser),
     ("save-artifact", AgentToolName::SaveArtifact),
     ("get-artifact", AgentToolName::GetArtifact),
 ];
@@ -109,7 +110,64 @@ pub fn plan_tool_run(
     }
 }
 
+/// Pure. Wires a session chat reply to the coordinator's tool server at `url` (the full
+/// loopback URL of its MCP endpoint): one MCP server, the `prometheon-tool mcp` stdio bridge,
+/// and no other (neither the run's nor the agent's own). `None` when the harness takes no
+/// MCP server: the reply then runs without commands.
+#[must_use]
+pub fn plan_coordinator_run(
+    backend: &dyn CliHarnessBackend,
+    invocation: &AgentInvocation,
+    url: &str,
+    helper: &Path,
+) -> Option<ToolRunPlan> {
+    let mcp = McpToolTransport::new(helper.to_path_buf());
+    if !mcp.supports(&backend.harness_capabilities()) {
+        return None;
+    }
+    let base_url = String::new();
+    let mut wiring = mcp.wiring(&ToolEndpoint { base_url }, &[]);
+    (wiring.env.set).insert(URL_VAR.to_owned(), url.to_owned());
+    let mut invocation = invocation.clone();
+    invocation.mcp_servers.clone_from(&wiring.mcp_servers);
+    Some(ToolRunPlan {
+        command_line: backend.build_invocation(&invocation),
+        wiring,
+        grants: ToolGrantSet::default(),
+        transport: mcp.name(),
+    })
+}
+
 /// The folder the helper is put in front of `PATH` from.
 fn helper_dir(helper: &Path) -> Vec<PathBuf> {
     helper.parent().map(Path::to_path_buf).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_contracts::HarnessCapabilities;
+
+    #[test]
+    fn helper_commands_include_ask_user_and_emit_path_helper_prompt_note() {
+        assert_eq!(HELPER_COMMANDS.len(), 5);
+        assert!(HELPER_COMMANDS.contains(&("ask-user", AgentToolName::AskUser)));
+        assert_eq!(tool_wire_name(AgentToolName::AskUser), "ask_user");
+
+        let transport = PathHelperToolTransport::new(PathBuf::from("/opt/bin/prometheon-tool"));
+        assert!(transport.supports(&HarnessCapabilities::default()));
+        let endpoint = ToolEndpoint {
+            base_url: "http://127.0.0.1:4000".to_owned(),
+        };
+        let wiring = transport.wiring(&endpoint, &[AgentToolName::AskUser]);
+        let note = wiring
+            .prompt_note
+            .get(&AgentToolName::AskUser)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            note.contains("prometheon-tool ask-user") && note.contains("`ask_user`"),
+            "{note}"
+        );
+    }
 }

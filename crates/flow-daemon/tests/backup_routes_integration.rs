@@ -229,7 +229,7 @@ async fn daily_backup_scheduler_defaults_off_persists_and_runs_once_per_24h() ->
     std::fs::create_dir_all(&ws)?;
     std::fs::write(
         data_dir.join("settings.json"),
-        r#"{"future_key":{"keep":1}}"#,
+        r#"{"future_key":{"keep":1},"coordinator":{"agent_id":"agt_lead"}}"#,
     )?;
     let daemon = support::start_daemon_without_clis(cfg(data_dir.clone())).await?;
     let app = daemon.origin();
@@ -285,6 +285,12 @@ async fn daily_backup_scheduler_defaults_off_persists_and_runs_once_per_24h() ->
         serde_json::from_str(&std::fs::read_to_string(data_dir.join("settings.json"))?)?;
     assert!(on_disk.daily_backup.as_ref().is_some_and(|s| s.enabled));
     assert_eq!(on_disk.extra.get("future_key"), Some(&json!({"keep": 1})));
+    // The coordinator settings belong to their own route: other settings writes carry them.
+    let coordinator = on_disk
+        .coordinator
+        .as_ref()
+        .and_then(|c| c.agent_id.as_ref());
+    assert_eq!(coordinator.map(|id| id.as_str()), Some("agt_lead"));
 
     for (label, now, ran, cnt) in [
         ("initial_due", t0, true, 1_usize),

@@ -362,7 +362,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   >
                     <span className="inline-flex items-center gap-2">
                       <Pin aria-hidden="true" />
-                      <span>Default pins</span>
+                      <span>Session defaults</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}

@@ -18,32 +18,42 @@ use flow_contracts::{
     BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
     CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
     DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence,
-    OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
-    StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
-    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    EventStore, FLOW_INPUT_SOURCE, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
+    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunKeyScope,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft,
+    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
+    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig,
+    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
+    session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
+use flow_contracts::{
+    BreakRule, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
+};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
+    break_rules::eval_break_rules,
     coordinator::continuations_restarting_with_loop,
-    evaluate_added_paths, output_check_for, review_feeders,
+    evaluate_added_paths,
+    flow_context::context_snapshot,
+    output_check_for, review_feeders,
     session_engine::{
         advice::{AdviserAdvice, AdviserVerdict, advisers, yolo_may_approve},
         card_loop::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
+        cards::{
+            CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
+        },
+        custom_turns::{missing_fields, step_brief, step_input},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -52,14 +62,18 @@ use flow_engine::{
             round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
-        gates::cards_under_review,
+        gates::{EngineGate, GateStep, cards_under_review, declared_gates, gate_step},
         integration::{
             FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_blocks_duplicate, follow_up_card,
             follow_ups, integration_card, integration_due, integration_end, integration_step,
             regression_of,
         },
-        lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
+        lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
+        rounds::{
+            AfterStep, RoundPlan, StepFacts, after_step, limit_reason, resolved_repeat,
+            round_ending, round_plan,
+        },
         routing::{
             card_run_graph, checks_owners, compute_round_team, merge_round_team,
             resolve_fix_card_owner, route_of,
@@ -98,7 +112,11 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
-    run_manager::{RunLaunch, RunManager},
+    round_compaction::{compact_old_rounds, trim_turn_items},
+    round_outputs::load_checked_round_samples,
+    rounds_db::round_tokens,
+    run_manager::{PickUp, RunLaunch, RunManager},
+    secret_scan::detect_secret_pattern,
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
@@ -133,9 +151,18 @@ pub struct SessionDrivers {
     asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
     /// Chosen-not-started cards returned out of the active round, kept across driver passes.
     unselected: Arc<Unselected>,
+    /// The wait of each session between two rounds: when its next round is due, and the task
+    /// that wakes its driver then ([`Self::wake_at`]).
+    waits: Arc<Mutex<HashMap<SessionId, (i64, tokio::task::AbortHandle)>>>,
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnCardOutcome {
+    Returned,
+    StagedPendingConfirm,
+}
+
 pub(crate) enum Answer {
     Delivered(FolderDeliveryResult),
     BroughtIn(MergeOutcome),
@@ -146,9 +173,9 @@ pub(crate) enum Answer {
     CardDeleted(Result<(), DriverRefusal>),
     /// The delivery's record with its taken-back mark, or why nothing was changed.
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
-    /// The cards went back to the Backlog (put back after a take-back, or returned by a
-    /// person), or why none did.
-    Requeued(Result<(), DriverRefusal>),
+    /// The cards went back to the Backlog (put back after a take-back, returned by a person,
+    /// or staged for Board confirmation from chat), or why none did.
+    Requeued(Result<ReturnCardOutcome, DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
     /// A person's change of a card (an edit, a merge tried again) was made, or why not.
@@ -262,7 +289,12 @@ impl SessionDrivers {
                     ))
                     .await
                     {
-                        Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
+                        Ok((held, due)) => {
+                            if let Some(at) = due {
+                                drivers.wake_at(&sid, (&store, &runs), at);
+                            }
+                            held && !drivers.park(&sid, (&store, &runs), cleared)
+                        }
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
                             asks.refuse(&err.to_string());
@@ -440,6 +472,40 @@ impl SessionDrivers {
         true
     }
 
+    /// Wakes the driver of `sid` at `at` (UTC ms), when its next round is due: one wait a
+    /// session, a new time replacing the one before. It reads the wall clock every second, so a
+    /// computer that slept still wakes it on time, and it ends with the daemon, starting nothing.
+    fn wake_at(
+        &self,
+        sid: &SessionId,
+        (store, runs): (&Arc<WorkspaceStore>, &Arc<RunManager>),
+        at: i64,
+    ) {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        if (waits.get(sid)).is_some_and(|(due, task)| *due == at && !task.is_finished()) {
+            return;
+        }
+        let (me, id) = (self.clone(), sid.clone());
+        let (store, runs) = (Arc::clone(store), Arc::clone(runs));
+        let task = tokio::spawn(async move {
+            loop {
+                let left = at.saturating_sub(now_utc_ms());
+                if runs.stopping() {
+                    return;
+                }
+                if left <= 0 {
+                    break;
+                }
+                let slice = u64::try_from(left.min(1000)).unwrap_or(1000);
+                tokio::time::sleep(Duration::from_millis(slice)).await;
+            }
+            me.ensure(store, runs, id).await;
+        });
+        if let Some((_, before)) = waits.insert(sid.clone(), (at, task.abort_handle())) {
+            before.abort();
+        }
+    }
+
     /// A plan limit hold cleared: every parked session goes over its work again.
     pub fn wake_parked(&self) {
         let woken = {
@@ -478,10 +544,11 @@ fn timed_out(queue: &AskQueue, ids: &[u64]) -> Spec002ApiError {
 }
 /// Why a session in `status` does not bring a target in, if it does not: it was cancelled,
 /// stopped or failed (it has ended), or it waits for a decision or is pausing. Only
-/// `Running`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
+/// `Running`, `BetweenRounds`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
 pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'static str> {
     match status {
         SessionStatus::Running
+        | SessionStatus::BetweenRounds
         | SessionStatus::Paused
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Completed => None,
@@ -502,6 +569,7 @@ pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'stat
 pub(crate) const fn requeue_refusal(status: SessionStatus) -> Option<&'static str> {
     match status {
         SessionStatus::Running
+        | SessionStatus::BetweenRounds
         | SessionStatus::Paused
         | SessionStatus::Pausing
         | SessionStatus::NeedsYou
@@ -613,6 +681,13 @@ struct Driver {
     starts: Vec<CardStart>,
     /// Chosen-not-started cards returned out of the active round, kept across driver passes.
     unselected: Arc<Unselected>,
+    turn_progress: BTreeMap<TurnId, (u32, u32)>,
+    /// When the next round is due, while the session waits between two rounds.
+    wake_at: Option<i64>,
+    /// The break rules of the repeat the session runs (ROUND-03C).
+    rules: Vec<BreakRule>,
+    /// Why a rule or a limit ends the session: written with its end.
+    stop: Option<SessionStop>,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -683,7 +758,7 @@ const RETURNED_CUT: &str = "Stopped: the card was returned to the Backlog";
 const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longer be finished";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
-/// `true` when YOLO stopped on a plan limit.
+/// whether YOLO stopped on a plan limit, and when the next round is due if the session waits.
 async fn drive(
     store: &Arc<WorkspaceStore>,
     (runs, held, asks, unselected): (
@@ -695,7 +770,7 @@ async fn drive(
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
-) -> Result<bool, DaemonError> {
+) -> Result<(bool, Option<i64>), DaemonError> {
     let Some(mut d) = Box::pin(Driver::rebuild(
         store,
         (runs, held, asks, unselected),
@@ -705,14 +780,14 @@ async fn drive(
     .await?
     else {
         asks.refuse("this session has no flow to drive");
-        return Ok(false);
+        return Ok((false, None));
     };
     let passed = Box::pin(d.pass(ready)).await;
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
     }
-    passed.map(|()| d.limit_held)
+    passed.map(|()| (d.limit_held, d.wake_at))
 }
 
 impl Driver {
@@ -726,6 +801,7 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            self.sync_auto_answers(halt).await?;
             if halt != Some(Halt::Ended) {
                 Box::pin(self.apply_pending_send_backs()).await?;
             }
@@ -769,6 +845,8 @@ impl Driver {
             // A step checker that ends records its check; the pass ends with no run and no
             // checker left.
             let waits_check = self.running.is_empty() && !self.checking.is_empty();
+            let auto_on = self.runs.coordinator_runs().auto_busy(&self.sid, None);
+            let waits_auto = self.running.is_empty() && self.checking.is_empty() && auto_on;
             // A per-card run's loop moves its card: its events are read live, and read again
             // from the store after a lag (subscribed first, so nothing falls between).
             if self.rounds.is_none()
@@ -780,7 +858,7 @@ impl Driver {
             }
             ready.take().map(|tx| tx.send(()));
             let joined = tokio::select! {
-                joined = self.running.join_next(), if !waits_check => joined,
+                joined = self.running.join_next(), if !waits_check && !waits_auto => joined,
                 Some(checked) = self.checking.join_next() => {
                     let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
                     Box::pin(self.checked(checked)).await?;
@@ -836,8 +914,12 @@ impl Driver {
                 Box::pin(self.finish_run(key.clone(), result)).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
-                let open = unit
-                    .is_some_and(|u| !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed));
+                let open = unit.is_some_and(|u| {
+                    !matches!(
+                        u.phase,
+                        UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Asked
+                    )
+                });
                 if open && self.sync().await? == Some(Halt::Paused) {
                     let text = "Paused before its output was checked";
                     let end = Some(AttemptEnd::Drained);
@@ -871,6 +953,20 @@ impl Driver {
             None => None,
         };
         let cancelled = matches!(result, Ok(d) if d.summary.status == RunStatus::Cancelled);
+        if cancelled
+            && let Some(run_id) = &run_id
+            && !run_pending_question_nodes(
+                self.store.db(),
+                &self.sid,
+                &key.turn_id,
+                key.card_id.as_ref(),
+                run_id,
+            )
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
         let session = self.store.db().get_session(&self.sid, None).await?;
         let Some(session) = session.filter(|_| cancelled) else {
             return Ok(None);
@@ -990,7 +1086,9 @@ impl Driver {
     /// skipped.
     async fn wrap_up(&mut self) -> Result<(), DaemonError> {
         let planned: BTreeSet<_> = self.state.turns.iter().map(|t| t.turn_id.clone()).collect();
+        let mut skip_evs = Vec::new();
         self.try_edit(|s| {
+            skip_evs.clear();
             if !finished_by_user(s) {
                 return Ok(false);
             }
@@ -999,16 +1097,27 @@ impl Driver {
                 planned.contains(&t.id)
                     && !matches!(t.status, TurnStatus::Done | TurnStatus::Skipped)
             };
-            let mut skipped = false;
             for turn in s.turns.iter_mut().filter(open) {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
                 let text = "Skipped: the session was finished".to_owned();
+                skip_evs.push(mk_skip_ev(turn, text.clone()));
                 turn.activity.push(make_turn_activity_item(text, now));
-                skipped = true;
             }
-            Ok(skipped)
+            Ok(!skip_evs.is_empty())
         })
-        .await
+        .await?;
+        for ev in skip_evs {
+            self.event(ev, None).await?;
+        }
+        // Stopped now: the round it cut ends as stopped once its runs are recorded.
+        let cut_round = self.ended == Some(SessionStatus::Stopped)
+            && !self.state.stopped
+            && self.state.repeating().is_some()
+            && self.state.ended_round != Some(self.state.round);
+        if cut_round {
+            Box::pin(self.close_round(self.state.round, RoundEnding::Stopped, None)).await?;
+        }
+        Ok(())
     }
 
     /// The review gates the run of `key` still waited at close: their run ended.
@@ -1084,6 +1193,14 @@ impl Driver {
         let Some(run_id) = self.run_ids.get(key) else {
             return Ok(None);
         };
+        self.sent_back_at(run_id).await
+    }
+
+    /// The review node gate that sent the run `run_id` back, if any, with the person's note.
+    async fn sent_back_at(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<(OpenGate, String)>, DaemonError> {
         let db = self.store.db();
         let decisions = db.list_gate_decisions(&self.sid).await?;
         let gates = db.list_gates(Some(&self.sid)).await?;
@@ -1101,6 +1218,46 @@ impl Driver {
             Some((g, note))
         });
         Ok(found)
+    }
+
+    /// Whether the attempt `of` (as [`Self::attempt_record`] gives it) is asked again after a
+    /// plain failure, so its run goes on from the recorded nodes whose answer still holds: the
+    /// attempt before it failed in this round without being cut (a cut one picks up from its
+    /// whole checkpoint), and no try of its revision was sent back at a review node. A send-back
+    /// there keeps the revision, and an empty note hashes like none: work recorded before it
+    /// would be taken again, so every later try of that revision runs whole.
+    async fn after_plain_failure(
+        &self,
+        of: &SessionCheckpoint,
+        checkpoints: &[SessionCheckpoint],
+    ) -> Result<bool, DaemonError> {
+        let mut tries: Vec<_> = (checkpoints.iter())
+            .filter(|c| c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round)
+            .filter(|c| c.attempt < of.attempt)
+            .collect();
+        tries.sort_by_key(|c| c.attempt);
+        let Some(before) = tries.last() else {
+            return Ok(false);
+        };
+        let legacy =
+            (before.error.as_deref()).is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        if before.attempt.saturating_add(1) != of.attempt
+            || before.round != Some(self.state.round)
+            || before.state != Cp::Failed
+            || before.ended_by.is_some()
+            || legacy
+        {
+            return Ok(false);
+        }
+        let revision = (tries.iter().rev())
+            .take_while(|c| !matches!(c.state, Cp::Succeeded | Cp::Skipped))
+            .filter_map(|c| c.run_id.as_ref());
+        for run_id in revision {
+            if self.sent_back_at(run_id).await?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// An attempt whose run was sent back at a review node: the steps that feed the review run
@@ -1177,7 +1334,9 @@ impl Driver {
         self.store.db().save_checkpoint(&cp).await?;
         self.state
             .units
-            .insert(slot, checkpoint_unit(&cp, unit.seq));
+            // `false`: only a unit that waits for no answer is given its next attempt here; one
+            // that waits would start again at once.
+            .insert(slot, checkpoint_unit(&cp, unit.seq, false));
         Ok(())
     }
 
@@ -1216,6 +1375,9 @@ impl Driver {
                 self.settings = Some(settings);
             }
         }
+        if let Some(end) = Box::pin(self.rules_and_limits(&session)).await? {
+            return Ok(vec![end]);
+        }
         let commands = match self.settings.clone().filter(|_| session.yolo_enabled) {
             None => {
                 // YOLO off: a plan limit it saw earlier parks nothing.
@@ -1231,6 +1393,108 @@ impl Driver {
             self.edit(|_| {}).await?;
         }
         Ok(commands)
+    }
+
+    /// Break rules and limits between two steps of a session that repeats (ROUND-03C), only
+    /// when its plan has a rule or a limit. Read from what is stored (the values its steps
+    /// returned this round and the round before, its turns' tokens, its time since it was
+    /// created, pauses included), so a restart loses nothing: the same rule decides again.
+    /// Nothing is checked while a step runs or has not completed yet (its check or its gate),
+    /// so a limit never cuts a step. A rule that ends the round logs `RoundEnded` with its
+    /// reason and the engine moves on from it; a rule that ends the session, or a limit, also
+    /// gives the end to carry out, its reason written with it.
+    async fn rules_and_limits(
+        &mut self,
+        session: &Session,
+    ) -> Result<Option<EngineCommand>, DaemonError> {
+        let state = &self.state;
+        let Some(plan) =
+            (state.repeating().copied()).filter(|p| checks_between_steps(p, &self.rules))
+        else {
+            return Ok(None);
+        };
+        let round = state.round;
+        let completing = (state.turns.iter()).any(|t| state.turn_done(t) && !state.is_completed(t));
+        let busy = !self.running.is_empty() || !self.checking.is_empty();
+        let Some(number) = NonZeroU32::new(round).filter(|_| !completing && !busy) else {
+            return Ok(None);
+        };
+        let round_over = state.turns.iter().all(|t| state.is_completed(t));
+        let stop_after_asked = state.stop_after.is_some()
+            || (session.repeat_state.as_ref()).is_some_and(|r| r.stop_after_round.is_some());
+        let rule = if self.rules.is_empty() {
+            None
+        } else {
+            let db = self.store.db();
+            let now = Box::pin(load_checked_round_samples(db, &self.graph, session, number));
+            let now = now.await?;
+            let before = match NonZeroU32::new(round.saturating_sub(1)) {
+                Some(r) => {
+                    Box::pin(load_checked_round_samples(db, &self.graph, session, r)).await?
+                }
+                None => Vec::new(),
+            };
+            let snapshot = context_snapshot(&session.brief, number, &now, &before);
+            eval_break_rules(&self.rules, &snapshot)
+        };
+        let tokens = (session.turns.iter())
+            .map(|t| (t.tokens.input_tokens).saturating_add(t.tokens.output_tokens))
+            .fold(0, u64::saturating_add);
+        let since = now_utc_ms().saturating_sub(session.created_at_utc_ms);
+        let usage = GuardUsage {
+            round,
+            tokens,
+            elapsed_ms: u64::try_from(since).unwrap_or(0),
+        };
+        let facts = StepFacts {
+            rule,
+            round_over,
+            usage,
+            stop_after_asked,
+        };
+        let (ending, reason, end) = match after_step(&plan, round, &facts) {
+            AfterStep::GoOn => return Ok(None),
+            AfterStep::EndRound { reason } => (RoundEnding::EndedByRule, reason, None),
+            AfterStep::EndSession {
+                status,
+                cause,
+                reason,
+            } => {
+                let ending = match cause {
+                    StopCause::Rule { .. } => RoundEnding::EndedByRule,
+                    StopCause::Limit { .. } | StopCause::User { .. } | StopCause::Gate
+                        if round_over =>
+                    {
+                        round_ending(&self.state, round)
+                    }
+                    StopCause::Limit { .. } | StopCause::User { .. } | StopCause::Gate => {
+                        RoundEnding::Stopped
+                    }
+                };
+                (ending, Some(reason), Some((status, cause)))
+            }
+        };
+        let reason = reason.as_deref().map(stored_reason);
+        // A round that completed says no reason of its own; the session's stop does.
+        let said = reason.clone().filter(|_| ending != RoundEnding::Completed);
+        if self.state.ended_round != Some(round) {
+            Box::pin(self.close_round(round, ending, said)).await?;
+        }
+        let Some((status, cause)) = end else {
+            return Ok(None);
+        };
+        // Where it stopped: the last step that completed in this round.
+        let last = (self.state.turns.iter().rev())
+            .find(|t| self.state.completed_this_round(&t.turn_id))
+            .map(|t| t.turn_id.clone());
+        self.stop = Some(SessionStop {
+            cause,
+            round,
+            turn_id: last,
+            reason: reason.unwrap_or_default(),
+            at_utc_ms: now_utc_ms(),
+        });
+        Ok(Some(EngineCommand::EndSession { status }))
     }
 
     /// When any adviser of the gated step `turn_id` rejects `card_id` on its latest run this
@@ -1433,6 +1697,11 @@ impl Driver {
                     continue;
                 };
                 let gate = (self.state.gates.iter()).find(|g| &g.gate.gate_id == gate_id);
+                // Only the person passes a step that waits for them, whatever YOLO allows.
+                if gate.is_some_and(|g| g.gate.kind == GateKind::PreTurnWaitForMe) {
+                    tracing::warn!(session = %self.sid, gate = %gate_id, "YOLO left a Wait for me gate");
+                    continue;
+                }
                 let reviewed = gate.map(|g| cards_under_review(&self.state, &g.gate));
                 let (id, decision) = (gate_id.clone(), decision.clone());
                 let by = Actor::System;
@@ -1505,7 +1774,45 @@ impl Driver {
                         .await?;
                 }
             }
-            return Ok(out.commands);
+            let mut cmds = out.commands;
+            use EngineCommand as EC;
+            use flow_engine::session_engine::yolo::askings_to_auto_answer;
+            let end = cmds
+                .iter()
+                .any(|c| matches!(c, EC::EndSession { .. } | EC::FinishSession));
+            if !end && settings.auto_answer_questions == Some(true) {
+                let pend = db.list_pending_questions(Some(&self.sid)).await?;
+                if !pend.is_empty() {
+                    let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                    let rset: BTreeSet<_> = rmap.keys().cloned().collect();
+                    let ask = askings_to_auto_answer(&pend, settings, &rset);
+                    let cr = self.runs.coordinator_runs();
+                    if !ask.is_empty() || cr.auto_busy(&self.sid, None) {
+                        let u = &flow_contracts::QuestionTarget::User;
+                        let busy =
+                            |id: &String| cr.auto_busy(&self.sid, Some(id)) || ask.contains(id);
+                        cmds.retain(|c| {
+                            if let EC::Hold {
+                                turn_id: Some(t),
+                                reason: HoldReason::Answers(_),
+                            } = c
+                            {
+                                pend.iter()
+                                    .any(|q| &q.turn_id == t && rmap.get(&q.id) == Some(u))
+                                    || !pend
+                                        .iter()
+                                        .any(|q| &q.turn_id == t && busy(&q.invocation_id))
+                            } else {
+                                !matches!(c, EC::BlockSession { .. })
+                            }
+                        });
+                    }
+                    for invocation_id in ask.into_iter().rev() {
+                        cmds.insert(0, EC::DispatchAutoAnswer { invocation_id });
+                    }
+                }
+            }
+            return Ok(cmds);
         }
     }
 
@@ -1607,8 +1914,12 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
-        // Each turn runs the step it was launched for ([`turn_steps`]).
-        let steps = &snap.flow.turns;
+        // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
+        // it: an entry for a node that is off narrows what stands in for it, its checker's too.
+        let steps = graph
+            .ui_meta
+            .as_ref()
+            .map_or(&snap.flow.turns, |m| &m.turns);
         let mut planned = Vec::new();
         for (turn, step) in turn_steps(&session.turns, steps) {
             match step {
@@ -1617,14 +1928,12 @@ impl Driver {
                 }
                 Some(_) if turn.status == TurnStatus::Skipped => {}
                 Some(step) => {
-                    // "Wait for me" on a turn asks the user before it starts, unless its step
-                    // already declares a gate of its own.
+                    // "Wait for me" on a turn asks the person before its step starts in every
+                    // round, unless the step declares a gate of its own (the launch ticks it
+                    // for those). A step that waits in the flow waits whatever the tick says.
                     let mut step = step.clone();
                     if turn.human_gate && step.gate.is_none() {
-                        step.gate = Some(StepGateDef {
-                            kind: GateKind::PreTurnWaitForMe,
-                            prompt: None,
-                        });
+                        step.wait_for_me = Some(true);
                     }
                     planned.push(PlannedTurn {
                         turn_id: turn.id.clone(),
@@ -1635,7 +1944,14 @@ impl Driver {
         }
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
+        // The start's repeat replaces the flow's whole; a flow that repeats counts its rounds
+        // from it only.
+        let repeat = resolved_repeat(snap.flow.repeat.as_ref(), snap.repeat.as_ref());
+        let rules = (repeat.and_then(|r| r.rules.clone())).unwrap_or_default();
+        let repeat = repeat.map(round_plan);
+        let max_rounds = repeat.map_or(max_rounds, |plan| plan.max_rounds);
         let mut state = SessionState::new(planned, max_rounds);
+        state.repeat = repeat;
         state.set_integration_from_graph(&graph);
         state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
@@ -1666,9 +1982,41 @@ impl Driver {
                 log.push(event);
             }
         }
+        let (mut logged_skips, mut turn_progress) = (BTreeSet::new(), BTreeMap::new());
+        for e in &log {
+            if let SessionEvent::TurnSkipped { turn_id, .. } = e {
+                logged_skips.insert(turn_id.clone());
+            } else if let SessionEvent::RoundStarted { .. } = e {
+                turn_progress.clear();
+            } else if let SessionEvent::TurnProgress {
+                turn_id,
+                done,
+                total,
+            } = e
+            {
+                turn_progress.insert(turn_id.clone(), (*done, *total));
+            }
+        }
+        for t in session
+            .turns
+            .iter()
+            .filter(|t| t.status == TurnStatus::Skipped && !logged_skips.contains(&t.id))
+        {
+            let r = t
+                .activity
+                .last()
+                .map_or_else(|| "Skipped".into(), |a| a.text.clone());
+            seen = db
+                .event_store()
+                .append(NewEvent::session(sid.clone(), None, mk_skip_ev(t, r)))
+                .await?
+                .seq;
+        }
         // A session reopened after it finished (`SessionReopened`) has not ended.
         let logged = logged_rounds(&log);
         state.round = logged.round;
+        (state.ended_round, state.stop_after) = (logged.ended_round, logged.stop_after);
+        state.failed_in_a_row = logged.failed_in_a_row;
         // A turn completes in the round its log says; one a person marked done, in this one.
         for turn in session
             .turns
@@ -1758,10 +2106,8 @@ impl Driver {
         for (mut gate, _) in gates.filter(|(g, open)| {
             g.closed_note.is_none() && (!*open || gate_closed_by(&session, g).is_none())
         }) {
-            state.round = opened_in
-                .get(&gate.gate_id)
-                .copied()
-                .unwrap_or(logged.round);
+            // A gate with no logged opening never passes this round's step: round 0.
+            state.round = opened_in.get(&gate.gate_id).copied().unwrap_or(0);
             gate.version = NonZeroU32::MIN;
             let gate_id = gate.gate_id.clone();
             let decided = decisions.iter().filter(|d| d.gate_id == gate_id);
@@ -1833,11 +2179,34 @@ impl Driver {
         // The attempt before the latest one of each unit: the run a paused session's restart
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
+        let mut latest_run: BTreeMap<UnitSlot, RunId> = BTreeMap::new();
+        let question_runs = session_question_runs(db, sid).await?;
+        let mut contracts_of: Option<BTreeMap<AgentId, OutputContract>> = None;
+        let kept = kept_attempts(&checkpoints);
         for (seq, mut cp) in (0u64..).zip(checkpoints) {
+            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            if let Some(run_id) = &cp.run_id {
+                latest_run.insert(slot.clone(), run_id.clone());
+            }
+            let slot_run_asked = latest_run
+                .get(&slot)
+                .is_some_and(|r| question_runs.has_pending(&slot.0, slot.1.as_ref(), r));
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
+                && usize::try_from(seq).is_ok_and(|at| kept.contains(&at))
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
-                keep_outputs(&mut entry, &details);
+                let step = state.turn(&cp.turn_id).map(|t| &t.step);
+                if contracts_of.is_none() && step_needs_agent_contracts(&graph, step) {
+                    let root = &store.paths().workspace_root;
+                    contracts_of = Some(
+                        Box::pin(runs.agent_contracts(root))
+                            .await
+                            .unwrap_or_default(),
+                    );
+                }
+                let empty = BTreeMap::new();
+                let contracts = contracts_of.as_ref().unwrap_or(&empty);
+                keep_outputs(&mut entry, &graph, step, contracts, &details);
             }
             if let (Cp::Succeeded, Some(approved)) = (cp.state, cp.verdict_approved) {
                 let key = UnitKey {
@@ -1860,18 +2229,44 @@ impl Driver {
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
-                        cp.error = Some(RUN_GONE.to_owned());
-                        cp.ended_by = Some(AttemptEnd::Shutdown);
+                        if !slot_run_asked {
+                            cp.error = Some(RUN_GONE.to_owned());
+                            cp.ended_by = Some(AttemptEnd::Shutdown);
+                        }
                         cp.updated_at_utc_ms = now_utc_ms();
                         db.save_checkpoint(&cp).await?;
                     }
                 }
             }
-            let unit = checkpoint_unit(&cp, seq);
-            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            let asked = cp.state != Cp::Running && slot_run_asked;
+            let unit = checkpoint_unit(&cp, seq, asked);
             state.units.insert(slot.clone(), unit);
             if let Some(before) = latest.insert(slot.clone(), cp) {
                 previous.insert(slot, before);
+            }
+        }
+        for (slot, cp) in &latest {
+            let needs_pending = cp.state != Cp::Pending
+                && cp.state != Cp::Running
+                && latest_run
+                    .get(slot)
+                    .is_some_and(|r| question_runs.has_pending(&slot.0, slot.1.as_ref(), r));
+            if needs_pending {
+                db.save_checkpoint(&SessionCheckpoint {
+                    session_id: sid.clone(),
+                    turn_id: slot.0.clone(),
+                    card_id: slot.1.clone(),
+                    attempt: cp.attempt.saturating_add(1),
+                    state: Cp::Pending,
+                    run_id: None,
+                    output_validation: Vec::new(),
+                    error: None,
+                    verdict_approved: None,
+                    ended_by: None,
+                    round: cp.round,
+                    updated_at_utc_ms: now_utc_ms(),
+                })
+                .await?;
             }
         }
         let mut merge_repairs = BTreeMap::new();
@@ -1933,6 +2328,10 @@ impl Driver {
             rounds: None,
             starts: Vec::new(),
             unselected: Arc::clone(unselected),
+            turn_progress,
+            wake_at: None,
+            rules,
+            stop: None,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -2074,9 +2473,11 @@ impl Driver {
                 .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
             let gone = interrupted.ended_by.is_some() || legacy;
             // Its next attempt picks up what the stopped run finished, and its cut work.
-            if let Some(from) = (interrupted.run_id.clone())
-                .filter(|_| asked_again && interrupted.state == Cp::Failed && gone)
-            {
+            if let Some(from) = (interrupted.run_id.clone()).filter(|from| {
+                asked_again
+                    && interrupted.state == Cp::Failed
+                    && (gone || question_runs.ever_asked(from))
+            }) {
                 driver.picks_up.insert(slot.clone(), from);
             }
             let Some(run_id) = interrupted.run_id.clone().filter(|_| {
@@ -2239,6 +2640,8 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
+            // The round before ends in the log before this one starts.
+            Box::pin(self.end_round(round.saturating_sub(1))).await?;
             Box::pin(self.record_round_dashboard(round.saturating_sub(1))).await;
             let round_end = round_integrated_trigger(&self.state);
             Box::pin(self.deliver_when_due(&[round_end])).await;
@@ -2253,13 +2656,133 @@ impl Driver {
             off_round_node_ids: Vec::new(),
             ..self.round_team(&self.session().await?)
         };
+        // In a session that repeats every step runs again: it shows Pending, and its time
+        // counts from its start in this round.
+        let repeats = self.state.repeating().is_some() && round > 1;
+        let again: BTreeSet<TurnId> = (self.state.turns.iter())
+            .filter(|_| repeats)
+            .map(|t| t.turn_id.clone())
+            .collect();
+        self.wake_at = None;
         self.edit(|s| {
             s.current_round = round;
             s.round_team = Some(team.clone());
+            if let Some(repeat) = &mut s.repeat_state {
+                repeat.next_round_at_utc_ms = None;
+            }
             settle_running(s);
+            let now = now_utc_ms();
+            for turn in s.turns.iter_mut().filter(|t| again.contains(&t.id)) {
+                apply_turn_status_transition(turn, TurnStatus::Pending, now);
+                (turn.started_at_utc_ms, turn.ended_at_utc_ms) = (None, None);
+                turn.duration_ms = 0;
+                turn.agents.iter_mut().for_each(|a| a.duration_ms = 0);
+            }
         })
         .await?;
-        self.event(SessionEvent::RoundStarted { round }, None).await
+        self.turn_progress.clear();
+        if let Some(number) = NonZeroU32::new(round) {
+            let db = self.store.db();
+            db.open_session_round(&self.sid, number, now_utc_ms())
+                .await?;
+        }
+        self.event(SessionEvent::RoundStarted { round }, None)
+            .await?;
+        Box::pin(self.compact_rounds(round)).await
+    }
+
+    /// In a session that repeats, old rounds keep one line and the session the turn items of
+    /// its last rounds only ([`crate::round_compaction`]). A compaction that fails is done again
+    /// when the next round starts.
+    async fn compact_rounds(&self, round: u32) -> Result<(), DaemonError> {
+        if self.state.repeating().is_none() {
+            return Ok(());
+        }
+        let compacted = compact_old_rounds(&self.store, self.runs.data_dir(), &self.sid, round);
+        match Box::pin(compacted).await {
+            Ok(Some(before)) => {
+                (self.try_edit(|s| Ok(trim_turn_items(&mut s.turns, before)))).await
+            }
+            Ok(None) => Ok(()),
+            Err(err) => {
+                tracing::warn!(session = %self.sid, round, error = %err,
+                    "old rounds were not compacted; the next round tries again");
+                Ok(())
+            }
+        }
+    }
+
+    /// Ends `round`, the current one, as the state says it ended ([`Self::close_round`]).
+    async fn end_round(&mut self, round: u32) -> Result<(), DaemonError> {
+        let ending = round_ending(&self.state, round);
+        self.close_round(round, ending, None).await
+    }
+
+    /// Ends `round`, the current one, as `ending` (for `reason`, already masked): its row is
+    /// closed with the tokens its runs used, then `RoundEnded` is logged and applied, once.
+    async fn close_round(
+        &mut self,
+        round: u32,
+        ending: RoundEnding,
+        reason: Option<String>,
+    ) -> Result<(), DaemonError> {
+        let Some(number) = NonZeroU32::new(round).filter(|_| self.state.round == round) else {
+            return Ok(());
+        };
+        let db = self.store.db();
+        let tokens = round_tokens(db, &self.sid, round).await?;
+        let closed = (ending, reason.as_deref());
+        db.close_session_round(&self.sid, number, now_utc_ms(), closed, tokens)
+            .await?;
+        if self.state.ended_round != Some(round) {
+            let logged = SessionEvent::RoundEnded {
+                round,
+                ending,
+                reason,
+            };
+            self.event(logged, None).await?;
+            self.apply(EngineEvent::RoundEnded { round, ending })?;
+        }
+        Ok(())
+    }
+
+    /// Holds back `round` of a session that repeats (`Some`: no round started). A stop the
+    /// person asked for after the round that ended is applied first (`Some(true)`: decided
+    /// again). Before its planned time, the end of the round before plus the wait, the session
+    /// is between rounds: that round closes, the time is stored once and the driver is woken
+    /// then (`Some(false)`). `None`: the round starts now.
+    async fn hold_round(&mut self, round: u32) -> Result<Option<bool>, DaemonError> {
+        let Some(delay) = (self.state.repeating().map(|p| p.delay_ms)).filter(|_| round > 1) else {
+            return Ok(None);
+        };
+        let session = self.session().await?;
+        let repeat = session.repeat_state.unwrap_or_default();
+        if let Some(after) = repeat
+            .stop_after_round
+            .filter(|_| self.state.stop_after.is_none())
+        {
+            self.apply(EngineEvent::StopAsked { round: after.get() })?;
+            return Ok(Some(true));
+        }
+        let at = match repeat.next_round_at_utc_ms {
+            Some(at) => at,
+            None if delay == 0 => return Ok(None),
+            None => {
+                // The round that ended closes now: the wait counts from its end.
+                Box::pin(self.end_round(round.saturating_sub(1))).await?;
+                now_utc_ms().saturating_add(i64::try_from(delay).unwrap_or(i64::MAX))
+            }
+        };
+        if at <= now_utc_ms() {
+            return Ok(None);
+        }
+        if session.status != SessionStatus::BetweenRounds || repeat.next_round_at_utc_ms.is_none() {
+            // The status follows the stored time ([`edit_session_logged`]).
+            self.edit(|s| s.repeat_state.get_or_insert_default().next_round_at_utc_ms = Some(at))
+                .await?;
+        }
+        self.wake_at = Some(at);
+        Ok(Some(false))
     }
 
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
@@ -2271,12 +2794,22 @@ impl Driver {
             return Box::pin(self.block_waiting(card_id)).await;
         }
         match command {
-            EngineCommand::StartRound { round } => Box::pin(self.start_round(round)).await?,
+            EngineCommand::StartRound { round } => {
+                if let Some(decided) = Box::pin(self.hold_round(round)).await? {
+                    return Ok(decided);
+                }
+                Box::pin(self.start_round(round)).await?;
+            }
             EngineCommand::StartTurn {
                 key,
                 step_id,
                 round,
             } => {
+                if self.waits_unasked(&key.turn_id) {
+                    let (sid, turn) = (&self.sid, &key.turn_id);
+                    tracing::warn!(session = %sid, turn = %turn, "a step that waits for the person was asked to start before its gate passed");
+                    return Ok(false);
+                }
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
@@ -2303,6 +2836,7 @@ impl Driver {
                     self.clear_qa(&key).await?;
                 }
                 self.event(event, None).await?;
+                Box::pin(self.sync_turn_progress()).await?;
                 let slot = (key.turn_id.clone(), key.card_id.clone());
                 let repair = match self.merge_repairs.remove(&slot) {
                     Some(repair) => Some(repair),
@@ -2381,12 +2915,22 @@ impl Driver {
                 }
                 return Ok(false);
             }
+            EngineCommand::DispatchAutoAnswer { invocation_id } => {
+                return Box::pin(self.dispatch_auto_answer(invocation_id)).await;
+            }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
+                    Box::pin(self.end_round(self.state.round)).await?;
+                    let stop = (self.stop.take())
+                        .or_else(|| session_stop(&self.state, status, now_utc_ms()));
                     // Stopped at a gate: the turn that waited for the decision waits no more.
                     let stopped = status == SessionStatus::Stopped;
                     self.edit(|s| {
+                        s.stop = stop.clone().or_else(|| s.stop.take());
+                        if let Some(repeat) = &mut s.repeat_state {
+                            repeat.next_round_at_utc_ms = None;
+                        }
                         settle_running(s);
                         let now = now_utc_ms();
                         let waiting = s
@@ -2420,6 +2964,10 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    Box::pin(self.end_round(self.state.round)).await?;
+                    // Before the session reads as completed: whoever sees "Completed" also
+                    // finds the last round's dashboard points.
+                    self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
@@ -2434,7 +2982,6 @@ impl Driver {
                         }
                     })
                     .await?;
-                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = round_integrated_trigger(&self.state);
@@ -2538,10 +3085,18 @@ impl Driver {
         card_id: Option<CardId>,
     ) -> Result<(), DaemonError> {
         let step = self.step(&turn_id)?;
-        let prompt = step
-            .gate
-            .and_then(|g| g.prompt)
-            .unwrap_or_else(|| format!("Decide on '{}' before the session goes on", step.title));
+        // The gate before a step asks in its own words, never in those of the gate after it.
+        let wait = kind == GateKind::PreTurnWaitForMe;
+        let own = (step.gate).filter(|g| !wait || g.kind == GateKind::PreTurnWaitForMe);
+        let prompt = match own.and_then(|g| g.prompt) {
+            Some(prompt) => prompt,
+            None if wait => format!(
+                "'{}' waits for you before it starts. Continue lets this step run for this \
+                 round, every card and every rerun; Stop here ends the session",
+                step.title
+            ),
+            None => format!("Decide on '{}' before the session goes on", step.title),
+        };
         let gate = OpenGate {
             gate_id: GateId::new(generate_prefixed_ulid("gat")),
             session_id: self.sid.clone(),
@@ -2792,19 +3347,128 @@ impl Driver {
         } else if let SessionCommand::TakeBack { delivery_id } = command {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
-            Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
-        } else if let SessionCommand::ReturnCard { card_id, comment } = command {
-            Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
+            let outcome = self
+                .requeue_taken_back(card_ids)
+                .await?
+                .map(|()| ReturnCardOutcome::Returned);
+            Ok(Answer::Requeued(outcome))
+        } else if let SessionCommand::ReturnCard {
+            card_id,
+            comment,
+            from_chat,
+        } = command
+        {
+            Ok(Answer::Requeued(
+                self.return_card(&card_id, comment, from_chat == Some(true))
+                    .await?,
+            ))
         } else if let SessionCommand::EditCard { .. } | SessionCommand::MergeCard { .. } = command {
             self.change_card(command).await
         } else if let SessionCommand::DeliveryTimingChanged = command {
             Box::pin(self.deliver_when_due(&[DeliveryTrigger::TimingChanged])).await;
+            Ok(Answer::TimingApplied)
+        } else if let SessionCommand::ResumeAfterQuestions {
+            turn_id,
+            card_id,
+            node_id: _,
+        } = command
+        {
+            self.resume_after_questions(turn_id, card_id).await?;
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    async fn resume_after_questions(
+        &mut self,
+        turn_id: TurnId,
+        card_id: Option<CardId>,
+    ) -> Result<(), DaemonError> {
+        let is_asked = self
+            .state
+            .current_unit(&turn_id, card_id.as_ref())
+            .is_some_and(|u| u.phase == UnitPhase::Asked);
+        if !is_asked {
+            return Ok(());
+        }
+        let pending = self
+            .store
+            .db()
+            .list_pending_questions(Some(&self.sid))
+            .await?;
+        if pending
+            .iter()
+            .any(|q| q.turn_id == turn_id && q.card_id == card_id)
+        {
+            return Ok(());
+        }
+        self.apply(EngineEvent::QuestionsAnswered {
+            turn_id: turn_id.clone(),
+            card_id: card_id.clone(),
+        })?;
+        self.next_attempt((turn_id, card_id)).await
+    }
+
+    async fn auto_answer_on(&self, s: &Session) -> Result<bool, DaemonError> {
+        use flow_engine::check_coordinator_session_eligibility as elig;
+        if self.runs.stopping()
+            || !s.yolo_enabled
+            || elig(s.status, s.pause_reason.as_ref()).is_err()
+        {
+            return Ok(false);
+        }
+        let db = self.store.db();
+        let c = match &self.settings {
+            Some(c) => Some(c.clone()),
+            None => db.event_store().latest_settings(&self.sid).await?,
+        };
+        Ok(c.is_some_and(|c| c.auto_answer_questions == Some(true)))
+    }
+
+    async fn sync_auto_answers(&mut self, halt: Option<Halt>) -> Result<(), DaemonError> {
+        use flow_contracts::QuestionTarget::Agent;
+        if halt.is_some() {
+            self.runs.coordinator_runs().cut_auto_answers(&self.sid);
+        } else if let Some(s) = self.store.db().get_session(&self.sid, None).await?
+            && self.auto_answer_on(&s).await?
+        {
+            let db = self.store.db();
+            let mut pend = db.list_pending_questions(Some(&self.sid)).await?;
+            if !pend.is_empty() {
+                let rmap = crate::questions_db::session_routed_questions(db, &self.sid).await?;
+                let cr = self.runs.coordinator_runs();
+                pend.retain(|q| {
+                    matches!(rmap.get(&q.id), Some(Agent { .. }))
+                        && !cr.auto_busy(&self.sid, Some(&q.invocation_id))
+                });
+                let why = "Auto-answer run was interrupted before finishing.";
+                crate::questions_db::record_default_fallback(&self.store, &s, &pend, why).await?;
+            }
+        }
+        if halt.is_none() {
+            let slots: Vec<_> = self.state.units.keys().cloned().collect();
+            for (tid, cid) in slots {
+                self.resume_after_questions(tid, cid).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_auto_answer(&mut self, inv: String) -> Result<bool, DaemonError> {
+        use crate::coordinator_runner::dispatch_auto_answer as run;
+        let Some(_guard) = self.may_start().await? else {
+            return Ok(false);
+        };
+        let s = self.session().await?;
+        if !self.auto_answer_on(&s).await? {
+            return Ok(false);
+        }
+        let asks = Arc::clone(&self.asks);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || asks.wake.notify_one());
+        run(&self.runs, &self.store, &s, inv, self.limit_held, wake).await
     }
 
     /// A person returns the card to the Backlog ([`check_move`] from its stored column, or out
@@ -2818,11 +3482,52 @@ impl Driver {
         &mut self,
         card_id: &CardId,
         comment: Option<String>,
-    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        from_chat: bool,
+    ) -> Result<Result<ReturnCardOutcome, DriverRefusal>, DaemonError> {
         let session = self.session().await?;
         let card = session.cards.iter().find(|c| &c.id == card_id);
         let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
         let run = (!is_ended(session.status)).then_some(&self.state);
+        if from_chat {
+            let kind = card.kind.unwrap_or_default();
+            let has_live_run = (self.run_ids.iter())
+                .any(|(k, r)| k.card_id.as_ref() == Some(card_id) && self.live.contains(r));
+            let has_running_work = !is_ended(session.status)
+                && (card.column == BoardColumn::InProgress
+                    || in_work(&self.state, card_id)
+                    || has_live_run
+                    || self.starts.iter().any(|st| &st.card_id == card_id));
+            if kind != CardKind::Integration && card.column != BoardColumn::Done && has_running_work
+            {
+                let staged = comment.unwrap_or_default();
+                let mut changed = false;
+                edit_session(self.store.db(), &self.sid, self.ended, |s| {
+                    let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id) else {
+                        return Ok(false);
+                    };
+                    if c.kind == Some(CardKind::Integration) || c.column == BoardColumn::Done {
+                        return Ok(false);
+                    }
+                    let next = Some(staged.clone());
+                    changed = c.pending_chat_return != next;
+                    c.pending_chat_return = next;
+                    c.updated_at_utc_ms = now_utc_ms();
+                    Ok(true)
+                })
+                .await?;
+                if changed {
+                    self.event(
+                        SessionEvent::CardUpdated {
+                            card_id: card_id.clone(),
+                            changed_fields: vec!["pending_chat_return".to_owned()],
+                        },
+                        None,
+                    )
+                    .await?;
+                }
+                return Ok(Ok(ReturnCardOutcome::StagedPendingConfirm));
+            }
+        }
         if check_edit(card, run) == Err(CardLocked::Chosen) {
             let card_id = card_id.clone();
             self.apply(EngineEvent::CardReturned {
@@ -2839,7 +3544,7 @@ impl Driver {
                 *entry = (self.state.round, BTreeSet::new());
             }
             entry.1.insert(card_id);
-            return Ok(Ok(()));
+            return Ok(Ok(ReturnCardOutcome::Returned));
         }
         let returned = CardMoveReason::Returned;
         let kind = card.kind.unwrap_or_default();
@@ -2855,7 +3560,7 @@ impl Driver {
         self.returned_runs.extend(cut);
         let card_id = card_id.clone();
         self.apply(EngineEvent::CardReturned { card_id })?;
-        Ok(Ok(()))
+        Ok(Ok(ReturnCardOutcome::Returned))
     }
 
     /// Cuts each run of the card going as a cancel cuts a run, its attempt recorded as stopped
@@ -2936,12 +3641,18 @@ impl Driver {
     ) -> Result<Result<(), Spec002ApiError>, DaemonError> {
         for _ in 0..EDIT_TRIES {
             let session = self.session().await?;
+            let before = session.cards.iter().find(|c| &c.id == card_id).cloned();
             let run = (!is_ended(session.status)).then_some(&self.state);
             let (edit, store) = (edit.clone(), &self.store);
             let edited = update_session_card_once(store, session, card_id, edit, dependency, run);
             match edited.await {
                 Ok(None) => {}
-                Ok(Some(_)) => return Ok(Ok(())),
+                Ok(Some(after)) => {
+                    if let Some(ev) = card_updated_ev(card_id, before.as_ref(), &after.cards) {
+                        self.event(ev, None).await?;
+                    }
+                    return Ok(Ok(()));
+                }
                 Err(refused) => return Ok(Err(refused)),
             }
         }
@@ -3142,8 +3853,17 @@ impl Driver {
         if let Some(locked) = waited_for {
             return Ok(Err((locked_code(&locked), locked.to_string())));
         }
+        let code = card.code.clone();
         self.state.cards.retain(|c| &c.id != card_id);
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
+        self.event(
+            SessionEvent::CardDeleted {
+                card_id: card_id.clone(),
+                code,
+            },
+            None,
+        )
+        .await?;
         Ok(Ok(()))
     }
 
@@ -4015,9 +4735,11 @@ impl Driver {
         let step = self.step(&key.turn_id)?;
         self.documents_in(&key.turn_id).await;
         let session = self.store.db().get_session(&self.sid, None).await?;
-        let (brief, cards) = (session.as_ref())
+        let (asked, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
+        // The step takes of what the session was asked only what it asks for.
+        let (brief, asked_missing) = (step_brief(&step, &asked), asked_missing(&step, asked));
         let unit_card_id = self.unit_card_id(&key);
         let card = cards
             .into_iter()
@@ -4080,6 +4802,9 @@ impl Driver {
             }
         }
         let slot = (key.turn_id.clone(), key.card_id.clone());
+        // Every try of the unit's work shares its run key; work delivered and asked again does not.
+        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+        let attempt = self.attempt_record(&key, Cp::Running, None, None);
         let mut context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
@@ -4102,6 +4827,7 @@ impl Driver {
             appetite,
             no_appetite: BTreeSet::new(),
             node_kinds: BTreeMap::new(),
+            key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -4173,10 +4899,15 @@ impl Driver {
             });
         let started = match compiled {
             Ok((mut slice, branch)) => {
-                // The slice is checked as a flow of its own: only its step, earlier ones done.
+                promote_feedback_handoffs(&mut slice.graph);
+                let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
+                self.say_missing(&key.turn_id, lines).await?;
+                // The slice is checked as a flow of its own: only its step, earlier ones done,
+                // and no repeat (the session checks its rules, over every step's values).
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
+                    meta.repeat = None;
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
                 // at the branch's head, which holds that work and what this unit committed
@@ -4191,15 +4922,37 @@ impl Driver {
                         }
                     }
                 }
-                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
+                let cut = self.picks_up.remove(&slot);
+                let plain =
+                    cut.is_none() && self.after_plain_failure(&attempt, &checkpoints).await?;
+                let (mut pick_up, fresh) = match cut {
                     Some(from) => {
                         let db = self.store.db();
                         let (checkpoint, fresh) =
                             recovery::run_checkpoint(db, &self.sid, &from).await?;
-                        (Some(checkpoint), fresh)
+                        (PickUp::Cut(checkpoint), fresh)
                     }
-                    None => (None, Vec::new()),
+                    None if plain => (PickUp::AfterFailure, Vec::new()),
+                    None => (PickUp::Start, Vec::new()),
                 };
+                if let (Some(b), PickUp::Cut(cp)) = (&branch, &mut pick_up) {
+                    let ws_port =
+                        flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+                    for snap in cp.completed.values_mut() {
+                        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port)
+                            && !ws.commit_sha.is_empty()
+                            && ws.commit_sha != b.base
+                            && git_text(
+                                &b.repo,
+                                &["merge-base", "--is-ancestor", &ws.commit_sha, &b.base],
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            ws.commit_sha.clone_from(&b.base);
+                        }
+                    }
+                }
                 for node in fresh {
                     let text = format!(
                         "Step {node} was stopped before it finished and kept no work to carry \
@@ -4210,7 +4963,7 @@ impl Driver {
                     })
                     .await?;
                 }
-                if let Some(checkpoint) = &checkpoint {
+                if let PickUp::Cut(checkpoint) = &pick_up {
                     // A step cut inside a loop the earlier run had not finished starts that
                     // loop again from round 1: say so, since it spends the rounds again.
                     for node in continuations_restarting_with_loop(&slice.graph, checkpoint) {
@@ -4228,7 +4981,6 @@ impl Driver {
                     Some(s) => {
                         // An attempt that goes on from one a pause, stop now or restart cut
                         // holds as that one: a card decided there is not held again.
-                        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
                         let slot = (&key.turn_id, key.card_id.as_ref());
                         let unit = HoldUnit {
                             turn_id: &key.turn_id,
@@ -4271,7 +5023,7 @@ impl Driver {
                 let base = branch.as_ref().map(|b| b.base.clone());
                 let started = (self
                     .runs
-                    .start_run_from(launch, checkpoint, base, external_talk)
+                    .start_run_picking_up(launch, pick_up, base, external_talk)
                     .await)
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
@@ -4281,8 +5033,8 @@ impl Driver {
             }
             Err(reason) => Err(reason),
         };
-        let run_id = match started {
-            Ok(started) => started.run_id,
+        let (run_id, kept) = match started {
+            Ok((started, kept)) => (started.run_id, kept),
             Err(reason) => {
                 self.running.spawn(async move { (key, Err(reason)) });
                 return Ok(());
@@ -4294,7 +5046,24 @@ impl Driver {
         };
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
-        self.event(event, Some(run_id)).await
+        if !kept.is_empty() {
+            // Names only, never what they answered.
+            let label = |id: &NodeId| {
+                let node = self.graph.nodes.iter().find(|n| &n.id == id);
+                node.map_or_else(|| id.to_string(), |n| n.label.clone())
+            };
+            let names: Vec<String> = kept.iter().map(label).collect();
+            let text = format!(
+                "Kept the finished work of {}. Only what was left runs again.",
+                names.join(", ")
+            );
+            self.edit_turn(&key.turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now))
+            })
+            .await?;
+        }
+        self.scoped((Some(run_id), None, unit_card_id.as_ref()), event)
+            .await
     }
 
     /// The person's note when the latest gate this round that covers the unit sent it back: a
@@ -4725,8 +5494,32 @@ impl Driver {
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
         let branch = self.branches.remove(&key);
-        if let Some(run_id) = self.run_ids.get(&key) {
+        let unit_run_id = self.run_ids.get(&key).cloned();
+        if let Some(run_id) = &unit_run_id {
             self.live.remove(run_id);
+        }
+        let asked_nodes = match &unit_run_id {
+            Some(run_id) => {
+                run_pending_question_nodes(
+                    self.store.db(),
+                    &self.sid,
+                    &key.turn_id,
+                    key.card_id.as_ref(),
+                    run_id,
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
+        if !asked_nodes.is_empty() {
+            return Box::pin(self.finish_asking_run(
+                key,
+                result,
+                branch,
+                unit_run_id,
+                &asked_nodes,
+            ))
+            .await;
         }
         self.apply(EngineEvent::RunFinished { key: key.clone() })?;
         let step = self.step(&key.turn_id)?;
@@ -4741,6 +5534,14 @@ impl Driver {
         };
         let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
         let unit_card_id = self.unit_card_id(&key);
+        let contracts = if step_needs_agent_contracts(&self.graph, Some(&step)) {
+            let root = &self.store.paths().workspace_root;
+            Box::pin(self.runs.agent_contracts(root))
+                .await
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let turn_id = key.turn_id.clone();
@@ -4749,12 +5550,19 @@ impl Driver {
                 run_id: run_id.clone(),
                 status,
             };
-            keep_outputs(&mut self.entry, details);
+            keep_outputs(
+                &mut self.entry,
+                &self.graph,
+                Some(&step),
+                &contracts,
+                details,
+            );
             self.record_usage_and_assets(&key, details).await?;
             if let Some(card_id) = &unit_card_id {
                 Box::pin(self.record_card_run(card_id, &run_id)).await;
             }
-            self.event(event, Some(run_id)).await?;
+            self.scoped((Some(run_id), None, unit_card_id.as_ref()), event)
+                .await?;
         }
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
@@ -4770,15 +5578,34 @@ impl Driver {
         let ran = result.as_ref().ok().map(|d| d.summary.status);
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
-                let nodes = details.nodes.iter().rev();
-                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
-                let last = last.map(|n| n.node_id.clone()).next();
+                let last = pick_step_output_snapshot(&self.graph, &step, &contracts, &details)
+                    .map(|n| n.node_id.clone());
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
                 let moved = match moved.await {
                     Ok(note) if kind == OutputKind::Code => {
-                        let ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        if let Ok(g) = ev.as_mut()
+                            && key.attempt > NonZeroU32::MIN
+                            && unit_card_id.is_some()
+                            && g.commits_after_start == 0
+                        {
+                            let ses_branch = session_branch_name(&self.sid);
+                            let ses_ref = format!("refs/heads/{ses_branch}");
+                            let card_ref = format!("refs/heads/{}", branch.name);
+                            if git_text(&branch.repo, &["diff", "--quiet", &ses_ref, &card_ref])
+                                .await
+                                .is_err()
+                                && let Ok(cnt) = git_text(
+                                    &branch.repo,
+                                    &["rev-list", "--count", &format!("{ses_ref}..{card_ref}")],
+                                )
+                                .await
+                            {
+                                g.commits_after_start = cnt.parse().unwrap_or(0);
+                            }
+                        }
                         ev.map(|ev| git = Some(ev)).map(|()| note)
                     }
                     moved => moved,
@@ -4815,12 +5642,7 @@ impl Driver {
             .as_ref()
             .ok()
             .filter(|d| d.summary.status == RunStatus::Succeeded);
-        let out = ok.and_then(|d| {
-            d.nodes
-                .iter()
-                .rev()
-                .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
-        });
+        let out = ok.and_then(|d| pick_step_output_snapshot(&self.graph, &step, &contracts, d));
         let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
@@ -4852,6 +5674,7 @@ impl Driver {
                 &node_id,
                 card_worktree.as_deref(),
                 repo,
+                self.runs.data_dir(),
             );
             Box::pin(fut)
                 .await
@@ -4893,6 +5716,53 @@ impl Driver {
         } else {
             output_check_for(kind).check(&context)
         };
+        if let Some(details) = ok {
+            let samples = Box::pin(crate::dashboard_recorder::run_samples(
+                self.store.db(),
+                &self.graph,
+                &self.state.turns,
+                Some(&self.sid),
+                Some(&key.turn_id),
+                details,
+            ))
+            .await?;
+            for sample in samples {
+                let Some(sample_node_id) = &sample.node_id else {
+                    continue;
+                };
+                let Some(graph_node) = self.graph.nodes.iter().find(|n| &n.id == sample_node_id)
+                else {
+                    continue;
+                };
+                if !in_step(sample_node_id)
+                    || step.check_by.as_ref() == Some(sample_node_id)
+                    || !matches!(graph_node.kind, NodeKind::Agent { .. })
+                {
+                    continue;
+                }
+                let Some(OutputContract::Data {
+                    fields: Some(fields),
+                    ..
+                }) = &sample.contract
+                else {
+                    continue;
+                };
+                if fields.is_empty() {
+                    continue;
+                }
+                let label = if graph_node.label.trim().is_empty() {
+                    graph_node.id.as_str()
+                } else {
+                    graph_node.label.trim()
+                };
+                for mut finding in
+                    flow_engine::output_checks::data_field_findings(fields, &sample.value)
+                {
+                    finding.message = format!("{label}: {}", finding.message);
+                    found.findings.push(finding);
+                }
+            }
+        }
         if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
             let on = (branch, card_worktree.as_deref());
             let locked = self.locked_on_branch(&key, &step.id, on);
@@ -5026,14 +5896,44 @@ impl Driver {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
+            if let Some(details) = ok {
+                let unit_round = self
+                    .state
+                    .current_unit(&turn_id, key.card_id.as_ref())
+                    .map_or(self.state.round, |u| u.round);
+                if let Err(note) = Box::pin(crate::round_outputs::record_checked_step_outputs(
+                    crate::round_outputs::StepRoundWrite {
+                        store: &self.store,
+                        runs: &self.runs,
+                        session_id: &self.sid,
+                        turn_id: &turn_id,
+                        round: unit_round,
+                        graph: &self.graph,
+                        step: &step,
+                        known_agents: &contracts,
+                        details,
+                    },
+                ))
+                .await
+                {
+                    let _ = self
+                        .edit_turn(&turn_id, |t, now| {
+                            t.activity.push(make_turn_activity_item(note.clone(), now))
+                        })
+                        .await;
+                }
+            }
             if is_integration {
                 Box::pin(self.end_integration_unit(&key, ok)).await?;
             } else {
                 Box::pin(self.end_card_loop(&key, ended)).await?;
             }
         }
+        let unit_run = self.run_ids.get(&key).cloned();
         let (Some(value), Cp::Succeeded) = (value, state) else {
-            return self.event(checked, None).await;
+            return self
+                .scoped((unit_run, None, unit_card_id.as_ref()), checked)
+                .await;
         };
         let card = unit_card_id
             .as_ref()
@@ -5045,9 +5945,9 @@ impl Driver {
             let text = match &value {
                 FlowValue::Text(text) => text.clone(),
                 FlowValue::Asset(file) => file.filename.clone(),
-                FlowValue::Json(_) | FlowValue::Skip | FlowValue::Workspace(_) => {
-                    format!("{value:?}")
-                }
+                // A Data or Verdict answer reads as its JSON, not as Rust's debug text.
+                FlowValue::Json(json) => json.to_string(),
+                FlowValue::Skip | FlowValue::Workspace(_) => format!("{value:?}"),
             };
             let summary = if is_integration && ensure_no_secret(&text).is_err() {
                 SECRET_FINDING_REPLACEMENT.to_owned()
@@ -5080,15 +5980,119 @@ impl Driver {
                 .filter(|n| step.check_by.as_ref() != Some(&n.id))
                 .map(|n| &n.id)
                 .collect();
-            let answers = (ok.iter().flat_map(|d| &d.nodes))
-                .filter(|n| writers.contains(&n.node_id))
-                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let answers = (self.graph.nodes.iter())
+                .filter(|n| writers.contains(&n.id))
+                .filter_map(|n| {
+                    let snap = ok?.nodes.iter().find(|s| s.node_id == n.id)?;
+                    Some((&snap.node_id, snap.outputs.get(&port)?))
+                });
             let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
             let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
             let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
             Box::pin(read).await;
         }
-        self.event(checked, None).await
+        self.scoped((unit_run, None, unit_card_id.as_ref()), checked)
+            .await
+    }
+
+    /// Records the end of an attempt whose node called `ask_user`: counts its tokens and active
+    /// interval, moves any pre-ask Git work onto the unit's branch and card checkout, transitions
+    /// the unit to `UnitPhase::Asked` (freeing its parallel card slot without failing or blocking
+    /// the card or spending its repair budget), and stages the next `Pending` checkpoint on disk.
+    async fn finish_asking_run(
+        &mut self,
+        key: UnitKey,
+        result: RunResult,
+        branch: Option<Option<UnitBranch>>,
+        unit_run_id: Option<RunId>,
+        asked_nodes: &[NodeId],
+    ) -> Result<(), DaemonError> {
+        let unit_card_id = self.unit_card_id(&key);
+        // The step's values are kept as a finished run keeps them (CUSTOM): the step's last
+        // node gives its output, by the agents' contracts when the step needs them.
+        let step = self.state.turn(&key.turn_id).map(|t| t.step.clone());
+        let contracts = if step_needs_agent_contracts(&self.graph, step.as_ref()) {
+            let root = &self.store.paths().workspace_root;
+            Box::pin(self.runs.agent_contracts(root))
+                .await
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        if let Ok(details) = &result {
+            let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
+            let event = SessionEvent::StepRunFinished {
+                turn_id: key.turn_id.clone(),
+                run_id: run_id.clone(),
+                status,
+            };
+            let (graph, step) = (&self.graph, step.as_ref());
+            keep_outputs(&mut self.entry, graph, step, &contracts, details);
+            self.record_usage_and_assets(&key, details).await?;
+            if let Some(card_id) = &unit_card_id {
+                Box::pin(self.record_card_run(card_id, &run_id)).await;
+            }
+            self.scoped((Some(run_id.clone()), None, unit_card_id.as_ref()), event)
+                .await?;
+            if let Some(Some(branch)) = branch.as_ref() {
+                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph).await;
+                if !snaps.is_empty() {
+                    let mut ask_details = details.clone();
+                    ask_details.result_branches = Some(snaps);
+                    let delivery = self.runs.delivery_driver();
+                    let moved = move_unit_branch(
+                        &delivery,
+                        branch,
+                        &ask_details,
+                        asked_nodes.last(),
+                        &self.graph,
+                    )
+                    .await;
+                    match moved {
+                        Ok(Some(text)) => {
+                            self.edit_turn(&key.turn_id, |t, now| {
+                                t.activity.push(make_turn_activity_item(text.clone(), now))
+                            })
+                            .await?;
+                        }
+                        Ok(None) => {}
+                        Err(reason) => {
+                            tracing::warn!(
+                                session = %self.sid,
+                                run_id = %run_id,
+                                %reason,
+                                "pre-ask branch work was not moved onto unit branch"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.apply(EngineEvent::QuestionsAsked { key: key.clone() })?;
+        self.save_attempt(&key, Cp::Failed, None, None).await?;
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let round = self.state.units.get(&slot).map(|u| u.round);
+        self.store
+            .db()
+            .save_checkpoint(&SessionCheckpoint {
+                session_id: self.sid.clone(),
+                turn_id: key.turn_id.clone(),
+                card_id: key.card_id.clone(),
+                attempt: key.attempt.saturating_add(1),
+                state: Cp::Pending,
+                run_id: None,
+                output_validation: Vec::new(),
+                error: None,
+                verdict_approved: None,
+                ended_by: None,
+                round,
+                updated_at_utc_ms: now_utc_ms(),
+            })
+            .await?;
+        if let Some(run_id) = unit_run_id {
+            self.picks_up.insert(slot, run_id);
+        }
+        Ok(())
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -5761,10 +6765,11 @@ impl Driver {
             agents: (&clis, &bindings),
             registry,
         };
-        let (mut refused, mut note) = (None, None);
+        let (mut refused, mut note, mut card_evs) = (None, None, Vec::new());
         let edited = self
             .try_edit(|s| {
                 (refused, note) = (None, None);
+                card_evs.clear();
                 let Some(idx) = s.turns.iter().position(|t| &t.id == turn_id) else {
                     return Ok(false);
                 };
@@ -5773,13 +6778,16 @@ impl Driver {
                 if refused.is_some() {
                     return Ok(false);
                 }
-                let author = "Agent";
+                let before = s.cards.clone();
                 let (state, drafts) = (Some(&self.state), drafts.clone());
-                let put = apply_card_drafts(s, idx, drafts, author, &folders, now, issued, state);
+                let put = apply_card_drafts(s, idx, drafts, "Agent", &folders, now, issued, state);
                 refused = put.err().map(|e| e.0.detail);
                 if refused.is_none() {
                     match crate::appetite_planning::fit_plan(s, &estimator, attempt) {
-                        Ok(said) => note = said,
+                        Ok(said) => {
+                            note = said;
+                            card_evs = plan_card_evs(turn_id, &before, &s.cards);
+                        }
                         Err(why) => refused = Some(why),
                     }
                 }
@@ -5788,6 +6796,10 @@ impl Driver {
             .await;
         edited.map_err(|e| e.to_string())?;
         if refused.is_none() {
+            for ev in card_evs {
+                let r = self.scoped((None, Some(turn_id), None), ev).await;
+                r.map_err(|e| e.to_string())?;
+            }
             if let Some(text) = note {
                 Box::pin(self.note(text)).await;
             }
@@ -6081,6 +7093,18 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
+            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
+            // Every card may wait at once (a card that asked holds no place): name the first five.
+            HoldReason::Answers(codes) => {
+                const SHOWN: usize = 5;
+                let more = codes.len().saturating_sub(SHOWN);
+                let more = (more > 0).then(|| format!(" and {more} more"));
+                let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
+                format!(
+                    "waiting for your answer on {shown}{}",
+                    more.unwrap_or_default()
+                )
+            }
         }
     }
 
@@ -6193,9 +7217,21 @@ impl Driver {
             }
         }
         for card in &session.cards {
-            let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
-            if let Some(known) = known {
-                known.depends_on_codes.clone_from(&card.depends_on_codes);
+            let was_draft = self
+                .state
+                .cards
+                .iter()
+                .find(|c| c.id == card.id)
+                .map(|c| c.chat_draft);
+            if let Some(was_draft) = was_draft {
+                if let Some(known) = self.state.cards.iter_mut().find(|c| c.id == card.id) {
+                    known.depends_on_codes.clone_from(&card.depends_on_codes);
+                }
+                if was_draft && card.chat_draft != Some(true) {
+                    self.apply(EngineEvent::CardAccepted {
+                        card_id: card.id.clone(),
+                    })?;
+                }
                 self.align_card(&card.id, card.column)?;
             } else {
                 self.apply(EngineEvent::CardAdded {
@@ -6299,6 +7335,9 @@ impl Driver {
                 };
                 let now = now_utc_ms();
                 (card.column, card.column_entered_at_utc_ms) = (to, Some(now));
+                if matches!(to, BoardColumn::Backlog | BoardColumn::Done) {
+                    card.pending_chat_return = None;
+                }
                 card.updated_at_utc_ms = now;
                 also(s);
                 let event = SessionEvent::CardMoved {
@@ -6321,7 +7360,10 @@ impl Driver {
         self.align_card(card_id, moved.unwrap_or(from))?;
         match moved {
             // Boxed: the driver's futures stay as small as before.
-            Ok(_) => Box::pin(self.refresh_estimate()).await,
+            Ok(_) => {
+                Box::pin(self.refresh_estimate()).await;
+                Box::pin(self.sync_turn_progress()).await?;
+            }
             Err(refused) => {
                 tracing::info!(session = %self.sid, card = %card_id, %refused, "card not moved");
             }
@@ -6537,6 +7579,30 @@ impl Driver {
                 }
             }
         }
+        let (passed, summary) = match &end {
+            IntegrationEnd::Clean => (true, Some("Integration checks passed.".into())),
+            IntegrationEnd::FixesToReview => {
+                (true, Some("Integration checks passed after fixes.".into()))
+            }
+            IntegrationEnd::NotFixed { finding } => {
+                (false, sanitize_integration_finding(finding.clone()))
+            }
+        };
+        let r_used = match &outcome {
+            LoopOutcome::Approved { rounds } | LoopOutcome::NotPassed { rounds, .. } => {
+                rounds.saturating_sub(1)
+            }
+            LoopOutcome::NoChecker => 0,
+        };
+        let int_ev = SessionEvent::IntegrationResult {
+            round: self.state.round,
+            card_id: card_id.clone(),
+            passed,
+            fix_iterations_used: r_used.max(u32::from(changed)),
+            summary,
+        };
+        let r = self.run_ids.get(key).cloned();
+        self.scoped((r, Some(&key.turn_id), None), int_ev).await?;
         self.apply(EngineEvent::IntegrationEnded {
             key: key.clone(),
             end,
@@ -6621,10 +7687,10 @@ impl Driver {
                 for draft in drafts {
                     if ensure_no_secret(&draft.title).is_err()
                         || ensure_no_secret(&draft.brief).is_err()
-                        || draft
-                            .folder_id
-                            .as_ref()
-                            .is_some_and(|f| ensure_no_secret(f).is_err())
+                        || draft.folder_id.as_ref().is_some_and(|f| {
+                            ensure_no_secret(f).is_err()
+                                || f.contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
+                        })
                     {
                         continue;
                     }
@@ -6760,6 +7826,53 @@ impl Driver {
         commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
     }
 
+    async fn scoped(
+        &self,
+        sc: (Option<RunId>, Option<&TurnId>, Option<&CardId>),
+        e: SessionEvent,
+    ) -> Result<(), DaemonError> {
+        let new = crate::event_store::scoped_ev(&self.sid, (sc.0.as_ref(), sc.1, sc.2), e);
+        self.store.db().event_store().append(new).await?;
+        Ok(())
+    }
+
+    async fn sync_turn_progress(&mut self) -> Result<(), DaemonError> {
+        if self.state.round == 0 {
+            return Ok(());
+        }
+        let (mut done, mut total) = (0_u32, 0_u32);
+        for c in &self.state.cards {
+            if c.selected && c.kind != CardKind::Integration && !self.state.returned.contains(&c.id)
+            {
+                total += 1;
+                let col = c.column;
+                let ok = matches!(
+                    col,
+                    BoardColumn::HumanReview | BoardColumn::Done | BoardColumn::Blocked
+                );
+                done += u32::from(ok);
+            }
+        }
+        if total == 0 {
+            return Ok(());
+        }
+        let per: Vec<_> = (self.state.turns.iter())
+            .filter(|t| t.per_card() && self.state.units.keys().any(|(id, _)| id == &t.turn_id))
+            .map(|t| t.turn_id.clone())
+            .collect();
+        for turn_id in per {
+            if self.turn_progress.insert(turn_id.clone(), (done, total)) != Some((done, total)) {
+                let ev = SessionEvent::TurnProgress {
+                    turn_id,
+                    done,
+                    total,
+                };
+                self.event(ev, None).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stores the invocations of a card's finished run as its spans (FTR-ESTIMATE), then the
     /// estimate again. A failure is logged and never fails the session.
     async fn record_card_run(&self, card_id: &CardId, run_id: &RunId) {
@@ -6841,27 +7954,36 @@ impl Driver {
         error: Option<String>,
         ended_by: Option<AttemptEnd>,
     ) -> Result<(), DaemonError> {
-        self.store
-            .db()
-            .save_checkpoint(&SessionCheckpoint {
-                session_id: self.sid.clone(),
-                turn_id: key.turn_id.clone(),
-                card_id: key.card_id.clone(),
-                attempt: key.attempt,
-                state,
-                run_id: self.run_ids.get(key).cloned(),
-                output_validation: self.records.get(key).cloned().unwrap_or_default(),
-                error,
-                verdict_approved: self.state.verdicts.get(key).copied(),
-                ended_by,
-                round: (self
-                    .state
-                    .units
-                    .get(&(key.turn_id.clone(), key.card_id.clone())))
-                .map(|u| u.round),
-                updated_at_utc_ms: now_utc_ms(),
-            })
-            .await
+        let record = self.attempt_record(key, state, error, ended_by);
+        self.store.db().save_checkpoint(&record).await
+    }
+
+    /// The checkpoint of the attempt `key` as it stands now, in `state`.
+    fn attempt_record(
+        &self,
+        key: &UnitKey,
+        state: Cp,
+        error: Option<String>,
+        ended_by: Option<AttemptEnd>,
+    ) -> SessionCheckpoint {
+        SessionCheckpoint {
+            session_id: self.sid.clone(),
+            turn_id: key.turn_id.clone(),
+            card_id: key.card_id.clone(),
+            attempt: key.attempt,
+            state,
+            run_id: self.run_ids.get(key).cloned(),
+            output_validation: self.records.get(key).cloned().unwrap_or_default(),
+            error,
+            verdict_approved: self.state.verdicts.get(key).copied(),
+            ended_by,
+            round: (self
+                .state
+                .units
+                .get(&(key.turn_id.clone(), key.card_id.clone())))
+            .map(|u| u.round),
+            updated_at_utc_ms: now_utc_ms(),
+        }
     }
 
     async fn edit(&self, mut change: impl FnMut(&mut Session)) -> Result<(), DaemonError> {
@@ -7066,10 +8188,13 @@ impl Driver {
         checker: &NodeId,
         grants: ToolGrantSet,
     ) -> Result<RunId, String> {
+        // It never waits for the person (its step's gate let it in) and takes no more of each
+        // value than its step does.
         let check_step = FlowTurnDef {
             id: StepId::from(format!("{}__check", step.id)),
             requires: None,
             gate: None,
+            wait_for_me: None,
             step_mode: None,
             prerequisite_outputs: None,
             app_tools: Some(grants.tools),
@@ -7086,17 +8211,23 @@ impl Driver {
         node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
         let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
         let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        promote_feedback_handoffs(&mut slice.graph);
+        let session = self.session().await.map_err(said)?;
+        let brief = step_brief(&check_step, &session.brief);
+        let missing = asked_missing(&check_step, session.brief.clone());
+        let lines = missing_lines(&self.graph, missing, &slice.missing_fields);
+        self.say_missing(turn_id, lines).await.map_err(said)?;
         if let Some(meta) = slice.graph.ui_meta.as_mut() {
             meta.turns = vec![check_step];
+            meta.repeat = None;
         }
-        let session = self.session().await.map_err(said)?;
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
         let base = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
-            brief: session.brief,
+            brief,
             card: None,
             repair: None,
             feedback: None,
@@ -7112,6 +8243,8 @@ impl Driver {
                 .into_iter()
                 .chain([(checker.clone(), OutputKind::Verdict)])
                 .collect(),
+            // A check is no unit's work: it runs unkeyed.
+            key_scope: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -7219,15 +8352,43 @@ impl Driver {
         Ok(stored.revision())
     }
 
-    /// Completes the turn: it is done.
+    /// Completes the turn: it is done. A "Wait for me" gate of it still open (no card was left
+    /// to enter its step) is closed here, once, with a note: it leaves the state and never
+    /// counts as Continue, so a later way into the step this round asks again.
     async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
         let is_integration = self.state.integration_turn.as_ref() == Some(turn_id);
+        let left = |g: &EngineGate| {
+            g.decision.is_none()
+                && g.gate.kind == GateKind::PreTurnWaitForMe
+                && g.gate.turn_id.as_ref() == Some(turn_id)
+        };
+        let closing: Vec<GateId> = (self.state.gates.iter())
+            .filter(|g| left(g))
+            .map(|g| g.gate.gate_id.clone())
+            .collect();
+        for gate_id in &closing {
+            sqlx::query(
+                "UPDATE session_gates SET version = version + 1, is_open = 0,
+                    gate_json = json_set(gate_json, '$.closed_note', ?1, '$.version', version + 1),
+                    updated_at_utc_ms = ?2 WHERE gate_id = ?3 AND is_open = 1",
+            )
+            .bind(WAIT_CLOSED)
+            .bind(now_utc_ms())
+            .bind(gate_id.as_str())
+            .execute(self.store.db().pool())
+            .await?;
+        }
+        self.state.gates.retain(|g| !left(g));
         self.apply(EngineEvent::TurnCompleted {
             turn_id: turn_id.clone(),
         })?;
         let status = TurnStatus::Done;
         self.edit_turn(turn_id, |t, now| {
-            apply_turn_status_transition(t, status, now)
+            apply_turn_status_transition(t, status, now);
+            if !closing.is_empty() {
+                t.activity
+                    .push(make_turn_activity_item(WAIT_CLOSED.to_owned(), now));
+            }
         })
         .await?;
         let turn_id = turn_id.clone();
@@ -7238,6 +8399,36 @@ impl Driver {
             Box::pin(self.deliver_when_due(&[round_end])).await;
         }
         Ok(())
+    }
+
+    /// Whether the turn's step waits for the person and may not start now: its gate of this
+    /// round has not passed and no unit of it is in this round ([`decide`]'s own rule, kept here
+    /// so a start never goes past the person even if the engine slips).
+    fn waits_unasked(&self, turn_id: &TurnId) -> bool {
+        let Some(turn) = self.state.turn(turn_id) else {
+            return false;
+        };
+        let round = self.state.round;
+        let in_round =
+            (self.state.units.iter()).any(|((t, _), u)| t == turn_id && u.round == round);
+        let passed =
+            gate_step(&self.state, turn_id, GateKind::PreTurnWaitForMe) == GateStep::Passed;
+        declared_gates(turn).0.is_some() && !in_round && !passed
+    }
+
+    /// Says each of `lines` on the turn once (a line it already holds is not said again).
+    async fn say_missing(&self, turn_id: &TurnId, lines: Vec<String>) -> Result<(), DaemonError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.edit_turn(turn_id, |t, now| {
+            for text in &lines {
+                if !t.activity.iter().any(|a| &a.text == text) {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            }
+        })
+        .await
     }
 
     /// Says `text` on the turn, moving it to `status` when given.
@@ -7354,7 +8545,12 @@ impl Driver {
             }
             let names: Vec<&String> = files.keys().collect();
             let message = format!("Put back locked {names:?}");
-            let delivery = self.runs.delivery_driver();
+            let hook_env = crate::env_policy::workspace_hook_env(
+                self.runs.data_dir(),
+                &self.store.paths().workspace_root,
+            )
+            .await?;
+            let delivery = self.runs.delivery_driver().with_hook_env(hook_env);
             let made = match worktree {
                 Some(wt) => {
                     delivery
@@ -7691,6 +8887,7 @@ impl Driver {
             settings,
             folders,
             contracts,
+            data_dir: self.runs.data_dir().map(Path::to_path_buf),
         };
         Ok(Some((sync, storage, session)))
     }
@@ -8003,6 +9200,13 @@ pub(crate) async fn commit_session_event(
     let stored = (store.db().event_store())
         .append(NewEvent::session(sid.clone(), run, event))
         .await?;
+    use SessionEvent::{SessionFinished as SF, SessionPaused as SPd, SessionPausing as SPg};
+    if matches!(
+        &stored.payload,
+        EventPayload::Session(SPg { .. } | SPd { .. } | SF { .. })
+    ) {
+        runs.coordinator_runs().cut_auto_answers(sid);
+    }
     if let EventPayload::Session(SessionEvent::SessionFinished { .. }) = &stored.payload {
         let earlier: Result<i64, _> = sqlx::query_scalar(
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind = ?2 AND seq < ?3",
@@ -8074,9 +9278,12 @@ async fn edit_session_logged(
             || session.status == SessionStatus::Cancelled
             || finished_by_user(&session);
         let blocked = (session.blocked_by.as_ref()).is_some_and(|b| !b.is_empty());
+        let waits = (session.repeat_state).is_some_and(|r| r.next_round_at_utc_ms.is_some());
         session.status = match ended {
             Some(ended) => ended,
             None if held => session.status,
+            // Its next round is due later: it waits between rounds ([`Driver::hold_round`]).
+            None if waits => SessionStatus::BetweenRounds,
             None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
             None if driving && computed == SessionStatus::Completed => SessionStatus::Running,
             None => computed,
@@ -8114,7 +9321,8 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::MoveCard { .. }
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -8130,12 +9338,95 @@ const fn settles(command: &EngineCommand) -> bool {
         | EngineCommand::OpenGate { .. }
         | EngineCommand::FinishSession
         | EngineCommand::EndSession { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
 /// Between rounds nothing runs: a turn still marked running (a review that sent its cards
 /// back) waits again.
+/// The places in `checkpoints` whose run's outputs a pass keeps: the latest finished
+/// (succeeded) attempt of each step and card, in the order of the checkpoints. A later attempt
+/// of a step overwrote what an earlier one handed on, so the values kept are the same.
+fn kept_attempts(checkpoints: &[SessionCheckpoint]) -> BTreeSet<usize> {
+    let mut latest = BTreeMap::new();
+    for (at, cp) in checkpoints.iter().enumerate() {
+        if cp.state == Cp::Succeeded && cp.run_id.is_some() {
+            latest.insert((&cp.turn_id, &cp.card_id), at);
+        }
+    }
+    latest.into_values().collect()
+}
+
+/// Why a session stopped with `status`: "Stop here" at a gate, or, in a session that repeats, at
+/// the cap of its rounds or after the round the person asked it to stop after. `None` for any
+/// other end.
+fn session_stop(state: &SessionState, status: SessionStatus, at: i64) -> Option<SessionStop> {
+    let gate = (state.gates.iter().rev()).find(|g| g.decision == Some(GateDecision::Stop));
+    if let Some(gate) = gate.filter(|_| state.stopped && status == SessionStatus::Stopped) {
+        let turn_id = gate.gate.turn_id.clone();
+        let step = (turn_id.as_ref()).and_then(|t| state.turn(t));
+        let reason = format!(
+            "Stopped at '{}'.",
+            step.map_or("", |t| t.step.title.as_str())
+        );
+        return Some(SessionStop {
+            cause: StopCause::Gate,
+            round: state.round,
+            turn_id,
+            reason: reason.chars().take(STOP_REASON_MAX_CHARS).collect(),
+            at_utc_ms: at,
+        });
+    }
+    let plan = state.repeating()?;
+    let (cause, reason) = if status == SessionStatus::StoppedAtLimit {
+        let kind = LimitKind::Rounds;
+        (StopCause::Limit { kind }, limit_reason(kind, plan))
+    } else if status == SessionStatus::Stopped && !state.stopped && state.stop_after.is_some() {
+        let when = StopWhen::AfterRound;
+        (StopCause::User { when }, "Stopped by you.".to_owned())
+    } else {
+        return None;
+    };
+    Some(SessionStop {
+        cause,
+        round: state.round,
+        turn_id: None,
+        reason,
+        at_utc_ms: at,
+    })
+}
+
+/// Whether a session that repeats with `plan` checks rules or limits between its steps: only
+/// one with a rule or a limit, so one with neither reads nothing more.
+fn checks_between_steps(plan: &RoundPlan, rules: &[BreakRule]) -> bool {
+    !rules.is_empty() || plan.max_duration_ms.is_some() || plan.max_tokens.is_some()
+}
+
+/// What MASKING's `mask_secrets` puts where a key was. Until MASKING is in this base, a reason
+/// is masked here with the secret scan of the patterns file ([`detect_secret_pattern`]).
+const SECRET_MARK: &str = "[secret removed]";
+
+/// A rule's or a limit's reason as the round, its event and the session store it: each word
+/// the secret scan finds a key in is the mark (the whole text when a key is still found, a
+/// variable with a value assigned), cut at [`STOP_REASON_MAX_CHARS`] characters.
+fn stored_reason(text: &str) -> String {
+    let words: String = (text.split_inclusive(char::is_whitespace))
+        .map(|piece| {
+            let word = piece.trim_end();
+            match detect_secret_pattern(word) {
+                Some(_) => piece.replacen(word, SECRET_MARK, 1),
+                None => piece.to_owned(),
+            }
+        })
+        .collect();
+    let masked = match detect_secret_pattern(&words) {
+        Some(_) => SECRET_MARK.to_owned(),
+        None => words,
+    };
+    masked.chars().take(STOP_REASON_MAX_CHARS).collect()
+}
+
 fn settle_running(session: &mut Session) {
     let now = now_utc_ms();
     let running = session
@@ -8523,6 +9814,8 @@ async fn add_fix_card(
             kind: Some(CardKind::ConflictFix),
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         });
         Ok(true)
     })
@@ -8571,6 +9864,7 @@ async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
 
 fn engine_card(card: &SessionCard) -> EngineCard {
     let kind = card.kind.unwrap_or_default();
+    let chat_draft = card.chat_draft == Some(true);
     let (id, code, depends_on_codes) = (
         card.id.clone(),
         card.code.clone(),
@@ -8581,8 +9875,9 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         code,
         depends_on_codes,
         column: card.column,
-        selected: !matches!(kind, CardKind::Integration | CardKind::FollowUp),
+        selected: !chat_draft && !matches!(kind, CardKind::Integration | CardKind::FollowUp),
         kind,
+        chat_draft,
     }
 }
 
@@ -8749,6 +10044,54 @@ fn add_tokens(total: &mut TokenUsage, used: TokenUsage) {
     total.output_tokens = total.output_tokens.saturating_add(used.output_tokens);
 }
 
+fn plan_card_evs(tid: &TurnId, before: &[SessionCard], after: &[SessionCard]) -> Vec<SessionEvent> {
+    after
+        .iter()
+        .filter_map(|c| match before.iter().find(|b| b.id == c.id) {
+            None => Some(SessionEvent::CardCreated {
+                card_id: c.id.clone(),
+                turn_id: tid.clone(),
+                code: c.code.clone(),
+                draft: card_draft(c),
+            }),
+            old => card_updated_ev(&c.id, old, after),
+        })
+        .collect()
+}
+
+fn mk_skip_ev(t: &SessionTurn, reason: String) -> SessionEvent {
+    let step_id = (t.step_id.clone()).unwrap_or_else(|| StepId::new(t.id.as_str()));
+    SessionEvent::TurnSkipped {
+        turn_id: t.id.clone(),
+        step_id,
+        round: t.round,
+        reason,
+    }
+}
+
+fn card_updated_ev(
+    id: &CardId,
+    a: Option<&SessionCard>,
+    cs: &[SessionCard],
+) -> Option<SessionEvent> {
+    let (serde_json::Value::Object(ma), serde_json::Value::Object(mb)) = (
+        serde_json::to_value(a?).ok()?,
+        serde_json::to_value(cs.iter().find(|c| &c.id == id)?).ok()?,
+    ) else {
+        return None;
+    };
+    let keys: BTreeSet<_> = ma.keys().chain(mb.keys()).collect();
+    let changed_fields: Vec<_> = keys
+        .into_iter()
+        .filter(|k| k.as_str() != "updated_at_utc_ms" && ma.get(*k) != mb.get(*k))
+        .cloned()
+        .collect();
+    (!changed_fields.is_empty()).then(|| SessionEvent::CardUpdated {
+        card_id: id.clone(),
+        changed_fields,
+    })
+}
+
 fn asset_kind(mime: &str) -> AssetKind {
     match mime.split('/').next() {
         Some("text") => AssetKind::Text,
@@ -8758,10 +10101,364 @@ fn asset_kind(mime: &str) -> AssetKind {
     }
 }
 
-fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
+/// The note on a "Wait for me" gate closed because its step completed without it.
+const WAIT_CLOSED: &str = "Closed: the step had nothing left to run this round";
+
+/// The fields `step` asks for of what the session was asked (`asked`) that it does not have.
+fn asked_missing(step: &FlowTurnDef, asked: String) -> Vec<String> {
+    missing_fields(step_input(step, FLOW_INPUT_SOURCE), &FlowValue::Text(asked))
+}
+
+/// One line per value a step asked fields of and did not get them all from: the field names
+/// only, never a value. `asked` are those of what the session was asked; `handed` are by the
+/// node and port that handed the value on (labelled by `graph`'s node).
+fn missing_lines(
+    graph: &FlowGraph,
+    asked: Vec<String>,
+    handed: &BTreeMap<(NodeId, PortId), Vec<String>>,
+) -> Vec<String> {
+    let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !asked.is_empty() {
+        by_source.insert("what you asked for".to_owned(), asked);
+    }
+    for ((node, _), fields) in handed {
+        let found = graph.nodes.iter().find(|n| &n.id == node);
+        let label = found.map_or(node.as_str(), |n| n.label.as_str());
+        let names = by_source
+            .entry(format!("the output of '{label}'"))
+            .or_default();
+        names.extend(fields.iter().cloned());
+    }
+    (by_source.into_iter())
+        .map(|(source, fields)| {
+            let mut names: Vec<&str> = Vec::new();
+            for name in fields.iter().map(|f| f.trim()) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            format!(
+                "Not found in {source}: {}. The step goes on without them",
+                names.join(", ")
+            )
+        })
+        .collect()
+}
+
+fn node_output_kind(
+    node: &flow_contracts::FlowNode,
+    step_id: &StepId,
+    agents: &BTreeMap<AgentId, OutputContract>,
+) -> Option<OutputKind> {
+    if let Some(kind) = node
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.turn_tasks.as_deref())
+        .and_then(|tasks| tasks.iter().find(|t| &t.turn_id == step_id))
+        .and_then(|t| t.output_kind)
+    {
+        return Some(kind);
+    }
+    match &node.kind {
+        NodeKind::Code { output_kind, .. } => Some(*output_kind),
+        NodeKind::Agent {
+            agent_id,
+            required_output,
+            ..
+        } => required_output
+            .filter(|k| *k != OutputKind::Any)
+            .or_else(|| {
+                agent_id
+                    .as_ref()
+                    .and_then(|id| agents.get(id))
+                    .map(OutputContract::kind)
+            })
+            .or(*required_output),
+        NodeKind::Harness { agent_id, .. } => agent_id
+            .as_ref()
+            .and_then(|id| agents.get(id))
+            .map(OutputContract::kind),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => None,
+    }
+}
+
+/// Whether `node` is switched off in the flow graph itself (`ui_meta.enabled`,
+/// `ui_meta.override_patch.enabled`, or `NodeKind::Agent` overrides).
+#[must_use]
+pub fn node_is_disabled(node: &flow_contracts::FlowNode) -> bool {
+    let ui = node.ui_meta.as_ref();
+    ui.and_then(|m| m.enabled) == Some(false)
+        || ui
+            .and_then(|m| m.override_patch.as_ref())
+            .and_then(|o| o.enabled)
+            == Some(false)
+        || match &node.kind {
+            NodeKind::Agent {
+                overrides: Some(ov),
+                ..
+            } => ov.enabled == Some(false),
+            NodeKind::Agent {
+                overrides: None, ..
+            }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => false,
+        }
+}
+
+fn step_needs_agent_contracts(graph: &FlowGraph, step: Option<&FlowTurnDef>) -> bool {
+    let Some(step) = step.filter(|s| s.output_kind.is_some()) else {
+        return false;
+    };
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off).len() > 1
+}
+
+fn ordered_step_last_nodes<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Vec<&'a flow_contracts::FlowNode> {
+    let off = |n: &flow_contracts::FlowNode| {
+        disabled(n) || node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id)
+    };
+    let last = flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off);
+    let Some(wanted) = step.output_kind else {
+        return last;
+    };
+    let (mut matched, mut rest): (Vec<_>, Vec<_>) = last
+        .into_iter()
+        .partition(|n| node_output_kind(n, &step.id, agents) == Some(wanted));
+    matched.append(&mut rest);
+    matched
+}
+
+/// The node of `graph` that gives `step`'s value: one of [`flow_engine::custom_turns::step_last_nodes`]
+/// (never a loop controller, a router, `step.check_by`, or a node `disabled` marks off); with
+/// several last nodes, the first by `graph.nodes` order whose output kind matches
+/// `step.output_kind`, else the first of them.
+#[must_use]
+pub fn step_value_node<'a>(
+    graph: &'a FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
+) -> Option<&'a flow_contracts::FlowNode> {
+    ordered_step_last_nodes(graph, step, agents, disabled)
+        .into_iter()
+        .next()
+}
+
+fn pick_step_output_snapshot<'a>(
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &'a RunDetailsResponse,
+) -> Option<&'a flow_contracts::NodeExecutionSnapshot> {
+    let candidates = ordered_step_last_nodes(graph, step, agents, &node_is_disabled);
+    let has_output = |s: &&flow_contracts::NodeExecutionSnapshot| {
+        !s.outputs.is_empty() && !s.outputs.values().all(FlowValue::is_skip)
+    };
+    candidates
+        .iter()
+        .find_map(|n| {
+            details
+                .nodes
+                .iter()
+                .find(|s| s.node_id == n.id && has_output(s))
+        })
+        .or_else(|| {
+            candidates.iter().find_map(|n| {
+                details
+                    .nodes
+                    .iter()
+                    .find(|s| s.node_id == n.id && !s.outputs.is_empty())
+            })
+        })
+}
+
+fn keep_outputs(
+    entry: &mut EntryInputs,
+    graph: &FlowGraph,
+    step: Option<&FlowTurnDef>,
+    agents: &BTreeMap<AgentId, OutputContract>,
+    details: &RunDetailsResponse,
+) {
+    let Some(step) = step else {
+        for node in &details.nodes {
+            for (port, value) in &node.outputs {
+                entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            }
+        }
+        return;
+    };
+    let kind = step.output_kind.unwrap_or(OutputKind::Any);
+    let off =
+        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
+    let last_ids: BTreeSet<&NodeId> =
+        flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off)
+            .into_iter()
+            .map(|n| &n.id)
+            .collect();
+    let winner = pick_step_output_snapshot(graph, step, agents, details);
+    let winner_id = winner.map(|n| &n.node_id);
+    let step_val = winner.and_then(|n| step_value(kind, &n.outputs));
+    let routers_in_step: BTreeSet<&NodeId> = (graph.nodes.iter())
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Router { .. })
+                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+        })
+        .map(|n| &n.id)
+        .collect();
     for node in &details.nodes {
+        if last_ids.contains(&node.node_id) && Some(&node.node_id) != winner_id {
+            entry.retain(|(id, _), v| id != &node.node_id || matches!(v, FlowValue::Workspace(_)));
+            for (port, value) in &node.outputs {
+                if matches!(value, FlowValue::Workspace(_)) {
+                    entry.insert((node.node_id.clone(), port.clone()), value.clone());
+                }
+            }
+            continue;
+        }
         for (port, value) in &node.outputs {
-            entry.insert((node.node_id.clone(), port.clone()), value.clone());
+            let stored = if routers_in_step.contains(&node.node_id)
+                && !value.is_skip()
+                && !matches!(value, FlowValue::Workspace(_))
+            {
+                step_val.as_ref().unwrap_or(value).clone()
+            } else {
+                value.clone()
+            };
+            entry.insert((node.node_id.clone(), port.clone()), stored);
+        }
+        if Some(&node.node_id) == winner_id
+            && let Some(val) = &step_val
+        {
+            entry.insert(
+                (
+                    node.node_id.clone(),
+                    PortId::from(flow_contracts::ports::HARNESS_OUT_RESULT),
+                ),
+                val.clone(),
+            );
+        }
+    }
+}
+
+/// Routes cross-step text/JSON stand-in handoffs targeting an agent's `feedback` port onto its
+/// `prompt` port when nothing else feeds `prompt` and no loop feeds `feedback`, so flows wiring
+/// `result -> feedback` or `text -> feedback` across steps deliver the step value to the prompt.
+fn promote_feedback_handoffs(graph: &mut FlowGraph) {
+    let prompt = PortId::from(flow_contracts::ports::HARNESS_IN_PROMPT);
+    let feedback = PortId::from(flow_contracts::ports::HARNESS_IN_FEEDBACK);
+    let start_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Start {}))
+        .map(|n| n.id.clone())
+        .collect();
+    let loop_ids: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+        .map(|n| n.id.clone())
+        .collect();
+    let stand_in_texts: BTreeMap<NodeId, String> = (graph.nodes.iter())
+        .filter(|n| n.ui_meta.is_none())
+        .filter_map(|n| match &n.kind {
+            NodeKind::Input {
+                value: FlowValue::Text(s),
+            } => Some((n.id.clone(), s.clone())),
+            NodeKind::Input {
+                value: FlowValue::Json(v),
+            } => Some((n.id.clone(), v.to_string())),
+            NodeKind::Input { .. }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => None,
+        })
+        .collect();
+    if stand_in_texts.is_empty() {
+        return;
+    }
+    let eligible: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .filter(|n| {
+            let has_prompt_in = (graph.edges.iter()).any(|e| {
+                e.kind == flow_contracts::EdgeKind::Forward
+                    && e.target_node == n.id
+                    && e.target_port == prompt
+                    && !start_ids.contains(&e.source_node)
+            });
+            let has_loop_fb = (graph.edges.iter()).any(|e| {
+                e.target_node == n.id
+                    && e.target_port == feedback
+                    && loop_ids.contains(&e.source_node)
+            });
+            !has_prompt_in && !has_loop_fb
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    if eligible.is_empty() {
+        return;
+    }
+    let mut promoted_idx = BTreeSet::new();
+    let mut promoted_src = BTreeSet::new();
+    for (idx, edge) in graph.edges.iter().enumerate() {
+        if edge.kind == flow_contracts::EdgeKind::Forward
+            && edge.target_port == feedback
+            && eligible.contains(&edge.target_node)
+            && stand_in_texts.contains_key(&edge.source_node)
+        {
+            promoted_idx.insert(idx);
+            promoted_src.insert(edge.source_node.clone());
+        }
+    }
+    let shared_src: BTreeSet<NodeId> = (graph.edges.iter().enumerate())
+        .filter(|(idx, e)| !promoted_idx.contains(idx) && promoted_src.contains(&e.source_node))
+        .map(|(_, e)| e.source_node.clone())
+        .collect();
+    for src_id in &promoted_src {
+        let Some(text) = stand_in_texts.get(src_id) else {
+            continue;
+        };
+        if shared_src.contains(src_id) {
+            if let Some(orig) = graph.nodes.iter().find(|n| &n.id == src_id).cloned() {
+                let mut copy = orig;
+                copy.id = NodeId::from(format!("{src_id}__prompt"));
+                copy.kind = NodeKind::Input {
+                    value: FlowValue::Text(text.clone()),
+                };
+                for port in &mut copy.outputs {
+                    port.data_type = flow_contracts::PortDataType::Text;
+                }
+                graph.nodes.push(copy);
+            }
+        } else if let Some(node) = graph.nodes.iter_mut().find(|n| &n.id == src_id) {
+            node.kind = NodeKind::Input {
+                value: FlowValue::Text(text.clone()),
+            };
+            for port in &mut node.outputs {
+                port.data_type = flow_contracts::PortDataType::Text;
+            }
+        }
+    }
+    for idx in promoted_idx {
+        if let Some(edge) = graph.edges.get_mut(idx) {
+            if shared_src.contains(&edge.source_node) {
+                edge.source_node = NodeId::from(format!("{}__prompt", edge.source_node));
+            }
+            edge.target_port = prompt.clone();
         }
     }
 }
@@ -8931,6 +10628,178 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
     }
+}
+
+struct SessionQuestionRuns {
+    pending_by_run: BTreeSet<(TurnId, Option<CardId>, RunId)>,
+    pending_orphans: Vec<(TurnId, Option<CardId>, i64)>,
+    run_starts: HashMap<RunId, i64>,
+    ever_asked_runs: BTreeSet<RunId>,
+}
+
+impl SessionQuestionRuns {
+    fn has_pending(&self, turn_id: &TurnId, card_id: Option<&CardId>, run_id: &RunId) -> bool {
+        if self
+            .pending_by_run
+            .contains(&(turn_id.clone(), card_id.cloned(), run_id.clone()))
+        {
+            return true;
+        }
+        let Some(&started_at) = self.run_starts.get(run_id) else {
+            return false;
+        };
+        self.pending_orphans.iter().any(|(t, c, asked_at)| {
+            t == turn_id && c.as_ref() == card_id && *asked_at >= started_at
+        })
+    }
+
+    fn ever_asked(&self, run_id: &RunId) -> bool {
+        self.ever_asked_runs.contains(run_id)
+    }
+}
+
+async fn session_question_runs(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+) -> Result<SessionQuestionRuns, DaemonError> {
+    type Row5 = (String, Option<String>, Option<String>, bool, i64);
+    let rows: Vec<Row5> = sqlx::query_as(
+        "SELECT uq.turn_id, uq.card_id, i.run_id, uq.answered_by IS NULL, uq.asked_at_utc_ms
+         FROM user_questions uq
+         LEFT JOIN invocations i ON i.id = uq.invocation_id
+         WHERE uq.session_id = ?1",
+    )
+    .bind(sid.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    let mut out = SessionQuestionRuns {
+        pending_by_run: BTreeSet::new(),
+        pending_orphans: Vec::new(),
+        run_starts: HashMap::new(),
+        ever_asked_runs: BTreeSet::new(),
+    };
+    for (turn_raw, card_raw, run_raw, is_pending, asked_at) in rows {
+        let (turn_id, card_id) = (TurnId(turn_raw), card_raw.map(CardId));
+        match run_raw.map(RunId::new) {
+            Some(run_id) => {
+                out.ever_asked_runs.insert(run_id.clone());
+                if is_pending {
+                    out.pending_by_run.insert((turn_id, card_id, run_id));
+                }
+            }
+            None if is_pending => {
+                out.pending_orphans.push((turn_id, card_id, asked_at));
+            }
+            None => {}
+        }
+    }
+    if !out.pending_orphans.is_empty() {
+        let starts: Vec<(String, i64)> = sqlx::query_as("SELECT id, started_at_ms FROM runs")
+            .fetch_all(db.pool())
+            .await?;
+        for (id, started) in starts {
+            out.run_starts.insert(RunId::new(id), started);
+        }
+    }
+    Ok(out)
+}
+
+async fn run_pending_question_nodes(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    card_id: Option<&CardId>,
+    run_id: &RunId,
+) -> Result<Vec<NodeId>, DaemonError> {
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT uq.node_id
+         FROM user_questions uq
+         LEFT JOIN invocations i ON i.id = uq.invocation_id
+         LEFT JOIN runs r ON r.id = ?2
+         WHERE uq.session_id = ?1
+           AND uq.turn_id = ?3
+           AND ((?4 IS NULL AND uq.card_id IS NULL) OR uq.card_id = ?4)
+           AND uq.answered_by IS NULL
+           AND (
+               i.run_id = ?2
+               OR (i.id IS NULL AND r.id IS NOT NULL AND uq.asked_at_utc_ms >= r.started_at_ms)
+           )
+         ORDER BY uq.seq ASC",
+    )
+    .bind(sid.as_str())
+    .bind(run_id.as_str())
+    .bind(turn_id.as_str())
+    .bind(card_id.map(CardId::as_str))
+    .fetch_all(db.pool())
+    .await?;
+    Ok(nodes.into_iter().map(NodeId).collect())
+}
+
+/// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)
+/// of each graph node produced during an asking run so [`move_unit_branch`] can preserve pre-ask
+/// files on the unit's branch and card worktree.
+async fn asking_run_snapshots(
+    repo: &Path,
+    run_id: &RunId,
+    graph: &FlowGraph,
+) -> Vec<RunResultBranch> {
+    let prefix = format!("refs/flows/{run_id}/");
+    let Ok(raw) = git_text(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            &prefix,
+        ],
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let mut best: BTreeMap<NodeId, ((u32, u8), String)> = BTreeMap::new();
+    for line in raw.lines() {
+        let Some((refname, sha)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(rest) = refname.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((node_raw, tag)) = rest.rsplit_once('/') else {
+            continue;
+        };
+        let rank = if let Some(n) = tag.strip_prefix("ask_").and_then(|s| s.parse::<u32>().ok()) {
+            Some((n, 3u8))
+        } else if let Some(n) = tag
+            .strip_prefix("iter_")
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            Some((n, 2u8))
+        } else {
+            tag.strip_prefix("submit_")
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|n| (n, 1u8))
+        };
+        let Some(rank) = rank else {
+            continue;
+        };
+        let node_id = NodeId::new(node_raw);
+        if !graph.nodes.iter().any(|n| n.id == node_id) {
+            continue;
+        }
+        let replace = best
+            .get(&node_id)
+            .is_none_or(|(prev_rank, _)| rank >= *prev_rank);
+        if replace {
+            best.insert(node_id, (rank, sha.trim().to_owned()));
+        }
+    }
+    best.into_iter()
+        .map(|(node_id, (_, commit))| RunResultBranch {
+            node_id,
+            branch: String::new(),
+            commit,
+        })
+        .collect()
 }
 
 /// Moves the unit's branch from the commit its run started at to the run's final snapshot with
@@ -10715,6 +12584,128 @@ mod merge_tests {
             "unexpected reason: {}",
             none_err.1
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod kept_attempts_tests {
+    use super::*;
+
+    /// A pass keeps the outputs of the latest finished attempt of each step and card only, in
+    /// the checkpoints' order, and for a session with cards that gives the same values as
+    /// keeping every finished attempt in turn.
+    #[test]
+    fn a_pass_keeps_the_latest_finished_attempt_of_each_step_and_card() -> Result<(), String> {
+        let cp = |turn: &str, card: Option<&str>, attempt: u32, state: Cp| SessionCheckpoint {
+            session_id: SessionId::from("ses_kept"),
+            turn_id: TurnId::from(turn),
+            card_id: card.map(CardId::from),
+            attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
+            state,
+            run_id: Some(RunId::from(format!(
+                "run_{turn}_{}_{attempt}",
+                card.unwrap_or("-")
+            ))),
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            ended_by: None,
+            round: Some(attempt),
+            updated_at_utc_ms: 0,
+        };
+        let (ok, failed) = (Cp::Succeeded, Cp::Failed);
+        // (checkpoints, the places kept)
+        let cases: [(Vec<SessionCheckpoint>, Vec<usize>); 2] = [
+            // A step that runs in three rounds, its last attempt failed: the second one is kept.
+            (
+                vec![
+                    cp("one", None, 1, ok),
+                    cp("two", None, 1, ok),
+                    cp("one", None, 2, ok),
+                    cp("one", None, 3, failed),
+                ],
+                vec![1, 2],
+            ),
+            // Cards: each card's latest finished attempt of the same step.
+            (
+                vec![
+                    cp("plan", None, 1, ok),
+                    cp("build", Some("c1"), 1, ok),
+                    cp("build", Some("c2"), 1, ok),
+                    cp("build", Some("c1"), 2, ok),
+                ],
+                vec![0, 2, 3],
+            ),
+        ];
+        for (cps, want) in cases {
+            let kept = kept_attempts(&cps);
+            assert_eq!(kept.iter().copied().collect::<Vec<_>>(), want);
+            // What each run handed on, keyed by its step's node: every card's run writes the
+            // same node; a later write wins.
+            let write = |values: &mut BTreeMap<String, String>, cp: &SessionCheckpoint| {
+                let run = cp
+                    .run_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                values.insert(cp.turn_id.to_string(), run);
+            };
+            let (mut every, mut latest) = (BTreeMap::new(), BTreeMap::new());
+            for (at, c) in cps.iter().enumerate() {
+                if c.state == ok {
+                    write(&mut every, c);
+                }
+                if kept.contains(&at) {
+                    write(&mut latest, c);
+                }
+            }
+            assert_eq!(latest, every);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rules_and_limits_tests {
+    use flow_contracts::FlowRepeat;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A reason is stored with the mark where it quotes a key, and cut; only a plan with a rule
+    /// or a limit is checked between steps.
+    #[test]
+    fn a_reason_is_stored_masked_and_only_rules_or_limits_are_checked()
+    -> Result<(), serde_json::Error> {
+        let key = format!("{}{}", "sk-ant-api03-", "a1".repeat(16));
+        let long = "x".repeat(STOP_REASON_MAX_CHARS + 5);
+        let cases = [
+            (
+                format!("Rejected: {key}\nlow"),
+                "Rejected: [secret removed]\nlow",
+            ),
+            ("Nothing left to sell.".to_owned(), "Nothing left to sell."),
+            (long, &"x".repeat(STOP_REASON_MAX_CHARS)),
+        ];
+        for (text, stored) in cases {
+            assert_eq!(stored_reason(&text), stored);
+        }
+        let rule = json!({"when": "round >= 2", "ends": "session"});
+        let plans = [
+            (json!({"mode": {"kind": "rounds", "count": 2}}), false),
+            (json!({"mode": {"kind": "once"}, "max_tokens": 10}), true),
+            (
+                json!({"mode": {"kind": "once"}, "max_duration_ms": 10}),
+                true,
+            ),
+            (json!({"mode": {"kind": "once"}, "rules": [rule]}), true),
+        ];
+        for (repeat, checked) in plans {
+            let repeat: FlowRepeat = serde_json::from_value(repeat)?;
+            let rules = repeat.rules.clone().unwrap_or_default();
+            assert_eq!(checks_between_steps(&round_plan(&repeat), &rules), checked);
+        }
         Ok(())
     }
 }

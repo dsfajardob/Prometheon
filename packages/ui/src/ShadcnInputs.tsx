@@ -32,6 +32,11 @@ export interface InputProps {
   readonly testId?: string | undefined;
 }
 
+/** Whether `className` sets the width itself: a `w-*` class without a variant (not `max-w-*` or `min-w-*`). */
+function setsWidth(className: string | undefined): boolean {
+  return className?.split(/\s+/).some((name) => /^!?w-/.test(name)) === true;
+}
+
 export function Input(props: InputProps): ReactElement {
   const {
     id,
@@ -82,7 +87,9 @@ export function Input(props: InputProps): ReactElement {
       {...(onKeyDown !== undefined ? { onKeyDown } : {})}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+        // `cn` only joins, so a width the caller gives replaces the default instead of losing to it.
+        setsWidth(className) ? null : 'w-full',
+        'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
         className,
       )}
     />

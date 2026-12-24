@@ -1,17 +1,25 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
+  FLOW_INPUT_SOURCE,
   describeNodeAgent,
   getNodeKindTag,
+  getOutputContractKind,
   isPortCompatible,
+  nodeContracts,
+  nodeInStep,
 } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentProfile,
+  DataFieldType,
   EdgeInteraction,
   EdgeKind,
   FlowEdge,
   FlowNode,
   FlowTurnDef,
+  NodeId,
+  OutputContract,
   OutputKind,
   PortSpec,
 } from '@prometheon/contracts';
@@ -178,6 +186,165 @@ function resolveNodeOutputKind(
   }
 }
 
+const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
+  text: 'Text',
+  number: 'Number',
+  yes_no: 'Yes / No',
+  list: 'List',
+  object: 'Object',
+  date_time: 'Date & time',
+};
+
+function resolveNodeDisplayName(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[],
+): string {
+  if ('Agent' in node.kind || 'Harness' in node.kind) {
+    return describeNodeAgent(node, rosterAgents).title;
+  }
+  const trimmed = node.label.trim();
+  return trimmed.length > 0 ? trimmed : node.id;
+}
+
+interface IncomingNodeHandoff {
+  readonly sourceNode: FlowNode;
+  readonly fromRoundBefore: boolean;
+}
+
+function collectIncomingHandoffs(
+  targetId: NodeId,
+  nodeById: ReadonlyMap<NodeId, FlowNode>,
+  edges: readonly FlowEdge[],
+): readonly IncomingNodeHandoff[] {
+  const visited = new Set<string>();
+  const seen = new Set<string>();
+  const results: IncomingNodeHandoff[] = [];
+
+  const walk = (
+    currentTargetId: NodeId,
+    accFromRoundBefore: boolean,
+    viaLoopExit: boolean,
+  ): void => {
+    const visitKey = `${currentTargetId}:${accFromRoundBefore ? '1' : '0'}:${viaLoopExit ? '1' : '0'}`;
+    if (visited.has(visitKey)) {
+      return;
+    }
+    visited.add(visitKey);
+
+    for (const edge of edges) {
+      if (
+        edge.target_node !== currentTargetId ||
+        edge.interaction === 'Conversation'
+      ) {
+        continue;
+      }
+      const sourceNode = nodeById.get(edge.source_node);
+      if (
+        sourceNode === undefined ||
+        'Start' in sourceNode.kind ||
+        'End' in sourceNode.kind
+      ) {
+        continue;
+      }
+      const edgeFromRoundBefore =
+        edge.interaction === 'NextRound' ||
+        (edge.kind === 'LoopBack' && !viaLoopExit);
+      const fromRoundBefore = accFromRoundBefore || edgeFromRoundBefore;
+
+      if ('Router' in sourceNode.kind) {
+        walk(sourceNode.id, fromRoundBefore, false);
+      } else if ('LoopController' in sourceNode.kind) {
+        walk(sourceNode.id, fromRoundBefore, edge.source_port === 'exit');
+      } else {
+        const resultKey = `${sourceNode.id}:${fromRoundBefore ? '1' : '0'}`;
+        if (!seen.has(resultKey)) {
+          seen.add(resultKey);
+          results.push({ sourceNode, fromRoundBefore });
+        }
+      }
+    }
+  };
+
+  walk(targetId, false, false);
+  return results;
+}
+
+function formatNodeTakesSummary(
+  node: FlowNode,
+  nodeById: ReadonlyMap<NodeId, FlowNode>,
+  edges: readonly FlowEdge[],
+  orderedTurns: readonly FlowTurnDef[],
+  rosterAgents: readonly AgentProfile[],
+): string {
+  const nodeSteps = orderedTurns.filter((turn) => nodeInStep(node, turn.id));
+  const incoming = collectIncomingHandoffs(node.id, nodeById, edges);
+  const parts: string[] = [];
+
+  for (const step of nodeSteps) {
+    const requestNarrowing = step.inputs?.find(
+      (input) => input.source === FLOW_INPUT_SOURCE,
+    );
+    if (requestNarrowing?.mode === 'selected_fields') {
+      parts.push(
+        `What you asked for (Some fields: ${requestNarrowing.fields.join(', ')})`,
+      );
+      break;
+    }
+    if (requestNarrowing?.mode === 'none') {
+      parts.push('What you asked for (Nothing)');
+      break;
+    }
+  }
+
+  for (const item of incoming) {
+    const sourceName = resolveNodeDisplayName(item.sourceNode, rosterAgents);
+    let narrowing = undefined;
+    for (const step of nodeSteps) {
+      if (!nodeInStep(item.sourceNode, step.id)) {
+        const match = step.inputs?.find(
+          (input) => input.source === item.sourceNode.id,
+        );
+        if (match !== undefined) {
+          narrowing = match;
+          break;
+        }
+      }
+    }
+    const qualifiers: string[] = [];
+    if (item.fromRoundBefore) {
+      qualifiers.push('From the round before');
+    }
+    if (narrowing?.mode === 'selected_fields') {
+      qualifiers.push(`Some fields: ${narrowing.fields.join(', ')}`);
+    } else if (narrowing?.mode === 'none') {
+      qualifiers.push('Nothing');
+    }
+    parts.push(
+      qualifiers.length > 0
+        ? `${sourceName} (${qualifiers.join(' · ')})`
+        : sourceName,
+    );
+  }
+
+  return parts.length > 0 ? parts.join(', ') : 'What you asked for';
+}
+
+function formatNodeReturnsSummary(contract: OutputContract): string {
+  if (contract.kind !== 'data') {
+    return getOutputContractKind(contract);
+  }
+  if (contract.fields == null || contract.fields.length === 0) {
+    return 'Data · any fields';
+  }
+  const fieldsText = contract.fields
+    .map(
+      (field) =>
+        `${field.name} (${DATA_FIELD_TYPE_LABELS[field.field_type]})`,
+    )
+    .join(', ');
+  return `Data · ${fieldsText}`;
+}
+
 function ListNodeTurnTasks(props: {
   readonly node: FlowNode;
   readonly projectedTurnIds: readonly (string | null)[];
@@ -271,6 +438,29 @@ export function FlowGraphListView(
   const turnTitleById = useMemo<ReadonlyMap<string, string>>(
     () => new Map(orderedTurns.map((turn) => [turn.id, turn.title])),
     [orderedTurns],
+  );
+
+  const nodeById = useMemo<ReadonlyMap<NodeId, FlowNode>>(
+    () => new Map(nodes.map((node) => [node.id, node])),
+    [nodes],
+  );
+
+  const agentById = useMemo<ReadonlyMap<AgentId, AgentProfile>>(
+    () => new Map(rosterAgents.map((agent) => [agent.id, agent])),
+    [rosterAgents],
+  );
+
+  const contractsByNodeId = useMemo<ReadonlyMap<NodeId, OutputContract>>(
+    () =>
+      nodeContracts(
+        {
+          nodes: [...nodes],
+          ui_meta: flowUiMeta,
+        },
+        agentById,
+        () => false,
+      ),
+    [agentById, flowUiMeta, nodes],
   );
 
   const pipelineProjection = useMemo(
@@ -506,6 +696,24 @@ export function FlowGraphListView(
                   const isStart = 'Start' in node.kind;
                   const isEnd = 'End' in node.kind;
                   const isStartOrEnd = isStart || isEnd;
+                  const isAgentOrCode = 'Agent' in node.kind || 'Code' in node.kind;
+                  const nodeContract = isAgentOrCode
+                    ? (contractsByNodeId.get(node.id) ?? { kind: 'any' as const })
+                    : null;
+                  const takesSummary =
+                    nodeContract !== null
+                      ? formatNodeTakesSummary(
+                          node,
+                          nodeById,
+                          edges,
+                          orderedTurns,
+                          rosterAgents,
+                        )
+                      : null;
+                  const returnsSummary =
+                    nodeContract !== null
+                      ? formatNodeReturnsSummary(nodeContract)
+                      : null;
                   const isDisabled = isFlowNodeDisabled(node);
                   const isSelected = !isStartOrEnd && selectedNodeId === node.id;
                   const projectedInstances = pipelineProjection.instancesByLogicalNodeId.get(node.id) ?? [];
@@ -563,6 +771,30 @@ export function FlowGraphListView(
                         >
                           {node.id}
                         </div>
+                        {takesSummary !== null && returnsSummary !== null ? (
+                          <div className="mt-1 space-y-0.5">
+                            <div
+                              data-testid={`flow-list-node-takes-${node.id}`}
+                              title={`Takes: ${takesSummary}`}
+                              className="max-w-md truncate text-[11px] text-muted-foreground"
+                            >
+                              <span className="font-medium text-foreground/80">
+                                Takes
+                              </span>
+                              {`: ${takesSummary}`}
+                            </div>
+                            <div
+                              data-testid={`flow-list-node-returns-${node.id}`}
+                              title={`Returns: ${returnsSummary}`}
+                              className="max-w-md truncate text-[11px] text-muted-foreground"
+                            >
+                              <span className="font-medium text-foreground/80">
+                                Returns
+                              </span>
+                              {`: ${returnsSummary}`}
+                            </div>
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-4 py-2.5">
                         <span

@@ -368,7 +368,7 @@ describe('Preview settings, warning dialog, browser-launched controls, and CAS s
       acceptFolderPreview: vi.fn(async () => readyFolder),
     };
     useProjectStore.setState({ projects: [{ ...project, linked_folders: [readyFolder] }] });
-    useSessionStore.setState({ sessions: [session], gates: [], client: { ...createSpec003ApiClient('http://daemon.test'), ...previewClient, listAttention: vi.fn(async () => []), getCardDiff: vi.fn(async () => ({ base_sha: 'a', head_sha: 'b', since_last_review: false, from_saved_artifact: false, summary: { files: [], insertions: 0, deletions: 0 }, files: [] })), getCardReviews: vi.fn(async () => []), getCardAdvice: vi.fn(async () => []), getCardTestResults: vi.fn(async () => ({ runs: [] })), getSessionTestResults: vi.fn(async () => ({ runs: [] })), listCardComments: vi.fn(async () => []) } });
+    useSessionStore.setState({ sessions: [session], gates: [], client: { ...createSpec003ApiClient('http://daemon.test'), ...previewClient, listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getCardDiff: vi.fn(async () => ({ base_sha: 'a', head_sha: 'b', since_last_review: false, from_saved_artifact: false, summary: { files: [], insertions: 0, deletions: 0 }, files: [] })), getCardReviews: vi.fn(async () => []), getCardAdvice: vi.fn(async () => []), getCardTestResults: vi.fn(async () => ({ runs: [] })), getSessionTestResults: vi.fn(async () => ({ runs: [] })), listCardComments: vi.fn(async () => []) } });
 
     render(<CardReviewPanel session={session} card={card} folders={[readyFolder]} client={useSessionStore.getState().client} previewClient={previewClient} expanded={false} />);
     await waitFor(() => { expect(screen.getByTestId('card-preview-panel')).toBeTruthy(); });

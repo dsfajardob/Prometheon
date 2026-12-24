@@ -3146,6 +3146,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         timeout_secs: 60,
         env_names: Vec::new(),
         reviewed: true,
+        data_fields: None,
     };
     let (code_i, code_o) = default_ports_for_kind(&code_kind);
     let custom_code_flow = FlowGraph {
@@ -3916,6 +3917,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         appetite: None,
         resolved_appetite: None,
         appetite_warned_at_utc_ms: None,
+        repeat_state: None,
+        stop: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints: None,
@@ -3991,6 +3994,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             kind: None,
             related_card_ids: None,
             chosen_for_round: None,
+            chat_draft: None,
+            pending_chat_return: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),
