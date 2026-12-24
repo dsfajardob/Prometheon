@@ -57,7 +57,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
-    asset_tools::{AssetWorkerTools, fill_template, list_templates, make_picture, save_asset},
+    asset_tools::{
+        AssetWorkerTools, ask_for_picture, fill_template, list_templates, make_picture, save_asset,
+    },
     consultations::ConsultationService,
     coordinator_tools::CoordinatorScope,
     error::DaemonError,
@@ -71,7 +73,7 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 10] = [
+pub const SERVED_TOOLS: [AgentToolName; 11] = [
     AgentToolName::AskAgent,
     AgentToolName::AskUser,
     AgentToolName::SubmitOutput,
@@ -81,6 +83,7 @@ pub const SERVED_TOOLS: [AgentToolName; 10] = [
     AgentToolName::ListTemplates,
     AgentToolName::FillTemplate,
     AgentToolName::MakePicture,
+    AgentToolName::AskForPicture,
     AgentToolName::SaveAsset,
 ];
 
@@ -785,7 +788,10 @@ impl AgentToolService {
         // refused for a key-shaped value is stored nowhere.
         let args_body = if tool == AgentToolName::SaveArtifact {
             "text"
-        } else if tool == AgentToolName::MakePicture {
+        } else if matches!(
+            tool,
+            AgentToolName::MakePicture | AgentToolName::AskForPicture
+        ) {
             "prompt"
         } else {
             ""
@@ -843,13 +849,13 @@ impl AgentToolService {
                 fill_template(&store, &ctx, self.data_dir.as_deref(), args).await
             }
             AgentToolName::MakePicture => make_picture(&store, &ctx, args).await,
+            AgentToolName::AskForPicture => ask_for_picture(&store, &ctx, args).await,
             AgentToolName::SaveAsset => save_asset(&store, &ctx, args).await,
             AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
-            | AgentToolName::AskForPicture
             | AgentToolName::CoordinatorCommand => {
                 refused("This tool is not served by this daemon yet.")
             }
