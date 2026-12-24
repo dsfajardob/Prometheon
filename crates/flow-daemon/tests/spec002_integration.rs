@@ -384,7 +384,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 10);
+    assert_eq!(flows.len(), 12);
     assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
     assert!(
         flows
@@ -1471,6 +1471,8 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         template_ids,
         vec![
             "tpl_software_factory",
+            "tpl_research_then_build",
+            "tpl_build_then_release_notes",
             "tpl_small_fix",
             "tpl_nano_banana_studio",
             "tpl_review_my_code",
@@ -1531,7 +1533,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 10);
+    assert_eq!(initial_flows.len(), 12);
     assert!(initial_flows.iter().all(|f| !f.ready_to_run));
 
     // Create a Text agent and a Code agent
