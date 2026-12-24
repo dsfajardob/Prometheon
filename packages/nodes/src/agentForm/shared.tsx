@@ -1,6 +1,7 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type {
   AgentCategory,
+  AssetWorkerConfig,
   ContextMode,
   DataFieldDef,
   EffortId,
@@ -61,6 +62,8 @@ export interface AgentFormValues {
   readonly envNames: readonly string[];
   readonly dataFields: readonly DataFieldDef[];
   readonly jsonSchema: Value | null;
+  /** The agent's asset settings, carried unchanged until the form edits them. */
+  readonly assetWorker?: AssetWorkerConfig | undefined;
 }
 
 export const INPUT_BASE_CLASS: string =

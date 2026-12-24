@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   AgentConfigFile,
   AgentProfile,
+  AssetWorkerConfig,
   FallbackEntry,
   InvocationBudgets,
   LoopGuardConfig,
@@ -352,7 +353,6 @@ const NON_CLI_PROFILE_AGENT_FILE_KEYS = [
   'definition_version', 'runtime_kind', 'source_path', 'approved_hash', 'recognized_framework',
   'custom_program_enabled', 'library_item_id', 'entry_rel_path', 'declared_env_names',
   'declared_timeout_secs', 'model_hint', 'declaration_hash', 'declared_inputs', 'declared_outputs',
-  'asset_worker', // Not carried yet: ASSET-05 takes it off this list when import and export keep it.
 ] as const satisfies readonly (keyof AgentConfigFile)[];
 
 type CliProfileAgentFile = Required<
@@ -365,6 +365,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
   const loopGuardOff = { enabled: false, repeat_threshold: 4 } satisfies Required<LoopGuardConfig>;
   const budgets = { timeout_secs: 300, max_turns: 12, max_consults: 3 } satisfies Required<InvocationBudgets>;
   const tools = { read: true, edit: true, shell: false, web: true, library_item_ids: ['lib_a'] } satisfies Required<ToolPermissions>;
+  const assetWorker = { ways: ['template', 'tool', 'by_hand'], output_path: 'art/ui', max_tries: 5, candidate_count: 2, watch_folder: 'inbox' } satisfies Required<AssetWorkerConfig>;
 
   const fullCliAgent = {
     schema_version: 1,
@@ -379,7 +380,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     effort: 'high',
     system_prompt: 'Be concise.',
     main_prompt: 'Implement {{brief}}.',
-    output_contract: { kind: 'text', expected_files: ['docs/spec.md'] },
+    output_contract: { kind: 'asset', accepted_mimes: ['image/png'] },
     tools,
     fallback_models: ['claude-haiku-4-5'],
     fallback_when_judging: true,
@@ -393,6 +394,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     sort_index: 4,
     brain_write: true,
     loop_guard: loopGuardOff,
+    asset_worker: assetWorker,
     plugins: { plg_notes: pluginOverride },
   } satisfies CliProfileAgentFile;
 
@@ -402,6 +404,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     if (!imported.ok) return;
 
     expect(imported.profile.loop_guard).toEqual(loopGuardOff);
+    expect(imported.profile.runtime).toMatchObject({ asset_worker: assetWorker });
     expect(imported.profile.ui_meta).toMatchObject({
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
@@ -431,9 +434,9 @@ describe('definitionRegistry agent config import/export round-trip', () => {
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, ...minimal
+      env_names: _en, sort_index: _si, brain_write: _bw, asset_worker: _aw, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'asset_worker'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [

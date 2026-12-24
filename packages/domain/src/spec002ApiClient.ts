@@ -6,6 +6,7 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  AssetWorkerConfig,
   CommitAuthorMode,
   ContextMode,
   CopySpecToProjectRequest,
@@ -72,6 +73,7 @@ import type {
   Value,
   YoloConfig,
 } from '@prometheon/contracts';
+import { ASSET_WAYS } from '@prometheon/contracts';
 import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
 import { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './apiClient';
 import {
@@ -765,6 +767,27 @@ export function parseToolPermissions(value: unknown, field: string): ToolPermiss
   };
 }
 
+/** Reads a block as Rust does: an unknown way is refused, each way is kept once in the enum's order. */
+export function parseAssetWorkerConfig(value: unknown, field: string): AssetWorkerConfig {
+  const rec = expectRecord(value, field);
+  const ways = expectArray(rec['ways'], `${field}.ways`).map((item, idx) => {
+    const way = ASSET_WAYS.find((known) => known === item);
+    if (way === undefined) throw new Error(`Invalid AssetWay for ${field}.ways[${String(idx)}]`);
+    return way;
+  });
+  return {
+    ways: ASSET_WAYS.filter((way) => ways.includes(way)),
+    output_path: expectString(rec['output_path'], `${field}.output_path`),
+    ...(rec['max_tries'] !== undefined ? { max_tries: expectNumber(rec['max_tries'], `${field}.max_tries`) } : {}),
+    ...(rec['candidate_count'] !== undefined
+      ? { candidate_count: expectNumber(rec['candidate_count'], `${field}.candidate_count`) }
+      : {}),
+    ...(rec['watch_folder'] !== undefined
+      ? { watch_folder: expectNullableString(rec['watch_folder'], `${field}.watch_folder`) }
+      : {}),
+  };
+}
+
 function parseAgentRuntimeConfig(
   value: unknown,
   field: string,
@@ -787,6 +810,9 @@ function parseAgentRuntimeConfig(
         ),
         main_prompt: expectString(rec['main_prompt'], `${field}.main_prompt`),
         tools: parseToolPermissions(rec['tools'], `${field}.tools`),
+        ...(rec['asset_worker'] !== undefined && rec['asset_worker'] !== null
+          ? { asset_worker: parseAssetWorkerConfig(rec['asset_worker'], `${field}.asset_worker`) }
+          : {}),
       };
     case 'custom_program':
       return {

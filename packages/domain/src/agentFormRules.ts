@@ -8,6 +8,7 @@ import type {
   AgentId,
   AgentProfile,
   ApiErrorEnvelope,
+  AssetWorkerConfig,
   ContextMode,
   CreateAgentProfileRequest,
   DataFieldDef,
@@ -66,6 +67,8 @@ export interface AgentDraft {
   contextMode?: ContextMode | null | undefined;
   envNames?: readonly string[] | undefined;
   dataFields?: readonly DataFieldDef[] | undefined;
+  /** The agent's asset settings, carried unchanged unless the form changes them. */
+  assetWorker?: AssetWorkerConfig | undefined;
 }
 
 export function isEffectivelyEmptyInstruction(md: string): boolean {
@@ -160,6 +163,7 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
   let systemPrompt = '';
   let mainPrompt = '';
   let tools: ToolPermissions = createDefaultTools();
+  let assetWorker: AssetWorkerConfig | undefined;
 
   const runtime = profile.runtime;
   switch (runtime.runtime_kind) {
@@ -176,6 +180,7 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
         web: runtime.tools.web,
         library_item_ids: [...runtime.tools.library_item_ids],
       };
+      if (runtime.asset_worker != null) assetWorker = { ...runtime.asset_worker, ways: [...runtime.asset_worker.ways] };
       break;
     case 'custom_program':
       break;
@@ -257,6 +262,7 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
     draft.jsonSchema = jsonSchema;
   }
   if (dataFields !== undefined) draft.dataFields = dataFields;
+  if (assetWorker !== undefined) draft.assetWorker = assetWorker;
   if (profile.ui_meta?.context_mode != null) draft.contextMode = profile.ui_meta.context_mode;
   if (profile.ui_meta?.env_names != null) draft.envNames = [...profile.ui_meta.env_names];
 
@@ -288,6 +294,9 @@ function buildSharedAgentPayload(draft: AgentDraft): UpdateAgentProfileRequest {
         web: draft.tools.web,
         library_item_ids: [...draft.tools.library_item_ids],
       },
+      ...(draft.assetWorker !== undefined
+        ? { asset_worker: { ...draft.assetWorker, ways: [...draft.assetWorker.ways] } }
+        : {}),
     },
     output_contract:
       draft.outputKind === 'Data' && draft.dataFields !== undefined
