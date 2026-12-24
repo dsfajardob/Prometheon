@@ -3,8 +3,8 @@
 //!
 //! The daemon only reads facts: the sessions that have not ended and the gates that still hold
 //! them from every known workspace (each store opened read-only, without its lock), the holds at
-//! a breakpoint kept in memory, the triggers that could not start, the global agents and the
-//! models their CLI no longer lists. [`derive_attention_snapshot`] decides every row, sentence,
+//! a breakpoint kept in memory, the triggers that could not start, the pictures agents asked
+//! for, the global agents and the models their CLI no longer lists. [`derive_attention_snapshot`] decides every row, sentence,
 //! button and the order. A GET: it writes nothing and starts nothing. The workspaces are read
 //! side by side, each within a time bound; a project, or one part of it, that cannot be read is
 //! left out and named in [`AttentionRead::left_out`] while the rest still shows. Only the app's
@@ -19,8 +19,8 @@ use std::{
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use flow_contracts::{
     ACTIVITY_FEED_WINDOW_MS, AgentProfile, AgentRuntimeConfig, AttentionSnapshot, DeliveryId,
-    DeliveryOutcome, EventPayload, FieldValidationError, HarnessId, OpenGate, ProjectId, Session,
-    SessionEvent, SessionId, UserQuestion, now_utc_ms,
+    DeliveryOutcome, EventPayload, FieldValidationError, HarnessId, OpenGate, PictureRequest,
+    ProjectId, Session, SessionEvent, SessionId, UserQuestion, now_utc_ms,
 };
 use flow_engine::attention::{
     AttentionSources, BlockedTriggerFact, DeliveryWaitFact, FeedEvent, LimitHoldFact,
@@ -94,7 +94,8 @@ pub enum LeftOutReason {
     /// The store has an older schema; it is read once something has written to it.
     OlderSchema,
     /// This part could not be read (e.g. `"store"`, `"sessions"`, `"gates"`, `"questions"`,
-    /// `"deliveries"`, `"limit_holds"`, `"triggers"`, `"unread_programs"` or `"feed"`). The
+    /// `"deliveries"`, `"limit_holds"`, `"triggers"`, `"unread_programs"`, `"feed"` or
+    /// `"pictures"`). The
     /// other parts still show; a gate shows only with its session.
     ReadFailed(&'static str),
     /// The read took longer than its bound.
@@ -134,6 +135,7 @@ struct WorkspaceRead {
     triggers: Vec<BlockedTriggerFact>,
     unread_programs: Vec<UnreadProgramFact>,
     feed: Vec<FeedEvent>,
+    pictures: Vec<PictureRequest>,
     left_out: Vec<LeftOut>,
 }
 
@@ -388,6 +390,8 @@ impl WorkspaceRead {
         )
         .await;
         self.feed = self.value(entry, "feed", feed);
+        let pictures = db.list_pending_picture_requests(None).await;
+        self.pictures = self.value(entry, "pictures", pictures);
         // A gate holds while its session was read and neither ended nor dropped what it asks.
         let sessions = &self.sessions;
         let holds = |g: &OpenGate| {
@@ -456,7 +460,7 @@ impl KeptFacts {
             lost("unread_programs"),
             lost("feed"),
         );
-        let gates = sessions || lost("gates");
+        let (gates, pictures) = (sessions || lost("gates"), lost("pictures"));
         refresh(sessions, &mut facts.sessions, read.sessions);
         refresh(gates, &mut facts.gates, read.gates);
         refresh(questions, &mut facts.questions, read.questions);
@@ -474,6 +478,7 @@ impl KeptFacts {
             read.unread_programs,
         );
         refresh(feed, &mut facts.feed, read.feed);
+        refresh(pictures, &mut facts.pictures, read.pictures);
         WorkspaceRead {
             sessions: facts.sessions.clone(),
             gates: facts.gates.clone(),
@@ -484,6 +489,7 @@ impl KeptFacts {
             triggers: facts.triggers.clone(),
             unread_programs: facts.unread_programs.clone(),
             feed: facts.feed.clone(),
+            pictures: facts.pictures.clone(),
             left_out: read.left_out,
         }
     }
@@ -609,6 +615,7 @@ async fn read_with(
         all.triggers.extend(read.triggers);
         all.unread_programs.extend(read.unread_programs);
         all.feed.extend(read.feed);
+        all.pictures.extend(read.pictures);
         all.left_out.extend(read.left_out);
     }
     if let Some(kept) = kept {
@@ -659,6 +666,7 @@ async fn read_with(
         unread_code: &unread_code,
         agents: &agents,
         feed: &all.feed,
+        pictures: &all.pictures,
     });
     Ok(AttentionRead {
         snapshot,
