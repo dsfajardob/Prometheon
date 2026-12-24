@@ -232,7 +232,9 @@ async fn create_comment(
     let comment = ReviewComment {
         id: ReviewCommentId::generate(),
         session_id,
-        card_id,
+        card_id: Some(card_id),
+        turn_id: None,
+        round: None,
         folder_id,
         commit_sha: req.commit_sha,
         path: req.path,

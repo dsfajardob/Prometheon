@@ -520,8 +520,15 @@ const REVIEW_COMMENT_SIDES: readonly ReviewCommentSide[] = ['Old', 'New'];
 const REVIEW_COMMENT_STATES: readonly ReviewCommentState[] = ['Draft', 'Open', 'Resolved'];
 const REVIEW_COMMENT_ANCHOR_STATUSES: readonly ReviewCommentAnchorStatus[] = ['Anchored', 'LineChanged'];
 
-function parseReviewComment(value: unknown, field: string): ReviewComment {
+/** Reads a review comment; it names exactly one subject: a card, or a step (turn) in a round. */
+export function parseReviewComment(value: unknown, field: string): ReviewComment {
   const rec = expectRecord(value, field);
+  const card_id = rec['card_id'] ?? undefined;
+  const turn_id = rec['turn_id'] ?? undefined;
+  const round = rec['round'] ?? undefined;
+  const onCard = card_id !== undefined && turn_id === undefined && round === undefined;
+  const onStep = card_id === undefined && turn_id !== undefined && round !== undefined;
+  if (!onCard && !onStep) throw new Error(`${field} must name a card, or a turn and a round`);
   const side = REVIEW_COMMENT_SIDES.find((s) => s === rec['side']);
   if (side === undefined) throw new Error(`${field}.side must be Old or New`);
   const state = REVIEW_COMMENT_STATES.find((s) => s === rec['state']);
@@ -531,7 +538,9 @@ function parseReviewComment(value: unknown, field: string): ReviewComment {
   return {
     id: expectString(rec['id'], `${field}.id`),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
-    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    ...(card_id !== undefined ? { card_id: expectString(card_id, `${field}.card_id`) } : {}),
+    ...(turn_id !== undefined ? { turn_id: expectString(turn_id, `${field}.turn_id`) } : {}),
+    ...(round !== undefined ? { round: expectNumber(round, `${field}.round`) } : {}),
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     commit_sha: expectString(rec['commit_sha'], `${field}.commit_sha`),
     path: expectString(rec['path'], `${field}.path`),

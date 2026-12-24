@@ -762,7 +762,9 @@ async fn inline_comment_limits_cross_session_and_card_delete() -> TestResult {
                 .insert_review_comment(&ReviewComment {
                     id: ReviewCommentId::generate(),
                     session_id: sid1.clone(),
-                    card_id: c1.clone(),
+                    card_id: Some(c1.clone()),
+                    turn_id: None,
+                    round: None,
                     folder_id: f1.clone(),
                     commit_sha: "abc".to_owned(),
                     path: "src/a.rs".to_owned(),
