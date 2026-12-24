@@ -6,15 +6,12 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 
 ## RESUME HERE (active Line A session, 2026-12-24, Opus only)
 Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
-- **H4 in progress:** `QUESTIONS-05` merged (`45468054`, 13/13); `FTR-QUESTIONS` merged into `epic/EPC-011`. Gate
-  branch `gate/EPC-011-dev` (`.worktrees/EPIC-011-DEV`, `4999bd8d`) = `dev` + EPC-011 (+ LIVE), conflicts
-  settled, **workspace schema 41** (38 env audit, 39 chats, 40 questions, 41 events index). Running: full
-  `--rust` gate, epic review (`_orchestration/reviews/EPC-011-epic.md`). Then browser check of QUESTIONS screens,
-  fix round if needed, fast-forward `dev`.
-- **Building:** `INSIDE-06F` (`INSIDE-04B` merged `bde830a2`); `ROUND-04`,
-  `ROUND-02`. `ROUND-01B` merged (`a10ad3f1`). EPC-011 fix merged into the gate branch (`ac0194cc`); full gate rerunning. `ROUND-01` merged (`6cd0004d`, schema 39 on its branch; rulings in `recheck/ROUND.md`).
-- **Next:** `COACH-07` after H4 (EPC-014 -> dev, schema 42); `INSIDE-06F`, `06G`, `07D` -> H6; `MASKING-07`;
-  `ROUND-01B..04E` -> H8; then `CHANGES`, `MIXED`, `NESTED`, `HANDOVER`, `TREE` (H9) and EPC-015.
+- **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
+  FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
+- **Building:** `INSIDE-06F`; `ROUND-03`, `ROUND-02B`, `ROUND-04B`; `COACH-SYNC` (dev into EPC-014, prompt lab
+  migration -> 42) then `COACH-07`. ROUND 01, 01B, 02, 04 merged on `feature/EPC-006-ROUND` (`a0a093b0`).
+- **Next:** `QUESTIONS-09` (backlog: work runs are never granted `submit_output`, so "Agent decisions" stays
+  empty); `INSIDE-06G`, `07D` -> H6; `MASKING-07`; `ROUND-03B..04E` -> H8; then H9 and EPC-015.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -32,12 +29,13 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   4. Single `agy` recording run approved for `ASSET-07B` only.
   5. Compact rounds > 200 (configurable in Settings), keeping one-line summary, pinned KPIs, and usage totals (`ROUND-03D`).
 - **Earlier 2026-12-21 rulings still binding:** only the user resumes a session (`resume_session` unserved); unreadable project `settings.json` refuses the run; Settings app-level env-name tick for Builder (`ENVIRONMENT-06B`, merged); process watch shows program name only with live on-demand command inspection (`INSIDE`); run texts masked before storage with `[secret removed]` (`MASKING`, covering `.flow-inputs/<name>/<name>.md` from `KEYS-03C`); "Size" replaces "Appetite" on screen.
-- **Handoffs:** H1, H2, H3 delivered. Next: **H4** (`011 ORCHESTRATOR`, `ATTENTION`), **H6** (`012 INSIDE`), **H8** (`006 ROUND`).
+- **Handoffs:** H1, H2, H3 delivered. H4 delivered 2026-12-24. Next: **H6** (`012 INSIDE`), **H8** (`006 ROUND`).
 
 ## Waiting on the user
 1. Merge `dev` into `main` when ready (nothing is pushed).
 
 ## Small Line A backlog (not in plan rows)
+- EPC-011 polish (browser check): questions of one asking sorted by ULID not server seq; Turn view says "No question ... exchanged" while questions wait; too many actions on a waiting Turn; native radios white in dark.
 - `projects_routes` `evict()` pool close race on workspace removal; conflict-fix card owner resolution before `bring_target_in`; workspace past-invocations route for lab picker; Claude per-block repeated usage & Codex resumed cumulative token baseline (`INSIDE-03`); join dual open-session WebSockets (`LIVE-06`); live activity on standalone workbench runs; Emergency Stop window race; `delete_session` cleanup of events/checkpoints/runs/logs (pair with `CHANGES-04B`); untaken CAS sweep.
 
 ## Known flaky tests (rerun once; second failure is real)
@@ -47,5 +45,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-579 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+581 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.

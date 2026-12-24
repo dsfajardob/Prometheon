@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 72 | 39 | 54% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`1edbbada`, 17/25 merged, `06C` & `06D` done) |
-| 011 Human coordination | 44 | 38 | 86% | `CHAT` 6/6, `ATTENTION` 8/8 & `ORCHESTRATOR` 12/12 (+ Decisions 1 & 2) full-gated on `epic/EPC-011` (`5d63050f`); `QUESTIONS` 12/13 merged (`d3daf752`) + `05` (`1ee275db`) fast-gated `exit 0` (awaiting review -> H4) |
+| 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7, and `CONTEXT` 8/8 (`21/21`) browser-checked, full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next |
@@ -114,7 +114,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | H1 | A → B | EPC-014 on `dev` | delivered | 2026-12-19 |
 | H2 | A → B | 008 COMMENT, INTEGRATION | delivered (`ff6bede5`) | 2026-12-20 |
 | H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | delivered (`45c6b6da`) | 2026-12-21 |
-| H4 | A → B | 011 ORCHESTRATOR, ATTENTION | waiting | |
+| H4 | A → B | 011 ORCHESTRATOR, ATTENTION | delivered (`51a698eb`, schema 41) | 2026-12-24 |
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
 | H6 | A → B | 012 INSIDE | waiting | |
 | H7 | B → A | 012 PINS, 013 USAGE, PRICING | waiting | |
