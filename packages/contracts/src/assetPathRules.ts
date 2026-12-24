@@ -1,4 +1,5 @@
 import type { AssetFolder, AssetWay, FieldValidationError, FolderAssetRules } from './bindings';
+import { assetFolderProblem } from './assetWorkerRules';
 
 /*
  * The rules of an asset worker's output path and of a folder's asset rules that a form needs
@@ -8,7 +9,6 @@ import type { AssetFolder, AssetWay, FieldValidationError, FolderAssetRules } fr
  * decides; these only let a page say the same thing first.
  */
 
-export const ASSET_FOLDER_MAX_CHARS = 200;
 /** The largest file of a folder that sets no limit (`ASSET_FILE_MAX_BYTES`, 50 MiB). */
 export const ASSET_FILE_MAX_BYTES: number = 50 * 1024 * 1024;
 export const ASSET_FILE_LIMIT_MIN_BYTES: number = 1024 * 1024;
@@ -40,9 +40,6 @@ export type ExpandedOutputPath =
   | { readonly ok: true; readonly path: AssetFolder }
   | { readonly ok: false; readonly message: string };
 
-const FOLDER_SENTENCE = 'Choose a folder inside the project.';
-
-const isControl = (code: number): boolean => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
 // Unicode White_Space, which is what Rust's `trim` cuts.
 const isWhite = (code: number): boolean =>
   (code >= 0x09 && code <= 0x0d) || code === 0x20 || code === 0x85 || code === 0xa0 || code === 0x1680
@@ -59,32 +56,6 @@ function rustTrim(text: string): string {
   while (white(chars[0])) chars.shift();
   while (white(chars[chars.length - 1])) chars.pop();
   return chars.join('');
-}
-
-const asciiUpper = (text: string): string => text.replace(/[a-z]/g, (char) => char.toUpperCase());
-
-function isWindowsDevice(part: string): boolean {
-  const stem = part.split('.')[0] ?? part;
-  const superscript: Readonly<Record<string, string>> = { '\u00b9': '1', '\u00b2': '2', '\u00b3': '3' };
-  const folded = asciiUpper(Array.from(stem, (char) => superscript[char] ?? char).join(''));
-  return /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/.test(folded);
-}
-
-/**
- * Why `raw` is not a folder inside the project, as `AssetFolder::new` says it, or null. Refused:
- * nothing or `.`, more than 200 characters, an absolute path, `..`, a backslash, a control
- * character, one of `: * ? " < > |`, a part that is `.git` or `.prometheon` in any case, a part
- * with a space at an end or a dot at its end, and a name Windows keeps for a device.
- */
-export function assetFolderProblem(raw: string): string | null {
-  const badChar = (code: number): boolean => isControl(code) || '\\:*?"<>|'.includes(String.fromCodePoint(code));
-  const outside = (part: string): boolean => {
-    const lower = part.toLowerCase();
-    return part.length === 0 || part.endsWith('.') || rustTrim(part) !== part
-      || lower === '.git' || lower === '.prometheon' || isWindowsDevice(part);
-  };
-  const refused = codes(raw).length > ASSET_FOLDER_MAX_CHARS || codes(raw).some(badChar) || raw.split('/').some(outside);
-  return refused ? FOLDER_SENTENCE : null;
 }
 
 /** The names in braces of `path`, in order, or null when a brace does not close. */

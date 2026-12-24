@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { assetFolderProblem } from './assetWorkerRules';
 import {
-  ASSET_FILE_MAX_BYTES, DEFAULT_ASSET_PATHS, assetFolderProblem, effectiveAssetPaths, expandOutputPath,
+  ASSET_FILE_MAX_BYTES, DEFAULT_ASSET_PATHS, effectiveAssetPaths, expandOutputPath,
   folderFileLimit, outputPathForWay, outputPathProblem, outsideAssetPaths, pathNameValue, validateFolderAssetRules,
 } from './assetPathRules';
 
