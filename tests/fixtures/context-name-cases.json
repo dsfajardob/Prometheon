@@ -51,20 +51,22 @@
     {"text":"builder.lines","check":"known"},
     {"text":"builder.commit","check":"known"},
     {"text":"previous.builder.files","check":"known"},
-    {"text":"builder.text","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"text","kind":"Code"},"error":"'builder' returns code: it has summary, files, lines and commit, not 'text'"},
-    {"text":"previous.builder.diff","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"diff","kind":"Code"},"error":"'builder' returns code: it has summary, files, lines and commit, not 'diff'"}
+    {"text":"builder.text","check":"known"},
+    {"text":"builder.verdict","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"verdict","kind":"Code"},"error":"'builder' returns code: it has text, summary, files, lines and commit, not 'verdict'"},
+    {"text":"previous.builder.diff","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"diff","kind":"Code"},"error":"'builder' returns code: it has text, summary, files, lines and commit, not 'diff'"}
   ],
   "snapshot": {
     "input": "Price the order and review it",
     "round": 2,
     "nodes": {
       "agent-qa": {"kind":"verdict","passed":false,"findings":["No test covers a refund","The total leaves out VAT"]},
-      "builder": {"kind":"changes","summary":"Add the parser","files":["src/parse.rs","README.md"],"lines":12,"commit":"0123456789abcdef0123456789abcdef01234567"},
+      "builder": {"kind":"text","text":"Nothing left to change."},
       "pricer": {"kind":"data","fields":{"note":["net","gross"],"total_eur":41.5}},
       "writer": {"kind":"text","text":"The order comes to 41.50 euros."}
     },
     "previous": {
       "agent-qa": {"kind":"verdict","passed":true,"findings":[]},
+      "builder": {"kind":"changes","summary":"Add the parser","files":["src/parse.rs","README.md"],"lines":12,"commit":"0123456789abcdef0123456789abcdef01234567"},
       "pricer": {"kind":"data","fields":{"total_eur":39}}
     }
   },
@@ -81,11 +83,11 @@
     {"text":"pricer.vat"},
     {"text":"previous.writer.text"},
     {"text":"ghost.text"},
-    {"text":"builder.summary","value":"Add the parser"},
-    {"text":"builder.files","value":["src/parse.rs","README.md"]},
-    {"text":"builder.lines","value":12},
-    {"text":"builder.commit","value":"0123456789abcdef0123456789abcdef01234567"},
-    {"text":"builder.text"},
-    {"text":"previous.builder.files"}
+    {"text":"builder.text","value":"Nothing left to change."},
+    {"text":"builder.summary"},
+    {"text":"previous.builder.summary","value":"Add the parser"},
+    {"text":"previous.builder.files","value":["src/parse.rs","README.md"]},
+    {"text":"previous.builder.lines","value":12},
+    {"text":"previous.builder.commit","value":"0123456789abcdef0123456789abcdef01234567"}
   ]
 }

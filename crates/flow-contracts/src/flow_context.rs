@@ -29,8 +29,8 @@ pub const CONTEXT_ROOT_PREVIOUS: &str = "previous";
 /// One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
 /// `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
 /// Which parts a node has follows from the kind it returns: data has its fields, a verdict
-/// has `verdict` and `findings`, code has `summary`, `files`, `lines` and `commit`, every other
-/// kind has `text`.
+/// has `verdict` and `findings`, code has `text`, `summary`, `files`, `lines` and `commit`,
+/// every other kind has `text`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(tag = "root", rename_all = "snake_case")]
 pub enum ContextRef {

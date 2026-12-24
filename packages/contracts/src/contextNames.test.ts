@@ -75,7 +75,7 @@ const CHECK = list(SHARED['check']).map(record);
 describe('names of the flow context (twin of flow_engine::flow_context)', () => {
   it('keeps the limit of the shared cases', () => {
     expect(SHARED['name_max_chars']).toBe(CONTEXT_NAME_MAX_CHARS);
-    expect([PARSE.length, CONTRACTS.size, CHECK.length]).toEqual([22, 5, 21]);
+    expect([PARSE.length, CONTRACTS.size, CHECK.length]).toEqual([22, 5, 22]);
   });
 
   it.each(PARSE)('reads $text', (item) => {

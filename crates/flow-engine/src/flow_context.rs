@@ -35,8 +35,9 @@ const ROOTS: [&str; 4] = [
     CONTEXT_ROOT_PREVIOUS,
     GIVEN,
 ];
-/// The parts of what a node that returns code changed ([`ContextNodeValue::Changes`]).
-const CHANGES_PARTS: [&str; 4] = ["summary", "files", "lines", "commit"];
+/// The parts of a node that returns code: what it said, and what it changed
+/// ([`ContextNodeValue::Changes`]).
+const CODE_PARTS: [&str; 5] = ["text", "summary", "files", "lines", "commit"];
 
 /// Why a name of the flow context is refused. Serialized as `tests/fixtures/context-name-cases.json`
 /// writes it (`code` and the fields).
@@ -125,7 +126,7 @@ pub fn context_ref_problem_text(problem: &ContextRefProblem, text: &str) -> Stri
                 format!("'{node}' returns a verdict: it has verdict and findings, not '{part}'")
             } else if *kind == OutputKind::Code {
                 format!(
-                    "'{node}' returns code: it has summary, files, lines and commit, not '{part}'"
+                    "'{node}' returns code: it has text, summary, files, lines and commit, not '{part}'"
                 )
             } else {
                 format!("'{node}' returns text: it has text, not '{part}'")
@@ -305,8 +306,8 @@ pub fn node_contracts(
 }
 
 /// Whether `name` points at a part the node behind it has. Data has its declared fields (any
-/// field when it declares none), a verdict `verdict` and `findings`, code `summary`, `files`,
-/// `lines` and `commit`, every other kind `text`.
+/// field when it declares none), a verdict `verdict` and `findings`, code `text`, `summary`,
+/// `files`, `lines` and `commit`, every other kind `text`.
 #[must_use]
 pub fn check_context_ref(
     name: &ContextRef,
@@ -335,7 +336,7 @@ pub fn check_context_ref(
             return ContextRefCheck::Refused(ContextRefProblem::UndeclaredField { node_id, field });
         }
         OutputContract::Verdict => matches!(part.as_str(), "verdict" | "findings"),
-        OutputContract::Code { .. } => CHANGES_PARTS.contains(&part.as_str()),
+        OutputContract::Code { .. } => CODE_PARTS.contains(&part.as_str()),
         OutputContract::Any
         | OutputContract::Text { .. }
         | OutputContract::Asset { .. }
@@ -1116,6 +1117,7 @@ mod tests {
         let verdict = json!({ "kind": "verdict" });
         let text = json!({ "kind": "text", "expected_files": [] });
         let asset = json!({ "kind": "asset", "accepted_mimes": [] });
+        let code = json!({ "kind": "code", "check_command": null });
         let findings = json!(["No test covers a refund",
             { "message": "The total leaves out VAT", "severity": "error" }]);
         let now = [
@@ -1136,6 +1138,7 @@ mod tests {
                 json!("The order comes to 41.50 euros."),
             )?,
             sample(Some("artist"), asset, json!({ "path": "cover.png" }))?,
+            sample(Some("builder"), code, json!("Nothing left to change."))?,
             sample(None, text, json!("What the step returned"))?,
         ];
         let before = [
@@ -1151,7 +1154,7 @@ mod tests {
             (9, 3),
         )?;
         second
-            .nodes
+            .previous
             .insert(NodeId::from("builder"), changes_value(&parser));
         assert_eq!(serde_json::to_value(&second)?, cases["snapshot"]);
         for case in group(&cases, "resolve")? {
