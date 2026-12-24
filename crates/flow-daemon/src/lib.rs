@@ -119,6 +119,7 @@ pub mod sessions_routes;
 pub mod settings;
 pub mod settings_portable;
 pub mod settings_routes;
+pub mod step_comments_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
 pub mod tool_service;

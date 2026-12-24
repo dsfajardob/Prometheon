@@ -222,6 +222,7 @@ async fn gets_start_nothing(
         format!("{s}/documents"),
         format!("{s}/change-sets?turn_id={turn}&round=1"),
         format!("{s}/change-sets/{change}/diff"),
+        format!("{s}/turns/{turn}/comments?round=1"),
         format!("/api/projects/{pid}"),
         format!("/api/projects/{pid}/folders"),
         format!("/api/projects/{pid}/folders/{folder}/branches"),
