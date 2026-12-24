@@ -1,6 +1,8 @@
 //! ASSET-04: picture requests are kept in the workspace store. A request is asked once for its
 //! step, card, node and name with its open try, fulfilled once, and listed for the session and
 //! for Needs you, the same after a restart. Direct calls on the store; no CLI is started.
+//! ASSET-04B: the routes that show a request, its watched folder, and take an upload or a pick,
+//! on a daemon that finds no CLI.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -9,15 +11,30 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::Path;
+mod support;
 
-use flow_contracts::{
-    AgentId, AssetHandle, AssetKind, AssetSource, Blake3Hash, CardId, EventFilter, EventPayload,
-    EventStore, NodeId, PictureHandedInBy, PictureRequest, PictureRequestId, PictureRequestState,
-    RunId, SessionEvent, SessionId, TurnId, WorkspacePaths,
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
-use flow_daemon::{WorkspaceDb, error::DaemonError, picture_requests_db::NewPictureRequest};
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    AgentId, AssetFolder, AssetHandle, AssetKind, AssetSource, AssetStore, Blake3Hash, CardId,
+    EventFilter, EventPayload, EventStore, HANDED_IN_PICTURE_MAX_BYTES, NodeId, PictureHandedInBy,
+    PictureRequest, PictureRequestDetail, PictureRequestId, PictureRequestState, RunId,
+    SessionEvent, SessionId, SessionPictureRequestsResponse, TurnId, WorkspacePaths,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceDb, error::DaemonError,
+    picture_requests_db::NewPictureRequest,
+};
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -335,5 +352,484 @@ async fn pending_of_run_gives_only_that_runs_and_nodes_requests() -> TestResult 
         let want: Vec<_> = expected.into_iter().cloned().collect();
         assert_eq!(got, want, "{run} {node:?}");
     }
+    Ok(())
+}
+
+// ---- ASSET-04B: the routes --------------------------------------------------------------
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+const EVIL: &str = "http://evil.example";
+
+/// A daemon that finds no CLI, a project folder and one session in it.
+struct Http {
+    tmp: TempDir,
+    daemon: RunningDaemon,
+    root: PathBuf,
+    project_id: String,
+    sid: SessionId,
+}
+
+async fn boot() -> TestResult<Http> {
+    let tmp = TempDir::new()?;
+    let dir = tmp.path().join("proj");
+    std::fs::create_dir_all(&dir)?;
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+    let project = json!({ "name": "Pictures", "description": "", "root_path": dir });
+    let (st, _, raw) = call(&daemon, Method::POST, "/api/projects", None, project).await?;
+    assert_eq!(st, StatusCode::CREATED, "{}", String::from_utf8_lossy(&raw));
+    let project: Value = serde_json::from_slice(&raw)?;
+    let root = PathBuf::from(project["root_path"].as_str().ok_or("no root")?);
+    let project_id = project["id"].as_str().ok_or("no project id")?.to_owned();
+    let sid = new_session(&daemon, &project_id).await?;
+    Ok(Http {
+        tmp,
+        daemon,
+        root,
+        project_id,
+        sid,
+    })
+}
+
+async fn new_session(daemon: &RunningDaemon, project_id: &str) -> TestResult<SessionId> {
+    let body = json!({ "project_id": project_id, "title": "S", "brief": "B",
+        "yolo_enabled": false, "turns": [] });
+    let (st, _, raw) = call(daemon, Method::POST, "/api/sessions", None, body).await?;
+    assert_eq!(st, StatusCode::CREATED, "{}", String::from_utf8_lossy(&raw));
+    let session: Value = serde_json::from_slice(&raw)?;
+    Ok(SessionId::new(
+        session["id"].as_str().ok_or("no session id")?,
+    ))
+}
+
+/// One request from the app's own origin (or `origin`), with a JSON body unless `body` is null.
+async fn call(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    origin: Option<&str>,
+    body: Value,
+) -> TestResult<(StatusCode, HeaderMap, Vec<u8>)> {
+    let (kind, bytes) = match body {
+        Value::Null => ("application/octet-stream", Vec::new()),
+        other @ (Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_)) => ("application/json", serde_json::to_vec(&other)?),
+    };
+    send(daemon, method, uri, origin, kind, bytes).await
+}
+
+async fn send(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    origin: Option<&str>,
+    kind: &str,
+    bytes: Vec<u8>,
+) -> TestResult<(StatusCode, HeaderMap, Vec<u8>)> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(
+            header::ORIGIN,
+            origin.map_or_else(|| daemon.origin(), str::to_owned),
+        )
+        .header(header::CONTENT_TYPE, kind)
+        .body(Body::from(bytes))?;
+    let resp = daemon.router().oneshot(req).await?;
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    Ok((
+        status,
+        headers,
+        to_bytes(resp.into_body(), 32 << 20).await?.to_vec(),
+    ))
+}
+
+async fn upload(
+    h: &Http,
+    request: &PictureRequest,
+    query: &str,
+    bytes: &[u8],
+) -> TestResult<(StatusCode, Vec<u8>)> {
+    let uri = format!("{}/file{query}", one(h, request));
+    let (st, _, raw) = send(
+        &h.daemon,
+        Method::POST,
+        &uri,
+        None,
+        "image/png",
+        bytes.to_vec(),
+    )
+    .await?;
+    Ok((st, raw))
+}
+
+async fn pick(
+    h: &Http,
+    request: &PictureRequest,
+    origin: Option<&str>,
+    name: &str,
+) -> TestResult<StatusCode> {
+    let uri = format!("{}/pick", one(h, request));
+    Ok(call(
+        &h.daemon,
+        Method::POST,
+        &uri,
+        origin,
+        json!({ "name": name }),
+    )
+    .await?
+    .0)
+}
+
+fn one(h: &Http, request: &PictureRequest) -> String {
+    format!("/api/sessions/{}/picture-requests/{}", h.sid, request.id)
+}
+
+async fn seed(h: &Http, new: NewPictureRequest) -> TestResult<PictureRequest> {
+    let store = h.daemon.state().workspaces.open(&h.root).await?;
+    Ok(store.db().record_picture_request(new).await?)
+}
+
+fn watching(folder: &str, new: NewPictureRequest) -> TestResult<NewPictureRequest> {
+    Ok(NewPictureRequest {
+        watch_folder: Some(AssetFolder::new(folder)?),
+        ..new
+    })
+}
+
+/// The file kept for a fulfilled request, how and with which name it came, and its blob.
+async fn kept(h: &Http, raw: &[u8]) -> TestResult<(PictureHandedInBy, String, Vec<u8>)> {
+    let done: PictureRequest = serde_json::from_slice(raw)?;
+    let PictureRequestState::Fulfilled {
+        file,
+        by,
+        original_name,
+        ..
+    } = done.state
+    else {
+        return Err("the request is not fulfilled".into());
+    };
+    let store = h.daemon.state().workspaces.open(&h.root).await?;
+    let blob = std::fs::read(store.asset_store().blob_path(&file.hash)?)?;
+    Ok((by, original_name, blob))
+}
+
+/// `art/` with 62 pictures a minute apart and, newer still, a link, a text named .png, a hidden
+/// picture, one over the limit and a folder; `linked` is a link to a folder outside the project.
+#[cfg(unix)]
+fn watched_fixture(tmp: &Path, root: &Path) -> TestResult {
+    let art = root.join("art");
+    std::fs::create_dir_all(art.join("sub"))?;
+    let base = SystemTime::now() - Duration::from_secs(86_400);
+    let write_at = |name: &str, bytes: &[u8], minutes: u64, len: Option<u64>| -> TestResult {
+        let path = art.join(name);
+        std::fs::write(&path, bytes)?;
+        let file = std::fs::File::options().write(true).open(&path)?;
+        if let Some(len) = len {
+            file.set_len(len)?;
+        }
+        file.set_modified(base + Duration::from_secs(60 * minutes))?;
+        Ok(())
+    };
+    for n in 0..62 {
+        write_at(&format!("p{n:02}.png"), PNG, n, None)?;
+    }
+    write_at("fake.png", b"not a picture", 100, None)?;
+    write_at(".hidden.png", PNG, 100, None)?;
+    write_at("big.png", PNG, 100, Some(HANDED_IN_PICTURE_MAX_BYTES + 1))?;
+    write_at("sub/in.png", PNG, 100, None)?;
+    std::os::unix::fs::symlink(art.join("p00.png"), art.join("link.png"))?;
+    let outside = tmp.join("outside");
+    std::fs::create_dir_all(&outside)?;
+    std::fs::write(outside.join("o.png"), PNG)?;
+    std::os::unix::fs::symlink(&outside, root.join("linked"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_session_lists_its_requests_and_an_unknown_session_or_request_is_404() -> TestResult {
+    let h = boot().await?;
+    let fox = seed(&h, ask(h.sid.as_str(), None, "run_1", "worker", "fox")).await?;
+    let owl = seed(
+        &h,
+        ask(h.sid.as_str(), Some("crd_1"), "run_1", "worker", "owl"),
+    )
+    .await?;
+    let other = seed(&h, ask("ses_other", None, "run_1", "worker", "cat")).await?;
+    let base = format!("/api/sessions/{}/picture-requests", h.sid);
+    let (st, _, raw) = call(&h.daemon, Method::GET, &base, None, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK);
+    let listed: SessionPictureRequestsResponse = serde_json::from_slice(&raw)?;
+    assert_eq!(listed.requests, vec![fox.clone(), owl]);
+    let (st, _, raw) = call(&h.daemon, Method::GET, &one(&h, &fox), None, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK);
+    let detail: PictureRequestDetail = serde_json::from_slice(&raw)?;
+    assert_eq!(
+        (detail.request, detail.watched_files),
+        (fox.clone(), Vec::new())
+    );
+    for uri in [
+        "/api/sessions/ses_unknown/picture-requests".to_owned(),
+        format!("/api/sessions/ses_unknown/picture-requests/{}", fox.id),
+        format!("{base}/pic_unknown"),
+        format!("{base}/{}", other.id),
+    ] {
+        let (st, _, _) = call(&h.daemon, Method::GET, &uri, None, Value::Null).await?;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_detail_lists_only_plain_pictures_newest_first_at_most_60() -> TestResult {
+    let h = boot().await?;
+    watched_fixture(h.tmp.path(), &h.root)?;
+    let art = seed(
+        &h,
+        watching("art", ask(h.sid.as_str(), None, "run_1", "w", "a"))?,
+    )
+    .await?;
+    let linked = seed(
+        &h,
+        watching("linked", ask(h.sid.as_str(), None, "run_1", "w", "b"))?,
+    )
+    .await?;
+    let newest: Vec<String> = (2..62).rev().map(|n| format!("p{n:02}.png")).collect();
+    for (request, expected) in [(&art, newest), (&linked, Vec::new())] {
+        let (st, _, raw) =
+            call(&h.daemon, Method::GET, &one(&h, request), None, Value::Null).await?;
+        assert_eq!(st, StatusCode::OK);
+        let detail: PictureRequestDetail = serde_json::from_slice(&raw)?;
+        let names: Vec<String> = detail
+            .watched_files
+            .iter()
+            .map(|f| f.name.clone())
+            .collect();
+        assert_eq!(names, expected, "{:?}", request.watch_folder);
+        let size = u64::try_from(PNG.len())?;
+        let plain = |f: &flow_contracts::WatchedFile| f.mime == "image/png" && f.size_bytes == size;
+        assert!(detail.watched_files.iter().all(plain));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watched_picture_is_served_sandboxed_and_a_bad_name_or_a_link_is_refused() -> TestResult {
+    let h = boot().await?;
+    watched_fixture(h.tmp.path(), &h.root)?;
+    let art = seed(
+        &h,
+        watching("art", ask(h.sid.as_str(), None, "run_1", "w", "a"))?,
+    )
+    .await?;
+    let base = format!("{}/watched", one(&h, &art));
+    let (st, headers, raw) = call(
+        &h.daemon,
+        Method::GET,
+        &format!("{base}/p61.png"),
+        None,
+        Value::Null,
+    )
+    .await?;
+    assert_eq!((st, raw.as_slice()), (StatusCode::OK, PNG));
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, "sandbox"),
+        (header::CONTENT_TYPE, "image/png"),
+    ] {
+        assert_eq!(
+            headers.get(&name).and_then(|v| v.to_str().ok()),
+            Some(value)
+        );
+    }
+    for (name, expected) in [
+        ("sub%2Fin.png", StatusCode::BAD_REQUEST),
+        ("%2E%2E", StatusCode::BAD_REQUEST),
+        (".hidden.png", StatusCode::BAD_REQUEST),
+        ("link.png", StatusCode::NOT_FOUND),
+        ("fake.png", StatusCode::NOT_FOUND),
+        ("big.png", StatusCode::NOT_FOUND),
+    ] {
+        let (st, _, _) = call(
+            &h.daemon,
+            Method::GET,
+            &format!("{base}/{name}"),
+            None,
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(st, expected, "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_upload_is_checked_by_size_and_content_and_its_name_is_only_a_label() -> TestResult {
+    let h = boot().await?;
+    let fox = seed(&h, ask(h.sid.as_str(), None, "run_1", "worker", "fox")).await?;
+    let too_big = vec![0_u8; usize::try_from(HANDED_IN_PICTURE_MAX_BYTES)? + 1];
+    let svg: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>";
+    for (bytes, expected) in [
+        (too_big.as_slice(), StatusCode::PAYLOAD_TOO_LARGE),
+        (svg, StatusCode::UNPROCESSABLE_ENTITY),
+        (b"just text".as_slice(), StatusCode::UNPROCESSABLE_ENTITY),
+        (b"".as_slice(), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let (st, raw) = upload(&h, &fox, "", bytes).await?;
+        assert_eq!(st, expected, "{} bytes", bytes.len());
+        if st == StatusCode::UNPROCESSABLE_ENTITY {
+            let err: Value = serde_json::from_slice(&raw)?;
+            assert_eq!(err["fields"][0]["code"], "unsupported_picture");
+        }
+    }
+    let (st, raw) = upload(&h, &fox, "?name=..%2F..%2Fx.png", PNG).await?;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        kept(&h, &raw).await?,
+        (PictureHandedInBy::Upload, "x.png".to_owned(), PNG.to_vec())
+    );
+    let mut stack = vec![h.tmp.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            assert_ne!(entry.file_name(), "x.png", "written outside the store");
+            if entry.file_type()?.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pick_copies_the_watched_picture_and_leaves_it_in_place() -> TestResult {
+    let h = boot().await?;
+    std::fs::create_dir_all(h.root.join("art"))?;
+    let watched = h.root.join("art/fox.png");
+    std::fs::write(&watched, PNG)?;
+    let before = std::fs::metadata(&watched)?.modified()?;
+    let fox = seed(
+        &h,
+        watching("art", ask(h.sid.as_str(), None, "run_1", "w", "fox"))?,
+    )
+    .await?;
+    for (name, expected) in [
+        ("../fox.png", StatusCode::BAD_REQUEST),
+        ("owl.png", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(pick(&h, &fox, None, name).await?, expected, "{name}");
+    }
+    let uri = format!("{}/pick", one(&h, &fox));
+    let (st, _, raw) = call(
+        &h.daemon,
+        Method::POST,
+        &uri,
+        None,
+        json!({ "name": "fox.png" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+    let by = PictureHandedInBy::WatchedFolder;
+    assert_eq!(
+        kept(&h, &raw).await?,
+        (by, "fox.png".to_owned(), PNG.to_vec())
+    );
+    assert_eq!(std::fs::read(&watched)?, PNG);
+    assert_eq!(std::fs::metadata(&watched)?.modified()?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_hand_in_and_one_for_an_ended_session_are_409() -> TestResult {
+    let h = boot().await?;
+    std::fs::create_dir_all(h.root.join("art"))?;
+    std::fs::write(h.root.join("art/fox.png"), PNG)?;
+    let fox = seed(
+        &h,
+        watching("art", ask(h.sid.as_str(), None, "run_1", "w", "fox"))?,
+    )
+    .await?;
+    let refusal = |(st, raw): (StatusCode, Vec<u8>)| -> TestResult<(StatusCode, Value)> {
+        Ok((
+            st,
+            serde_json::from_slice::<Value>(&raw)?["fields"][0]["code"].clone(),
+        ))
+    };
+    assert_eq!(upload(&h, &fox, "", PNG).await?.0, StatusCode::OK);
+    let again = refusal(upload(&h, &fox, "", PNG).await?)?;
+    assert_eq!(again, (StatusCode::CONFLICT, json!("already_fulfilled")));
+    assert_eq!(pick(&h, &fox, None, "fox.png").await?, StatusCode::CONFLICT);
+
+    let ended = Http {
+        sid: new_session(&h.daemon, &h.project_id).await?,
+        ..h
+    };
+    let owl = seed(
+        &ended,
+        watching("art", ask(ended.sid.as_str(), None, "run_2", "w", "owl"))?,
+    )
+    .await?;
+    let cancel = format!("/api/sessions/{}/cancel", ended.sid);
+    let (st, _, _) = call(&ended.daemon, Method::POST, &cancel, None, Value::Null).await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let late = refusal(upload(&ended, &owl, "", PNG).await?)?;
+    assert_eq!(late, (StatusCode::CONFLICT, json!("session_ended")));
+    assert_eq!(
+        pick(&ended, &owl, None, "fox.png").await?,
+        StatusCode::CONFLICT
+    );
+    let store = ended.daemon.state().workspaces.open(&ended.root).await?;
+    let still = store
+        .db()
+        .get_picture_request(&owl.id)
+        .await?
+        .ok_or("gone")?;
+    assert_eq!(still.state, PictureRequestState::Pending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hand_in_from_another_origin_is_refused() -> TestResult {
+    let h = boot().await?;
+    std::fs::create_dir_all(h.root.join("art"))?;
+    std::fs::write(h.root.join("art/fox.png"), PNG)?;
+    let fox = seed(
+        &h,
+        watching("art", ask(h.sid.as_str(), None, "run_1", "w", "fox"))?,
+    )
+    .await?;
+    let file = format!("{}/file", one(&h, &fox));
+    let (st, _, _) = send(
+        &h.daemon,
+        Method::POST,
+        &file,
+        Some(EVIL),
+        "image/png",
+        PNG.to_vec(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        pick(&h, &fox, Some(EVIL), "fox.png").await?,
+        StatusCode::FORBIDDEN
+    );
+    let store = h.daemon.state().workspaces.open(&h.root).await?;
+    let still = store
+        .db()
+        .get_picture_request(&fox.id)
+        .await?
+        .ok_or("gone")?;
+    assert_eq!(still.state, PictureRequestState::Pending);
     Ok(())
 }
