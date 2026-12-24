@@ -342,7 +342,8 @@ pub fn hand_long_texts_as_files(
 }
 
 /// `.flow-inputs` in a node's run scratch folder, where the files it is handed are put.
-pub(crate) fn inputs_dir(scratch_dir: &Path) -> PathBuf {
+#[must_use]
+pub fn inputs_dir(scratch_dir: &Path) -> PathBuf {
     scratch_dir.join(".flow-inputs")
 }
 

@@ -5120,6 +5120,8 @@ pub(crate) async fn add_requested_card_drafts(
             if d.brief.trim().is_empty() {
                 d.brief.clone_from(&d.title);
             }
+            // The runner masks a key before the cards are read: a draft that holds the mark is
+            // already free of it and is kept as it is.
             if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err() {
                 continue;
             }

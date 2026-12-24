@@ -8,3 +8,4 @@ export * from './loopPolicyRules';
 export * from './stepRules';
 export * from './contextNames';
 export * from './repeatRules';
+export * from './secretMark';

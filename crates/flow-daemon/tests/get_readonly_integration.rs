@@ -1443,7 +1443,11 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     legacy_pool.close().await;
     let before_bytes = std::fs::read(&paths.store_db)?;
 
+    // The start-up upgrade of older stores skips a folder whose lock another process holds.
+    let held = acquire_dir_lock(&paths.root)?;
     let restarted = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    restarted.boot_upgrades_done().await;
+    held.release();
     let (p_st, fetched): (_, Project) = send_json(
         &restarted,
         Method::GET,
@@ -1584,8 +1588,11 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     reset_user_version(store_db.clone()).await?;
     let before_bytes = std::fs::read(&store_db)?;
 
-    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
+    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db
+    // byte-identical. The start-up upgrade of older stores skips it while its lock is held.
+    let held = acquire_dir_lock(&WorkspacePaths::of(&proj.root_path).root)?;
     let daemon2 = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    daemon2.boot_upgrades_done().await;
     let (_, fetched): (_, Project) = send_json(
         &daemon2,
         Method::GET,
@@ -1595,6 +1602,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     .await?;
     assert_eq!(fetched.available, Some(false));
     assert_eq!(std::fs::read(&store_db)?, before_bytes);
+    held.release();
 
     // PATCH /api/projects/{id} opens for write first, upgrades, and preserves existing fields.
     let (patch_st, patched): (_, Project) = send_json(

@@ -70,6 +70,7 @@ function parseArgs(argv) {
     tokensOut: number;
     quotaExhausted: boolean;
     streamFixture: string | null;
+    streamScript: string | null;
     unknownEvents: string[];
     isPrintMode: boolean;
     outputFormat: string | null;
@@ -100,6 +101,7 @@ function parseArgs(argv) {
     tokensOut: parseNonNegativeInt(process.env.FAKE_CLI_TOKENS_OUT, 45),
     quotaExhausted: process.env.FAKE_CLI_QUOTA_EXHAUSTED === '1',
     streamFixture: process.env.FAKE_CLI_STREAM_FIXTURE ?? null,
+    streamScript: process.env.FAKE_CLI_STREAM_SCRIPT ?? null,
     unknownEvents: process.env.FAKE_CLI_UNKNOWN_EVENTS
       ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
       : [],
@@ -329,6 +331,10 @@ function parseArgs(argv) {
         opts.streamFixture = takeValue();
         break;
       }
+      case '--stream-script': {
+        opts.streamScript = takeValue();
+        break;
+      }
       case '--print':
       case '-p': {
         opts.isPrintMode = true;
@@ -352,10 +358,14 @@ function parseArgs(argv) {
   return opts;
 }
 
-function writeStdout(text) {
+function writeStream(stream, text) {
   return new Promise((resolve) => {
-    process.stdout.write(text, () => resolve());
+    stream.write(text, () => resolve());
   });
+}
+
+function writeStdout(text) {
+  return writeStream(process.stdout, text);
 }
 
 /**
@@ -390,8 +400,9 @@ async function callTool(name, args) {
 /**
  * Plays a stream fixture line by line. A line `{"fake_cli":{...}}` is an action instead of
  * output, so a test can shape a live run: `pid_file` writes this process's pid there,
- * `sleep_ms` waits, `append_file` + `line` appends one line to a file (a CLI's own session
- * record), `wait_for_file` (+ `timeout_ms`) waits until the test creates that file, and
+ * `sleep_ms` waits, `write` / `write_stderr` write exact text without adding a newline,
+ * `append_file` + `line` appends one line to a file (a CLI's own session record),
+ * `wait_for_file` (+ `timeout_ms`) waits until the test creates that file, and
  * `mcp_call` + `arguments` calls that tool of the app (see `callTool`).
  */
 async function playStreamScript(content) {
@@ -407,6 +418,10 @@ async function playStreamScript(content) {
     }
     if (action === null) {
       await writeStdout(`${line}\n`);
+    } else if (action.write !== undefined) {
+      await writeStream(process.stdout, String(action.write));
+    } else if (action.write_stderr !== undefined) {
+      await writeStream(process.stderr, String(action.write_stderr));
     } else if (action.pid_file) {
       fs.writeFileSync(`${action.pid_file}.tmp`, `${process.pid}\n`);
       fs.renameSync(`${action.pid_file}.tmp`, action.pid_file);
@@ -680,6 +695,12 @@ async function main() {
         ? { type: 'session', id: sid }
         : { type: 'system', subtype: 'init', session_id: sid };
     process.stdout.write(`${JSON.stringify(init)}\n`);
+  }
+
+  if (opts.streamScript !== null) {
+    await playStreamScript(opts.streamScript);
+    process.exitCode = opts.exitCode ?? 0;
+    return;
   }
 
   if (opts.streamFixture) {

@@ -5,9 +5,11 @@
 //! `<workspace>/.prometheon/sessions/<session_id>/rounds/<round>/` via
 //! [`WorkspacePaths::session_round_dir`] and [`WorkspacePaths::session_round_output_file`]:
 //! `<node_id>.json` for `Data`, `Verdict`, and `Cards`; `<node_id>.md` for `Text` (and textual
-//! `Code` / `Any`); no file for `Asset`. The workspace SQLite store remains the record of truth.
+//! `Code` / `Any`); no file for `Asset`. Key-shaped values are masked before a file is written.
+//! The workspace SQLite store remains the record of truth.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fs::OpenOptions,
     io::{ErrorKind, Write},
@@ -23,6 +25,7 @@ use flow_contracts::{
 use flow_engine::{
     dashboard_pins::RoundOutputSample,
     flow_context::node_contract,
+    mask_json_text, mask_secrets,
     output_checks::{is_result_envelope, verdict_approval},
     session_engine::state::PlannedTurn,
 };
@@ -63,9 +66,18 @@ pub struct StepRoundWrite<'a> {
     pub details: &'a RunDetailsResponse,
 }
 
-/// Merge seam for `MASKING-07` (`flow_engine::mask_secrets` on `feature/EPC-018-MASKING`).
-fn prepare_round_file_body(body: String) -> String {
-    body
+/// A round file's body with each key-shaped value replaced by the mark (MASKING); a `.json`
+/// body still parses.
+fn prepare_round_file_body(structured: bool, body: String) -> String {
+    let masked = if structured {
+        mask_json_text(&body)
+    } else {
+        mask_secrets(&body)
+    };
+    match masked {
+        Cow::Borrowed(_) => body,
+        Cow::Owned(masked) => masked,
+    }
 }
 
 /// Purely extracts and formats the round output files for every succeeded node of `details` that
@@ -123,7 +135,7 @@ pub fn extract_step_round_outputs(
         let item = NodeRoundOutput {
             node_id: snap.node_id.clone(),
             structured,
-            body: prepare_round_file_body(body),
+            body: prepare_round_file_body(structured, body),
         };
         if let Some(existing) = out.iter_mut().find(|e| e.node_id == item.node_id) {
             *existing = item;
@@ -819,6 +831,31 @@ mod tests {
         let text_out = by_id.get("n_text_override").ok_or("n_text_override")?;
         assert!(!text_out.structured);
         assert_eq!(text_out.body, "# Report\nAll clear.");
+        Ok(())
+    }
+
+    /// A key of the first shipped shape, made up at run time.
+    fn made_up_key() -> TestResult<String> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/secret-patterns.json");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let shape = &doc["key_shapes"][0];
+        let prefix = shape["prefix"].as_str().ok_or("no prefix")?;
+        let len = usize::try_from(shape["min_length"].as_u64().ok_or("no min_length")?)?;
+        Ok(format!("{prefix}7{}", "k".repeat(len + 4)))
+    }
+
+    #[test]
+    fn round_files_are_written_masked_and_a_json_file_still_parses() -> TestResult {
+        let (key, mark) = (made_up_key()?, flow_engine::SECRET_REMOVED_MARK);
+        let data =
+            json!({ "note": format!("use {key}"), "NEXT_PAGE_TOKEN": 12_345_678_901_234_567_u64 });
+        let (structured, body) = pretty_json_line(&data).ok_or("pretty")?;
+        let back: Value = serde_json::from_str(&prepare_round_file_body(structured, body))?;
+        assert_eq!(back["note"], format!("use {mark}"));
+        assert_eq!(back["NEXT_PAGE_TOKEN"], mark);
+        let md = prepare_round_file_body(false, format!("# Report\n{key}\n"));
+        assert_eq!(md, format!("# Report\n{mark}\n"));
         Ok(())
     }
 

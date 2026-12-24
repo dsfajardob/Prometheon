@@ -843,7 +843,7 @@ async fn every_command_and_refusal_is_logged_under_the_invocation_with_secrets_s
         assert!(
             calls[idx]
                 .args_json
-                .contains("[withheld: it looked like a secret]")
+                .contains(flow_engine::SECRET_REMOVED_MARK)
         );
     }
     Ok(())
@@ -1117,9 +1117,10 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
 
     /// Acceptance 1, 2, 3: `request_cards_step` discovers the cards-producing step by output
     /// contract (never by agent or step name, skipping disabled nodes), answers immediately, runs
-    /// that step's agent as a read-only work invocation in the session's base workspace, drops
-    /// secret-bearing drafts, deduplicates by title and code so no card is created twice, puts
-    /// the new cards in Backlog, and posts a `System` chat message when they arrive.
+    /// that step's agent as a read-only work invocation in the session's base workspace, keeps a
+    /// draft whose key was masked before it was read (with the mark), deduplicates by title and
+    /// code so no card is created twice, puts the new cards in Backlog, and posts a `System` chat
+    /// message when they arrive.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn request_cards_step_discovers_by_contract_runs_in_base_workspace_and_deduplicates_into_backlog()
     -> TestResult {
@@ -1167,13 +1168,16 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             .to_owned();
 
         let secret = format!("{}-test-12345-{}", "sk", "a".repeat(24));
+        // "Bearer" and a plain word is a sentence; a token after it (a digit in it) is masked.
+        let bearer = format!("{}{}", "abcdefghijklmnop", 7 * 11);
         let payload = json!([
             { "title": "Add health check", "brief": "Expose /healthz" },
             { "title": "  add   HEALTH check ", "brief": "Duplicate title in same batch" },
             { "title": "Initial setup", "brief": "Already on the board by title" },
             { "code": initial_code, "title": "Attempted overwrite", "brief": "Reused code" },
             { "title": "Leaked card", "brief": format!("Uses {secret}") },
-            { "title": "Add metrics", "brief": "Expose counters", "acceptance_criteria": ["Counter exists"] }
+            { "title": "Add metrics", "brief": "Expose counters", "acceptance_criteria": ["Counter exists"] },
+            { "title": "Add Bearer authentication to the API", "brief": format!("Send Bearer {bearer}") }
         ]);
         cf.script(&[
             ("FAKE_CLI_SLEEP_MS", "350".to_owned()),
@@ -1207,14 +1211,14 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         let arrived = chat_notes.last().cloned().unwrap_or_default();
         assert!(
             arrived.contains(
-                "Added 2 draft cards from Zebra to the Backlog (accept them on the Board to run):"
+                "Added 4 draft cards from Zebra to the Backlog (accept them on the Board to run):"
             ),
             "{chat_notes:?}"
         );
 
         let board = session(f).await?;
         let cards = board["cards"].as_array().ok_or("no cards array")?;
-        assert_eq!(cards.len(), 3, "{cards:?}");
+        assert_eq!(cards.len(), 5, "{cards:?}");
         assert_eq!(
             (&cards[0]["title"], &cards[0]["chat_draft"]),
             (&json!("Initial setup"), &json!(true))
@@ -1233,18 +1237,35 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
                 &json!(true),
             )
         );
+        let masked_brief = format!("Uses {}", flow_engine::SECRET_REMOVED_MARK);
+        assert_eq!(
+            (&cards[2]["title"], &cards[2]["brief"], &cards[2]["column"]),
+            (
+                &json!("Leaked card"),
+                &json!(masked_brief),
+                &json!("Backlog")
+            )
+        );
         assert_eq!(
             (
-                &cards[2]["title"],
-                &cards[2]["column"],
-                &cards[2]["acceptance_criteria"],
-                &cards[2]["chat_draft"],
+                &cards[3]["title"],
+                &cards[3]["column"],
+                &cards[3]["acceptance_criteria"],
+                &cards[3]["chat_draft"],
             ),
             (
                 &json!("Add metrics"),
                 &json!("Backlog"),
                 &json!("Counter exists"),
                 &json!(true),
+            )
+        );
+        let masked_bearer = format!("Send Bearer {}", flow_engine::SECRET_REMOVED_MARK);
+        assert_eq!(
+            (&cards[4]["title"], &cards[4]["brief"]),
+            (
+                &json!("Add Bearer authentication to the API"),
+                &json!(masked_bearer)
             )
         );
 
@@ -1284,7 +1305,7 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             (Some(InvocationKind::Work), true, cards_agent.as_str())
         );
 
-        // Secret-bearing draft was dropped and leaked nowhere.
+        // The key leaked nowhere.
         let chats = api(
             f,
             &format!("/api/chats/{}/messages", default_chat_id(&f.sid)),
@@ -1293,6 +1314,7 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         .await?;
         assert!(!board.to_string().contains(&secret));
         assert!(!chats.to_string().contains(&secret));
+        assert!(!board.to_string().contains(&bearer) && !chats.to_string().contains(&bearer));
 
         // Asking again when the CLI returns the same titles adds zero duplicates; a scope with
         // `chat: None` posts no note either.
@@ -1308,7 +1330,7 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(3));
+        assert_eq!(session(f).await?["cards"].as_array().map(Vec::len), Some(5));
         assert_eq!(notes(f).await?.len(), 3);
         Ok(())
     }

@@ -1713,6 +1713,19 @@ pub enum SessionEvent {
     ChatMessage {
         message: crate::chat::ChatMessage,
     },
+    /// The texts a workspace stored before masking were cleaned at its store's upgrade
+    /// (FTR-MASKING): key-shaped values replaced by the mark in its records and run logs, and the
+    /// raw logs and stored blobs that held one removed. Logged once, in the workspace's system
+    /// session; it gives numbers only, never a value, a path or a pattern.
+    OldTextsCleaned {
+        records_changed: u32,
+        logs_changed: u32,
+        logs_removed: u32,
+        blobs_removed: u32,
+        /// `false` while the cleaning is not finished (a file could not be written): the next
+        /// write open goes on with it and the copies of the store taken before the upgrade stay.
+        finished: bool,
+    },
 }
 
 /// What the session engine wants done next. The engine only decides; the driver

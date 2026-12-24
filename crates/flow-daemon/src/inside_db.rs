@@ -15,8 +15,9 @@
 //! A reader takes such a sub-agent that is still active, once its invocation is not live, as
 //! stopped with its run (`SubRunState::at_run_end(true)`).
 //!
-//! Texts are kept as given (no stored invocation text is scrubbed either). A text over 64 KB
-//! keeps its first 64 KB in the row and goes whole to the workspace CAS, as an invocation's do.
+//! Texts are stored with every key-shaped value replaced by `[secret removed]`, as an
+//! invocation's are (`mask_secrets`, before any cut). A text over 64 KB keeps its first 64 KB in
+//! the row and goes whole to the workspace CAS, as an invocation's do.
 
 use std::path::Path;
 
@@ -25,6 +26,7 @@ use flow_contracts::{
     RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunId, SubRunRecord,
     SubRunTokens,
 };
+use flow_engine::{mask_json_text, mask_secrets};
 use serde::de::DeserializeOwned;
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -199,6 +201,14 @@ impl WorkspaceDb {
         )
         .await?;
         let tokens = record.tokens.unwrap_or_default();
+        let masked = |text: Option<&str>| text.map(|t| mask_secrets(t).into_owned());
+        let (kind, name, task) = (
+            masked(record.kind.as_deref()),
+            masked(record.name.as_deref()),
+            masked(record.task.as_deref()),
+        );
+        let model = masked(record.model.as_deref());
+        let tool_calls_json = mask_json_text(&serde_json::to_string(tool_calls)?).into_owned();
         sqlx::query(
             "INSERT OR REPLACE INTO sub_runs (id, invocation_id, parent_sub_run_id, depth, cli_ref,
                 kind, name, library_item_id, task, prompt, prompt_blob_hash, prompt_size_bytes,
@@ -216,10 +226,10 @@ impl WorkspaceDb {
         .bind(record.parent_sub_run_id.as_ref().map(SubRunId::as_str))
         .bind(i64::from(record.depth))
         .bind(record.cli_ref.as_deref())
-        .bind(record.kind.as_deref())
-        .bind(record.name.as_deref())
+        .bind(kind)
+        .bind(name)
         .bind(record.library_item_id.as_ref().map(LibraryItemId::as_str))
-        .bind(record.task.as_deref())
+        .bind(task)
         .bind(prompt)
         .bind(prompt_hash.map(|h| h.0))
         .bind(prompt_size.map(int))
@@ -239,9 +249,9 @@ impl WorkspaceDb {
         .bind(tokens.total_tokens.map(int))
         .bind(tokens.cost_usd)
         .bind(i64::from(record.tokens_incomplete))
-        .bind(record.model.as_deref())
+        .bind(model)
         .bind(record.tool_calls.map(i64::from))
-        .bind(serde_json::to_string(tool_calls)?)
+        .bind(tool_calls_json)
         .bind(transcript)
         .bind(transcript_hash.map(|h| h.0))
         .bind(transcript_size.map(int))
@@ -330,7 +340,7 @@ impl WorkspaceDb {
             .bind(p.parent_pid.map(i64::from))
             .bind(p.start_token.as_deref())
             .bind(wire_name(&p.kind))
-            .bind(&p.command)
+            .bind(mask_secrets(&p.command).as_ref())
             .bind(p.last_seen_utc_ms)
             .bind(i64::from(p.left_running))
             .bind(p.ended_by.as_ref().and_then(wire_name))

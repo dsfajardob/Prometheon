@@ -153,6 +153,45 @@ function hasAssignedVariable(text: string, name: string): boolean {
   return false;
 }
 
+const MIN_BEARER_TOKEN_LEN = 12;
+
+function isAlnumCode(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+}
+
+function isBearerCode(c: number): boolean {
+  // Letters, digits and `. _ ~ + - /`.
+  return isAlnumCode(c) || c === 46 || c === 95 || c === 126 || c === 43 || c === 45 || c === 47;
+}
+
+/**
+ * Whether `text` holds a token after `Bearer`, as the daemon's scan and mask read it
+ * (`crates/flow-engine/src/flow_portability.rs` `has_bearer_token`): at least 12 token
+ * characters that look like a token, not English: a digit, one of `-._~+/` with a letter or
+ * digit after it, or an `=` right after the word. "Add Bearer authentication" is no token.
+ */
+export function hasBearerToken(text: string): boolean {
+  let offset = 0;
+  for (;;) {
+    const start = text.indexOf('Bearer', offset);
+    if (start === -1) return false;
+    const after = start + 'Bearer'.length;
+    offset = after;
+    if (!isWordStart(text, start)) continue;
+    const tokenStart = skipHSpace(text, after);
+    if (tokenStart === after) continue;
+    let end = tokenStart;
+    let sign = false;
+    while (end < text.length && isBearerCode(text.charCodeAt(end))) {
+      const c = text.charCodeAt(end);
+      if (c >= 48 && c <= 57) sign = true;
+      if (end > tokenStart && !isAlnumCode(text.charCodeAt(end - 1)) && isAlnumCode(c)) sign = true;
+      end += 1;
+    }
+    if (end - tokenStart >= MIN_BEARER_TOKEN_LEN && (sign || text.charCodeAt(end) === 61)) return true;
+  }
+}
+
 export function findSecretPatternMatches(rawText: string): readonly string[] {
   const hits: string[] = [];
   for (const shape of BUNDLED_SECRET_PATTERNS.key_shapes) {
