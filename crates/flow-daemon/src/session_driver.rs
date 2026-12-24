@@ -722,12 +722,22 @@ struct CardRun {
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
-/// branch for a whole step), its head then, and the card's worktree.
+/// branch for a whole step), its head then, the card's worktree and the linked folder's id.
 struct UnitBranch {
     repo: PathBuf,
     name: String,
     base: String,
     worktree: Option<PathBuf>,
+    folder_id: String,
+}
+
+/// What [`move_unit_branch`] did: its note for the turn, and the commit it put on the branch with
+/// the nodes whose work that holds, in run order (none when the branch stayed).
+#[derive(Default)]
+struct Moved {
+    note: Option<String>,
+    head: Option<String>,
+    nodes: Vec<NodeId>,
 }
 
 /// Why a session starts nothing more.
@@ -5486,6 +5496,7 @@ impl Driver {
                         base: git_text(repo, &["rev-parse", "--verify", &head]).await?,
                         name,
                         worktree: Some(wt.path),
+                        folder_id: folder.id.clone(),
                     }
                 }
                 None => UnitBranch {
@@ -5493,6 +5504,7 @@ impl Driver {
                     name: session_branch.name,
                     base: session_branch.head_commit,
                     worktree: None,
+                    folder_id: folder.id.clone(),
                 },
             };
             let here = tokio::fs::canonicalize(repo).await;
@@ -5522,6 +5534,59 @@ impl Driver {
                 tracing::warn!(session = %self.sid, error = %err, "a run's branch not found again");
                 None
             }
+        }
+    }
+
+    /// Records what the run put on the unit's branch as a change set (CHANGES-04) when the unit
+    /// works no card. A failure is noted on the turn and never fails the step.
+    async fn record_changes(
+        &self,
+        key: &UnitKey,
+        card: Option<&CardId>,
+        branch: &UnitBranch,
+        details: &RunDetailsResponse,
+        moved: Moved,
+        last: Option<NodeId>,
+    ) {
+        if moved.head.is_none() || card.is_some() {
+            return;
+        }
+        let attempt = self.attempt_record(key, Cp::Running, None, None);
+        let earlier = self.store.db().list_checkpoints(&self.sid).await;
+        let scope = RunKeyScope::of_attempt(&attempt, earlier.iter().flatten());
+        let change = crate::change_sets::StepChange {
+            session_id: &self.sid,
+            turn_id: &key.turn_id,
+            card_id: card,
+            round: attempt.round.unwrap_or(self.state.round),
+            attempt: key.attempt.get(),
+            run_scope: Some(scope.to_string()),
+            run_id: &details.summary.run_id,
+            folder_id: &branch.folder_id,
+            repo: &branch.repo,
+            branch: &branch.name,
+            base_sha: &branch.base,
+            head_sha: moved.head.as_deref(),
+            node_ids: moved.nodes,
+            last_node_id: last,
+        };
+        let (db, paths, git) = (
+            self.store.db(),
+            self.store.paths(),
+            self.runs.delivery_driver(),
+        );
+        let kept = flow_contracts::CHANGE_SET_DIFFS_KEPT;
+        let recorded = crate::change_sets::record_change_set(db, paths, &git, change, kept);
+        if let Err(err) = Box::pin(recorded).await {
+            tracing::warn!(session = %self.sid, error = %err, "a step's change set not recorded");
+            let text = format!(
+                "What this step changed was not recorded; it is on {}",
+                branch.name
+            );
+            let noted = self.edit_turn(&key.turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            });
+            let _ = noted.await;
         }
     }
 
@@ -5620,7 +5685,7 @@ impl Driver {
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
                 let moved = match moved.await {
-                    Ok(note) if kind == OutputKind::Code => {
+                    Ok(moved) if kind == OutputKind::Code => {
                         let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
                         if let Ok(g) = ev.as_mut()
                             && key.attempt > NonZeroU32::MIN
@@ -5642,18 +5707,22 @@ impl Driver {
                                 g.commits_after_start = cnt.parse().unwrap_or(0);
                             }
                         }
-                        ev.map(|ev| git = Some(ev)).map(|()| note)
+                        ev.map(|ev| git = Some(ev)).map(|()| moved)
                     }
                     moved => moved,
                 };
                 match moved {
-                    Ok(note) => {
-                        if let Some(text) = note {
+                    Ok(mut moved) => {
+                        if let Some(text) = moved.note.take() {
                             self.edit_turn(&key.turn_id, |t, now| {
                                 t.activity.push(make_turn_activity_item(text.clone(), now))
                             })
                             .await?;
                         }
+                        let card = unit_card_id.as_ref();
+                        let changed =
+                            self.record_changes(&key, card, &branch, &details, moved, last);
+                        Box::pin(changed).await;
                         Ok(details)
                     }
                     Err(reason) => Err(reason),
@@ -6053,7 +6122,7 @@ impl Driver {
                         &self.graph,
                     )
                     .await;
-                    match moved {
+                    match moved.map(|m| m.note) {
                         Ok(Some(text)) => {
                             self.edit_turn(&key.turn_id, |t, now| {
                                 t.activity.push(make_turn_activity_item(text.clone(), now))
@@ -10828,7 +10897,7 @@ async fn move_unit_branch(
     details: &RunDetailsResponse,
     last: Option<&NodeId>,
     graph: &FlowGraph,
-) -> Result<Option<String>, String> {
+) -> Result<Moved, String> {
     let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
     let _repo = (delivery.lock_repo(repo).await).map_err(|e| e.to_string())?;
     let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
@@ -10840,7 +10909,7 @@ async fn move_unit_branch(
         }
     }
     let target = match parents[..] {
-        [] => return Ok(None),
+        [] => return Ok(Moved::default()),
         [one] => one.commit.clone(),
         [..] => {
             let order = RunOrder::of(graph);
@@ -10889,14 +10958,14 @@ async fn move_unit_branch(
         }
     };
     if target == base {
-        return Ok(None);
+        return Ok(Moved::default());
     }
-    if unit.worktree.is_some() {
-        let base_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await;
-        let target_tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await;
-        if matches!((base_tree, target_tree), (Ok(a), Ok(b)) if a == b) {
-            return Ok(None);
-        }
+    // A move that changes no file (a checkpoint of a run that wrote nothing) is no change.
+    let base_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await;
+    let target_tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await;
+    let same = matches!((base_tree, target_tree), (Ok(a), Ok(b)) if a == b);
+    if unit.worktree.is_some() && same {
+        return Ok(Moved::default());
     }
     let full = format!("refs/heads/{name}");
     if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
@@ -10944,8 +11013,19 @@ async fn move_unit_branch(
     git_text(repo, &swap).await.map_err(|e| {
         format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
     })?;
+    let order = RunOrder::of(graph);
+    let mut nodes: Vec<NodeId> = (parents.iter())
+        .filter(|p| p.commit != base)
+        .map(|p| p.node_id.clone())
+        .collect();
+    nodes.sort_by_key(|n| order.rank(n));
+    let mut moved = Moved {
+        note: None,
+        head: (!same).then_some(target),
+        nodes,
+    };
     let Some(wt) = &unit.worktree else {
-        return Ok(None);
+        return Ok(moved);
     };
     // Only a checkout proven to be this card's own, with nothing uncommitted, is reset: never
     // the user's files, nor edits someone made in it.
@@ -10956,7 +11036,7 @@ async fn move_unit_branch(
         }
         (Some(_) | None, Ok(_) | Err(_)) => false,
     };
-    Ok(match (synced, clean) {
+    moved.note = match (synced, clean) {
         (true, _) => None,
         (false, Ok(false)) => Some(format!(
             "{name} holds the run's work, but its worktree {} has uncommitted changes, so it \
@@ -10967,7 +11047,8 @@ async fn move_unit_branch(
             "{name} holds the run's work, but its worktree {} still shows the earlier files",
             wt.display()
         )),
-    })
+    };
+    Ok(moved)
 }
 
 /// The Git evidence of a code step's unit once its run's work is on the unit branch: its
@@ -12415,9 +12496,10 @@ mod merge_tests {
                 name: card.to_owned(),
                 base,
                 worktree: Some(wt.clone()),
+                folder_id: "fld".to_owned(),
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
-            let note = move_unit_branch(&driver, &unit, &details, None, &graph).await?;
+            let note = (move_unit_branch(&driver, &unit, &details, None, &graph).await?).note;
             assert_eq!(git(&repo, &["rev-parse", card])?, snap, "{dirty}");
             if dirty {
                 let note = note.unwrap_or_default();
