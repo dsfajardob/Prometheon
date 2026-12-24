@@ -1246,6 +1246,11 @@ pub enum SessionEvent {
         card_id: CardId,
         outcome: MergeOutcome,
     },
+    /// A question was recorded (`question.asked` in the product's words). For an agent's
+    /// question to the person (FTR-QUESTIONS) one event per question of the asking, committed
+    /// in the transaction that stores the questions: `from` is the asking agent
+    /// ([`Actor::Agent`]), `to` is [`QuestionTarget::User`], and the event is scoped to the
+    /// turn, card, node and invocation that asked.
     QuestionAsked {
         question_id: QuestionId,
         from: Actor,
@@ -1255,6 +1260,10 @@ pub enum SessionEvent {
         choices: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
+        /// The question as stored and as the API gives it, pending. `None` in events written
+        /// before FTR-QUESTIONS; always set since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<Box<crate::questions::UserQuestion>>,
     },
     /// The question was handed to someone other than whom it was asked of (the flow lets an
     /// agent answer for the user).
@@ -1262,10 +1271,19 @@ pub enum SessionEvent {
         question_id: QuestionId,
         to: QuestionTarget,
     },
+    /// A question got its answer (`question.answered`), committed in the transaction that
+    /// stores it. `by` is [`Actor::User`] for the person, the answering agent
+    /// ([`Actor::Agent`]) when it answered for the person, and [`Actor::System`] when the
+    /// default was taken because nobody could answer; `text` is the answer, empty when the
+    /// person left the decision to the agent.
     QuestionAnswered {
         question_id: QuestionId,
         by: Actor,
         text: String,
+        /// The question as stored after the answer: who answered, how and why. `None` in
+        /// events written before FTR-QUESTIONS; always set since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<Box<crate::questions::UserQuestion>>,
     },
     DeliveryStarted {
         delivery_id: DeliveryId,
@@ -1662,6 +1680,12 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<u32>,
     },
+    /// A message was added to one of the session's chat threads, by the user, the coordinator,
+    /// an agent or the app. Carries the message as the API gives it and is stored in the same
+    /// transaction as the message's row. The session engine does not act on it.
+    ChatMessage {
+        message: crate::chat::ChatMessage,
+    },
 }
 
 /// What the session engine wants done next. The engine only decides; the driver
@@ -1735,11 +1759,14 @@ pub enum SessionCommand {
         card_id: CardId,
         confirm_delete_commits: bool,
     },
-    /// A person returns the card to the Backlog, with an optional comment kept on its move.
+    /// A person (or the chat coordinator when `from_chat` is `true`) returns the card to the
+    /// Backlog, with an optional comment kept on its move.
     ReturnCard {
         card_id: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_chat: Option<bool>,
     },
     /// A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
     /// added or taken off): refused, with nothing changed, while the run holds the card.
@@ -1792,6 +1819,43 @@ pub enum SessionCommand {
     StopAll,
     FinishSession {
         status: SessionStatus,
+    },
+    /// The run of `node_id` for this turn (and card) ended after it asked `question_ids`: keep
+    /// what the unit did (its worktree, branch and checkpoints), free its place among the cards
+    /// run at once, and start nothing for it until [`Self::ResumeAfterQuestions`]. Nothing
+    /// times out. The session says that it waits only when nothing else of it can move.
+    HoldForQuestions {
+        turn_id: TurnId,
+        /// `None`: the run worked on the step as a whole ([`Self::OpenAnswerGate`] follows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        node_id: NodeId,
+        question_ids: Vec<QuestionId>,
+    },
+    /// The turn waits for the person's answers to `question_ids`, which belong to no card:
+    /// set it waiting for the person and say why. The answers are given on the turn; no
+    /// [`OpenGate`] is stored for it, the pending questions are the gate.
+    OpenAnswerGate {
+        turn_id: TurnId,
+        question_ids: Vec<QuestionId>,
+    },
+    /// Hand the pending questions of one asking to the agent that answers for the person: one
+    /// run for all of them. Decided only while the session's `auto_answer_questions` is on and
+    /// the session is neither paused nor ended; never decided twice for the same asking.
+    DispatchAutoAnswer {
+        /// The run that asked: its questions are the asking.
+        invocation_id: String,
+        question_ids: Vec<QuestionId>,
+    },
+    /// No question of the unit's asking is pending any more: run `node_id` again as the unit's
+    /// next attempt, told the questions and their answers. The answer route hands it to the
+    /// session's driver after it stored the answers; a driver that starts later finds the same
+    /// in the store. A paused or ended session starts nothing for it.
+    ResumeAfterQuestions {
+        turn_id: TurnId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        node_id: NodeId,
     },
 }
 
@@ -1993,14 +2057,26 @@ pub enum EphemeralPayload {
         stream: LogStream,
         line: String,
     },
-    Progress {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last_action: Option<String>,
-        #[specta(type = specta_typescript::Number)]
-        elapsed_ms: u64,
-    },
+    /// The live picture of the invocation (the spec's `invocation.progress`): at most two a
+    /// second per invocation, never stored. On the wire its fields sit next to `type`, so a
+    /// frame that holds only `last_action` and `elapsed_ms` still decodes.
+    Progress(crate::live::InvocationProgressEvent),
     InsideChanged {
         active_subagents: u32,
+    },
+    /// Sent once on a session stream, after its last replayed event (at once to a subscriber
+    /// that tails). Its `invocation_id` is empty. Every start before it is covered by
+    /// `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
+    /// that read and from the starts and ends that come after this frame.
+    ReplayDone,
+    /// The whole answer streamed so far, sent only in answer to a `follow`: it replaces the
+    /// text a client holds, where a `text_delta` adds to it.
+    TextSoFar {
+        text: String,
+    },
+    /// The whole reasoning so far, as [`EphemeralPayload::TextSoFar`] is the answer.
+    ReasoningSoFar {
+        text: String,
     },
 }
 
@@ -2366,6 +2442,8 @@ pub struct InspectedToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_invocation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args_blob: Option<InspectableBlobRef>,
@@ -2388,6 +2466,7 @@ impl From<ToolCallRecord> for InspectedToolCall {
             duration_ms: record.duration_ms,
             module_tool: record.module_tool,
             plugin_tool: record.plugin_tool,
+            coordinator_command: record.coordinator_command,
             consult_invocation_id: None,
             args_blob: None,
             result_blob: None,
@@ -2497,6 +2576,12 @@ pub struct InvocationDetailResponse {
     pub log_blob: Option<InspectableBlobRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<ArtifactRecord>,
+    /// The names of the user's environment variables the invocation's process was given and
+    /// those held back, with the reason; never a value. Of the attempt that ran last. `None`
+    /// for an invocation recorded before the environment filter, or one that started no
+    /// process. Stored as `invocations.env_audit_json` in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_audit: Option<crate::environment::EnvAuditSummary>,
 }
 
 #[cfg(test)]
@@ -3060,15 +3145,28 @@ mod tests {
             ),
             (
                 "progress",
-                EphemeralPayload::Progress {
+                EphemeralPayload::Progress(crate::live::InvocationProgressEvent {
                     last_action: Some("reading".to_owned()),
-                    elapsed_ms: 900,
-                },
+                    ..crate::live::InvocationProgressEvent::at(900)
+                }),
             ),
             (
                 "inside_changed",
                 EphemeralPayload::InsideChanged {
                     active_subagents: 2,
+                },
+            ),
+            ("replay_done", EphemeralPayload::ReplayDone),
+            (
+                "text_so_far",
+                EphemeralPayload::TextSoFar {
+                    text: "hi there".to_owned(),
+                },
+            ),
+            (
+                "reasoning_so_far",
+                EphemeralPayload::ReasoningSoFar {
+                    text: "hmm".to_owned(),
                 },
             ),
         ];
@@ -3124,6 +3222,7 @@ mod tests {
         );
         let from_call_json = serde_json::to_string(&from_call)?;
         for absent in [
+            r#""coordinator_command":"#,
             r#""consult_invocation_id":"#,
             r#""args_blob":"#,
             r#""result_blob":"#,

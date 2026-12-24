@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
-    UsageScope,
+    TelemetryReportingState, UsageScope,
 };
 use serde_json::{Map, Value, json};
 
@@ -19,6 +19,14 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// Read-only folders (`read_only_dirs`) are not passed: `opencode --help` and `opencode run --help`
 /// show no write-deny form at the checked version, so the class does not advertise read-only
 /// folders. Even with one, a shell tool could still write there.
+///
+/// Clean runs: every run's configuration folder is its own scratch folder
+/// (`OPENCODE_CONFIG_DIR`), and every run and personalized command gets
+/// `OPENCODE_DISABLE_PROJECT_CONFIG=1` (`clean_run_env`). Both are variables the product names;
+/// `opencode --help` (2.6.5) cannot confirm them, so what they keep out is unchecked. Nothing
+/// else keeps the user's global settings, MCP servers or instruction files out, and `run` is not
+/// given `--standalone`, the private-server flag `opencode --help` shows. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenCodeHarness;
 
@@ -51,13 +59,25 @@ impl_cli_harness_backend! {
 
         fn harness_capabilities(&self) -> HarnessCapabilities {
             // `system_prompt` stays false: `opencode run` has no `--system-prompt` flag, so
-            // `build_invocation` folds it into the task prompt.
+            // `build_invocation` folds it into the task prompt. `holds_tool_limits` stays false:
+            // `opencode run` 2.6.5 has no `--tools` flag, and the scratch config alone denies
+            // edit, bash and task but not web fetch, merged with the user's own config.
             HarnessCapabilities {
                 structured_stream: true,
                 cost_reporting: true,
                 permission_rules: true,
                 local_model_server: true,
                 ..HarnessCapabilities::default()
+            }
+        }
+
+        fn clean_run_env(&self) -> EnvChanges {
+            EnvChanges {
+                set: BTreeMap::from([(
+                    "OPENCODE_DISABLE_PROJECT_CONFIG".to_owned(),
+                    "1".to_owned(),
+                )]),
+                ..EnvChanges::default()
             }
         }
 
@@ -77,6 +97,10 @@ impl_cli_harness_backend! {
             ));
 
             let mut env = EnvChanges::default();
+            env.set.insert(
+                "OPENCODE_CONFIG_DIR".to_owned(),
+                invocation.scratch_dir.to_string_lossy().into_owned(),
+            );
             let mut scratch_files = Vec::new();
             let p = &invocation.permissions;
             // Read-only runs restrict `task` sub-agent execution via a scratch `opencode.json`
@@ -169,6 +193,11 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_opencode_json)
+        }
+
+        /// Each `step_finish` carries the usage of its step (`Delta`): the run's count is their sum.
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::Reported
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {

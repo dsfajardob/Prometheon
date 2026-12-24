@@ -105,6 +105,11 @@ pub struct HarnessCapabilities {
     /// Its stream reports a tool call when the call starts, before it finishes, so a silent
     /// stretch outside any call means the CLI is idle. Without it, silence only warns.
     pub live_tool_events: bool,
+    /// Holds a run to the tool limits it is given (no edit, no shell, no web when they are
+    /// off), confirmed for a checked version. Only then may a chat reply run on it. Such a
+    /// read-only run can still read every file the person can (it runs as the person):
+    /// read-only means it changes nothing.
+    pub holds_tool_limits: bool,
 }
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
@@ -197,6 +202,12 @@ pub struct EnvChanges {
     /// Names of inherited variables to remove.
     #[serde(default)]
     pub remove: Vec<String>,
+    /// The names of the user's variables the process may inherit, as the environment filter
+    /// decided them (`EnvAuditSummary::passed`): the adapter starts the process without every
+    /// other inherited variable, before `clean_run_env()`, `remove` and `set` apply. `None`
+    /// inherits all of them. Read from `HarnessCommandLine::env` only; ignored anywhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherit_only: Option<Vec<String>>,
 }
 
 /// An MCP server described without any CLI's config format. The server process inherits the
@@ -224,8 +235,8 @@ pub struct ScratchFile {
 ///
 /// The adapter builds the environment in this order: the user's environment (a CLI needs it
 /// to find the user's own login), without the variables the environment filter hides unless
-/// the agent's `env_names` keeps them; then the harness's `clean_run_env()`; then `env` of
-/// this command line. Later steps win.
+/// the agent's `env_names` keeps them (`env.inherit_only`, set by the daemon); then the
+/// harness's `clean_run_env()`; then `env` of this command line. Later steps win.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandLine {
     pub program: String,

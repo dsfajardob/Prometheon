@@ -123,9 +123,10 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const selected = useMemo<ReadonlySet<CardId>>(() => (ticks.gateId === gateId ? ticks.ids : new Set()), [ticks, gateId]);
   const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
   const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
-  // A card put off for later or waiting on a missing card cannot be implemented (one waiting on
-  // a Blocked card can, once that card is unblocked).
-  const selectable = (card: SessionCard): boolean => !later.has(card.code) && !waitsOnMissing.has(card.code);
+  // A card put off for later, waiting as an unaccepted chat draft, or waiting on a missing card
+  // cannot be implemented (one waiting on a Blocked card can, once that card is unblocked).
+  const selectable = (card: SessionCard): boolean =>
+    card.chat_draft !== true && !later.has(card.code) && !waitsOnMissing.has(card.code);
   const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
   const byId = new Map(session.cards.map((c) => [c.id, c]));
   const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
@@ -180,10 +181,12 @@ export function PlanView(props: SessionViewProps): ReactElement {
   ].filter((lane) => lane.cards.length > 0);
 
   const laterReason = (card: SessionCard): string | null => {
+    if (card.chat_draft === true) return 'Draft from chat — accept it on the Board to run.';
     if (!later.has(card.code)) return null;
     // The person, the planner or the size limit put it off: the card does not record which.
     if (card.later === true) return 'Put off for later.';
     const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
+    if (waitsOn.length === 0) return 'Put off for later.';
     return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
   };
 

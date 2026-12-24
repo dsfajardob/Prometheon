@@ -92,12 +92,16 @@ struct Analysis {
     deferred: BTreeSet<usize>,
 }
 
+fn is_excluded_from_waves(card: &SessionCard) -> bool {
+    card.later == Some(true) || card.chat_draft == Some(true)
+}
+
 fn analyse(g: &Graph<'_>) -> Analysis {
     let n = g.cards.len();
     let mut deferred: BTreeSet<usize> = (0..n)
-        .filter(|&i| !g.done(i) && g.cards.get(i).is_some_and(|c| c.later == Some(true)))
+        .filter(|&i| !g.done(i) && g.cards.get(i).is_some_and(is_excluded_from_waves))
         .collect();
-    // A card waiting on a card put off for later cannot run before it either.
+    // A card waiting on a card put off for later (or an unaccepted chat draft) cannot run before it either.
     loop {
         let more: Vec<usize> = (0..n)
             .filter(|&i| !g.done(i) && !deferred.contains(&i))
@@ -286,9 +290,9 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
     let g = Graph::new(cards);
     let first = analyse(&g).waves.into_iter().next().unwrap_or_default();
     let pickable = |i: usize| {
-        g.cards
-            .get(i)
-            .is_some_and(|c| c.column == BoardColumn::Backlog && auto_pickable(c.kind))
+        g.cards.get(i).is_some_and(|c| {
+            c.column == BoardColumn::Backlog && c.chat_draft != Some(true) && auto_pickable(c.kind)
+        })
     };
     // A card waiting on a missing card never runs, so it is never ticked in advance.
     g.codes(|i| first.contains(&i) && pickable(i) && !g.missing_prerequisite(i))
@@ -331,10 +335,19 @@ pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
     let later_backlog = |i: usize| backlog(i) && deferred.contains(&i);
     if !any_pickable && (0..cards.len()).any(later_backlog) {
         let later_codes = g.codes(later_backlog);
-        let summary = format!(
-            "Only cards put off for later are left to choose ({}); YOLO stops here until you choose them.",
-            later_codes.join(", ")
-        );
+        let any_draft = (0..cards.len())
+            .any(|i| later_backlog(i) && cards.get(i).is_some_and(|c| c.chat_draft == Some(true)));
+        let summary = if any_draft {
+            format!(
+                "Only unaccepted draft cards or cards put off for later are left to choose ({}); YOLO stops here until you accept or choose them.",
+                later_codes.join(", ")
+            )
+        } else {
+            format!(
+                "Only cards put off for later are left to choose ({}); YOLO stops here until you choose them.",
+                later_codes.join(", ")
+            )
+        };
         return YoloPick::OnlyLaterLeft {
             later_codes,
             summary,
@@ -598,6 +611,26 @@ mod tests {
         let only_follow_up = vec![done("A", &[])?, with_kind("FU", CardKind::FollowUp)?];
         assert_eq!(preselected_codes(&only_follow_up), Vec::<String>::new());
         assert_eq!(yolo_pick(&only_follow_up), YoloPick::Cards(Vec::new()));
+
+        // Chat-created draft cards (`chat_draft: Some(true)`) and cards waiting on them stay out
+        // of active waves, preselection, and YOLO picks until accepted (`chat_draft: None`).
+        let mut draft_card = backlog("DR", &[])?;
+        draft_card.chat_draft = Some(true);
+        let waits_on_draft = backlog("WD", &["DR"])?;
+        let ready = backlog("RD", &[])?;
+        let with_drafts = vec![draft_card.clone(), waits_on_draft, ready];
+        assert_eq!(plan(&with_drafts)?.waves[0].card_codes, strs(&["RD"]));
+        assert_eq!(preselected_codes(&with_drafts), strs(&["RD"]));
+        assert_eq!(yolo_pick(&with_drafts), YoloPick::Cards(ids(&["RD"])));
+        let only_draft = vec![done("A", &[])?, draft_card.clone()];
+        assert!(matches!(
+            yolo_pick(&only_draft),
+            YoloPick::OnlyLaterLeft { .. }
+        ));
+        draft_card.chat_draft = None;
+        let accepted = vec![draft_card, backlog("WD", &["DR"])?];
+        assert_eq!(preselected_codes(&accepted), strs(&["DR"]));
+        assert_eq!(yolo_pick(&accepted), YoloPick::Cards(ids(&["DR", "WD"])));
         Ok(())
     }
 

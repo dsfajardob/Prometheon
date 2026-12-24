@@ -27,6 +27,23 @@ use crate::{
 /// daemon stopped without finishing them.
 pub const ORPHANED_RUN_REASON: &str = "the daemon stopped while this run was active";
 
+/// Whether a failed read of `key` (a project or its folder) is due a warning: at most one a
+/// minute for each, so a read repeated by the "Needs you" watch does not repeat it.
+pub(crate) fn warn_due(key: &str) -> bool {
+    use std::{collections::HashMap, sync, time};
+    static WARNED: sync::OnceLock<sync::Mutex<HashMap<String, time::Instant>>> =
+        sync::OnceLock::new();
+    let mut warned = (WARNED.get_or_init(sync::Mutex::default).lock())
+        .unwrap_or_else(sync::PoisonError::into_inner);
+    let now = time::Instant::now();
+    let every = time::Duration::from_secs(60);
+    let due = (warned.get(key)).is_none_or(|at| now.duration_since(*at) >= every);
+    if due {
+        warned.insert(key.to_owned(), now);
+    }
+    due
+}
+
 pub(crate) fn is_blank_or_relative_path(path: &Path) -> bool {
     path.as_os_str().is_empty()
         || path.to_str().is_some_and(|text| text.trim().is_empty())
@@ -621,7 +638,9 @@ impl WorkspaceStores {
             Ok(Some(store)) => Ok(WorkspaceLookup::Open(store)),
             Ok(None) => Ok(WorkspaceLookup::Outdated(workspace)),
             Err(err) => {
-                tracing::warn!(workspace = %root.display(), error = %err, "failed to open workspace store; marking workspace unavailable");
+                if warn_due(&root.to_string_lossy()) {
+                    tracing::warn!(workspace = %root.display(), error = %err, "failed to open workspace store; marking workspace unavailable");
+                }
                 Ok(WorkspaceLookup::Unavailable(
                     WorkspaceUnavailable::from_error(&root, &err),
                 ))

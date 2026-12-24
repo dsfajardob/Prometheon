@@ -2,6 +2,7 @@ import type {
   ActiveNodeState,
   Actor,
   InvocationRecord,
+  LiveRunningInvocation,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
@@ -129,7 +130,10 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseAttentionSnapshot } from './attentionApiClient';
+import type { AttentionLists, AttentionRow } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
+import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
@@ -327,7 +331,8 @@ export interface Spec003ApiClient {
   importSessionTemplate(
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
-  listAttention(): Promise<AttentionItem[]>;
+  /** `GET /api/attention`: what waits for the person and what happened, as the daemon derived it. */
+  listAttention(): Promise<AttentionLists>;
   /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
   deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
   /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
@@ -419,6 +424,8 @@ export interface Spec003ApiClient {
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
   /** Historical invocations recorded across every turn/card run of a session (`GET /api/sessions/{id}/invocations`). */
   listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
+  /** The invocations of a session that run now, as the daemon holds them in memory (`GET /api/sessions/{id}/invocations/running`); empty after a restart. */
+  listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
   /** Loads raw UTF-8 text from an inspectable blob download URL or CAS hash. */
@@ -479,6 +486,21 @@ function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
     decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
     decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
     ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningInvocation {
+  const rec = expectRecord(value, field);
+  const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
+  const turnId = expectNullableString(rec['turn_id'], `${field}.turn_id`);
+  const cardId = expectNullableString(rec['card_id'], `${field}.card_id`);
+  const kind = rec['kind'];
+  return {
+    invocation_id: str('invocation_id'), node_id: str('node_id'), agent_id: str('agent_id'),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(turnId !== null ? { turn_id: turnId } : {}),
+    ...(cardId !== null ? { card_id: cardId } : {}),
+    ...(kind === 'work' || kind === 'consult' ? { kind } : {}),
   };
 }
 
@@ -718,13 +740,11 @@ function connectSessionEventStream(
     current.addEventListener('close', (): void => {
       if (closed || socket !== current) return;
       socket = null;
-      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
-        handlers.onStateChange?.('error');
-        return;
-      }
-      handlers.onStateChange?.('disconnected');
-      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
-      attempts += 1;
+      // Past its attempts it says it cannot reach the daemon and keeps trying at its longest delay.
+      const spent = attempts >= MAX_RECONNECT_ATTEMPTS;
+      handlers.onStateChange?.(spent ? 'error' : 'disconnected');
+      const delay = spent ? RECONNECT_MAX_MS : Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      if (!spent) attempts += 1;
       timer = setTimeout((): void => {
         timer = null;
         open();
@@ -887,7 +907,8 @@ function parseAssetKind(value: unknown, field: string): AssetKind {
   }
 }
 
-function parseAttentionKind(value: unknown, field: string): AttentionKind {
+/** An item's kind, or null for a word this build does not know (a newer daemon): the item is kept. */
+function parseAttentionKind(value: unknown): AttentionKind | null {
   switch (value) {
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
@@ -899,9 +920,14 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return value;
     default:
-      throw new Error(`Invalid AttentionKind for ${field}`);
+      return null;
   }
 }
 
@@ -1246,6 +1272,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
     ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+    ...(rec['chat_draft'] !== undefined ? { chat_draft: parseNullableBoolean(rec['chat_draft'], `${field}.chat_draft`) } : {}),
+    ...(rec['pending_chat_return'] !== undefined ? { pending_chat_return: expectNullableString(rec['pending_chat_return'], `${field}.pending_chat_return`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
@@ -1952,35 +1980,37 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
   };
 }
 
+const ATTENTION_OPTIONAL_TEXT = [
+  'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+] as const satisfies readonly (keyof AttentionItem)[];
+
+/** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
 export function parseAttentionItem(
   value: unknown,
   field: string = 'AttentionItem',
-): AttentionItem {
+): AttentionRow {
   const rec = expectRecord(value, field);
-  return {
+  const item: AttentionRow = {
     id: expectString(rec['id'], `${field}.id`),
-    kind: parseAttentionKind(rec['kind'], `${field}.kind`),
+    kind: parseAttentionKind(rec['kind']),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
     session_title: expectString(
       rec['session_title'],
       `${field}.session_title`,
     ),
-    project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
     project_name: expectString(rec['project_name'], `${field}.project_name`),
-    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
-    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
     sentence: expectString(rec['sentence'], `${field}.sentence`),
     action_label: expectString(rec['action_label'], `${field}.action_label`),
     waiting_since_utc_ms: expectNumber(
       rec['waiting_since_utc_ms'],
       `${field}.waiting_since_utc_ms`,
     ),
-    ...(rec['gate'] !== undefined && rec['gate'] !== null
-      ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
-      : {}),
-    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
-    ...(typeof rec['breakpoint_id'] === 'string' ? { breakpoint_id: rec['breakpoint_id'] } : {}),
   };
+  for (const key of ATTENTION_OPTIONAL_TEXT) {
+    if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
+  }
+  if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  return item;
 }
 
 const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];
@@ -2367,15 +2397,8 @@ export function createSpec003ApiClient(
       );
     },
 
-    listAttention(): Promise<AttentionItem[]> {
-      return fetchJson(
-        `${normalizedBase}/api/attention`,
-        { method: 'GET' },
-        (raw) =>
-          expectArray(raw, 'AttentionItem[]').map((item, idx) =>
-            parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
-          ),
-      );
+    listAttention(): Promise<AttentionLists> {
+      return fetchJson(`${normalizedBase}/api/attention`, { method: 'GET' }, (raw) => parseAttentionSnapshot(raw));
     },
 
     deliverSession(sessionId: SessionId): Promise<DeliverResponse> {
@@ -2616,6 +2639,12 @@ export function createSpec003ApiClient(
       );
     },
 
+    listRunningInvocations(sessionId: SessionId): Promise<LiveRunningInvocation[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations/running`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'LiveRunningInvocation[]').map((item, i) => parseLiveRunningInvocation(item, `LiveRunningInvocation[${String(i)}]`)),
+      );
+    },
+
     getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
       return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, { method: 'GET' }, parseInvocationDetailResponse);
     },
@@ -2720,6 +2749,7 @@ export function parseInvocationDetailResponse(raw: unknown, field: string = 'Inv
     ...(r['output_text'] !== undefined ? { output_text: s('output_text') } : {}),
     ...(r['output_blob'] !== undefined ? { output_blob: parseBlobRef(r['output_blob'], `${field}.output_blob`) } : {}),
     ...(r['log_blob'] !== undefined ? { log_blob: parseBlobRef(r['log_blob'], `${field}.log_blob`) } : {}),
+    ...(r['env_audit'] != null ? { env_audit: parseEnvAuditSummary(r['env_audit'], `${field}.env_audit`) } : {}),
     ...(r['artifacts'] != null ? { artifacts: expectArray(r['artifacts'], `${field}.artifacts`).map((a, i) => parseArtifactRecord(a, `${field}.artifacts[${String(i)}]`)) } : {}),
   };
 }

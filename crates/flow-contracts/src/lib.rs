@@ -6,22 +6,28 @@
 )]
 
 pub mod agent_cards;
+pub mod attention;
 pub mod builder;
 pub mod catalog;
+pub mod chat;
+pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
+pub mod environment;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
 pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
+pub mod live;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod questions;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -38,10 +44,25 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use attention::{
+    ACTIVITY_FEED_MAX_ITEMS, ACTIVITY_FEED_WINDOW_MS, ActivityFeedItem, ActivityKind,
+    AttentionChangedFrame, AttentionSnapshot,
+};
 pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice,
+};
+pub use chat::{
+    CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
+    ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
+    ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
+    DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
+};
+pub use coordinator::{
+    AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
+    CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
+    CoordinatorSettingsResponse, CoordinatorUnavailable,
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
@@ -58,6 +79,12 @@ pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
     DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
+pub use environment::{
+    BillingEnvVar, DaemonHealth, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile,
+    EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope,
+    EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning,
+    StartupWarningKind,
+};
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
@@ -73,6 +100,7 @@ pub use harness::{
 pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
+pub use live::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -127,6 +155,13 @@ pub use projects_agents::{
     generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use questions::{
+    AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
+    AskUserToolInput, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_CHOICES_MIN,
+    QUESTION_ID_PREFIX, QUESTION_ROUNDS_MAX, QUESTION_TEXT_MAX_CHARS, QUESTIONS_PER_ASKING_DEFAULT,
+    QUESTIONS_PER_ASKING_MAX, QuestionAnswerInput, QuestionAnswerMode, QuestionAnsweredBy,
+    QuestionAskingPolicy, SessionDecisionsResponse, SessionQuestionsResponse, UserQuestion,
+};
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
@@ -818,6 +853,10 @@ pub struct FlowTurnDef {
     /// (D-028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_off_round_consults: Option<bool>,
+    /// Whether this step's agents may ask the person. `None` means the flow's
+    /// `question_policy` ([`QuestionAskingPolicy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
 }
 
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
@@ -869,6 +908,17 @@ pub struct FlowGraphUiMeta {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// `FlowConfigFile::default_responder_agent_id`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
+    /// `FlowConfigFile::question_policy`, carried on the graph so saving the graph keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// `FlowConfigFile::max_questions_per_asking`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1114,6 +1164,22 @@ pub struct FlowConfigFile {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// The agent that answers a session chat message that mentions nobody, by the id of its
+    /// definition (`agents/<id>.json`); it need not be a node of the flow. `None`: the flow
+    /// names none and the app's coordinator answers. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
+    /// Whether the flow's agents may ask the person; a step's own `question_policy` wins.
+    /// `None` means [`QuestionAskingPolicy::Never`]. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// The most questions one `ask_user` call of this flow's agents may hold. `None` means
+    /// [`QUESTIONS_PER_ASKING_DEFAULT`]; a value above [`QUESTIONS_PER_ASKING_MAX`] is refused
+    /// when the flow is written. Read from the flow as launched, like `question_policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2014,6 +2080,9 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2059,6 +2128,7 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
                     title: "Plan".to_owned(),
@@ -2083,6 +2153,7 @@ mod tests {
                 },
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
                     title: "Build".to_owned(),

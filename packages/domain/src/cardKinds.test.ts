@@ -33,6 +33,20 @@ describe('parseSessionCard kind and related_card_ids', () => {
     expect(nulled !== undefined && 'kind' in nulled).toBe(false);
     expect(nulled !== undefined && 'related_card_ids' in nulled).toBe(false);
   });
+
+  it('parses chat_draft and pending_chat_return when present and leaves them absent when omitted', () => {
+    const withBoth = parseSession(wireWithCard({ chat_draft: true, pending_chat_return: 'Split card' })).cards[0];
+    expect(withBoth?.chat_draft).toBe(true);
+    expect(withBoth?.pending_chat_return).toBe('Split card');
+
+    const cleared = parseSession(wireWithCard({ chat_draft: null, pending_chat_return: null })).cards[0];
+    expect(cleared?.chat_draft).toBeNull();
+    expect(cleared?.pending_chat_return).toBeNull();
+
+    const omitted = parseSession(wireWithCard({})).cards[0];
+    expect(omitted !== undefined && 'chat_draft' in omitted).toBe(false);
+    expect(omitted !== undefined && 'pending_chat_return' in omitted).toBe(false);
+  });
 });
 
 describe('cardKinds domain rules', () => {

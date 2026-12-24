@@ -26,6 +26,7 @@ import type {
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
+  createChatApiClient,
   createDisclaimerApiClient,
   createEstimateApiClient,
   createFlowApiClient,
@@ -39,8 +40,10 @@ import {
   formatValidationError,
   instantiateFlowFromTemplate,
   selectActiveProjectRecord,
+  selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAttentionStore,
   useCatalogStore,
   useDisclaimerStore,
   useFlowGraphStore,
@@ -52,6 +55,7 @@ import {
 import type {
   CatalogApiClient,
   ArtifactsApiClient,
+  AttentionStoreState,
   DisclaimerApiClient,
   InvocationsApiClient,
   LimitsApiClient,
@@ -69,6 +73,7 @@ import { LimitHoldsProvider } from '@prometheon/nodes';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
+import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { AppSidebar } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
@@ -203,6 +208,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const chatClient = useMemo(() => createChatApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const chatStreamClient = useMemo(() => resolvedApiClient.eventStreamClient?.() ?? null, [resolvedApiClient]);
 
   const resolvedArtifactsClient = artifactsClient ?? null;
 
@@ -383,8 +390,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [resolvedApiBaseUrl]);
 
   useEffect(() => {
+    // The live views (follows, running invocations, session sockets) read the store's stream client.
+    const resolvedEventStreamClient = resolvedApiClient.eventStreamClient?.() ?? null;
     useSessionStore.getState().setClient(resolvedSpec003Client);
     useSessionStore.getState().setArtifactsClient(resolvedArtifactsClient);
+    useSessionStore.getState().setEventStreamClient(resolvedEventStreamClient);
     void useSessionStore
       .getState()
       .loadSessions(resolvedSpec003Client)
@@ -398,8 +408,27 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useSessionStore.getState().artifactsClient === resolvedArtifactsClient) {
         useSessionStore.getState().setArtifactsClient(null);
       }
+      if (useSessionStore.getState().eventStreamClient === resolvedEventStreamClient) {
+        useSessionStore.getState().setEventStreamClient(null);
+      }
     };
-  }, [resolvedSpec003Client, resolvedArtifactsClient]);
+  }, [resolvedApiClient, resolvedSpec003Client, resolvedArtifactsClient]);
+
+  // What waits for the person, kept current for the app's whole life on its one global socket.
+  useEffect(
+    () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
+    [resolvedSpec003Client, resolvedApiClient],
+  );
+  // The tab counts it as the sidebar does, without rendering the app again.
+  useEffect(() => {
+    const showCount = (state: AttentionStoreState): void => {
+      const count = selectAttentionCount(state);
+      document.title = count > 0 ? `(${String(count)}) Prometheon` : 'Prometheon';
+    };
+    showCount(useAttentionStore.getState());
+    const stop = useAttentionStore.subscribe(showCount);
+    return (): void => { stop(); document.title = 'Prometheon'; };
+  }, []);
 
   useEffect(() => {
     let projectsBootError: string | null = null;
@@ -1172,10 +1201,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onBackToHome={closeSession}
         documentsClient={resolvedIdentityClient}
         estimateClient={estimateClient}
+        chatClient={chatClient}
+        eventStreamClient={chatStreamClient}
       />
     ),
     [
       activeSessionTab,
+      chatClient,
+      chatStreamClient,
       closeSession,
       estimateClient,
       knownFlows,
@@ -1212,6 +1245,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
           <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <RecoveryBannerStrip client={resolvedSpec003Client} />
+            <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (

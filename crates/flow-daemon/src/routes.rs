@@ -26,7 +26,7 @@ use flow_contracts::{
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -364,7 +364,9 @@ pub fn evaluate_origin_request(
         if *method != Method::GET
             && *method != Method::HEAD
             && !(*method == Method::POST
-                && (path == "/api/builder/mcp" || path == crate::mcp_routes::MCP_PATH))
+                && (path == "/api/builder/mcp"
+                    || path == crate::mcp_routes::MCP_PATH
+                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH))
         {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
@@ -518,8 +520,9 @@ impl HarnessDetectionCache {
 
 async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path();
-    let run_ticket_allowed =
-        path == crate::mcp_routes::MCP_PATH && !req.headers().contains_key("x-builder-token");
+    let run_ticket_allowed = (path == crate::mcp_routes::MCP_PATH
+        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH)
+        && !req.headers().contains_key("x-builder-token");
     if path != "/api/builder/mcp"
         && !run_ticket_allowed
         && (req.headers().contains_key("x-builder-token")
@@ -569,11 +572,57 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
+    /// The run environment catalog in effect and the warnings found at start, both read once
+    /// at start (`env_policy`).
+    pub environment: Arc<crate::env_policy::StartupEnvironment>,
+    /// The one watch over "Needs you" that keeps every open tab current, in memory only.
+    pub attention: Arc<crate::attention_watch::AttentionWatch>,
+    /// Whoever answers session chat messages: the coordinator's responder. Production sets its
+    /// maker once, at start; only tests clear or replace it. With none, a message is stored and
+    /// nobody is asked (`dispatched: false`). The slot holds a maker and never a responder: a
+    /// responder holds this state, and a state that held its own responder would never be
+    /// dropped (its data folder would stay locked after a stop).
+    pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
 }
 
-#[derive(Serialize)]
-struct HealthResponse {
-    status: &'static str,
+/// Builds the chat responder from the state it works on, at each use.
+pub type ChatDispatchMaker =
+    Arc<dyn Fn(&AppState) -> Arc<dyn flow_contracts::ChatDispatchHook> + Send + Sync>;
+
+impl AppState {
+    /// The registered chat responder, if any.
+    #[must_use]
+    pub fn chat_dispatch_hook(&self) -> Option<Arc<dyn flow_contracts::ChatDispatchHook>> {
+        let slot = self.chat_dispatch.read();
+        let make = slot
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        make.map(|make| make(self))
+    }
+
+    /// Whether a chat responder is registered: reads the slot, builds nothing.
+    #[must_use]
+    pub fn has_chat_dispatch(&self) -> bool {
+        let slot = self.chat_dispatch.read();
+        slot.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Registers `hook` as the chat responder in place of the one before (`None`: nobody); for
+    /// tests only. The hook must not hold this state: the maker built here keeps it, which
+    /// would bring back a state that holds itself. A hook that needs the state goes through
+    /// [`Self::set_chat_dispatch_maker`].
+    pub fn set_chat_dispatch(&self, hook: Option<Arc<dyn flow_contracts::ChatDispatchHook>>) {
+        self.set_chat_dispatch_maker(
+            hook.map(|hook| -> ChatDispatchMaker { Arc::new(move |_| Arc::clone(&hook)) }),
+        );
+    }
+
+    /// Registers what builds the chat responder from this state (`None`: nobody).
+    pub fn set_chat_dispatch_maker(&self, make: Option<ChatDispatchMaker>) {
+        let slot = self.chat_dispatch.write();
+        *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = make;
+    }
 }
 
 /// Builds the complete Axum router with an explicit [`OriginPolicy`] covering every HTTP route,
@@ -609,6 +658,7 @@ pub fn build_router(
         .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
+        .merge(crate::attention_routes::attention_router())
         .merge(crate::dashboard_routes::dashboard_router())
         .merge(crate::estimate_routes::estimate_router())
         .merge(settings_router())
@@ -635,6 +685,10 @@ pub fn build_router(
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
+        .merge(crate::chat_routes::chat_router())
+        .merge(crate::questions_routes::questions_router())
+        .merge(crate::coordinator_tools::coordinator_tools_router())
+        .merge(crate::coordinator_settings::coordinator_settings_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())
@@ -645,6 +699,11 @@ pub fn build_router(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,
+        ))
+        // Every API route, the plugins' module routes too, by what it answered.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::attention_watch::poke_after_write,
         ))
         .fallback(api_not_found)
         .with_state(state.clone());
@@ -706,8 +765,13 @@ async fn api_not_found() -> DaemonError {
     DaemonError::NotFound("API endpoint not found".to_owned())
 }
 
-async fn health_check() -> Json<HealthResponse> {
-    Json(HealthResponse { status: "ok" })
+/// `GET /api/health`: `status` is `ok` while the daemon answers, with the warnings found at
+/// start (none listed when there are none).
+async fn health_check(State(state): State<AppState>) -> Json<flow_contracts::DaemonHealth> {
+    Json(flow_contracts::DaemonHealth {
+        status: "ok".to_owned(),
+        startup_warnings: state.environment.warnings.clone(),
+    })
 }
 
 async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
@@ -1337,6 +1401,7 @@ mod tests {
 
         const ASSET_PATH: &str =
             "/api/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        use crate::coordinator_tools::COORDINATOR_MCP_PATH;
 
         let cases = [
             (
@@ -1536,6 +1601,36 @@ mod tests {
                 Some("127.0.0.1:8421"),
                 None,
                 Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "CLI bridge POST to the chat's tool server without Origin",
+                Method::POST,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                None,
+                false,
+                true,
+            ),
+            (
+                "cross-site POST to the chat's tool server without Origin",
+                Method::POST,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "PUT to the chat's tool server without Origin",
+                Method::PUT,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                None,
                 false,
                 false,
             ),
