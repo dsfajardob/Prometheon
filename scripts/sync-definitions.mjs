@@ -839,6 +839,17 @@ function findSecretShape(text, secretPatterns) {
   return null;
 }
 
+// A flow step's input template and fixed given values become a child session's brief: no
+// secret-shaped value may sit in any `subflow_nodes` entry (Rust scans the whole flow file).
+function validateSubflowSecrets(flowEntries, secretPatterns, errors) {
+  for (const { fileName, data } of flowEntries) {
+    for (const [idx, node] of (Array.isArray(data.subflow_nodes) ? data.subflow_nodes : []).entries()) {
+      const hit = findSecretShape(JSON.stringify(node), secretPatterns);
+      if (hit !== null) errors.push(`${fileName}: subflow_nodes[${String(idx)}] holds a secret-shaped value (${hit})`);
+    }
+  }
+}
+
 // environment.json holds variable names and name patterns only, never a value. Each pattern
 // follows flow_engine::env_filter::validate_env_patterns: the characters of a variable name
 // plus `*`, at most 128, not `*` alone, no repeat (case ignored). Required lists: true.
@@ -1052,6 +1063,7 @@ const agentContracts = new Map(agentEntries.map(({ data }) => [data?.agent_id, d
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, agentContracts, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
+validateSubflowSecrets(flowEntries, secretPatternsEntry?.data, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
 // Not bundled for the UI: the UI reads the catalog in effect from the daemon.

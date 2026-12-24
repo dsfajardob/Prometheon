@@ -116,7 +116,7 @@ fn is_handoff(edge: &flow_contracts::FlowEdge) -> bool {
 }
 
 /// The nodes a step ends in: its enabled nodes that return a value (an agent, a code node, a
-/// CLI) from which no forward edge inside the step leads on to another one, directly or
+/// CLI, a flow step) from which no forward edge inside the step leads on to another one, directly or
 /// through the step's routers and loops. What they returned is the step's output.
 #[must_use]
 pub fn step_last_nodes<'a>(
@@ -131,7 +131,10 @@ pub fn step_last_nodes<'a>(
         .filter(|n| {
             matches!(
                 n.kind,
-                NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+                NodeKind::Agent { .. }
+                    | NodeKind::Code { .. }
+                    | NodeKind::Harness { .. }
+                    | NodeKind::SubFlow { .. }
             )
         })
         .map(|n| &n.id)
@@ -501,6 +504,12 @@ mod tests {
             edge("r", "c", "Forward"),
         ];
         assert_eq!(last(&flow(&[("s", "S")], nodes, edges)?, &[]), ["b", "c"]);
+        // A flow step returns what its flow returned: after an agent, it is the step's end.
+        let sub = json!({ "SubFlow": { "flow_id": "child", "output_kind": "Text" } });
+        let nodes = vec![agent("a", "s"), node("f", sub, "s")];
+        let only_sub = flow(&[("s", "S")], nodes, vec![edge("a", "f", "Forward")])?;
+        assert_eq!(last(&only_sub, &[]), ["f"]);
+        assert_eq!(codes(&only_sub, &[]), []);
         Ok(())
     }
 

@@ -13,6 +13,7 @@ import type {
   FlowNodeUiMeta,
   FlowRepeat,
   FlowRouterBindingDef,
+  FlowSubFlowBindingDef,
   FlowTalkLineDef,
   FlowTurnDef,
   FlowValue,
@@ -246,6 +247,42 @@ export function compileRouterBindingToNode(routerDef: FlowRouterBindingDef, empt
       round_id: routerDef.round_id ?? null,
       parent_loop_id: routerDef.parent_loop_id ?? null,
       enabled: routerDef.enabled ?? null,
+    },
+  };
+}
+
+/** A flow step's entry in `subflow_nodes`: the fields of its kind and where it sits. */
+export function extractSubFlowBindingDef(node: FlowNode): FlowSubFlowBindingDef {
+  if (!('SubFlow' in node.kind)) throw new Error(`Expected SubFlow node: ${node.id}`);
+  return {
+    node_id: node.id,
+    label: node.label,
+    ...structuredClone(node.kind.SubFlow),
+    turn_id: node.ui_meta?.turn_id ?? null,
+    round_id: node.ui_meta?.round_id ?? null,
+    parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+    position: { ...node.position },
+    enabled: node.ui_meta?.enabled ?? null,
+  };
+}
+
+export function compileSubFlowBindingToNode(def: FlowSubFlowBindingDef, emptyUiMeta: FlowNodeUiMeta): FlowNode {
+  const { node_id: id, label, turn_id, round_id, parent_loop_id, position, enabled, ...fields } = def;
+  const kind: NodeKind = { SubFlow: structuredClone(fields) };
+  const ports = createDefaultPortsForKind(kind);
+  return {
+    id,
+    label,
+    position: { ...position },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+    ui_meta: {
+      ...emptyUiMeta,
+      turn_id: turn_id ?? null,
+      round_id: round_id ?? null,
+      parent_loop_id: parent_loop_id ?? null,
+      enabled: enabled ?? null,
     },
   };
 }

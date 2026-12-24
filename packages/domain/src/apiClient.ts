@@ -73,6 +73,10 @@ import type {
   StepInputDef,
   StepMode,
   StepSkipCondition,
+  SessionGuardLimits,
+  SubFlowFolderAccess,
+  SubFlowGiven,
+  SubFlowYolo,
   TalkDirection,
   TalkLineStepOverride,
   FieldValidationError,
@@ -86,6 +90,7 @@ import {
   parseDataFieldDef,
   parseHarnessId,
   parseInvocationBudgets,
+  parseLoopGuard,
   parseNullableEffortId,
   parseToolPermissions,
 } from './spec002ApiClient';
@@ -859,7 +864,69 @@ export function parseNodeKind(value: unknown, field: string): NodeKind {
       },
     };
   }
+  if (Object.hasOwn(rec, 'SubFlow')) {
+    const at = `${field}.SubFlow`;
+    return { SubFlow: parseSubFlowFields(expectRecord(rec.SubFlow, at), at) };
+  }
   throw new Error(`Invalid NodeKind for ${field}`);
+}
+
+/** The fields of a flow step (`NodeKind.SubFlow`), which `FlowSubFlowBindingDef` repeats. */
+export type SubFlowFields = Extract<NodeKind, { SubFlow: unknown }>['SubFlow'];
+
+function parseSubFlowGiven(value: unknown, field: string): SubFlowGiven {
+  const rec = expectRecord(value, field);
+  const raw = expectRecord(rec.value, `${field}.value`);
+  const from = raw.from;
+  const name = expectString(rec.name, `${field}.name`);
+  if (from === 'context') return { name, value: { from, source: expectString(raw.source, `${field}.value.source`) } };
+  if (from === 'text') return { name, value: { from, text: expectString(raw.text, `${field}.value.text`) } };
+  throw new Error(`Invalid SubFlowGivenValue for ${field}.value`);
+}
+
+function parseSubFlowFolderAccess(value: unknown, field: string): SubFlowFolderAccess {
+  const rec = expectRecord(value, field);
+  const access = rec.access;
+  if (access !== 'ReadWrite' && access !== 'ReadOnly') throw new Error(`Invalid FolderAccessMode for ${field}.access`);
+  return { folder_id: expectString(rec.folder_id, `${field}.folder_id`), access };
+}
+
+function parseSubFlowYolo(value: unknown, field: string): SubFlowYolo {
+  if (value === 'AsSession' || value === 'On' || value === 'Off') return value;
+  throw new Error(`Invalid SubFlowYolo for ${field}`);
+}
+
+function parseSessionGuardLimits(value: unknown, field: string): SessionGuardLimits {
+  const rec = expectRecord(value, field);
+  const out: SessionGuardLimits = {};
+  for (const key of ['max_rounds', 'max_duration_ms', 'max_tokens', 'stall_warn_minutes', 'stall_stop_minutes'] as const) {
+    const raw = rec[key];
+    if (raw !== undefined && raw !== null) out[key] = expectNumber(raw, `${field}.${key}`);
+  }
+  if (rec.loop_guard !== undefined && rec.loop_guard !== null) out.loop_guard = parseLoopGuard(rec.loop_guard, `${field}.loop_guard`);
+  return out;
+}
+
+/** Reads the fields of a flow step from `rec`, a `SubFlow` node kind or a `subflow_nodes` entry. */
+export function parseSubFlowFields(rec: Record<string, unknown>, field: string): SubFlowFields {
+  const has = (key: string): boolean => rec[key] !== undefined && rec[key] !== null;
+  const list = <T>(key: string, parse: (item: unknown, at: string) => T): T[] =>
+    expectArray(rec[key], `${field}.${key}`).map((item, idx) => parse(item, `${field}.${key}[${String(idx)}]`));
+  const outputKind = parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`);
+  if (outputKind === null) throw new Error(`Missing OutputKind for ${field}.output_kind`);
+  return {
+    flow_id: expectString(rec.flow_id, `${field}.flow_id`),
+    ...(has('pinned_version') ? { pinned_version: expectWholeNumber(rec.pinned_version, `${field}.pinned_version`, 1) } : {}),
+    output_kind: outputKind,
+    ...(has('input_template') ? { input_template: expectString(rec.input_template, `${field}.input_template`) } : {}),
+    ...(has('given_bindings') ? { given_bindings: list('given_bindings', parseSubFlowGiven) } : {}),
+    ...(has('folder_access') ? { folder_access: list('folder_access', parseSubFlowFolderAccess) } : {}),
+    ...(has('yolo') ? { yolo: parseSubFlowYolo(rec.yolo, `${field}.yolo`) } : {}),
+    ...(has('limits') ? { limits: parseSessionGuardLimits(rec.limits, `${field}.limits`) } : {}),
+    ...(has('skip_spec_if_card_is_spec')
+      ? { skip_spec_if_card_is_spec: expectBoolean(rec.skip_spec_if_card_is_spec, `${field}.skip_spec_if_card_is_spec`) }
+      : {}),
+  };
 }
 
 export function parseRouterBranchRule(

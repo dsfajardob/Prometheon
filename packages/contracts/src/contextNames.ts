@@ -125,7 +125,8 @@ function plainContract(kind: OutputKind): OutputContract {
  * What each enabled agent and code node of `graph` returns. An agent node: its agent's contract,
  * or the plain one of the kind the node asks when that differs (`node_output_contract`), or the
  * plain one of its step's kind where that gives Any; an agent that is not known counts as Any. A
- * code node: its kind, with its fields when it returns data. The one answer to "what does it return".
+ * code node: its kind, with its fields when it returns data. A flow step: its kind. The one answer
+ * to "what does it return".
  */
 export function nodeContracts(
   graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>,
@@ -144,6 +145,8 @@ export function nodeContracts(
       const composed = asked != null && asked !== 'Any' && asked !== getOutputContractKind(own) ? plainContract(asked) : own;
       const stepKind = graph.ui_meta?.turns.find((step) => step.id === node.ui_meta?.turn_id)?.output_kind;
       found.set(node.id, composed.kind === 'any' && stepKind != null ? plainContract(stepKind) : composed);
+    } else if ('SubFlow' in node.kind) {
+      found.set(node.id, plainContract(node.kind.SubFlow.output_kind));
     }
   }
   return found;

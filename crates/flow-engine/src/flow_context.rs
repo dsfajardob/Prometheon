@@ -248,7 +248,9 @@ pub fn node_contract(
             json_schema: None,
             fields: data_fields.clone(),
         }),
-        NodeKind::Code { output_kind, .. } => Some(plain_contract(Some(*output_kind))),
+        NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
+            Some(plain_contract(Some(*output_kind)))
+        }
         NodeKind::Start {}
         | NodeKind::End {}
         | NodeKind::Input { .. }

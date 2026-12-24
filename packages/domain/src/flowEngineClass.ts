@@ -21,6 +21,7 @@ import type {
   FlowNodeUiMeta,
   FlowRoundDef,
   FlowRouterBindingDef,
+  FlowSubFlowBindingDef,
   FlowTurnDef,
   FlowValue,
   NodeId,
@@ -36,10 +37,12 @@ import {
   compileConfigMetaExtras,
   compileConnectionToEdge,
   compileRouterBindingToNode,
+  compileSubFlowBindingToNode,
   extractAgentBindingDef,
   extractConnectionDef,
   extractGraphMetaExtras,
   extractRouterBindingDef,
+  extractSubFlowBindingDef,
 } from './flowConfigHelpers';
 import { validateFlowGraph } from './validation';
 import {
@@ -321,7 +324,7 @@ export function getNodeCardDimensions(node: FlowNode): NodeCardDimensions {
   if ('Router' in node.kind) {
     return { width: 180, height: 88 };
   }
-  if ('Code' in node.kind) {
+  if ('Code' in node.kind || 'SubFlow' in node.kind) {
     return { width: AGENT_CARD_WIDTH, height: AGENT_CARD_HEIGHT };
   }
   if ('Agent' in node.kind || 'Harness' in node.kind) {
@@ -1803,6 +1806,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
     const codeNodes: FlowCodeBindingDef[] = [];
     const loops: FlowLoopBindingDef[] = [];
     const routers: FlowRouterBindingDef[] = [];
+    const subflowNodes: FlowSubFlowBindingDef[] = [];
 
     for (const node of normalized.nodes) {
       if ('Start' in node.kind || 'End' in node.kind) {
@@ -1847,6 +1851,10 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       }
       if ('Router' in node.kind) {
         routers.push(extractRouterBindingDef(node));
+        continue;
+      }
+      if ('SubFlow' in node.kind) {
+        subflowNodes.push(extractSubFlowBindingDef(node));
         continue;
       }
       if ('Code' in node.kind) {
@@ -1906,6 +1914,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       loops,
       ...(routers.length > 0 ? { routers } : {}),
       ...(codeNodes.length > 0 ? { code_nodes: codeNodes } : {}),
+      ...(subflowNodes.length > 0 ? { subflow_nodes: subflowNodes } : {}),
       connections,
       ...extractGraphMetaExtras(normalized.ui_meta),
       ...graphFlowSettings(normalized.ui_meta),
@@ -2018,6 +2027,10 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
           ...(codeDef.enabled !== undefined ? { enabled: codeDef.enabled } : {}),
         },
       });
+    }
+
+    for (const subDef of config.subflow_nodes ?? []) {
+      nodes.push(compileSubFlowBindingToNode(subDef, makeEmptyNodeUiMeta()));
     }
 
     nodes.push({

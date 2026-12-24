@@ -1593,7 +1593,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       } else if ('LoopController' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.LOOP_EXIT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_FEEDBACK;
-      } else if ('Agent' in sourceNode.kind || 'Code' in sourceNode.kind || 'Harness' in sourceNode.kind) {
+      } else if ('Agent' in sourceNode.kind || 'Code' in sourceNode.kind || 'Harness' in sourceNode.kind || 'SubFlow' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.HARNESS_OUT_TEXT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
       } else if ('Router' in sourceNode.kind) {

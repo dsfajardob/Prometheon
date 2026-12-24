@@ -4,8 +4,8 @@ use flow_contracts::{
     AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowCodeBindingDef,
     FlowConfigFile, FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph,
     FlowGraphUiMeta, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
-    FlowNodeUiMeta, FlowRouterBindingDef, FlowSettings, FlowValue, NodeId, NodeKind, NodePosition,
-    YoloConfig, default_ports_for_kind,
+    FlowNodeUiMeta, FlowRouterBindingDef, FlowSettings, FlowSubFlowBindingDef, FlowValue, NodeId,
+    NodeKind, NodePosition, YoloConfig, default_ports_for_kind,
 };
 
 /// The YOLO switches a flow's settings turn on by default, carried on its graph
@@ -160,6 +160,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let mut loops = Vec::new();
         let mut routers = Vec::new();
         let mut code_nodes = Vec::new();
+        let mut subflow_nodes = Vec::new();
 
         for node in &graph.nodes {
             let ui_meta = node.ui_meta.as_ref();
@@ -289,6 +290,36 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         enabled: ui_meta.and_then(|meta| meta.enabled),
                     });
                 }
+                NodeKind::SubFlow {
+                    flow_id,
+                    pinned_version,
+                    output_kind,
+                    input_template,
+                    given_bindings,
+                    folder_access,
+                    yolo,
+                    limits,
+                    skip_spec_if_card_is_spec,
+                } => {
+                    subflow_nodes.push(FlowSubFlowBindingDef {
+                        node_id: node.id.clone(),
+                        label: node.label.clone(),
+                        flow_id: flow_id.clone(),
+                        pinned_version: *pinned_version,
+                        output_kind: *output_kind,
+                        input_template: input_template.clone(),
+                        given_bindings: given_bindings.clone(),
+                        folder_access: folder_access.clone(),
+                        yolo: *yolo,
+                        limits: *limits,
+                        skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
+                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
+                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
+                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
+                        position: node.position,
+                        enabled: ui_meta.and_then(|meta| meta.enabled),
+                    });
+                }
             }
         }
 
@@ -318,7 +349,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 | NodeKind::Code { .. }
                 | NodeKind::Harness { .. }
                 | NodeKind::LoopController { .. }
-                | NodeKind::Router { .. } => None,
+                | NodeKind::Router { .. }
+                | NodeKind::SubFlow { .. } => None,
             })
             .collect();
 
@@ -383,6 +415,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             } else {
                 Some(code_nodes)
             },
+            subflow_nodes: (!subflow_nodes.is_empty()).then_some(subflow_nodes),
             connections,
             talk_lines: graph_ui.and_then(|meta| meta.talk_lines.clone()),
             prerequisites: graph_ui.and_then(|meta| meta.prerequisites.clone()),
@@ -405,7 +438,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 + config.agents.len()
                 + config.loops.len()
                 + config.routers.as_ref().map_or(0, Vec::len)
-                + config.code_nodes.as_ref().map_or(0, Vec::len),
+                + config.code_nodes.as_ref().map_or(0, Vec::len)
+                + config.subflow_nodes.as_ref().map_or(0, Vec::len),
         );
 
         nodes.push(build_start_node(
@@ -540,6 +574,36 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     }),
                 });
             }
+        }
+
+        for sub in config.subflow_nodes.iter().flatten() {
+            let kind = NodeKind::SubFlow {
+                flow_id: sub.flow_id.clone(),
+                pinned_version: sub.pinned_version,
+                output_kind: sub.output_kind,
+                input_template: sub.input_template.clone(),
+                given_bindings: sub.given_bindings.clone(),
+                folder_access: sub.folder_access.clone(),
+                yolo: sub.yolo,
+                limits: sub.limits,
+                skip_spec_if_card_is_spec: sub.skip_spec_if_card_is_spec,
+            };
+            let (inputs, outputs) = default_ports_for_kind(&kind);
+            nodes.push(FlowNode {
+                id: sub.node_id.clone(),
+                label: sub.label.clone(),
+                position: sub.position,
+                kind,
+                inputs,
+                outputs,
+                ui_meta: Some(FlowNodeUiMeta {
+                    turn_id: sub.turn_id.clone(),
+                    round_id: sub.round_id.clone(),
+                    parent_loop_id: sub.parent_loop_id.clone(),
+                    enabled: sub.enabled,
+                    ..Default::default()
+                }),
+            });
         }
 
         nodes.push(build_end_node(
@@ -1204,6 +1268,7 @@ mod tests {
             loops: Vec::new(),
             routers: None,
             code_nodes: None,
+            subflow_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "e_start_agent".to_owned(),
                 from_node: NodeId::from("node_start"),
@@ -1438,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_exit_when_and_repeat()
+    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_exit_when_repeat_and_flow_steps()
     -> TestResult {
         use flow_contracts::{
             FlowConfigFile, FlowNodeTurnTask, FlowRouterBindingDef, FlowTalkLineDef, HandoffMode,
@@ -1713,11 +1778,73 @@ mod tests {
                 position: NodePosition { x: 480.0, y: 360.0 },
                 enabled: Some(true),
             }]),
+            // A flow step keeps every field of its node, from file to graph to file (NESTED-01).
+            subflow_nodes: Some(vec![flow_contracts::FlowSubFlowBindingDef {
+                node_id: NodeId::from("sub-1"),
+                label: "Make the art".to_owned(),
+                flow_id: FlowId::from("flw_art"),
+                pinned_version: NonZeroU32::new(4),
+                output_kind: OutputKind::Asset,
+                input_template: Some("Draw {input}".to_owned()),
+                given_bindings: Some(vec![
+                    flow_contracts::SubFlowGiven {
+                        name: "brief".to_owned(),
+                        value: flow_contracts::SubFlowGivenValue::Context {
+                            source: "agent-1.text".to_owned(),
+                        },
+                    },
+                    flow_contracts::SubFlowGiven {
+                        name: "tone".to_owned(),
+                        value: flow_contracts::SubFlowGivenValue::Text {
+                            text: "calm".to_owned(),
+                        },
+                    },
+                ]),
+                folder_access: Some(vec![flow_contracts::SubFlowFolderAccess {
+                    folder_id: "fld_1".to_owned(),
+                    access: flow_contracts::FolderAccessMode::ReadOnly,
+                }]),
+                yolo: Some(flow_contracts::SubFlowYolo::Off),
+                limits: Some(flow_contracts::session_runtime::SessionGuardLimits {
+                    max_rounds: NonZeroU32::new(2),
+                    ..Default::default()
+                }),
+                skip_spec_if_card_is_spec: Some(true),
+                turn_id: Some(StepId::from("turn_1")),
+                round_id: Some("round_1".to_owned()),
+                parent_loop_id: None,
+                position: NodePosition { x: 720.0, y: 360.0 },
+                enabled: Some(false),
+            }]),
         };
 
         let graph = engine.compile_config_to_graph(&config)?;
+        let sub = graph.nodes.iter().find(|n| n.id.as_str() == "sub-1");
+        assert!(sub.is_some_and(|n| matches!(n.kind, NodeKind::SubFlow { .. })));
         let extracted = engine.extract_config_file(&graph, false)?;
         assert_eq!(extracted, config);
+
+        // No default executor runs a flow step yet: a run refuses the node before it starts.
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(StubWorktreeDriver {
+                    root: PathBuf::new(),
+                }),
+                asset_store: Arc::new(StubAssetStore),
+                harness_adapter: Arc::new(StubHarnessAdapter),
+                event_sink: Arc::new(NoopEventSink),
+            },
+        );
+        let refused = coordinator
+            .validate_graph(&graph)
+            .err()
+            .map(|e| e.to_string());
+        let refused = refused.unwrap_or_default();
+        assert!(
+            refused.contains("node 'sub-1' of kind 'SubFlow'"),
+            "{refused}"
+        );
         Ok(())
     }
 }

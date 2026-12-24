@@ -256,6 +256,7 @@ pub fn with_handed_text_slot(
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
         | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. }
         | NodeKind::End {} => false,
     };
     // A run keeps the last value delivered on a port, by the order of the forward edges.
@@ -535,7 +536,8 @@ pub fn bind_agent_nodes(
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {
                 bound_nodes.push(node.clone());
             }
         }
@@ -612,7 +614,8 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {}
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
     graph
@@ -1696,7 +1699,8 @@ mod tests {
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => panic!("expected bound Harness kind"),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => panic!("expected bound Harness kind"),
         }
 
         // Passing a raw Harness node into bind_agent_nodes fails with RawCommandNode.

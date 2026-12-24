@@ -10,6 +10,7 @@ pub mod attention;
 pub mod builder;
 pub mod catalog;
 pub mod chat;
+pub mod child_sessions;
 pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
@@ -63,6 +64,7 @@ pub use chat::{
     ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
     DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
 };
+pub use child_sessions::*;
 pub use coordinator::{
     AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
     CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
@@ -628,6 +630,32 @@ pub enum NodeKind {
         route_field: Option<String>,
         #[serde(default)]
         routes: Vec<RouterBranchRule>,
+    },
+    /// A step node that runs another flow as a child session and returns what it returned
+    /// (`child_sessions`). Not runnable until its executor is registered.
+    SubFlow {
+        flow_id: FlowId,
+        /// The saved version of `flow_id` to run; `None` means the version at the top
+        /// session's start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_version: Option<NonZeroU32>,
+        output_kind: OutputKind,
+        /// What the child is asked; its `{...}` places are names of the flow context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        given_bindings: Option<Vec<SubFlowGiven>>,
+        /// The parent's folders the child may use; `None` means all of them, as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_access: Option<Vec<SubFlowFolderAccess>>,
+        /// `None` means `SubFlowYolo::AsSession`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        yolo: Option<SubFlowYolo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<session_runtime::SessionGuardLimits>,
+        /// In a per-card step: leave out the child's spec step when the card is a spec.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_spec_if_card_is_spec: Option<bool>,
     },
 }
 
@@ -1234,6 +1262,9 @@ pub struct FlowConfigFile {
     pub routers: Option<Vec<FlowRouterBindingDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_nodes: Option<Vec<FlowCodeBindingDef>>,
+    /// Step nodes that run another flow (`NodeKind::SubFlow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_nodes: Option<Vec<FlowSubFlowBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
     #[serde(
         default,
@@ -1907,7 +1938,10 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 }],
             )
         }
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. } => (
+        NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::SubFlow { .. } => (
             vec![
                 PortSpec {
                     id: PortId::from(ports::HARNESS_IN_WORKSPACE),
@@ -2417,6 +2451,7 @@ mod tests {
             settings: None,
             sort_index: Some(10),
             code_nodes: None,
+            subflow_nodes: None,
         };
 
         let json = serde_json::to_string_pretty(&config)?;

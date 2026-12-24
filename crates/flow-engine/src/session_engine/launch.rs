@@ -394,7 +394,8 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => None,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => None,
         })
         .collect();
     let profiles: Vec<AgentProfile> = active.iter().map(|(_, p, _)| (*p).clone()).collect();

@@ -617,7 +617,8 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
             | NodeKind::Input { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {}
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
 
@@ -679,6 +680,7 @@ mod tests {
             loops: Vec::new(),
             routers: None,
             code_nodes: None,
+            subflow_nodes: None,
             connections: Vec::new(),
             talk_lines: None,
             prerequisites: None,

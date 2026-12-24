@@ -1243,7 +1243,8 @@ fn diagnostic_to_validation_error(
                     | NodeKind::Agent { agent_id: None, .. }
                     | NodeKind::Harness { .. }
                     | NodeKind::LoopController { .. }
-                    | NodeKind::Router { .. } => None,
+                    | NodeKind::Router { .. }
+                    | NodeKind::SubFlow { .. } => None,
                 })
                 .unwrap_or_else(|| AgentId::new(""));
             ValidationError::UnknownAgent { node_id, agent_id }

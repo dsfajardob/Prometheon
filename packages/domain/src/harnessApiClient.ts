@@ -23,6 +23,7 @@ import type {
   FlowLoopBindingDef,
   FlowRouterBindingDef,
   FlowSettings,
+  FlowSubFlowBindingDef,
   HarnessCapabilities,
   HarnessCommandReport,
   HarnessCommandSpec,
@@ -66,6 +67,7 @@ import {
   parsePluginOverrides,
   parseQuestionAskingPolicy,
   parseRouterBranchRule,
+  parseSubFlowFields,
   parseYoloConfig,
 } from './apiClient';
 import {
@@ -933,6 +935,23 @@ function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBinding
   };
 }
 
+function parseFlowSubFlowBindingDef(value: unknown, field: string): FlowSubFlowBindingDef {
+  const rec = expectRecord(value, field);
+  const enabled = rec['enabled'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    ...parseSubFlowFields(rec, field),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
+    ...(rec['parent_loop_id'] !== undefined
+      ? { parent_loop_id: expectNullableString(rec['parent_loop_id'], `${field}.parent_loop_id`) }
+      : {}),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+    ...(enabled !== undefined ? { enabled: enabled === null ? null : expectBoolean(enabled, `${field}.enabled`) } : {}),
+  };
+}
+
 /** The UI's type holds an appetite only with all four numbers (the daemon fills a missing one). */
 function parseFlowFileAppetite(value: unknown, field: string): FlowAppetitePolicy {
   const rec = expectRecord(value, field);
@@ -958,6 +977,7 @@ export function parseFlowConfigFile(
   const rawDefaultPins = rec['default_pins'];
   const rawRepeat = rec['repeat'];
   const rawCodeNodes = rec['code_nodes'];
+  const rawSubflowNodes = rec['subflow_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -1003,6 +1023,16 @@ export function parseFlowConfigFile(
               ? null
               : expectArray(rawCodeNodes, `${field}.code_nodes`).map((item, idx) =>
                   parseFlowCodeBindingDef(item, `${field}.code_nodes[${String(idx)}]`),
+                ),
+        }
+      : {}),
+    ...(rawSubflowNodes !== undefined
+      ? {
+          subflow_nodes:
+            rawSubflowNodes === null
+              ? null
+              : expectArray(rawSubflowNodes, `${field}.subflow_nodes`).map((item, idx) =>
+                  parseFlowSubFlowBindingDef(item, `${field}.subflow_nodes[${String(idx)}]`),
                 ),
         }
       : {}),
@@ -1112,6 +1142,13 @@ export function scanFlowConfigExportWarnings(
   }
   for (const code of config.code_nodes ?? []) {
     collectSecretWarningsForText(`code_nodes.${code.node_id}.script`, code.script, warnings);
+  }
+  for (const sub of config.subflow_nodes ?? []) {
+    collectSecretWarningsForText(`subflow_nodes.${sub.node_id}.input_template`, sub.input_template, warnings);
+    for (const given of sub.given_bindings ?? []) {
+      const text = given.value.from === 'text' ? given.value.text : null;
+      collectSecretWarningsForText(`subflow_nodes.${sub.node_id}.given_bindings.${given.name}`, text, warnings);
+    }
   }
   for (const conn of config.connections) {
     collectSecretWarningsForText(`connections.${conn.id}.when`, conn.when, warnings);

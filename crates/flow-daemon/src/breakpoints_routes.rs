@@ -625,7 +625,9 @@ impl SessionBreakpoints {
                     NodeKind::Agent {
                         required_output, ..
                     } => required_output.unwrap_or(step_kind),
-                    NodeKind::Code { output_kind, .. } => *output_kind,
+                    NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
+                        *output_kind
+                    }
                     NodeKind::Start {}
                     | NodeKind::End {}
                     | NodeKind::Input { .. }

@@ -103,6 +103,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Loop';
     case 'Router':
       return 'Router';
+    case 'SubFlow':
+      return 'Flow';
     default:
       return tag satisfies never;
   }
@@ -355,6 +357,17 @@ function renderNodeKindMetadata(
         <dd className="font-mono text-card-foreground">{kind.Code.language}</dd>
         <dt className="text-muted-foreground">Output</dt>
         <dd className="font-mono text-card-foreground">{kind.Code.output_kind}</dd>
+      </dl>
+    );
+  }
+
+  if ('SubFlow' in kind) {
+    return (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        <dt className="text-muted-foreground">Flow</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.flow_id}</dd>
+        <dt className="text-muted-foreground">Output</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.output_kind}</dd>
       </dl>
     );
   }

@@ -585,6 +585,7 @@ mod tests {
             loops: Vec::new(),
             routers: None,
             code_nodes: None,
+            subflow_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "edge-1".to_owned(),
                 from_node: NodeId::from("agent-a"),

@@ -27,6 +27,7 @@ import type {
   FlowNode,
   FlowOverviewResponse,
   FlowRouterBindingDef,
+  FlowSubFlowBindingDef,
   FlowSettings,
   FlowSummary,
   FlowTalkLineDef,
@@ -85,6 +86,7 @@ import {
   parseAgentConfigFileDocument,
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
+  scanFlowConfigExportWarnings,
 } from './harnessApiClient';
 import { detectLoopExecutionGroups } from './loopGroups';
 import { createStarterAgents } from './sessionRules';
@@ -976,6 +978,28 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     }
   });
 
+  it('compiles a flow step to a SubFlow node and back, writes no key without one, and scans its texts', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('subflow_nodes');
+    const sub: FlowSubFlowBindingDef = {
+      node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', output_kind: 'Text', input_template: 'Draw {input}',
+      given_bindings: [{ name: 'tone', value: { from: 'text', text: 'calm' } }],
+      turn_id: base.turns[0]?.id ?? null, round_id: null, parent_loop_id: null, position: { x: 4000, y: 4000 }, enabled: null,
+    };
+    const graph = turnRoundFlowEngine.compileConfigToGraph({ ...base, subflow_nodes: [sub] });
+    const node = graph.nodes.find((n) => n.id === 'sub_1');
+    expect(node !== undefined && 'SubFlow' in node.kind ? node.kind.SubFlow.flow_id : null).toBe('flw_art');
+    expect(turnRoundFlowEngine.extractConfigFile(graph).subflow_nodes).toEqual([sub]);
+
+    const leaky: FlowSubFlowBindingDef = {
+      ...sub,
+      input_template: 'Use sk-a1a1a1a1a1a1a1a1a1a1',
+      given_bindings: [{ name: 'k', value: { from: 'text', text: 'sk-a1a1a1a1a1a1a1a1a1a1' } }],
+    };
+    const found = scanFlowConfigExportWarnings({ ...base, subflow_nodes: [leaky] }).map((w) => w.location);
+    expect(found).toEqual(expect.arrayContaining(['subflow_nodes.sub_1.input_template', 'subflow_nodes.sub_1.given_bindings.k']));
+  });
+
   it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     const codeNode: Required<FlowCodeBindingDef> = {
@@ -1026,6 +1050,17 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       node_id: 'router_1', label: 'Route', turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: 'loop_1', route_field: 'verdict',
       routes: [{ id: 'r_1', label: 'Yes', when: 'approved', is_default: true, target_port: 'yes' }], position: { x: 7, y: 8 }, enabled: true,
     };
+    const subflow: Required<FlowSubFlowBindingDef> = {
+      node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', pinned_version: 2, output_kind: 'Asset', input_template: 'Draw {input}',
+      given_bindings: [
+        { name: 'brief', value: { from: 'context', source: 'agent_1.text' } },
+        { name: 'tone', value: { from: 'text', text: 'calm' } },
+      ],
+      folder_access: [{ folder_id: 'fld_1', access: 'ReadOnly' }], yolo: 'Off',
+      limits: { max_rounds: 2, max_tokens: 5000, loop_guard: { enabled: true, repeat_threshold: 3 } },
+      skip_spec_if_card_is_spec: true, turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: null, position: { x: 9, y: 10 },
+      enabled: false,
+    };
     // Typed Required: a field added to the generated type fails to compile until it is given here.
     const full: Required<FlowConfigFile> = {
       ...base,
@@ -1035,6 +1070,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       agents: [agent],
       routers: [router],
       code_nodes: [codeNode],
+      subflow_nodes: [subflow],
       connections: [connection],
       talk_lines: [talkLine],
       prerequisites: ['git'],

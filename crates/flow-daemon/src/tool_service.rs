@@ -1412,7 +1412,8 @@ async fn resolve_ask_user_flow_meta(
                         | NodeKind::Input { .. }
                         | NodeKind::Code { .. }
                         | NodeKind::LoopController { .. }
-                        | NodeKind::Router { .. } => None,
+                        | NodeKind::Router { .. }
+                        | NodeKind::SubFlow { .. } => None,
                     });
             }
         }
