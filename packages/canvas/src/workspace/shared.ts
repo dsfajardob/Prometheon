@@ -1,6 +1,7 @@
-import { isSafeRelativePath } from '@prometheon/contracts';
+import { isSafeRelativePath, validateFolderAssetRules } from '@prometheon/contracts';
 import type {
   FolderAccessMode,
+  FolderAssetRules,
   LinkedFolder,
   LinkedFolderInput,
   Project,
@@ -159,6 +160,50 @@ export function linkedFolderToInput(folder: LinkedFolder): LinkedFolderInput {
     ...(folder.ignored_files_to_copy !== undefined ? { ignored_files_to_copy: folder.ignored_files_to_copy } : {}),
     ...(folder.is_git_repo !== undefined ? { is_git_repo: folder.is_git_repo } : {}),
     ...(folder.link_status !== undefined ? { link_status: folder.link_status } : {}),
+    ...(folder.asset_rules !== undefined ? { asset_rules: folder.asset_rules } : {}),
+  };
+}
+
+/** The "MB" of a folder's largest asset file: one mebibyte, as the daemon's limits count it. */
+export const ASSET_RULES_MB: number = 1024 * 1024;
+
+/** What the folder dialog holds for a folder's asset rules: patterns one per line, a size in MB. */
+export interface AssetRulesDraft {
+  readonly assetPaths: string;
+  readonly maxFileMb: string;
+}
+
+export interface CheckedAssetRules {
+  /** What saving sends, or null when nothing is set and the folder keeps the defaults. */
+  readonly rules: FolderAssetRules | null;
+  readonly pathsError: string | null;
+  readonly sizeError: string | null;
+  readonly ok: boolean;
+}
+
+export function assetRulesToDraft(rules: FolderAssetRules | null | undefined): AssetRulesDraft {
+  const max = rules?.max_file_bytes;
+  return {
+    assetPaths: (rules?.asset_paths ?? []).join('\n'),
+    maxFileMb: max === undefined || max === null ? '' : String(max / ASSET_RULES_MB),
+  };
+}
+
+/** The rules a draft stands for, checked by the twin of the daemon's rules. */
+export function checkAssetRulesDraft(draft: AssetRulesDraft): CheckedAssetRules {
+  const paths = draft.assetPaths.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  const mb = draft.maxFileMb.trim();
+  const rules: FolderAssetRules = {
+    ...(paths.length > 0 ? { asset_paths: paths } : {}),
+    ...(mb.length > 0 ? { max_file_bytes: Math.round(Number(mb) * ASSET_RULES_MB) } : {}),
+  };
+  const errors = validateFolderAssetRules(0, rules);
+  const messageAt = (part: string): string | null => errors.find((e) => e.field.includes(`.${part}`))?.message ?? null;
+  return {
+    rules: paths.length > 0 || mb.length > 0 ? rules : null,
+    pathsError: messageAt('asset_paths'),
+    sizeError: messageAt('max_file_bytes'),
+    ok: errors.length === 0,
   };
 }
 
