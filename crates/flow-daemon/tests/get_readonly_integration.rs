@@ -23,17 +23,18 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
+    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetKind, AssetStore, CheckDirectoryRequest,
     CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowTemplateId,
     FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState,
     NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
-    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, Session, StartRunResponse,
+    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, Session, StartRunResponse, TurnId,
     WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
     WorkspaceLookup, acquire_dir_lock, agent_configs::agent_config_path,
-    flow_configs::flow_config_path, start_daemon_with_detector,
+    flow_configs::flow_config_path, picture_requests_db::NewPictureRequest,
+    start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
@@ -516,6 +517,30 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     .await?;
     seed_db
         .insert_trial_run(&started.run_id, &agent.id, "Audit trial")
+        .await?;
+    // A picture request watching `art/`, which holds one picture.
+    tokio::fs::create_dir_all(project_dir.join("art")).await?;
+    tokio::fs::write(
+        project_dir.join("art/fox.png"),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+    )
+    .await?;
+    let picture = seed_db
+        .record_picture_request(NewPictureRequest {
+            session_id: session.id.clone(),
+            turn_id: TurnId::new("trn_audit"),
+            card_id: None,
+            run_id: started.run_id.clone(),
+            node_id: NodeId::from("in_1"),
+            invocation_id: "inv_audit".to_owned(),
+            agent_id: agent.id.clone(),
+            name: "fox".to_owned(),
+            prompt: "A fox".to_owned(),
+            size: None,
+            references: Vec::new(),
+            watch_folder: Some(AssetFolder::new("art")?),
+            target_stem: "art/fox".to_owned(),
+        })
         .await?;
     seed_db.pool().close().await;
     drop(seed_db);
@@ -1041,6 +1066,27 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/asset-templates",
             "/api/asset-templates".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests",
+            format!("/api/sessions/{}/picture-requests", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests/{request_id}",
+            format!(
+                "/api/sessions/{}/picture-requests/{}",
+                session.id, picture.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests/{request_id}/watched/{name}",
+            format!(
+                "/api/sessions/{}/picture-requests/{}/watched/fox.png",
+                session.id, picture.id
+            ),
             StatusCode::OK,
         ),
         (
