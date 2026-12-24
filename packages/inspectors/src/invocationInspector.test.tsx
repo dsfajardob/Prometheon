@@ -288,10 +288,11 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
 
     fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    // The notice follows the preview by one render (the preview reports its mark from an effect).
     await waitFor(() => {
       expect(screen.getByTestId('invocation-log-blob-preview').textContent).toContain(SECRET_REMOVED_MARK);
+      expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
     });
-    expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
     expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
