@@ -1212,6 +1212,7 @@ fn code_node(script: String, env_names: Vec<String>) -> FlowNode {
         timeout_secs: 10,
         env_names,
         reviewed: true,
+        data_fields: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {

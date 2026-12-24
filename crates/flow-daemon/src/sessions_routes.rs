@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -40,6 +41,9 @@ use flow_contracts::{
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
+use flow_contracts::{
+    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
+};
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
@@ -54,6 +58,9 @@ use flow_engine::{
         },
         progress::{
             active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
+        },
+        rounds::{
+            RepeatProblem, repeat_problem_text, repeat_problems, resolved_repeat, round_plan,
         },
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
@@ -187,6 +194,9 @@ pub fn sessions_router() -> Router<AppState> {
             post(retry_card_merge),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
+        .route("/sessions/{id}/rounds", get(get_session_rounds))
+        .route("/sessions/{id}/rounds/start-now", post(start_round_now))
+        .route("/sessions/{id}/rounds/stop", post(stop_rounds))
         .route("/sessions/{id}/routes", get(get_session_routes))
         .route(
             "/sessions/{id}/cards/{card_id}/dependencies",
@@ -972,6 +982,38 @@ pub(crate) async fn load_launch_flow(
     Ok(Some(template?.config))
 }
 
+/// What is wrong with a start's `repeat`, checked as a flow's is (it replaces the flow's
+/// whole), each with its field; and a flow that repeats takes its number of rounds from
+/// `repeat` only, never from `max_rounds`.
+fn repeat_start_errors(
+    flow: &FlowConfigFile,
+    req: &CreateSessionRequest,
+) -> Vec<FieldValidationError> {
+    let cards = (flow.turns.iter()).any(|t| t.step_mode == Some(StepMode::PerCardLoop));
+    let problems = req.repeat.iter().flat_map(|r| repeat_problems(r, cards));
+    let mut errors: Vec<_> = problems
+        .map(|problem| {
+            let field = match problem {
+                RepeatProblem::TooManyRounds => "repeat.mode".to_owned(),
+                RepeatProblem::DelayTooLong => "repeat.delay_secs".to_owned(),
+                RepeatProblem::LimitZero(limit) => format!("repeat.{limit}"),
+                RepeatProblem::WithCards => "repeat".to_owned(),
+                RepeatProblem::TooManyRules => "repeat.rules".to_owned(),
+            };
+            field_err(field, problem.code(), repeat_problem_text(&problem))
+        })
+        .collect();
+    let repeats = resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()).is_some();
+    if repeats && req.max_rounds.is_some() {
+        errors.push(field_err(
+            "max_rounds",
+            "max_rounds_with_repeat",
+            "This flow repeats. Set its number of rounds under Repeat.",
+        ));
+    }
+    errors
+}
+
 /// `top` laid over `base`: every field `top` sets wins.
 fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOverride {
     let fields = |o: &AgentOverride| {
@@ -1022,6 +1064,12 @@ async fn check_flow_launch(
         .compile_config_to_graph(&flow)
         .map_err(|err| unprocessable_field("flow_id", "flow_invalid", err.to_string()))?;
     let mut errors = Vec::new();
+    // A start's repeat holds text (rules and their reasons) that the records keep.
+    if let Err(mut err) = ensure_no_secret(&req.repeat) {
+        err.field = format!("repeat.{}", err.field);
+        errors.push(err);
+    }
+    errors.extend(repeat_start_errors(&flow, req));
     for (idx, change) in req.node_overrides.iter().flatten().enumerate() {
         let prefix = format!("node_overrides.{idx}.changes");
         if let Err(mut err) = ensure_no_secret(&change.changes) {
@@ -1113,6 +1161,7 @@ async fn check_flow_launch(
         limit_holds: &holds,
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
+        repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
     });
     Ok(Some(FlowLaunch {
         flow,
@@ -1755,6 +1804,7 @@ pub(crate) async fn create_session_as(
         skipped_step_ids: l.report.skipped_step_ids.clone(),
         yolo: req.yolo.clone(),
         max_rounds: req.max_rounds,
+        repeat: req.repeat.clone(),
         cards_by: req.cards_by,
         input_is_spec: req.input_is_spec,
         selected_folder_ids: req.selected_folder_ids.clone(),
@@ -1799,6 +1849,8 @@ pub(crate) async fn create_session_as(
         appetite: Some(appetite),
         resolved_appetite,
         appetite_warned_at_utc_ms: None,
+        repeat_state: None,
+        stop: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -2823,6 +2875,9 @@ enum SessionControl {
     Resume,
     Cancel,
     Finish,
+    /// The person's stop now of a session that repeats: what runs is cut as a cancel cuts it,
+    /// and it ends `Stopped` ([`stop_rounds`]).
+    Stop,
 }
 
 type Controlled = Result<(StatusCode, Json<Session>), Spec002ApiError>;
@@ -2888,7 +2943,8 @@ pub(crate) async fn open_gates_state(
 /// them); then the driver is woken. Answers 202, or
 /// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
-    control_session_as(state, sid, control, PauseReason::User).await
+    // Boxed: the future holds whole sessions, and stays off the caller's stack.
+    Box::pin(control_session_as(state, sid, control, PauseReason::User)).await
 }
 
 /// The Pause asked for in the session's chat: the user's own Pause. `true` when the session's
@@ -2898,7 +2954,13 @@ pub(crate) async fn pause_session_as_coordinator(
     sid: SessionId,
 ) -> Result<bool, Spec002ApiError> {
     let control = SessionControl::Pause;
-    let moved = control_session_moved(state, sid, control, PauseReason::User).await;
+    let moved = Box::pin(control_session_moved(
+        state,
+        sid,
+        control,
+        PauseReason::User,
+    ))
+    .await;
     moved.map(|(moved, _)| moved)
 }
 
@@ -2909,7 +2971,13 @@ pub(crate) async fn stop_session_now_as(
     sid: SessionId,
     reason: PauseReason,
 ) -> Controlled {
-    control_session_as(state, sid, SessionControl::StopNow, reason).await
+    Box::pin(control_session_as(
+        state,
+        sid,
+        SessionControl::StopNow,
+        reason,
+    ))
+    .await
 }
 
 async fn control_session_as(
@@ -2918,7 +2986,7 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
-    let moved = control_session_moved(state, sid, control, reason).await;
+    let moved = Box::pin(control_session_moved(state, sid, control, reason)).await;
     moved.map(|(_, controlled)| controlled)
 }
 
@@ -2959,13 +3027,13 @@ async fn control_session_moved(
             reason: reason.clone(),
         }),
         SessionControl::Resume => Some(LifecycleRequest::Resume),
-        SessionControl::Cancel => Some(LifecycleRequest::Cancel),
+        SessionControl::Cancel | SessionControl::Stop => Some(LifecycleRequest::Cancel),
         SessionControl::Finish => None,
     };
     // A stop, cancel or finish ends the session's breakpoint holds (one already paused also
     // when the session stays as it is); the runs it cuts take their waiting holds along.
     let release = match control {
-        SessionControl::StopNow => {
+        SessionControl::StopNow | SessionControl::Stop => {
             Some(flow_contracts::session_runtime::BreakpointRelease::Stopped)
         }
         SessionControl::Cancel => {
@@ -3041,6 +3109,17 @@ async fn control_session_moved(
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         cut_replies();
+        let next = match control {
+            SessionControl::Stop => Lifecycle {
+                status: SessionStatus::Stopped,
+                ..next
+            },
+            SessionControl::Pause
+            | SessionControl::StopNow
+            | SessionControl::Resume
+            | SessionControl::Cancel
+            | SessionControl::Finish => next,
+        };
         if next == current {
             release_holds(false).await;
             let session = with_stopped_by(&store, &state.session_drivers, session).await?;
@@ -3050,9 +3129,14 @@ async fn control_session_moved(
         let ending = match control {
             SessionControl::Finish => Some("Skipped: the session was finished"),
             SessionControl::Cancel => Some("Skipped: the session was cancelled"),
+            SessionControl::Stop => Some("Skipped: the session was stopped"),
             SessionControl::Pause | SessionControl::StopNow | SessionControl::Resume => None,
         };
         if let Some(text) = ending {
+            // An end takes away the wait for a next round.
+            if let Some(repeat) = &mut session.repeat_state {
+                repeat.next_round_at_utc_ms = None;
+            }
             // A turn whose run is going finishes first (or is cut); the driver skips it if it
             // is not done. A cancel leaves a failed turn as it failed.
             let open = session.turns.iter_mut().filter(|t| match t.status {
@@ -3073,6 +3157,9 @@ async fn control_session_moved(
             (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
         if control == SessionControl::Finish {
             session.finished_by_user_at_utc_ms = Some(now);
+        }
+        if control == SessionControl::Stop {
+            session.stop = Some(stopped_by_you(StopWhen::Now, session.current_round, now));
         }
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
@@ -3103,21 +3190,37 @@ async fn control_session_moved(
             reason: next.pause_reason.clone().unwrap_or(reason),
         },
         SessionControl::Resume => SessionEvent::SessionResumed { by: Actor::User },
-        SessionControl::Cancel | SessionControl::Finish => SessionEvent::SessionFinished {
-            status: next.status,
-        },
+        SessionControl::Cancel | SessionControl::Finish | SessionControl::Stop => {
+            SessionEvent::SessionFinished {
+                status: next.status,
+            }
+        }
     };
     let runs = &state.run_manager;
+    if control == SessionControl::Stop {
+        let (when, round) = (StopWhen::Now, session.current_round);
+        let asked = SessionEvent::StopAsked {
+            when,
+            round,
+            by: by.clone(),
+        };
+        crate::session_driver::commit_session_event(&store, runs, &sid, None, asked).await?;
+    }
     crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
-    let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
+    let cancels = matches!(
+        control,
+        SessionControl::StopNow | SessionControl::Cancel | SessionControl::Stop
+    );
     release_holds(cancels).await;
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
             SessionControl::StopNow => state.run_manager.stop_run_now(run_id).await,
-            SessionControl::Cancel => state.run_manager.signal_cancel(run_id).await,
+            SessionControl::Cancel | SessionControl::Stop => {
+                state.run_manager.signal_cancel(run_id).await;
+            }
             SessionControl::Resume | SessionControl::Finish => {}
         }
     }
@@ -3866,6 +3969,143 @@ async fn get_session_plan(
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     Ok(Json(plan))
+}
+
+/// `GET /api/sessions/{id}/rounds`: the record of each round of the session, read from its
+/// workspace store, and how many rounds keep their details. Read only.
+async fn get_session_rounds(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionRoundsResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let project = Some((&entry.id, entry.name.as_str()));
+                if store.db().get_session(&sid, project).await?.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some(store.db().list_session_rounds(&sid).await?))
+            }
+        })
+        .await?;
+    let rounds = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let kept = user_settings(&state).await.kept_rounds;
+    let kept_rounds = (kept.or(NonZeroU32::new(DEFAULT_KEPT_ROUNDS))).unwrap_or(NonZeroU32::MIN);
+    Ok(Json(SessionRoundsResponse {
+        rounds,
+        kept_rounds,
+    }))
+}
+
+/// The person's stop of a session that repeats, in `round`.
+fn stopped_by_you(when: StopWhen, round: u32, at_utc_ms: i64) -> SessionStop {
+    SessionStop {
+        cause: StopCause::User { when },
+        round,
+        turn_id: None,
+        reason: "Stopped by you.".to_owned(),
+        at_utc_ms,
+    }
+}
+
+/// Why the person's stop of `session`'s rounds is refused: it has ended, or it runs once.
+fn stop_refusal(session: &Session) -> Option<Spec002ApiError> {
+    let snap = session.launch_snapshot.as_ref();
+    let repeat = snap.and_then(|s| resolved_repeat(s.flow.repeat.as_ref(), s.repeat.as_ref()));
+    let why = if is_ended(session.status) {
+        "The session has ended."
+    } else if !repeat.is_some_and(|r| round_plan(r).max_rounds > NonZeroU32::MIN) {
+        "This session does not repeat. Use Finish or Cancel."
+    } else {
+        return None;
+    };
+    Some(Spec002ApiError::conflict(why, Vec::new()))
+}
+
+/// `POST /api/sessions/{id}/rounds/start-now`: a session waiting between two rounds starts the
+/// next one now (its driver starts it once woken). Answers the session.
+async fn start_round_now(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    let sid = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        let waits = (session.repeat_state).is_some_and(|r| r.next_round_at_utc_ms.is_some());
+        let why = if waits && session.pause_reason.is_some() {
+            "Resume the session first."
+        } else if !waits || session.status != SessionStatus::BetweenRounds {
+            "This session is not between rounds."
+        } else {
+            let read = session.updated_at_utc_ms;
+            session.updated_at_utc_ms = now_utc_ms();
+            let repeat = session.repeat_state.get_or_insert_default();
+            repeat.next_round_at_utc_ms = Some(session.updated_at_utc_ms);
+            match write_session(&store, &session, read).await? {
+                Some(saved) => break saved,
+                None => continue,
+            }
+        };
+        return Err(Spec002ApiError::conflict(why, Vec::new()));
+    };
+    wake_driver(&state, &store, &sid).await;
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
+}
+
+/// `POST /api/sessions/{id}/rounds/stop`: the person stops a session that repeats. After this
+/// round: the round going (or the one that ended, between rounds) finishes, then the session
+/// ends `Stopped`. Now: what runs is cut, the steps not done are skipped and it ends `Stopped`.
+/// Answers the session.
+async fn stop_rounds(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<StopRoundsRequest>,
+) -> Controlled {
+    let sid = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    if let Some(refused) = stop_refusal(&session) {
+        return Err(refused);
+    }
+    if req.when == StopWhen::Now {
+        return Box::pin(control_session(&state, sid, SessionControl::Stop)).await;
+    }
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        if let Some(refused) = stop_refusal(&session) {
+            return Err(refused);
+        }
+        let read = session.updated_at_utc_ms;
+        let round = session.current_round.max(1);
+        let repeat = session.repeat_state.get_or_insert_default();
+        if repeat.stop_after_round.is_some() {
+            break session;
+        }
+        repeat.stop_after_round = NonZeroU32::new(round);
+        session.updated_at_utc_ms = now_utc_ms();
+        let (when, by) = (StopWhen::AfterRound, Actor::User);
+        let asked = SessionEvent::StopAsked { when, round, by };
+        let events = vec![NewEvent::session(sid.clone(), None, asked)];
+        match store
+            .db()
+            .update_session_logged(&session, read, events)
+            .await
+        {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => {
+                let missing = || Spec002ApiError::not_found(format!("Session '{sid}' not found"));
+                break written?.ok_or_else(missing)?;
+            }
+        }
+    };
+    wake_driver(&state, &store, &sid).await;
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
 /// The graph a session runs and the per-card steps whose owners take its cards.
@@ -4825,6 +5065,9 @@ pub(crate) const fn cards_step_session_eligible(session: &Session) -> Result<(),
         SessionStatus::Paused if session.pause_reason.is_none() => Ok(()),
         SessionStatus::Paused | SessionStatus::Pausing => {
             Err("This session is paused, so no cards run was started.")
+        }
+        SessionStatus::BetweenRounds => {
+            Err("This session waits for its next round, so no cards run was started.")
         }
         SessionStatus::Completed
         | SessionStatus::Failed

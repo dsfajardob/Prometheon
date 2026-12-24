@@ -38,6 +38,7 @@ import type {
   SessionViewProps,
   SessionViewTab,
   SpecId,
+  StopWhen,
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
@@ -97,6 +98,8 @@ import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plug
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
+import { SessionRoundsBar } from './SessionRoundsBar';
+import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
@@ -252,6 +255,7 @@ function isSessionEnded(status: SessionStatus): boolean {
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
+    case 'BetweenRounds':
       return false;
     default: {
       const unreachable: never = status;
@@ -271,6 +275,7 @@ function getSessionStatusDotClass(status: SessionStatus): string {
       return 'bg-status-warning';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'bg-status-idle';
@@ -621,6 +626,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
   const sessionEnded = isSessionEnded(session.status);
   const canPause = !sessionEnded && session.status !== 'Pausing' && session.status !== 'Paused';
+  // A session that repeats ends through its rounds bar's Stop, so Finish and Cancel are not offered.
+  const repeats = sessionRepeat(session) !== null;
+  const runRoundControl = (call: ((sessionId: SessionId) => Promise<Session>) | undefined): void => {
+    if (call === undefined) return;
+    setControlBusy(true);
+    setControlError(null);
+    void call(session.id)
+      .then((fresh) => {
+        const store = useSessionStore.getState();
+        store.setSessions(store.sessions.map((s) => (s.id === fresh.id ? fresh : s)));
+      }, (err: unknown) => { setControlError(err instanceof Error ? err.message : 'The session could not be changed.'); })
+      .finally(() => { setControlBusy(false); });
+  };
+  const stopRounds = effectiveClient?.stopRounds;
+  const handleStopRounds = (when: StopWhen): void => {
+    runRoundControl(stopRounds === undefined ? undefined : (id) => stopRounds(id, { when }));
+  };
 
   const openAddTurnDialog = useCallback((): void => {
     setAddTurnOpen(true);
@@ -932,7 +954,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </PopoverContent>
           </Popover>
 
-          {sessionEnded && !canMakeTrigger ? null : (
+          {(sessionEnded || repeats) && !canMakeTrigger ? null : (
             <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
               {canMakeTrigger ? (
                 <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
@@ -940,7 +962,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   Make a trigger from this session
                 </DropdownMenuItem>
               ) : null}
-              {sessionEnded ? null : (
+              {sessionEnded || repeats ? null : (
                 <>
                   <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
                     <span className="flex flex-col">
@@ -1006,6 +1028,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <Button variant="ghost" size="sm" testId="session-questions-go-first" onClick={goToFirstQuestion} className="h-6 shrink-0">Go to the first</Button>
         </div>
       ) : null}
+      <SessionRoundsBar
+        session={session}
+        busy={controlBusy}
+        onStartNow={() => { runRoundControl(effectiveClient?.startRoundNow); }}
+        onStop={handleStopRounds}
+      />
       {controlError !== null ? (
         <p role="alert" data-testid="session-control-error" title={controlError} className="mx-4 mt-1 truncate text-xs text-status-error">
           {controlError}

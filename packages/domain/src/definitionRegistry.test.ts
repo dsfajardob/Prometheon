@@ -117,6 +117,28 @@ describe('definitionRegistry definition_version', () => {
   });
 });
 
+describe('definitionRegistry agent data fields', () => {
+  it('refuses an agent file whose field list breaks the rule and takes data with no field list', () => {
+    const entry = BUNDLED_AGENT_DEFINITION_FILES[0];
+    if (entry === undefined) throw new Error('bundled definition missing');
+    const field = (name: string): object => ({ name, field_type: 'text' });
+    const cases: readonly (readonly [string, object, string | null])[] = [
+      ['no list', { kind: 'data', json_schema: null }, null],
+      ['a good list', { kind: 'data', json_schema: null, fields: [field('total_eur')] }, null],
+      ['an empty list', { kind: 'data', json_schema: null, fields: [] }, 'output_contract.fields: Data output contract must declare at least one field.'],
+      ['a bad name', { kind: 'data', json_schema: null, fields: [field('Total')] }, "output_contract.fields[0].name: Data field name 'Total' must start"],
+      ['41 fields', { kind: 'data', json_schema: null, fields: Array.from({ length: 41 }, (_, i) => field(`f${String(i)}`)) }, 'output_contract.fields: A data output has at most 40 fields.'],
+    ];
+    for (const [label, outputContract, refusal] of cases) {
+      const parsed: unknown = JSON.parse(entry.rawJson);
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+      const result = parseAndValidateAgentConfigJson(JSON.stringify({ ...parsed, output_contract: outputContract }));
+      expect(result.ok, label).toBe(refusal === null);
+      if (!result.ok) expect(result.errors.join(' '), label).toContain(refusal);
+    }
+  });
+});
+
 describe('definitionRegistry step transition fields', () => {
   const step = (id: string, order: number, output: string, extra: object = {}): object => ({
     id, order_index: order, title: id, description: '', output_name: output, ...extra,

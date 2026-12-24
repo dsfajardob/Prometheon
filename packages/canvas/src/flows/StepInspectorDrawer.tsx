@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import { describeNodeAgent } from '@prometheon/contracts';
+import { FLOW_INPUT_SOURCE, describeNodeAgent, nodeContracts, stepNameRefusal, stepWaitsForMe } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentProfile,
+  DataFieldDef,
+  DataFieldType,
   DisabledNodeEffect,
   FlowEdge,
   FlowNode,
@@ -10,23 +13,29 @@ import type {
   FlowTurnDef,
   HandoffMode,
   NodeId,
+  OutputContract,
   OutputKind,
+  StepInputDef,
 } from '@prometheon/contracts';
 import {
   createOverridesApiClient,
+  findSecretPatternMatches,
   formatFlowStepOutputBadge,
   isFlowNodeDisabled,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
 } from '@prometheon/domain';
-import type { OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, Input, ToggleGroup, ToggleGroupItem, cn } from '@prometheon/ui';
+import type { FlowGraphStoreState, OverridesApiClient } from '@prometheon/domain';
+import { Badge, Button, DrawerShell, FieldErrorText, Input, ToggleGroup, ToggleGroupItem, cn, toast } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   FileInput,
   MessageCircle,
+  MessageSquareText,
   Plus,
   Power,
   Repeat,
@@ -68,7 +77,221 @@ interface UpstreamDataSourceRow {
   readonly targetStepId: string | null;
   readonly targetNodeId: NodeId;
   readonly edgeIds: string[];
+  /** The nodes whose output the row's edges bring in: the `source` of the step's `inputs` entries. */
+  readonly sources: string[];
   readonly handoffMode: HandoffMode;
+}
+
+/** The canvas's delete notice: its Undo brings back this delete only, and it closes once the history moves on. */
+function noticeStepRemoved(stepId: string, name: string): void {
+  const atDelete = useFlowGraphStore.getState();
+  if (atDelete.flowUiMeta?.turns.some((turn) => turn.id === stepId) !== false) return;
+  const depth = atDelete.undoStack.length;
+  const snapshot = atDelete.undoStack[depth - 1];
+  const stillThisDelete = (state: FlowGraphStoreState): boolean =>
+    state.flowId === atDelete.flowId && state.undoStack.length === depth && state.undoStack[depth - 1] === snapshot;
+  let stopWatching = (): void => undefined;
+  const toastId = toast.info(`Step '${name}' was removed.`, {
+    action: {
+      label: 'Undo',
+      onClick: (): void => {
+        stopWatching();
+        if (stillThisDelete(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
+      },
+    },
+  });
+  const unsubscribe = useFlowGraphStore.subscribe((state) => {
+    if (!stillThisDelete(state)) { stopWatching(); toast.dismiss(toastId); }
+  });
+  const expiry = setTimeout(() => { stopWatching(); }, 4500);
+  stopWatching = (): void => { unsubscribe(); clearTimeout(expiry); };
+}
+
+const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
+  text: 'Text',
+  number: 'Number',
+  yes_no: 'Yes / No',
+  list: 'List',
+  object: 'Object',
+  date_time: 'Date & time',
+};
+
+function resolveDeclaredFieldsForSources(
+  sources: readonly string[],
+  contractsByNodeId: ReadonlyMap<NodeId, OutputContract>,
+): readonly DataFieldDef[] | null {
+  if (sources.length === 0 || sources.includes(FLOW_INPUT_SOURCE)) {
+    return null;
+  }
+  const collected: DataFieldDef[] = [];
+  const seen = new Set<string>();
+  for (const sourceId of sources) {
+    const contract = contractsByNodeId.get(sourceId);
+    if (contract?.kind !== 'data' || contract.fields == null || contract.fields.length === 0) {
+      return null;
+    }
+    for (const field of contract.fields) {
+      if (!seen.has(field.name)) {
+        seen.add(field.name);
+        collected.push(field);
+      }
+    }
+  }
+  return collected.length > 0 ? collected : null;
+}
+
+/**
+ * How much a step takes of one value: Everything (no entry), Some fields or Nothing. "Some fields"
+ * offers declared fields to tick when the source declares them, and keeps a typed input otherwise.
+ */
+function StepTakesControl(props: {
+  readonly step: FlowTurnDef;
+  readonly sources: readonly string[];
+  readonly declaredFields: readonly DataFieldDef[] | null;
+  readonly label: string;
+  readonly testId: string;
+}): ReactElement {
+  const { step, sources, declaredFields, label, testId } = props;
+  const entry = step.inputs?.find((input) => sources.includes(input.source));
+  const [namingFields, setNamingFields] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
+  const mode = namingFields ? 'selected_fields' : (entry?.mode ?? 'whole');
+  const selectedFields: readonly string[] = entry?.mode === 'selected_fields' ? entry.fields : [];
+  const fieldsText = selectedFields.join(', ');
+  const write = (make: ((source: string) => StepInputDef) | null): void => {
+    const rest = (step.inputs ?? []).filter((input) => !sources.includes(input.source));
+    useFlowGraphStore.getState().updateFlowStep(step.id, { inputs: make === null ? rest : [...rest, ...sources.map(make)] });
+  };
+  const commitFields = (text: string): void => {
+    if (findSecretPatternMatches(text).length > 0) {
+      setError('Field names are names only: this looks like a key or a token, so it is not kept');
+      return;
+    }
+    const fields = text.split(',').map((field) => field.trim()).filter((field) => field.length > 0);
+    setError(null);
+    setNamingFields(false);
+    if (fields.length > 0) write((source) => ({ mode: 'selected_fields', source, fields }));
+  };
+  const toggleField = (fieldName: string, checked: boolean): void => {
+    const nextFields = checked
+      ? (selectedFields.includes(fieldName) ? [...selectedFields] : [...selectedFields, fieldName])
+      : selectedFields.filter((item) => item !== fieldName);
+    setError(null);
+    if (nextFields.length > 0) {
+      setNamingFields(false);
+      write((source) => ({ mode: 'selected_fields', source, fields: nextFields }));
+    } else {
+      setNamingFields(true);
+      write(null);
+    }
+  };
+  const declaredNameSet = declaredFields !== null ? new Set(declaredFields.map((field) => field.name)) : null;
+  const undeclaredStored = declaredNameSet !== null
+    ? selectedFields.filter((fieldName) => !declaredNameSet.has(fieldName))
+    : [];
+  return (
+    <div className="flex min-w-0 flex-col items-end gap-1">
+      <ToggleGroup
+        size="xs"
+        value={mode}
+        ariaLabel={`What this step takes of ${label}`}
+        testId={testId}
+        onValueChange={(next): void => {
+          setError(null);
+          setNamingFields(next === 'selected_fields' && entry?.mode !== 'selected_fields');
+          if (next === 'whole') write(null);
+          if (next === 'none') write((source) => ({ mode: 'none', source }));
+        }}
+      >
+        <ToggleGroupItem value="whole" testId={`${testId}-whole`}>Everything</ToggleGroupItem>
+        <ToggleGroupItem value="selected_fields" testId={`${testId}-selected_fields`}>Some fields</ToggleGroupItem>
+        <ToggleGroupItem value="none" testId={`${testId}-none`}>Nothing</ToggleGroupItem>
+      </ToggleGroup>
+      {mode === 'selected_fields' ? (
+        declaredFields !== null ? (
+          <div
+            role="group"
+            aria-label={`Fields of ${label} this step takes`}
+            data-testid={`${testId}-field-list`}
+            className="w-full space-y-0.5 pt-0.5"
+          >
+            {declaredFields.map((field) => (
+              <label
+                key={field.name}
+                data-testid={`${testId}-field-row-${field.name}`}
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors hover:bg-accent"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedFields.includes(field.name)}
+                    data-testid={`${testId}-field-${field.name}`}
+                    onChange={(event): void => {
+                      toggleField(field.name, event.currentTarget.checked);
+                    }}
+                    className="size-3.5 shrink-0 accent-primary"
+                  />
+                  <span className="truncate font-mono text-[11px] text-foreground">
+                    {field.name}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                  {DATA_FIELD_TYPE_LABELS[field.field_type]}
+                </span>
+              </label>
+            ))}
+            {undeclaredStored.map((fieldName) => (
+              <label
+                key={`undeclared:${fieldName}`}
+                data-testid={`${testId}-field-row-${fieldName}`}
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors hover:bg-accent"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={true}
+                    data-testid={`${testId}-field-${fieldName}`}
+                    onChange={(event): void => {
+                      toggleField(fieldName, event.currentTarget.checked);
+                    }}
+                    className="size-3.5 shrink-0 accent-primary"
+                  />
+                  <span className="truncate font-mono text-[11px] text-foreground">
+                    {fieldName}
+                  </span>
+                </span>
+                <Badge
+                  tone="warning"
+                  testId={`${testId}-undeclared-${fieldName}`}
+                  className="shrink-0 px-1.5 py-0 text-[10px]"
+                >
+                  {"Not in this agent's fields"}
+                </Badge>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <Input
+            key={fieldsText}
+            defaultValue={fieldsText}
+            autoFocus={namingFields}
+            placeholder="Field names, e.g. summary, risks"
+            ariaLabel={`Fields of ${label} this step takes`}
+            ariaInvalid={error !== null}
+            ariaDescribedBy={error !== null ? errorId : undefined}
+            testId={`${testId}-fields`}
+            onBlur={(event): void => { commitFields(event.currentTarget.value); }}
+            onKeyDown={(event): void => {
+              if (event.key === 'Enter') { event.preventDefault(); commitFields(event.currentTarget.value); }
+            }}
+            className="h-6 w-full font-mono text-[10.5px]"
+          />
+        )
+      ) : null}
+      <FieldErrorText id={errorId} message={error} testId={`${testId}-error`} className="text-right" />
+    </div>
+  );
 }
 
 export function StepInspectorDrawer(
@@ -122,7 +345,9 @@ export function StepInspectorDrawer(
   );
 
   const [trackedStepId, setTrackedStepId] = useState<string>(step.id);
+  const [trackedTitle, setTrackedTitle] = useState<string>(step.title);
   const [titleDraft, setTitleDraft] = useState<string>(step.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<string>(
     step.description,
   );
@@ -140,9 +365,28 @@ export function StepInspectorDrawer(
   const requestSeqRef = useRef<number>(0);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
+  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const overridesClient = useMemo<OverridesApiClient>(
     () => props.overridesClient ?? createOverridesApiClient(''),
     [props.overridesClient],
+  );
+
+  const agentById = useMemo<ReadonlyMap<AgentId, AgentProfile>>(
+    () => new Map(rosterAgents.map((agent) => [agent.id, agent])),
+    [rosterAgents],
+  );
+
+  const contractsByNodeId = useMemo<ReadonlyMap<NodeId, OutputContract>>(
+    () =>
+      nodeContracts(
+        {
+          nodes: [...nodes],
+          ui_meta: flowUiMeta ?? { is_template: false, turns: [...orderedSteps] },
+        },
+        agentById,
+        () => false,
+      ),
+    [agentById, flowUiMeta, nodes, orderedSteps],
   );
 
   useEffect(() => {
@@ -155,8 +399,15 @@ export function StepInspectorDrawer(
   if (trackedStepId !== step.id) {
     setTrackedStepId(step.id);
     setTitleDraft(step.title);
+    setTitleError(null);
     setDescriptionDraft(step.description);
     setOutputNameDraft(resolvedOutput.name);
+  }
+  // A rename elsewhere (the timeline, the canvas frame) shows here at once.
+  if (trackedTitle !== step.title) {
+    setTrackedTitle(step.title);
+    setTitleDraft(step.title);
+    setTitleError(null);
   }
 
   const upstreamSources = useMemo<readonly UpstreamDataSourceRow[]>(() => {
@@ -185,9 +436,7 @@ export function StepInspectorDrawer(
 
     for (const edge of edges) {
       if (
-        edge.kind !== 'Forward' ||
         edge.interaction === 'Conversation' ||
-        edge.interaction === 'NextRound' ||
         !memberIdSet.has(edge.target_node) ||
         memberIdSet.has(edge.source_node)
       ) {
@@ -201,6 +450,8 @@ export function StepInspectorDrawer(
       ) {
         continue;
       }
+      const fromRoundBefore =
+        edge.kind === 'LoopBack' || edge.interaction === 'NextRound';
       // Matches the prompt composer: older `full` / `data_only` edges pass the output through.
       const handoffMode: HandoffMode =
         edge.handoff_mode === 'pass_through' || edge.handoff_mode === 'full' || edge.handoff_mode === 'data_only' ? 'pass_through' : 'brief';
@@ -214,7 +465,9 @@ export function StepInspectorDrawer(
         if (upstreamStep !== undefined) {
           const dedupeKey = `step:${upstreamStep.id}`;
           if (seenKeys.has(dedupeKey)) {
-            rows.find((row) => row.key === dedupeKey)?.edgeIds.push(edge.id);
+            const row = rows.find((entry) => entry.key === dedupeKey);
+            row?.edgeIds.push(edge.id);
+            if (row !== undefined && !row.sources.includes(sourceNode.id)) row.sources.push(sourceNode.id);
             continue;
           }
           seenKeys.add(dedupeKey);
@@ -227,11 +480,14 @@ export function StepInspectorDrawer(
             key: dedupeKey,
             label: spec.name,
             kindLabel: spec.kind,
-            provenanceLabel: upstreamStep.title,
+            provenanceLabel: fromRoundBefore
+              ? `${upstreamStep.title} · From the round before`
+              : upstreamStep.title,
             isStepOutput: true,
             targetStepId: upstreamStep.id,
             targetNodeId: sourceNode.id,
             edgeIds: [edge.id],
+            sources: [sourceNode.id],
             handoffMode,
           });
           continue;
@@ -255,11 +511,14 @@ export function StepInspectorDrawer(
           sourceAgent !== null
             ? sourceAgent.outputKind
             : (sourceNode.ui_meta?.input_media_kind ?? 'Text'),
-        provenanceLabel: 'Entry input',
+        provenanceLabel: fromRoundBefore
+          ? 'From the round before'
+          : 'Entry input',
         isStepOutput: false,
         targetStepId: null,
         targetNodeId: sourceNode.id,
         edgeIds: [edge.id],
+        sources: [sourceNode.id],
         handoffMode,
       });
     }
@@ -272,12 +531,27 @@ export function StepInspectorDrawer(
     conversationTurns !== null && conversationTurns >= 2;
   const outputSummary = formatFlowStepOutputBadge(resolvedOutput);
 
-  function commitTitle(): void {
-    const trimmed = titleDraft.trim();
-    if (trimmed.length > 0 && trimmed !== step.title) {
-      useFlowGraphStore.getState().renameFlowTurn(step.id, trimmed);
-    } else {
-      setTitleDraft(step.title);
+  const otherStepNames = orderedSteps.filter((entry) => entry.id !== step.id).map((entry) => entry.title);
+  const isFirstStep = stepIndex <= 1;
+  const isLastStep = stepIndex >= orderedSteps.length;
+
+  /** Enter keeps the field and shows the store's refusal; leaving it gives back the old name. */
+  function commitTitle(keepOnRefusal: boolean): void {
+    const refusal = useFlowGraphStore.getState().renameFlowTurn(step.id, titleDraft);
+    if (refusal !== null && keepOnRefusal) {
+      setTitleError(refusal);
+      return;
+    }
+    if (refusal !== null) setTitleDraft(step.title);
+    setTitleError(null);
+  }
+
+  /** The focus stays on the step: when the pressed button turns off at an end, its twin takes it. */
+  function moveStep(delta: -1 | 1, button: HTMLButtonElement): void {
+    const to = stepIndex - 1 + delta;
+    useFlowGraphStore.getState().moveFlowTurn(step.id, to);
+    if (to === 0 || to === orderedSteps.length - 1) {
+      button.parentElement?.querySelector<HTMLButtonElement>(`[data-testid="step-inspector-move-${delta < 0 ? 'later' : 'earlier'}"]`)?.focus();
     }
   }
 
@@ -408,14 +682,26 @@ export function StepInspectorDrawer(
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Agent</span>
           </Button>
+          {/* A flow's only step has nothing to move past and is not deleted here. */}
+          {orderedSteps.length > 1 ? (
+            <>
+              <Button variant="ghost" size="sm" testId="step-inspector-move-earlier" ariaLabel="Move earlier" title="Move earlier" disabled={isFirstStep} onClick={(event): void => { moveStep(-1, event.currentTarget); }} className="h-7 w-7 p-0 text-muted-foreground">
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+              <Button variant="ghost" size="sm" testId="step-inspector-move-later" ariaLabel="Move later" title="Move later" disabled={isLastStep} onClick={(event): void => { moveStep(1, event.currentTarget); }} className="h-7 w-7 p-0 text-muted-foreground">
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </>
+          ) : null}
           {orderedSteps.length > 1 ? (
             <Button
               variant="ghost"
               size="sm"
               testId="step-inspector-delete"
-              aria-label={`Delete step ${step.title}`}
+              ariaLabel={`Delete step ${step.title}`}
               onClick={(): void => {
                 onDeleteStep(step.id);
+                noticeStepRemoved(step.id, step.title);
               }}
               className="h-7 w-7 p-0 text-muted-foreground hover:text-status-error"
             >
@@ -440,19 +726,43 @@ export function StepInspectorDrawer(
               type="text"
               data-testid="step-inspector-title-input"
               value={titleDraft}
+              aria-invalid={titleError !== null}
+              aria-describedby={titleError !== null ? 'step-inspector-title-error' : undefined}
               onChange={(event): void => {
                 setTitleDraft(event.currentTarget.value);
+                setTitleError(stepNameRefusal(event.currentTarget.value, otherStepNames));
               }}
-              onBlur={commitTitle}
+              onBlur={(): void => { commitTitle(false); }}
               onKeyDown={(event): void => {
                 if (event.key === 'Enter') {
                   event.preventDefault();
-                  commitTitle();
+                  commitTitle(true);
+                } else if (event.key === 'Escape') {
+                  setTitleDraft(step.title);
+                  setTitleError(null);
                 }
               }}
               className="h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             />
+            <FieldErrorText id="step-inspector-title-error" message={titleError} testId="step-inspector-title-error" />
           </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-xs font-medium text-foreground">Wait for me</span>
+              <span className="text-[11px] text-muted-foreground">The session stops before this step, every round, until you say Continue</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={stepWaitsForMe(step)}
+              data-testid="step-inspector-wait-for-me"
+              onChange={(event): void => {
+                useFlowGraphStore.getState().updateFlowStep(step.id, { wait_for_me: event.currentTarget.checked });
+              }}
+              className="size-3.5 shrink-0 accent-primary"
+            />
+          </label>
 
           <div className="space-y-1">
             <label
@@ -483,21 +793,19 @@ export function StepInspectorDrawer(
           </h3>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span className="font-medium">Receives</span>
-              <span className="tabular-nums">
-                {`${String(upstreamSources.length)} ${upstreamSources.length === 1 ? 'source' : 'sources'}`}
-              </span>
-            </div>
+            <span className="block text-xs font-medium text-muted-foreground">Takes</span>
 
-            {upstreamSources.length === 0 ? (
-              <p className="text-[13px] text-muted-foreground">
-                Nothing feeds this step yet.
-              </p>
-            ) : (
-              <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
-                {upstreamSources.map((src) => (
-                  <div key={src.key} className="flex items-center gap-1">
+            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
+              <div className="flex items-start justify-between gap-2 py-1 pl-2">
+                <span className="flex min-w-0 items-center gap-2 py-1">
+                  <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate text-[11px] font-medium text-foreground">What you asked for</span>
+                </span>
+                <StepTakesControl key={`${step.id}:${FLOW_INPUT_SOURCE}`} step={step} sources={[FLOW_INPUT_SOURCE]} declaredFields={null} label="what you asked for" testId="step-inspector-takes-input" />
+              </div>
+              {upstreamSources.map((src) => (
+                <div key={src.key} className="space-y-0.5 pb-1">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       data-testid={`step-inspector-upstream-${src.key}`}
@@ -543,9 +851,17 @@ export function StepInspectorDrawer(
                       <ToggleGroupItem value="pass_through" title="The output is passed on unchanged" testId={`step-inspector-handoff-${src.key}-pass_through`}>Pass through</ToggleGroupItem>
                     </ToggleGroup>
                   </div>
-                ))}
-              </div>
-            )}
+                  <StepTakesControl
+                    key={`${step.id}:${src.key}`}
+                    step={step}
+                    sources={src.sources}
+                    declaredFields={resolveDeclaredFieldsForSources(src.sources, contractsByNodeId)}
+                    label={src.label}
+                    testId={`step-inspector-takes-${src.key}`}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
 
           <div className="space-y-2 pt-1">

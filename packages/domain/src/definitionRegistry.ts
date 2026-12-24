@@ -26,7 +26,7 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath } from '@prometheon/contracts';
+import { isSafeRelativePath, validateDataFields } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -406,6 +406,11 @@ export function parseAndValidateAgentConfigJson(
   // As the daemon refuses it: a custom program runs no CLI, so it cannot answer a session's chat.
   if (config.runtime_kind === 'custom_program' && (config.coordinator_commands?.length ?? 0) > 0) {
     errors.push('A custom program agent cannot declare coordinator_commands.');
+  }
+  // An imported agent's data fields keep the agent form's rule; data with no field list takes any fields.
+  const contract = config.output_contract;
+  if (contract.kind === 'data' && contract.fields != null) {
+    for (const [field, why] of Object.entries(validateDataFields(contract.fields))) errors.push(`${field}: ${why}`);
   }
 
   if (errors.length > 0) {

@@ -2033,6 +2033,9 @@ pub(crate) fn parse_create_flow_payload(
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: step_id.clone(),
@@ -2077,6 +2080,7 @@ pub(crate) fn parse_create_flow_payload(
                 default_responder_agent_id: None,
                 question_policy: None,
                 max_questions_per_asking: None,
+                repeat: None,
             })
         }
     };

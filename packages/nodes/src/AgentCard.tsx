@@ -24,6 +24,7 @@ import {
   DropdownMenuSeparator,
   IdenticonAvatar,
   exportAgentPerformanceCardPicture,
+  formatDataFieldsMark,
 } from '@prometheon/ui';
 import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
@@ -481,18 +482,32 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       </Badge>,
     );
   }
+  const dataFieldsMark =
+    agent.output_contract.kind === 'data'
+      ? formatDataFieldsMark(agent.output_contract.fields)
+      : null;
   capabilityPills.push(
-    <span
-      key="output"
-      data-testid={`agent-output-badge-${agent.id}`}
-      title={
-        outputKind === 'Cards'
-          ? 'Structured Kanban board cards output'
-          : `Output: ${outputBadge.label}`
-      }
-      className={joinClassNames(QUIET_PILL_CLASS, outputBadge.className)}
-    >
-      {outputBadge.label}
+    <span key="output" className="inline-flex items-center gap-1">
+      <span
+        data-testid={`agent-output-badge-${agent.id}`}
+        title={
+          outputKind === 'Cards'
+            ? 'Structured Kanban board cards output'
+            : `Output: ${outputBadge.label}`
+        }
+        className={joinClassNames(QUIET_PILL_CLASS, outputBadge.className)}
+      >
+        {outputBadge.label}
+      </span>
+      {dataFieldsMark !== null ? (
+        <span
+          data-testid={`agent-data-fields-mark-${agent.id}`}
+          {...(dataFieldsMark.title !== undefined ? { title: dataFieldsMark.title } : {})}
+          className="text-[11px] leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
+        >
+          {dataFieldsMark.label}
+        </span>
+      ) : null}
     </span>,
   );
   if (canGenerateAssets) {

@@ -2,6 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The editor's own rule for a list of data fields, read as it is written (Node >= 22.18 reads
+// TypeScript without a build step, as `export-compiled-flows.mjs` does).
+import { validateDataFields } from '../packages/contracts/src/agentProfileRules.ts';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
@@ -190,6 +193,13 @@ function validateAgents(agentEntries, errors) {
     validateOptionalSortIndex(fileName, data, errors);
     validateOptionalDefinitionVersion(fileName, data, errors);
     validateCoordinatorCommands(fileName, data, errors);
+    // A shipped agent's data fields follow the rule an imported agent file follows.
+    const fields = data.output_contract?.kind === 'data' ? data.output_contract.fields : null;
+    if (Array.isArray(fields)) {
+      for (const [field, message] of Object.entries(validateDataFields(fields))) {
+        errors.push(`${fileName}: ${field}: ${message}`);
+      }
+    }
   }
   return knownAgentIds;
 }

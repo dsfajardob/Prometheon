@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
-import { createSpec003ApiClient, parseSession } from './spec003ApiClient';
+import { computeContinueSessions } from './sessionRules';
+import { createSpec002ApiClient } from './spec002ApiClient';
+import { createSpec003ApiClient, parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -93,5 +95,45 @@ describe('spec003ApiClient session socket', () => {
     sockets.at(-1)?.emit('open');
     sockets.at(-1)?.emit('message', { data: JSON.stringify({ seq: 4, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'session_resumed' } } }) });
     expect([events, states.at(-1)]).toEqual([[4], 'connected']);
+  });
+});
+
+describe('spec003ApiClient repeating rounds', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('keeps repeat on a start request and a launch snapshot, and repeat_state and stop on a session', () => {
+    const repeat = { mode: { kind: 'rounds', count: 3 }, delay_secs: 60, rules: [{ when: 'round >= 2', ends: 'session', reason: 'Enough.' }] };
+    const endpoint = (node_id: string) => ({ node_id, label: node_id, position: { x: 0, y: 0 } });
+    const flow = {
+      schema_version: 1, flow_id: 'flw_rep', name: 'Rep', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: endpoint('node-start'), end_node: endpoint('node-end'), turns: [], inputs: [], agents: [], loops: [], connections: [], repeat,
+    };
+    const stop = { cause: { cause: 'limit', kind: 'rounds' }, round: 3, reason: 'Limit of 3 rounds reached.', at_utc_ms: 9 };
+    const launch_snapshot = { flow, skipped_step_ids: [], repeat: { mode: { kind: 'once' } }, launched_at_utc_ms: 1 };
+    const state = { next_round_at_utc_ms: 5, stop_after_round: 2 };
+    const parsed = parseSession({ ...makeSession({ id: 'ses_rep' }), repeat_state: state, stop, launch_snapshot });
+    expect([parsed.repeat_state, parsed.stop]).toEqual([state, stop]);
+    expect([parsed.launch_snapshot?.repeat, parsed.launch_snapshot?.flow.repeat]).toEqual([{ mode: { kind: 'once' } }, repeat]);
+    const plain = parseSession(makeSession({ id: 'ses_plain' }));
+    expect(['repeat_state' in plain, 'stop' in plain]).toEqual([false, false]);
+    const unknownLimit = { ...stop, cause: { cause: 'limit', kind: 'money' } };
+    expect(() => parseSession({ ...makeSession({ id: 'ses_bad' }), stop: unknownLimit })).toThrow(/LimitKind/);
+
+    const defaults = { title: 'T', brief: '', yolo_enabled: false, turns: [], repeat };
+    const report = { can_launch: true, skipped_step_ids: [], checks: [] };
+    expect(parseSessionPreflightResponse({ report, defaults, inputs: [] }).defaults.repeat).toEqual(repeat);
+  });
+
+  it('reads a session between rounds from the wire and lists it with the running ones', async () => {
+    const between = parseSession(makeSession({ id: 'ses_wait', status: 'BetweenRounds', updated_at_utc_ms: 1 }));
+    expect(between.status).toBe('BetweenRounds');
+    const sessions = [makeSession({ id: 'ses_paused', status: 'Paused', updated_at_utc_ms: 9 }), between, makeSession({ id: 'ses_run', status: 'Running', updated_at_utc_ms: 2 })];
+    expect(computeContinueSessions(sessions).map((s) => s.id)).toEqual(['ses_run', 'ses_wait', 'ses_paused']);
+    const counts = { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 0, blocked: 0 };
+    const linked = { session_id: 'ses_wait', title: 'T', status: 'BetweenRounds', card_counts: counts, total_cards: 0, done_cards: 0, non_done_cards: 0, updated_at_utc_ms: 1 };
+    const report = { spec_id: 'spc_1', current_version: 1, card_counts: counts, total_cards: 0, done_cards: 0, non_done_cards: 0, all_sessions_completed: false, suggest_done: false, linked_sessions: [linked] };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(report), { status: 200 })));
+    const progress = await createSpec002ApiClient('http://127.0.0.1:1').getSpecProgress?.('spc_1');
+    expect(progress?.linked_sessions[0]?.status).toBe('BetweenRounds');
   });
 });

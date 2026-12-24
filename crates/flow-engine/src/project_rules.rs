@@ -3133,6 +3133,9 @@ mod tests {
                 None,
             )],
             vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 question_policy: None,
                 id: StepId::from("step_1"),
@@ -3237,6 +3240,7 @@ mod tests {
                     timeout_secs: 30,
                     env_names: Vec::new(),
                     reviewed: true,
+                    data_fields: None,
                 },
                 None,
             )],

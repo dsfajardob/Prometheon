@@ -234,6 +234,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     timeout_secs,
                     env_names,
                     reviewed,
+                    data_fields,
                 } => {
                     code_nodes.push(FlowCodeBindingDef {
                         node_id: node.id.clone(),
@@ -245,6 +246,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         timeout_secs: *timeout_secs,
                         env_names: env_names.clone(),
                         reviewed: *reviewed,
+                        data_fields: data_fields.clone(),
                         turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
                         round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
                         parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
@@ -352,6 +354,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 .and_then(|meta| meta.default_responder_agent_id.clone()),
             question_policy: graph_ui.and_then(|meta| meta.question_policy),
             max_questions_per_asking: graph_ui.and_then(|meta| meta.max_questions_per_asking),
+            repeat: graph_ui.and_then(|meta| meta.repeat.clone()),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -518,6 +521,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     timeout_secs: code.timeout_secs,
                     env_names: code.env_names.clone(),
                     reviewed: code.reviewed,
+                    data_fields: code.data_fields.clone(),
                 };
                 let (inputs, outputs) = default_ports_for_kind(&kind);
                 nodes.push(FlowNode {
@@ -600,6 +604,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 default_responder_agent_id: config.default_responder_agent_id.clone(),
                 question_policy: config.question_policy,
                 max_questions_per_asking: config.max_questions_per_asking,
+                repeat: config.repeat.clone(),
             }),
         };
 
@@ -973,6 +978,9 @@ mod tests {
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: StepId::from("turn_1"),
@@ -1017,6 +1025,7 @@ mod tests {
                 default_responder_agent_id: None,
                 question_policy: None,
                 max_questions_per_asking: None,
+                repeat: None,
             }),
         };
 
@@ -1116,6 +1125,7 @@ mod tests {
             default_responder_agent_id: None,
             question_policy: None,
             max_questions_per_asking: None,
+            repeat: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1144,6 +1154,9 @@ mod tests {
                 auto_advance: false,
             }],
             turns: vec![FlowTurnDef {
+                wait_for_me: None,
+                inputs: None,
+                allow_subflow: None,
                 allow_off_round_consults: None,
                 question_policy: None,
                 id: StepId::from("turn_1"),
@@ -1425,7 +1438,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_and_exit_when()
+    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_exit_when_and_repeat()
     -> TestResult {
         use flow_contracts::{
             FlowConfigFile, FlowNodeTurnTask, FlowRouterBindingDef, FlowTalkLineDef, HandoffMode,
@@ -1439,6 +1452,21 @@ mod tests {
             default_responder_agent_id: None,
             question_policy: None,
             max_questions_per_asking: None,
+            // File to graph to file keeps the whole repeat (ROUND-01).
+            repeat: Some(flow_contracts::FlowRepeat {
+                mode: flow_contracts::RepeatMode::UntilStopped {
+                    max_rounds: NonZeroU32::MIN.saturating_add(19),
+                },
+                delay_secs: Some(30),
+                on_failed_step: Some(flow_contracts::OnFailedStep::GoOn),
+                rules: Some(vec![flow_contracts::BreakRule {
+                    when: "execution.stocks <= 0".to_owned(),
+                    ends: flow_contracts::RuleEnds::Session,
+                    reason: Some("Nothing left to sell.".to_owned()),
+                }]),
+                max_duration_ms: Some(3_600_000),
+                max_tokens: Some(50_000),
+            }),
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1461,6 +1489,9 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: StepId::from("turn_1"),
@@ -1486,6 +1517,9 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    wait_for_me: None,
+                    inputs: None,
+                    allow_subflow: None,
                     allow_off_round_consults: None,
                     question_policy: None,
                     id: StepId::from("turn_2"),
@@ -1661,12 +1695,18 @@ mod tests {
                 node_id: NodeId::from("code-1"),
                 label: "Lint Check".to_owned(),
                 language: flow_contracts::CodeLanguage::Python,
-                script: "print('{\"verdict\": \"approved\"}')".to_owned(),
-                output_kind: OutputKind::Verdict,
+                script: "print('{\"warnings\": 0}')".to_owned(),
+                output_kind: OutputKind::Data,
                 writes_code: false,
                 timeout_secs: 120,
                 env_names: vec!["CI".to_owned()],
                 reviewed: true,
+                data_fields: Some(vec![flow_contracts::projects_agents::DataFieldDef {
+                    name: "warnings".to_owned(),
+                    field_type: flow_contracts::projects_agents::DataFieldType::Number,
+                    required: true,
+                    description: Some("How many warnings the linter gave".to_owned()),
+                }]),
                 turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,

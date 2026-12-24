@@ -35,11 +35,13 @@ import {
   formatQuestionAnswerText,
   isDecidedForYouQuestion,
   isSessionEnded,
+  sessionRepeat,
 } from './sessionFormatters';
 import type { SessionSummaryExtra } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
+import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
 
 const STRINGS = {
   decidedForYou: 'Decided for you',
@@ -286,6 +288,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const unfinishedCards = session.cards.filter((card) => card.column !== 'Done');
   const doneCards = session.cards.filter((card) => card.column === 'Done');
   const doneTurns = session.turns.filter((turn) => turn.status === 'Done');
+  const repeating = sessionRepeat(session) !== null;
+  const rounds = useSessionRounds(session, repeating);
 
   const copyTextSafe = async (content: string, notice: string): Promise<void> => {
     try {
@@ -447,13 +451,17 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         <UnfinishedCards session={session} cards={unfinishedCards} />
       ) : null}
 
+      {repeating ? <RoundsList answer={rounds} /> : null}
+
       {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
         <RoundDashboardView sessionId={session.id} />
       ) : null}
 
-      <section className="space-y-2">
+      <section data-testid="summary-built" className="space-y-2">
         <SectionHeading title="What was built or returned" />
-        {doneCards.length === 0 && doneTurns.length === 0 ? (
+        {repeating ? (
+          <LatestRoundOutputs session={session} answer={rounds} />
+        ) : doneCards.length === 0 && doneTurns.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             No completed cards or turns recorded yet.
           </p>

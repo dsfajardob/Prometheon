@@ -1,6 +1,8 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
+import { createDefaultPortsForKind, validateDataFields } from '@prometheon/contracts';
 import type {
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
@@ -208,5 +210,60 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
     const durEl = screen.getByTestId('code-node-test-result-duration');
     expect(durEl.textContent).toBe('42 ms');
     expect(durEl.className).toContain('tabular-nums');
+  });
+
+  it('shows Fields under Output kind only for Data, writes data_fields, validates names, and clears on kind change', () => {
+    const FORBIDDEN_RE = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)(?:-\d+)?\b|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/;
+    let latest: FlowNode = makeCodeNode({ output_kind: 'Verdict' });
+    function Harness(): ReactElement {
+      const [current, setCurrent] = useState<FlowNode>(latest);
+      return (
+        <CodeNodeInspector
+          node={current} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:4310"
+          onClose={vi.fn()} onUpdateNode={(next): void => { latest = next; setCurrent(next); }}
+        />
+      );
+    }
+    const { container } = render(<Harness />);
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+    expect(screen.queryByTestId('data-fields-editor')).toBeNull();
+
+    const kindSelect = screen.getByTestId('code-node-output-kind-select');
+    fireEvent.change(kindSelect, { target: { value: 'Data' } });
+    const editor = screen.getByTestId('data-fields-editor');
+    expect(Boolean(kindSelect.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    fireEvent.click(screen.getByTestId('data-field-add-btn'));
+    for (const word of ['Fields', 'Add field', 'Name', 'Type', 'Required']) {
+      expect(editor.textContent).toContain(word);
+    }
+    expect(screen.getByTestId('data-field-description-0').getAttribute('placeholder')).toBe('Description (optional)');
+    expect(editor.textContent?.toLowerCase()).not.toMatch(/\b(?:contract|schema)\b/);
+
+    for (const badName of ['Total', 'type']) {
+      fireEvent.change(screen.getByTestId('data-field-name-0'), { target: { value: badName } });
+      const expected = validateDataFields([{ name: badName, field_type: 'text', required: true, description: null }])['output_contract.fields[0].name'];
+      expect(container.querySelector('#data-field-name-error-0')?.textContent).toBe(expected);
+    }
+
+    fireEvent.change(screen.getByTestId('data-field-name-0'), { target: { value: 'price' } });
+    fireEvent.change(screen.getByTestId('data-field-type-0'), { target: { value: 'number' } });
+    fireEvent.click(screen.getByTestId('data-field-required-0'));
+    fireEvent.change(screen.getByTestId('data-field-description-0'), { target: { value: 'Total in euros' } });
+    expect(container.querySelector('#data-field-name-error-0')).toBeNull();
+    expect('Code' in latest.kind && latest.kind.Code.data_fields).toEqual([
+      { name: 'price', field_type: 'number', required: false, description: 'Total in euros' },
+    ]);
+    expect(container.innerHTML).not.toMatch(FORBIDDEN_RE);
+
+    fireEvent.click(screen.getByTestId('data-field-remove-0'));
+    expect('Code' in latest.kind && latest.kind.Code.data_fields).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId('data-field-add-btn'));
+    fireEvent.change(screen.getByTestId('data-field-name-0'), { target: { value: 'count' } });
+    fireEvent.change(kindSelect, { target: { value: 'Text' } });
+    expect(screen.queryByTestId('data-fields-editor')).toBeNull();
+    expect('Code' in latest.kind && latest.kind.Code.data_fields).toBeUndefined();
   });
 });

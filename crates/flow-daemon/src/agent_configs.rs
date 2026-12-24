@@ -25,7 +25,9 @@ use flow_contracts::{
     ToolPermissions, now_utc_ms,
 };
 use flow_engine::{
-    TurnRoundFlowEngine, agent_profile_rules::loop_guard_errors, validate_coordinator_commands,
+    TurnRoundFlowEngine,
+    agent_profile_rules::{loop_guard_errors, validate_output_contract},
+    validate_coordinator_commands,
 };
 use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
@@ -1272,6 +1274,19 @@ async fn seed_default_agents(
     Ok(Json(agents))
 }
 
+/// What an import refuses of an agent file's list of data fields. A file already on disk is
+/// read without this check ([`agent_profile_from_config_file`]), so it still loads.
+fn refuse_bad_data_fields(cfg: &AgentConfigFile) -> Result<(), Spec002ApiError> {
+    let errors = validate_output_contract(&cfg.output_contract);
+    let Some(first) = errors.first() else {
+        return Ok(());
+    };
+    Err(Spec002ApiError::unprocessable(
+        first.message.clone(),
+        errors,
+    ))
+}
+
 async fn import_agent_config(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
@@ -1289,6 +1304,7 @@ async fn import_agent_config(
             }],
         )
     })?;
+    refuse_bad_data_fields(&cfg)?;
 
     let profile =
         agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now_utc_ms())
@@ -1969,6 +1985,46 @@ mod tests {
         let off_exported = export_agent_config_file(&off_profile, registry.as_ref())
             .ok_or("export_agent_config_file returned None")?;
         assert_eq!(off_exported.brain_write, None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_import_refuses_a_bad_field_list_and_a_file_on_disk_still_loads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::projects_agents::{DataFieldDef, DataFieldType};
+
+        let registry = build_harness_registry(None);
+        let profile = preconfigured_agent_profiles()
+            .into_iter()
+            .find(|p| p.id.as_str() == "agt_starter_frontend")
+            .ok_or("missing agt_starter_frontend")?;
+        let base = export_agent_config_file(&profile, registry.as_ref())
+            .ok_or("expected exportable config")?;
+        assert!(refuse_bad_data_fields(&base).is_ok());
+
+        let bad_name = DataFieldDef {
+            name: "Bad Name".to_owned(),
+            field_type: DataFieldType::Text,
+            required: true,
+            description: None,
+        };
+        for (fields, named) in [
+            (vec![], "output_contract.fields"),
+            (vec![bad_name], "output_contract.fields[0].name"),
+        ] {
+            let mut cfg = base.clone();
+            cfg.output_contract = OutputContract::Data {
+                json_schema: None,
+                fields: Some(fields),
+            };
+            let refused = refuse_bad_data_fields(&cfg)
+                .err()
+                .ok_or("expected a refusal")?;
+            assert_eq!(refused.0.status, 422);
+            let fields: Vec<&str> = refused.0.fields.iter().map(|e| e.field.as_str()).collect();
+            assert_eq!(fields, [named]);
+            assert!(agent_profile_from_config_file(&cfg, registry.as_ref(), 0).is_ok());
+        }
         Ok(())
     }
 }

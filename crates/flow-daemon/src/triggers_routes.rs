@@ -368,6 +368,7 @@ fn launch_of(
             .or_else(|| snap.and_then(|s| s.yolo.clone())),
         disabled_node_ids: snap.and_then(|s| s.chosen_disabled_node_ids.clone()),
         max_rounds: snap.and_then(|s| s.max_rounds),
+        repeat: snap.and_then(|s| s.repeat.clone()),
         cards_by: snap.and_then(|s| s.cards_by),
         input_is_spec: snap.and_then(|s| s.input_is_spec),
         selected_folder_ids: snap.and_then(|s| s.selected_folder_ids.clone()),

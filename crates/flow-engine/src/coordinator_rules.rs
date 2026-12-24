@@ -485,7 +485,7 @@ fn plain_id(id: &str) -> String {
 /// Whether the coordinator answers in a session of this status and pause reason. `Err` holds
 /// the sentence the chat shows instead: a session paused for a reason (the person's, a quota's,
 /// a limit's) stays quiet (no CLI starts) and an ended one is over. `Paused` with no reason is
-/// a session between turns: it is answered.
+/// a session between turns, and `BetweenRounds` one between rounds: both are answered.
 ///
 /// # Errors
 /// For `Paused` with a reason and every ended status.
@@ -497,7 +497,8 @@ pub const fn check_coordinator_session_eligibility(
         SessionStatus::Running
         | SessionStatus::NeedsYou
         | SessionStatus::Pausing
-        | SessionStatus::BlockedNeedsYou => Ok(()),
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::BetweenRounds => Ok(()),
         SessionStatus::Paused if pause_reason.is_none() => Ok(()),
         SessionStatus::Paused => Err(PAUSED),
         SessionStatus::Completed

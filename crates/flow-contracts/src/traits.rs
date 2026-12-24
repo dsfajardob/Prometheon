@@ -178,6 +178,15 @@ pub struct HarnessRequest {
     pub tool_access: Option<ToolAccess>,
 }
 
+impl HarnessRequest {
+    /// The run key this request hands its process ([`crate::RUN_KEY_ENV_VAR`] of its command
+    /// line), as its text. `None` for work outside a session's unit.
+    #[must_use]
+    pub fn run_key(&self) -> Option<&str> {
+        self.command_line.run_key()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HarnessOutcome {
     pub exit_code: i32,
@@ -208,6 +217,9 @@ pub struct NodeExecutionRequest {
     pub workspace_inputs: Vec<(NodeId, GitSnapshot)>,
     pub cancel: CancellationToken,
     pub prev_clean_snapshot: Option<GitSnapshot>,
+    /// The key of this node's work, when the run does a session unit's work. The node's
+    /// executor hands it to the process it starts ([`crate::RUN_KEY_ENV_VAR`]).
+    pub run_key: Option<crate::RunKey>,
 }
 
 impl NodeExecutionRequest {
@@ -230,12 +242,19 @@ impl NodeExecutionRequest {
             workspace_inputs: Vec::new(),
             cancel,
             prev_clean_snapshot,
+            run_key: None,
         }
     }
 
     #[must_use]
     pub fn with_workspace_inputs(mut self, workspace_inputs: Vec<(NodeId, GitSnapshot)>) -> Self {
         self.workspace_inputs = workspace_inputs;
+        self
+    }
+
+    #[must_use]
+    pub fn with_run_key(mut self, run_key: Option<crate::RunKey>) -> Self {
+        self.run_key = run_key;
         self
     }
 }

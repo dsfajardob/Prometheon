@@ -216,7 +216,7 @@ fn tag_literals(expr: &Expr, out: &mut BTreeSet<String>) {
     let is_tag =
         |e: &Expr| matches!(e, Expr::Path { root: ExprRoot::Tag, fields } if fields.is_empty());
     match expr {
-        Expr::Literal(_) | Expr::Path { .. } => {}
+        Expr::Literal(_) | Expr::Path { .. } | Expr::Name(_) => {}
         Expr::List(items) => items.iter().for_each(|item| tag_literals(item, out)),
         Expr::Not(inner) => tag_literals(inner, out),
         Expr::Binary { left, right, .. } => {
@@ -1122,6 +1122,7 @@ mod tests {
             timeout_secs: 5,
             env_names: Vec::new(),
             reviewed: true,
+            data_fields: None,
         };
         lint.nodes.push(node("lint", "build", code_kind()));
         lint.edges.push(edge("rt", "r_lint", "lint"));

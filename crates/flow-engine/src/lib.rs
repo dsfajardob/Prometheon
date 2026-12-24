@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod attention;
 pub mod backup_rules;
 pub mod branch_gate;
+pub mod break_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod clean_code;
@@ -24,6 +25,7 @@ pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
+pub mod custom_turns;
 pub mod dashboard_pins;
 pub mod default_cli;
 pub mod disabled_effects;
@@ -33,6 +35,7 @@ pub mod env_filter;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
+pub mod flow_context;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
@@ -57,6 +60,7 @@ pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
 pub mod question_rules;
+pub mod replay_keys;
 pub mod review_comments;
 pub mod run_processes;
 pub mod session_engine;
@@ -219,6 +223,10 @@ pub use question_rules::{
     AcceptedAsking, NO_PROSE_QUESTIONS_RULE, QuestionInputError, answers_part,
     effective_question_policy, is_ask_user_enabled, question_cap, question_dedup_key,
     question_instructions, validate_and_dedup_questions, validate_question_answer,
+};
+pub use replay_keys::{
+    HANDOFF_INLINE_MAX_CHARS, HandoffPayload, RecordedOutput, handoff_hash, lookup_reusable_output,
+    plan_reuse, prepare_handoff_payload,
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};

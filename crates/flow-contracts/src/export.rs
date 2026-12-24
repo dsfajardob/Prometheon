@@ -329,6 +329,7 @@ pub fn collect_types() -> Types {
         .register::<CatalogRefreshDiff>()
         .register::<RemovedModelWarning>()
         .register::<StepGateDef>()
+        .register::<crate::StepInputDef>()
         .register::<FlowSettings>()
         .register::<HandoffMode>()
         .register::<TalkDirection>()
@@ -872,6 +873,27 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::ProcessCommandLineResponse>()
         // LIVE-07: the invocations that run now
         .register::<crate::live::LiveRunningInvocation>()
+        // KEYS-01: the key of a piece of work in a session run.
+        .register::<crate::RunKey>()
+        // CONTEXT-01: the names of a flow's values and what one round holds under them.
+        .register::<crate::ContextRef>()
+        .register::<crate::ContextNodeValue>()
+        .register::<crate::FlowContextSnapshot>()
+        // ROUND-01: how a flow repeats its rounds, and why a session stopped.
+        .register::<crate::RepeatMode>()
+        .register::<crate::OnFailedStep>()
+        .register::<crate::RuleEnds>()
+        .register::<crate::BreakRule>()
+        .register::<crate::FlowRepeat>()
+        .register::<crate::RoundEnding>()
+        .register::<crate::StopWhen>()
+        .register::<crate::StopCause>()
+        .register::<crate::SessionStop>()
+        .register::<crate::SessionRepeatState>()
+        .register::<crate::RoundSummary>()
+        .register::<crate::SessionRoundRecord>()
+        .register::<crate::SessionRoundsResponse>()
+        .register::<crate::StopRoundsRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

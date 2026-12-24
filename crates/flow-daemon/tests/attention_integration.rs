@@ -577,6 +577,15 @@ async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
 
     let d = boot(data.path()).await?;
     let _ = attention(&d).await?;
+    // The daemon's own start-up write may still be releasing the folder lock: wait for it, so
+    // the two pictures compare only what the GET could change.
+    let owner = root.path().join(".prometheon/.writer.lock.owner");
+    for _ in 0..100 {
+        if !owner.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let before = files(root.path())?;
     let snapshot = attention(&d).await?;
     let after = files(root.path())?;
@@ -885,6 +894,7 @@ async fn a_created_flow_with_unreviewed_scripts_lists_its_count() -> TestResult 
             timeout_secs: 30,
             env_names: Vec::new(),
             reviewed,
+            data_fields: None,
         };
         let (inputs, outputs) = default_ports_for_kind(&kind);
         FlowNode {

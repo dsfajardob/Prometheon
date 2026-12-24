@@ -223,6 +223,7 @@ function sessionPriorityRank(status: SessionStatus): number {
     case 'BlockedNeedsYou':
       return 0;
     case 'Running':
+    case 'BetweenRounds':
       return 1;
     case 'Failed':
       return 2;

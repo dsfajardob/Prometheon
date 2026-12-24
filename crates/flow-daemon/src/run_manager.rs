@@ -84,6 +84,7 @@ use crate::{
     projects_db::ProjectsDbError,
     projects_routes::{build_project_from_parts, default_workspace_record},
     recovery::CasCutProbe,
+    replay_db::RunKeying,
     routes::HarnessDetectionCache,
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
@@ -897,6 +898,18 @@ impl Drop for DoneGuard {
     }
 }
 
+/// Where a session step's run picks up ([`RunManager::start_run_picking_up`]).
+pub enum PickUp {
+    /// From the beginning.
+    Start,
+    /// From the run it replaces, which was cut, drained or stopped with the app: that run's
+    /// whole checkpoint ([`crate::recovery::run_checkpoint`]). Nothing is planned.
+    Cut(RunCheckpoint),
+    /// After the attempt before it failed without being cut: from the recorded nodes whose
+    /// answer still holds ([`RunKeying::plan_after_failure`]), else from the beginning.
+    AfterFailure,
+}
+
 /// Unified input accepted by [`RunManager::start_run`] across both `POST /api/flows/{id}/runs`
 /// and `POST /api/projects/{id}/flows/{flow}/runs`.
 #[allow(clippy::large_enum_variant)]
@@ -1078,6 +1091,121 @@ fn root_path_validation_error(code: &str, message: String) -> StartRunError {
             message,
         }],
     ))
+}
+
+fn plain_graph_disabled_ids(
+    flow: &FlowGraph,
+    disabled_nodes: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    flow.nodes
+        .iter()
+        .filter(|n| {
+            let ui = n.ui_meta.as_ref();
+            let ov_off = matches!(
+                &n.kind,
+                NodeKind::Agent {
+                    overrides: Some(ov),
+                    ..
+                } if ov.enabled == Some(false)
+            );
+            disabled_nodes.contains(&n.id)
+                || ov_off
+                || ui.is_some_and(|m| {
+                    m.enabled == Some(false)
+                        || (m.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false))
+                })
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+fn plain_config_disabled_ids(
+    config: &FlowConfigFile,
+    disabled_nodes: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    let agent_off = config
+        .agents
+        .iter()
+        .filter(|a| {
+            disabled_nodes.contains(&a.node_id)
+                || a.enabled == Some(false)
+                || a.overrides
+                    .as_ref()
+                    .is_some_and(|o| o.enabled == Some(false))
+                || (a.override_patch.as_ref()).is_some_and(|o| o.enabled == Some(false))
+        })
+        .map(|a| a.node_id.clone());
+    let code_off = config
+        .code_nodes
+        .iter()
+        .flatten()
+        .filter(|c| disabled_nodes.contains(&c.node_id) || c.enabled == Some(false))
+        .map(|c| c.node_id.clone());
+    let router_off = config
+        .routers
+        .iter()
+        .flatten()
+        .filter(|r| disabled_nodes.contains(&r.node_id) || r.enabled == Some(false))
+        .map(|r| r.node_id.clone());
+    disabled_nodes
+        .iter()
+        .cloned()
+        .chain(agent_off)
+        .chain(code_off)
+        .chain(router_off)
+        .collect()
+}
+
+/// Why a plain run of a flow (outside a session) does not start: it asks no one and narrows
+/// nothing, so a flow with a step or review node that waits for the person, or a step that
+/// takes less than all of a value, runs only as a session. `None` for a session's run and any
+/// other flow.
+fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
+    const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
+    let (steps, has_human_review) = match launch {
+        RunLaunch::Graph {
+            flow,
+            session: None,
+            ..
+        } => {
+            let steps = flow
+                .ui_meta
+                .as_ref()
+                .map_or(&[][..], |m| m.turns.as_slice());
+            let off = plain_graph_disabled_ids(flow, disabled_nodes);
+            let review = flow.nodes.iter().any(|n| {
+                !off.contains(&n.id)
+                    && n.ui_meta.as_ref().and_then(|m| m.gate_role)
+                        == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (steps, review)
+        }
+        RunLaunch::Config { config, .. } => {
+            let off = plain_config_disabled_ids(config, disabled_nodes);
+            let review = config.agents.iter().any(|a| {
+                !off.contains(&a.node_id)
+                    && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
+            });
+            (config.turns.as_slice(), review)
+        }
+        RunLaunch::Graph {
+            session: Some(_), ..
+        }
+        | RunLaunch::Trial { .. } => (&[][..], false),
+    };
+    if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
+        return Some(WAITS_MSG.to_owned());
+    }
+    let narrows = |s: &&flow_contracts::FlowTurnDef| {
+        let mut entries = s.inputs.iter().flatten();
+        entries.any(|i| !matches!(i, flow_contracts::StepInputDef::Whole { .. }))
+    };
+    steps.iter().find(narrows).map(|s| {
+        format!(
+            "Step '{}' takes only part of what it is handed. Start it as a session.",
+            s.title
+        )
+    })
 }
 
 fn is_legacy_unauthored_only_code(code: &str) -> bool {
@@ -1467,8 +1595,8 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
-        self.start_run_from(launch, None, None, ExternalTalk::default())
-            .await
+        // Boxed: a caller's future holds a pointer, not the whole start of a run.
+        Box::pin(self.start_run_from(launch, None, None, ExternalTalk::default())).await
     }
 
     /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
@@ -1481,8 +1609,22 @@ impl RunManager {
         launch: RunLaunch,
         checkpoint: Option<RunCheckpoint>,
         base: Option<String>,
-        mut external_talk: ExternalTalk,
+        external_talk: ExternalTalk,
     ) -> Result<StartRunResponse, StartRunError> {
+        let from = checkpoint.map_or(PickUp::Start, PickUp::Cut);
+        let started = self.start_run_picking_up(launch, from, base, external_talk);
+        Ok(Box::pin(started).await?.0)
+    }
+
+    /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
+    /// failure took from their records ([`PickUp::AfterFailure`]; none otherwise).
+    pub async fn start_run_picking_up(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
+        mut external_talk: ExternalTalk,
+    ) -> Result<(StartRunResponse, Vec<NodeId>), StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
@@ -1581,6 +1723,26 @@ impl RunManager {
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root, true)
             .await?;
+        let mut disabled_nodes = match &launch {
+            RunLaunch::Graph { flow, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await
+            }
+            RunLaunch::Config { config, .. } => {
+                read_disabled_nodes_for_flow(&workspace.settings_file, &config.flow_id).await
+            }
+            RunLaunch::Trial { .. } => BTreeSet::new(),
+        };
+        if !is_trial
+            && let Some(proj_off) = project_ctx
+                .as_ref()
+                .and_then(|(proj, _)| proj.settings.as_ref())
+                .and_then(|s| s.disabled_node_ids.as_ref())
+        {
+            disabled_nodes.extend(proj_off.iter().cloned());
+        }
+        if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
+            return Err(DaemonError::Unprocessable(why).into());
+        }
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
@@ -1657,8 +1819,47 @@ impl RunManager {
                     .collect();
                 let harnesses =
                     build_harness_overviews(self.harness_registry.descriptors(), detections);
+                let effective_disabled = plain_config_disabled_ids(&config, &disabled_nodes);
+                let effective_config = if effective_disabled.is_empty() {
+                    config
+                } else {
+                    use flow_contracts::FlowEngineBackend as _;
+                    let bad_cfg = |err: ContractError| {
+                        StartRunError::Spec002(Spec002ApiError::unprocessable(
+                            format!("Flow '{}' is not ready to run", config.name),
+                            vec![FieldValidationError {
+                                field: "flow".to_owned(),
+                                code: "invalid_flow_config".to_owned(),
+                                message: err.to_string(),
+                            }],
+                        ))
+                    };
+                    let compiled = flow_engine::TurnRoundFlowEngine
+                        .compile_config_to_graph(&config)
+                        .map_err(bad_cfg)?;
+                    let bypassed =
+                        flow_engine::bypass_disabled_nodes(&compiled, &effective_disabled);
+                    let mut extracted = flow_engine::TurnRoundFlowEngine
+                        .extract_config_file(&bypassed, config.is_template)
+                        .map_err(bad_cfg)?;
+                    if extracted.agents.is_empty()
+                        && extracted.code_nodes.as_ref().is_none_or(Vec::is_empty)
+                    {
+                        return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+                            format!("Flow '{}' has no enabled agents to run", config.name),
+                            vec![FieldValidationError {
+                                field: "agents".to_owned(),
+                                code: "no_enabled_agents".to_owned(),
+                                message: "At least one agent must remain enabled".to_owned(),
+                            }],
+                        )));
+                    }
+                    extracted.appetite.clone_from(&config.appetite);
+                    extracted.definition_version = config.definition_version;
+                    extracted
+                };
                 let mut bound = bind_flow_config(
-                    &config,
+                    &effective_config,
                     &binding,
                     &agents_hash,
                     &harnesses,
@@ -1668,11 +1869,11 @@ impl RunManager {
                 )
                 .map_err(|fields| {
                     StartRunError::Spec002(Spec002ApiError::unprocessable(
-                        format!("Flow '{}' is not ready to run", config.name),
+                        format!("Flow '{}' is not ready to run", effective_config.name),
                         fields,
                     ))
                 })?;
-                bound.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
+                bound.id = FlowId::from(format!("{}_{}", effective_config.flow_id, project.id));
                 bound
             }
             RunLaunch::Graph {
@@ -1704,8 +1905,6 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let disabled_nodes =
-                    read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await;
                 let diag = validate_flow_diagnostics(
                     &flow,
                     &ValidationContext {
@@ -1737,6 +1936,11 @@ impl RunManager {
                 }
                 if session.is_some() {
                     authored_session_flow = Some(Box::new(flow.clone()));
+                } else {
+                    let effective_disabled = plain_graph_disabled_ids(&flow, &disabled_nodes);
+                    if !effective_disabled.is_empty() {
+                        flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
+                    }
                 }
                 bind_flow_graph(
                     flow,
@@ -2060,6 +2264,9 @@ impl RunManager {
                 resume: ctx.resume.clone(),
             })
         });
+        // A session unit's agent and code nodes run under their run keys; any other run does not.
+        let start_commit = workspace_git_head.as_deref();
+        let keying = (session.as_ref()).and_then(|ctx| RunKeying::of(&db, ctx, start_commit));
         // A session step's work gets the context its agents' plugin providers return for its brief.
         let pinned = match session.as_ref().zip(project).filter(|_| !is_trial) {
             Some((ctx, _)) => {
@@ -2246,16 +2453,15 @@ impl RunManager {
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
             |registry, lease_tracker| {
-                registry.register(
-                    NodeKindKey::Agent,
-                    Arc::new(AgentExecutor::new(
-                        gated,
-                        Arc::clone(&lease_tracker),
-                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                        agent_workspace,
-                    )),
-                );
+                let agent = Arc::new(AgentExecutor::new(
+                    gated,
+                    Arc::clone(&lease_tracker),
+                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                    agent_workspace,
+                ));
+                // Inside a gate (the coordinator's), so a review node is keyed once it runs.
+                registry.register(NodeKindKey::Agent, RunKeying::wrap(keying.as_ref(), agent));
                 let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
                     CodeExecutor::new(
                         lease_tracker,
@@ -2268,6 +2474,8 @@ impl RunManager {
                     .with_plugin_tools(code_tools)
                     .with_environment(code_env.0, code_env.1),
                 );
+                // Inside its place in line: a node taken out of the line before it ran is not keyed.
+                let code = RunKeying::wrap(keying.as_ref(), code);
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
                         inner: code,
@@ -2304,6 +2512,16 @@ impl RunManager {
                 return Err(DaemonError::Unprocessable(err.to_string()).into());
             }
         }
+        // After a plain failure the run goes on from the recorded nodes whose answer still holds,
+        // planned on the graph as it runs (its workspace Inputs rewritten above).
+        let (checkpoint, kept) = match (from, keying.as_ref()) {
+            (PickUp::Cut(checkpoint), _) => (Some(checkpoint), Vec::new()),
+            (PickUp::AfterFailure, Some(keying)) => match keying.plan_after_failure(&flow).await {
+                Some((checkpoint, kept)) => (Some(checkpoint), kept),
+                None => (None, Vec::new()),
+            },
+            (PickUp::Start, _) | (PickUp::AfterFailure, None) => (None, Vec::new()),
+        };
 
         if trial_meta.is_none() {
             self.daemon_db
@@ -2536,7 +2754,7 @@ impl RunManager {
             }
         });
 
-        Ok(response)
+        Ok((response, kept))
     }
 
     /// The host modules and the app's data folder, for the session end hook.

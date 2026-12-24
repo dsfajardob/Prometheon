@@ -89,6 +89,10 @@ pub struct AppSettings {
     /// How a run's processes are watched. [`ProcessWatchSettings::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_watch: Option<ProcessWatchSettings>,
+    /// How many of a session's latest rounds keep their details; older rounds keep one line.
+    /// [`crate::DEFAULT_KEPT_ROUNDS`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_rounds: Option<NonZeroU32>,
     /// The execution disclaimer version the user accepted on this computer. Written only by
     /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
