@@ -1,9 +1,13 @@
-use std::path::{Component, Path};
+use std::{
+    collections::BTreeMap,
+    path::{Component, Path},
+};
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
     HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
-    LoginState, StreamSource, UsageScope,
+    LoginState, QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
+    SubRunMode, TelemetryReportingState, UsageScope, live_line,
 };
 
 use serde_json::{Map, Value};
@@ -13,11 +17,13 @@ use super::{
     finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
     push_optional_flags, read_only_paths, resolve_resume_id,
 };
-use crate::parser::{
-    detect_quota_in_text, first_non_empty_str, parse_generic_json_events, value_summary,
-};
+use crate::parser::{first_non_empty_str, parse_generic_json_events, value_summary};
 
 const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
+
+/// The sub-agent tool as the CLI's `system` `init` line lists it under `--tools default`
+/// (2.1.352). Its calls are named `Agent` on the stream.
+const CLAUDE_SUB_AGENT_TOOL: &str = "Task";
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
 ///
@@ -26,7 +32,18 @@ const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 /// forms `claude --help` documents at the checked version. They bind Claude's file tools only: a
 /// shell tool (`Bash`) can still write there. A folder the rule syntax cannot hold exactly fails
 /// closed: `validate_invocation` refuses it by name, and `build_invocation` drops `Edit` and
-/// `Write` rather than run without its deny rule.
+/// `Write` rather than run without its deny rule. `claude --help` at the checked version
+/// (2.1.352) lists every flag this class passes (`tests/fixtures/subagents/README.md`).
+///
+/// Clean runs: `--setting-sources ""` loads none of the user, project and local settings files,
+/// `--strict-mcp-config` keeps every MCP server but the run's own out, `--disable-slash-commands`
+/// turns skills and commands off (all three read in `claude --help` 2.1.352), and every run and
+/// personalized command gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (`clean_run_env`; a variable,
+/// so the help cannot confirm it). What `--setting-sources ""` does not stop: settings the user's
+/// organization manages (not one of the three sources), and possibly `CLAUDE.md` files in the
+/// working folder and above it, whose discovery the help says only `--bare` and `--safe-mode`
+/// switch off. `--bare` is not used: it never reads the plan sign-in. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeCodeHarness;
 
@@ -72,7 +89,20 @@ impl_cli_harness_backend! {
                 cost_reporting: true,
                 web_tools: true,
                 permission_rules: true,
+                // `--tools` names every built-in tool the run keeps (confirmed for 2.1.345).
+                holds_tool_limits: true,
+                sub_agents: true,
                 ..HarnessCapabilities::default()
+            }
+        }
+
+        fn clean_run_env(&self) -> EnvChanges {
+            EnvChanges {
+                set: BTreeMap::from([(
+                    "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_owned(),
+                    "1".to_owned(),
+                )]),
+                ..EnvChanges::default()
             }
         }
 
@@ -110,23 +140,11 @@ impl_cli_harness_backend! {
                 Some("--system-prompt"),
             );
 
-            let p = &invocation.permissions;
-            let mut tools = Vec::new();
-            if p.read {
-                tools.extend(["Read", "Glob", "Grep"]);
-            }
-            if p.edit && read_only.is_ok() {
-                tools.extend(["Edit", "Write"]);
-            }
-            if p.shell {
-                tools.push("Bash");
-            }
-            if p.web {
-                tools.extend(["WebFetch", "WebSearch"]);
-            }
+            let tools = self.tool_names(invocation);
             args.push("--tools".to_owned());
             args.push(tools.join(","));
             args.extend(read_only.unwrap_or_default());
+            args.extend(sub_agent_deny_rules(&tools));
 
             let is_fork = invocation.fork_session == Some(true)
                 || matches!(invocation.conversation, ConversationMode::Fork { .. });
@@ -178,6 +196,23 @@ impl_cli_harness_backend! {
             parse_structured_or_text_line(line, source, parse_claude_json)
         }
 
+        /// Every `assistant` line carries its message's usage (`Delta`) as the run goes; the
+        /// `result` line's total replaces them at the end.
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::Reported
+        }
+
+        fn reports_sub_agents(&self) -> bool {
+            true
+        }
+
+        fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+                return Vec::new();
+            };
+            claude_sub_agent_events(&map)
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             Some(HarnessCommandLine {
                 program: self.binary_name().to_owned(),
@@ -198,6 +233,65 @@ impl_cli_harness_backend! {
             }
         }
     }
+}
+
+impl ClaudeCodeHarness {
+    /// The `--tools` list of a run: the tools its permissions allow, and the sub-agent tool as
+    /// [`lists_sub_agent_tool`] decides from the agent's switch (`AgentInvocation::sub_agents`).
+    #[must_use]
+    pub fn tool_names(&self, invocation: &AgentInvocation) -> Vec<&'static str> {
+        let p = &invocation.permissions;
+        let mut tools = Vec::new();
+        if p.read {
+            tools.extend(["Read", "Glob", "Grep"]);
+        }
+        if p.edit && self.read_only_args(invocation).is_ok() {
+            tools.extend(["Edit", "Write"]);
+        }
+        if p.shell {
+            tools.push("Bash");
+        }
+        if p.web {
+            tools.extend(["WebFetch", "WebSearch"]);
+        }
+        if lists_sub_agent_tool(invocation.sub_agents, tools.len()) {
+            tools.push(CLAUDE_SUB_AGENT_TOOL);
+        }
+        tools
+    }
+}
+
+/// Whether a run lists the sub-agent tool beside its `other_tools`. A sub-agent keeps its run's
+/// `--tools` list and deny rules, as recorded at the checked version only
+/// (`tests/fixtures/subagents/claude-limits.stdout.jsonl`; record it again before a version is
+/// added to `checked_versions`), so it can do nothing its run may not, and in a run without tools
+/// it could do nothing at all. Only the switch turned off removes it: nothing set allows it (the
+/// user's ruling, 2026-12-21).
+const fn lists_sub_agent_tool(setting: Option<bool>, other_tools: usize) -> bool {
+    !matches!(setting, Some(false)) && other_tools > 0
+}
+
+/// The tool families a run may not hold: the name [`ClaudeCodeHarness::tool_names`] lists each
+/// under, and every tool of it as the init line of 2.1.352 names them (`Monitor` runs a command).
+const TOOL_FAMILIES: [(&str, &[&str]); 3] = [
+    ("Bash", &["Bash", "Monitor"]),
+    ("Edit", &["Edit", "Write", "NotebookEdit"]),
+    ("WebFetch", &["WebFetch", "WebSearch"]),
+];
+
+/// For a run that lists the sub-agent tool, one deny rule per tool of each family it does not
+/// list. A sub-agent type declares its own tools and no recording shows a typed one cut down to
+/// its run's `--tools`; a deny rule binds every sub-agent (`claude-limits.stdout.jsonl`, lines 7
+/// and 8). A run that cannot start a sub-agent needs none.
+fn sub_agent_deny_rules(tools: &[&str]) -> Vec<String> {
+    if !tools.contains(&CLAUDE_SUB_AGENT_TOOL) {
+        return Vec::new();
+    }
+    TOOL_FAMILIES
+        .iter()
+        .filter(|(listed, _)| !tools.contains(listed))
+        .flat_map(|(_, family)| family.iter().map(|t| format!("--disallowedTools={t}")))
+        .collect()
 }
 
 /// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
@@ -419,6 +513,13 @@ fn parse_claude_json(
     trimmed: &str,
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
+    // A line with a parent id is a sub-agent's work (`claude_sub_agent_events`): none of its
+    // tool calls, text or tokens is the run's own, and the `result` line's total holds its tokens.
+    // It gives the run nothing: the stall guard sees every raw chunk before it is parsed, and its
+    // session id must never become the run's.
+    if first_non_empty_str(map, &["parent_tool_use_id"]).is_some() {
+        return Vec::new();
+    }
     match map.get("type").and_then(Value::as_str) {
         Some("system") => {
             let session_id = first_non_empty_str(map, &["session_id"]);
@@ -448,23 +549,34 @@ fn parse_claude_json(
                 .and_then(Value::as_u64)
                 .map(|secs| secs.saturating_mul(1000))
                 .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
-            let mut events = vec![HarnessStreamEvent::LimitHit {
-                kind,
-                message: message.clone(),
-                reset_unix_ms,
-            }];
-            if let Some(status) = message.as_deref().and_then(detect_quota_in_text) {
-                events.push(HarnessStreamEvent::Quota { status });
+            // Sent whenever the plan's limit information changes: only a refusal is a hit, and a
+            // status word this class does not know is none. A refusal while the run goes on with
+            // extra usage is a warning.
+            let overage = info.get("isUsingOverage").and_then(Value::as_bool) == Some(true);
+            match info.get("status").and_then(Value::as_str) {
+                Some("rejected") if !overage => vec![
+                    HarnessStreamEvent::LimitHit {
+                        kind,
+                        message,
+                        reset_unix_ms,
+                    },
+                    HarnessStreamEvent::Quota {
+                        status: QuotaStatus::Exhausted {
+                            provider: "cli".to_owned(),
+                            reset_unix_ms,
+                        },
+                    },
+                ],
+                Some("rejected" | "allowed_warning") => vec![HarnessStreamEvent::Quota {
+                    status: QuotaStatus::Warning {
+                        message: message.unwrap_or(kind),
+                    },
+                }],
+                Some(_) | None => Vec::new(),
             }
-            events
         }
         Some("result") => {
-            let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
-            let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
-            let usage_event = map
-                .get("usage")
-                .and_then(Value::as_object)
-                .and_then(|u| claude_usage_from_obj(u, UsageScope::Total, model, cost_usd));
+            let usage_event = claude_result_usage(map);
             let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true)
                 || map
                     .get("subtype")
@@ -477,13 +589,127 @@ fn parse_claude_json(
     }
 }
 
+/// The run's own usage, its sub-agents' included, from `model_usage_since_last_result` (one
+/// total over its models). Only when that key is missing are `usage` (the run's own messages,
+/// its sub-agents left out) and `total_cost_usd` (the whole session's on a resumed run, 2.1.352)
+/// read; `modelUsage` (the whole session's too) never is. One model names the total, so it
+/// replaces that model's reports. `thinkingTokens` are inside `outputTokens` (the recorded cost
+/// proves it), so as reasoning tokens they add nothing.
+fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
+    let Some(models) = map
+        .get("model_usage_since_last_result")
+        .and_then(Value::as_object)
+        .filter(|models| !models.is_empty())
+    else {
+        let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
+        let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
+        return map
+            .get("usage")
+            .and_then(Value::as_object)
+            .and_then(|u| claude_usage_from_obj(u, UsageScope::Total, model, cost_usd));
+    };
+    let sum = |key: &str| {
+        models
+            .values()
+            .filter_map(|m| m.get(key)?.as_u64())
+            .reduce(u64::saturating_add)
+    };
+    let cost_usd = models
+        .values()
+        .filter_map(|m| m.get("costUSD")?.as_f64())
+        .reduce(|a, b| a + b);
+    let model = (models.len() == 1)
+        .then(|| models.keys().next().cloned())
+        .flatten();
+    build_usage_event(
+        sum("inputTokens"),
+        sum("outputTokens"),
+        sum("cacheCreationInputTokens"),
+        sum("cacheReadInputTokens"),
+        sum("thinkingTokens"),
+        cost_usd,
+        model,
+        UsageScope::Total,
+    )
+}
+
+/// What one line says about a sub-agent, as 2.1.352 prints it (`tests/fixtures/subagents/`):
+/// `task_started` starts one under its `tool_use_id`, the reference of every later line; a line
+/// with that id as `parent_tool_use_id` is its own work; `task_notification` ends it. A
+/// background command prints `task_*` lines too (`task_type` `local_bash`, no `usage`) and is
+/// not a sub-agent. `task_progress`, `task_updated` and `background_tasks_changed` repeat those
+/// lines (the last two by task id only) and are not read. Its activity carries no tokens: a
+/// message's `usage` is repeated on each of its content-block lines, the output count there is
+/// partial and the last message of a foreground sub-agent is never printed, so its true figure
+/// stands only inside the run's `result` total. The end's `total_tokens` is the size of its last
+/// call, not what it spent, and is not read. No recording holds a nested sub-agent
+/// (`max_depth: 1`), so `parent_cli_ref` is never set.
+fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
+    if let Some(parent) = first_non_empty_str(map, &["parent_tool_use_id"]) {
+        let cli_ref = live_line(parent);
+        let events = match map.get("type").and_then(Value::as_str) {
+            Some("assistant") => parse_claude_assistant(map),
+            Some("user") => parse_claude_user(map),
+            Some(_) | None => Vec::new(),
+        };
+        return events
+            .into_iter()
+            .filter(|event| !matches!(event, HarnessStreamEvent::Usage { .. }))
+            .map(|event| SubAgentStreamEvent::Activity {
+                cli_ref: cli_ref.clone(),
+                event,
+            })
+            .collect();
+    }
+    let agent_task = map.get("task_type").and_then(Value::as_str) == Some("local_agent")
+        || map.get("usage").is_some_and(Value::is_object);
+    let is_system = map.get("type").and_then(Value::as_str) == Some("system");
+    let Some(cli_ref) = first_non_empty_str(map, &["tool_use_id"])
+        .filter(|_| is_system && agent_task)
+        .map(live_line)
+    else {
+        return Vec::new();
+    };
+    let text = |key: &str| first_non_empty_str(map, &[key]).map(str::to_owned);
+    match map.get("subtype").and_then(Value::as_str) {
+        Some("task_started") => vec![SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref,
+            kind: text("subagent_type").map(|kind| live_line(&kind)),
+            task: text("description").map(|task| live_line(&task)),
+            prompt: text("prompt"),
+            mode: map
+                .get("is_backgrounded")
+                .and_then(Value::as_bool)
+                .map(|bg| {
+                    if bg {
+                        SubRunMode::Background
+                    } else {
+                        SubRunMode::Sync
+                    }
+                }),
+            ..SubAgentStart::default()
+        })],
+        Some("task_notification") => vec![SubAgentStreamEvent::Ended(SubAgentEnd {
+            cli_ref,
+            ok: map
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|status| status == "completed"),
+            result: text("summary")
+                .filter(|_| map.get("summary_is_report").and_then(Value::as_bool) != Some(false)),
+            ..SubAgentEnd::default()
+        })],
+        Some(_) | None => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use flow_contracts::{
         AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, HarnessStreamEvent,
-        McpServerSpec, StreamSource, TokenUsage, ToolPermissions, UsageScope,
+        McpServerSpec, QuotaStatus, StreamSource, TokenUsage, ToolPermissions, UsageScope,
     };
 
     use super::ClaudeCodeHarness;
@@ -548,7 +774,7 @@ mod tests {
         assert!(
             cmd.args
                 .windows(2)
-                .any(|w| w == ["--tools", "Read,Glob,Grep,Bash"])
+                .any(|w| w == ["--tools", "Read,Glob,Grep,Bash,Task"])
         );
         assert!(cmd.args.windows(2).any(|w| w == ["--resume", "ses_abc"]));
         assert!(cmd.args.iter().any(|a| a == "--fork-session"));
@@ -723,6 +949,54 @@ mod tests {
             !err_evs
                 .iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+
+        // A limit event is sent on every change of the plan's limits: only a refusal is a hit.
+        let limit = |status: &str| {
+            ClaudeCodeHarness.parse_stream_line(
+                &format!(
+                    r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","rateLimitType":"five_hour","resetsAt":1700000000}}}}"#
+                ),
+                StreamSource::Stdout,
+            )
+        };
+        let reset_unix_ms = Some(1_700_000_000_000);
+        assert_eq!(
+            limit("rejected"),
+            vec![
+                HarnessStreamEvent::LimitHit {
+                    kind: "five_hour".to_owned(),
+                    message: Some("rejected".to_owned()),
+                    reset_unix_ms,
+                },
+                HarnessStreamEvent::Quota {
+                    status: QuotaStatus::Exhausted {
+                        provider: "cli".to_owned(),
+                        reset_unix_ms,
+                    },
+                },
+            ]
+        );
+        assert_eq!(
+            limit("allowed_warning"),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "allowed_warning".to_owned(),
+                },
+            }]
+        );
+        for quiet in ["allowed", "a_word_from_a_later_version"] {
+            assert_eq!(limit(quiet), Vec::new(), "{quiet}");
+        }
+        // Refused, but the run goes on with extra usage: a warning.
+        let on_extra = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","isUsingOverage":true}}"#;
+        assert_eq!(
+            ClaudeCodeHarness.parse_stream_line(on_extra, StreamSource::Stdout),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "rejected".to_owned(),
+                },
+            }]
         );
 
         let unknown_evs = ClaudeCodeHarness

@@ -5,8 +5,6 @@ import { THEME_STORAGE_KEY, getStoredThemePreference, setThemePreference } from 
 import {
   formatClockTime,
   formatDateTimeStamp,
-  formatLocalDateTimeStamp,
-  formatTimelineTick,
   setDateTimeFormat,
 } from '../session/sessionFormatters';
 import type { DateTimeFormat } from '../session/sessionFormatters';
@@ -204,9 +202,12 @@ describe('startApplyingSettings', () => {
       const client = fakeClient({});
       stop = startApplyingSettings(client);
       await useAppSettingsStore.getState().load(client);
-      expect(formatDateTimeStamp(Date.UTC(2026, 0, 5, 21, 7))).toBe('Jan 5, 2026 at 09:07 PM');
+      // Local time, in a zone pinned for the test (UTC-5 all year): 21:07 UTC is 04:07 PM.
+      vi.stubEnv('TZ', 'America/Bogota');
+      expect(formatDateTimeStamp(Date.UTC(2026, 0, 5, 21, 7))).toBe('Jan 5, 2026 at 04:07 PM');
     } finally {
       Object.defineProperty(Intl, 'DateTimeFormat', { value: real, configurable: true, writable: true });
+      vi.unstubAllEnvs();
     }
   });
 });
@@ -248,20 +249,20 @@ describe('after a user change', () => {
 });
 
 describe('date and time format', () => {
-  // 2026-01-05 21:07:09 UTC
-  const ms = Date.UTC(2026, 0, 5, 21, 7, 9);
+  // 2026-01-06 02:07:09 UTC: in the zone pinned here (UTC-5 all year) the local day is still Jan 5.
+  const ms = Date.UTC(2026, 0, 6, 2, 7, 9);
+  beforeEach(() => { vi.stubEnv('TZ', 'America/Bogota'); });
+  afterEach(() => { vi.unstubAllEnvs(); });
   it.each<[DateTimeFormat, string, string, string]>([
     [{ hourCycle: 'h24', dateStyle: 'day_month_year' }, '5 Jan 2026 at 21:07', '21:07:09', '21:07'],
     [{ hourCycle: 'h12', dateStyle: 'day_month_year' }, '5 Jan 2026 at 09:07 PM', '09:07:09 PM', '09:07 PM'],
     [{ hourCycle: 'h24', dateStyle: 'month_day_year' }, 'Jan 5, 2026 at 21:07', '21:07:09', '21:07'],
     [{ hourCycle: 'h12', dateStyle: 'iso' }, '2026-01-05 at 09:07 PM', '09:07:09 PM', '09:07 PM'],
-  ])('%o', (format, stamp, clock, tick) => {
+  ])('%o, in local time', (format, stamp, clock, tick) => {
     setDateTimeFormat(format);
     expect(formatDateTimeStamp(ms)).toBe(stamp);
     expect(formatClockTime(ms)).toBe(clock);
-    expect(formatTimelineTick(ms)).toBe(tick);
-    const local = new Date(ms);
-    expect(formatLocalDateTimeStamp(ms)).toContain(String(local.getFullYear()));
+    expect(formatClockTime(ms, false)).toBe(tick);
     expect(formatDateTimeStamp(null)).toBe('—');
   });
 });

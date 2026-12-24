@@ -29,6 +29,16 @@ export {
 } from './classNames';
 export type { ClassValue } from './classNames';
 
+export {
+  DATA_FIELD_TYPE_LABELS,
+  DataFieldsEditor,
+  formatDataFieldsMark,
+} from './DataFieldsEditor';
+export type {
+  DataFieldsEditorProps,
+  DataFieldsMarkInfo,
+} from './DataFieldsEditor';
+
 export { DrawerShell } from './DrawerShell';
 export type { DrawerShellProps } from './DrawerShell';
 

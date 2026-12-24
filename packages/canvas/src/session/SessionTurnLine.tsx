@@ -1,10 +1,11 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
+import { stepWaitsForMe } from '@prometheon/contracts';
 import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
-import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 
 export interface SessionTurnLineProps {
   readonly session: Session;
@@ -15,6 +16,7 @@ export interface SessionTurnLineProps {
 /** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
 export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
   const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+  if (step !== undefined && stepWaitsForMe(step)) return 'pre_turn_wait_for_me';
   return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
 }
 
@@ -26,9 +28,10 @@ export function useLiveYolo(session: Session): YoloConfig {
 
 /** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
 function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateKind | null {
-  const after = prev === undefined ? null : turnGateKind(session, prev);
+  const prevGate = prev === undefined ? null : (session.launch_snapshot?.flow.turns.find((t) => t.id === prev.step_id)?.gate?.kind ?? null);
+  const after = prevGate !== 'pre_turn_wait_for_me' ? prevGate : null;
   const before = turnGateKind(session, next);
-  if (after !== null && after !== 'pre_turn_wait_for_me') return after;
+  if (after !== null) return after;
   return before === 'pre_turn_wait_for_me' ? before : null;
 }
 
@@ -122,7 +125,14 @@ interface TurnGroup {
   readonly entries: readonly { readonly turn: SessionTurn; readonly index: number }[];
 }
 
-function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup[] {
+/**
+ * The turns in display groups. A session that repeats runs its steps again each round, with the
+ * same turns: they are one group under `repeatingRound`, the session's round.
+ */
+function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: number | null): readonly TurnGroup[] {
+  if (repeatingRound !== null) {
+    return turns.length > 0 ? [{ roundGroup: repeatingRound, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
+  }
   const maxRound = turns.reduce((acc, t) => Math.max(acc, t.round), 0);
   const roundCounts = new Map<number, number>();
   for (const t of turns) {
@@ -164,7 +174,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn } = props;
-  const groups = groupTurnsForDisplay(session.turns);
+  const groups = groupTurnsForDisplay(session.turns, sessionRepeat(session) !== null ? Math.max(1, session.current_round) : null);
   const yolo = useLiveYolo(session);
   const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
     const kind = gateBetween(session, prev, next);

@@ -2708,6 +2708,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             author_name: None,
             round: None,
             size: Some(CardSize::S),
+            chat_draft: None,
         })?),
     )
     .await?;
@@ -2728,6 +2729,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         author_name: None,
         round: None,
         size: None,
+        chat_draft: None,
     };
     let cards_uri = format!("/api/sessions/{}/cards", session_a.id);
     let (_, two): (_, Session) = send_json(

@@ -13,6 +13,7 @@ import {
   useAppSettingsStore,
 } from '@prometheon/domain';
 import { FlowWorkbench } from './FlowWorkbench';
+import { NotificationPrompt } from './NotificationPrompt';
 import { resolveApiBaseUrl } from './origin';
 import { ConversationsClientContext } from './session/ConversationThreadsPanel';
 import { startApplyingSettings } from './settings/applySettings';
@@ -26,7 +27,7 @@ startApplyingSettings(workerClient);
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 // The plugin list, so the Settings search finds plugins by name from the start.
 startPluginsSearch(createPluginsApiClient(resolveApiBaseUrl()));
-// Desktop notifications stay silent until the user turns them on in Settings.
+// Desktop notifications stay silent until the user turns them on (in Settings or the one question).
 startDesktopNotifications();
 
 const rootElement = document.getElementById('root');
@@ -46,5 +47,6 @@ createRoot(rootElement).render(
         workerClient={workerClient}
       />
     </ConversationsClientContext>
+    <NotificationPrompt settingsClient={workerClient} />
   </StrictMode>,
 );

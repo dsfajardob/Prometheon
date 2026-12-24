@@ -58,6 +58,14 @@ describe('Notifications section (1440x900)', () => {
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-section-notifications').outerHTML)).toBe(false);
   });
 
+  it('names the three kinds in words a person uses', () => {
+    stubNotification('granted');
+    renderSection({ notifications: { enabled: true } });
+    expect(screen.getByTestId('settings-notifications-kinds').textContent).toContain(
+      'Something needs youA session endedA CLI is out of quota or everybody waits for a plan',
+    );
+  });
+
   it.each([
     { permission: 'granted', text: 'Allowed', ask: false, test: true },
     { permission: 'denied', text: 'Blocked in the browser', ask: false, test: false },

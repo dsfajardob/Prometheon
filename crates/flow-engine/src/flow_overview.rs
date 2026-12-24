@@ -351,7 +351,11 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::from("turn_2"),
                         order_index: 2,
                         title: "Verify".to_owned(),
@@ -378,7 +382,11 @@ mod tests {
                         forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        wait_for_me: None,
+                        inputs: None,
+                        allow_subflow: None,
                         allow_off_round_consults: None,
+                        question_policy: None,
                         id: StepId::from("turn_1"),
                         order_index: 1,
                         title: "Plan".to_owned(),

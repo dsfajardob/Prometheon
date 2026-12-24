@@ -826,6 +826,13 @@ pub struct AgentConfigFile {
     /// Plugins this agent turns on or off, or whose settings it changes, by plugin id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
+    /// The coordinator commands this agent has when it answers a session's chat as the
+    /// coordinator (FTR-ORCHESTRATOR), by wire name. The definition file is the only place they
+    /// are declared: no code lists them for an agent. `None` or empty: the agent declares none,
+    /// so it is not offered as the app's coordinator; as a flow's default responder it still
+    /// answers, with no command. Order and repeats mean nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_commands: Option<Vec<crate::CoordinatorCommandKind>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -881,6 +888,11 @@ pub struct AgentUiMetadata {
     /// for shipped and user agents. Read-only: an edit writes the user's own copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_plugin_id: Option<crate::PluginId>,
+    /// The agent file's `AgentConfigFile::coordinator_commands`, kept through reads and writes
+    /// as `plugins` is: the daemon fills it when it loads the file and writes it back to the
+    /// file. `None`: the file has no such key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_commands: Option<Vec<crate::CoordinatorCommandKind>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

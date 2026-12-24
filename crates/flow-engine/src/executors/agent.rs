@@ -16,7 +16,10 @@ use flow_contracts::{
 use tokio::sync::mpsc;
 
 use super::LeaseTrackingWorktreeDriver;
-use crate::project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt};
+use crate::{
+    project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt},
+    replay_keys::{hand_long_texts_as_files, input_folder, inputs_dir},
+};
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
@@ -290,12 +293,15 @@ impl NodeExecutor for AgentExecutor {
             base_dir
         };
 
-        let inputs_dir = scratch_dir.join(".flow-inputs");
+        // The brief names a long text's file; the whole value stays in `req.inputs`, as hashed.
+        let (shown_inputs, handed_files) = hand_long_texts_as_files(&req.inputs, &scratch_dir)
+            .map_err(ContractError::InvalidInput)?;
+        let inputs_dir = inputs_dir(&scratch_dir);
         let mut materialized_inputs = Vec::new();
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
-                    let dest_dir = inputs_dir.join(port_id.as_str());
+                    let dest_dir = input_folder(&scratch_dir, port_id);
                     tokio::fs::create_dir_all(&dest_dir).await?;
                     let safe_filename = Path::new(&handle.filename)
                         .file_name()
@@ -311,6 +317,22 @@ impl NodeExecutor for AgentExecutor {
                 | FlowValue::Workspace(_)
                 | FlowValue::Skip => {}
             }
+        }
+        // Written whole beside the assets; an error names the port and the file, never the text.
+        for file in &handed_files {
+            let failed = |err: std::io::Error| {
+                let (port, path) = (&file.port, file.path.display());
+                ContractError::Other(format!(
+                    "could not write the file {path} of port '{port}': {err}"
+                ))
+            };
+            if let Some(dir) = file.path.parent() {
+                tokio::fs::create_dir_all(dir).await.map_err(failed)?;
+            }
+            tokio::fs::write(&file.path, &file.text)
+                .await
+                .map_err(failed)?;
+            materialized_inputs.push(file.path.clone());
         }
 
         let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
@@ -331,12 +353,12 @@ impl NodeExecutor for AgentExecutor {
             }
         });
 
-        let command_line = build_node_command_line(
+        let mut command_line = build_node_command_line(
             &req.run_id,
             &node_id,
             iteration,
             &workdir,
-            &req.inputs,
+            &shown_inputs,
             (!materialized_inputs.is_empty())
                 .then_some((inputs_dir.as_path(), materialized_inputs.as_slice())),
             cli_bin,
@@ -347,6 +369,10 @@ impl NodeExecutor for AgentExecutor {
             stdin.as_deref(),
             static_vars.as_ref(),
         );
+        // A session unit's node hands its process its run key, by the daemon, never by a name.
+        if let Some(key) = &req.run_key {
+            command_line.set_run_key(key);
+        }
 
         let harness_req = HarnessRequest {
             run_id: req.run_id.clone(),
@@ -661,19 +687,23 @@ fn build_node_command_line(
     });
 
     let mut rendered_prompt = render_node_prompt(prompt_template, &vars);
-    if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs)
-        && !rendered_prompt.contains(dir_str)
-    {
-        let paths = files
-            .iter()
-            .map(|path| path.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
-            rendered_prompt.push('\n');
+    if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs) {
+        // A file the prompt names (a long text's note) is not listed again; only a prompt that
+        // names the folder itself goes without the list.
+        let paths: Vec<String> = (files.iter())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let bare = (paths.iter()).fold(rendered_prompt.clone(), |p, f| p.replace(f.as_str(), ""));
+        let unnamed: Vec<&str> = (paths.iter().map(String::as_str))
+            .filter(|f| !rendered_prompt.contains(*f))
+            .collect();
+        if !bare.contains(dir_str) && !unnamed.is_empty() {
+            if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
+                rendered_prompt.push('\n');
+            }
+            rendered_prompt.push_str("Input files: ");
+            rendered_prompt.push_str(&unnamed.join(", "));
         }
-        rendered_prompt.push_str("Input files: ");
-        rendered_prompt.push_str(&paths);
     }
     vars.insert("prompt", rendered_prompt);
 
@@ -702,7 +732,274 @@ fn build_node_command_line(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use flow_contracts::{
+        Blake3Hash, FlowNode, HarnessOutcome, NodePosition, SessionId, WorkspacePaths,
+        session_runtime::{BreakpointTarget, HeldBreakpointState},
+    };
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
+    use crate::{
+        coordinator::NoopEventSink, replay_keys::HANDOFF_INLINE_MAX_CHARS,
+        session_engine::breakpoints::BreakpointPlan,
+    };
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// A run in a folder that is not a Git repository: no Git and no store are used, and the
+    /// CLI only keeps the request it is handed.
+    #[derive(Default)]
+    struct Fakes(std::sync::Mutex<Option<HarnessRequest>>);
+
+    fn unused<T>() -> ContractResult<T> {
+        Err(ContractError::Other(
+            "not used by a run in a folder".to_owned(),
+        ))
+    }
+
+    #[async_trait]
+    impl WorktreeDriver for Fakes {
+        async fn acquire(
+            &self,
+            _: &RunId,
+            _: &NodeId,
+            _: &GitSnapshot,
+            _: &Path,
+            _: bool,
+        ) -> ContractResult<PathBuf> {
+            unused()
+        }
+        async fn checkpoint(&self, _: &Path, _: &str) -> ContractResult<GitSnapshot> {
+            unused()
+        }
+        async fn rollback(&self, _: &Path, _: &str) -> ContractResult<()> {
+            unused()
+        }
+        async fn release(&self, _: &RunId, _: &NodeId) -> ContractResult<()> {
+            unused()
+        }
+        async fn prune_expired_leases(&self) -> ContractResult<()> {
+            unused()
+        }
+    }
+
+    #[async_trait]
+    impl AssetStore for Fakes {
+        async fn put_file(
+            &self,
+            _: &Path,
+            _: AssetKind,
+            _: &str,
+            _: &NodeId,
+        ) -> ContractResult<AssetHandle> {
+            unused()
+        }
+        async fn put_bytes(
+            &self,
+            _: &[u8],
+            _: &str,
+            _: AssetKind,
+            _: &str,
+            _: &NodeId,
+        ) -> ContractResult<AssetHandle> {
+            unused()
+        }
+        async fn open_read(&self, _: &Blake3Hash) -> ContractResult<tokio::fs::File> {
+            unused()
+        }
+        fn blob_path(&self, _: &Blake3Hash) -> ContractResult<PathBuf> {
+            unused()
+        }
+        async fn materialize(&self, _: &Blake3Hash, _: &Path) -> ContractResult<()> {
+            unused()
+        }
+    }
+
+    #[async_trait]
+    impl HarnessAdapter for Fakes {
+        async fn execute(
+            &self,
+            req: HarnessRequest,
+            _: mpsc::Sender<RawLogChunk>,
+            _: CancellationToken,
+        ) -> ContractResult<HarnessOutcome> {
+            if let Ok(mut seen) = self.0.lock() {
+                *seen = Some(req);
+            }
+            Ok(HarnessOutcome {
+                exit_code: 0,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Healthy,
+                stdout_json: None,
+                stdout_text: String::new(),
+                captured_files: Vec::new(),
+            })
+        }
+    }
+
+    /// A bound agent whose CLI reads its prompt, rendered from `template`, on stdin.
+    fn agent(id: &str, template: &str) -> FlowNode {
+        let kind = NodeKind::Harness {
+            cli_bin: "fake-cli".to_owned(),
+            args_template: Vec::new(),
+            prompt_template: template.to_owned(),
+            output_globs: Vec::new(),
+            agent_id: None,
+            harness_id: None,
+            env: None,
+            scratch_files: None,
+            stdin: Some("{{prompt}}".to_owned()),
+            static_vars: None,
+        };
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            ui_meta: None,
+        }
+    }
+
+    fn files_under(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                found.extend(files_under(&path)?);
+            } else {
+                found.push(path);
+            }
+        }
+        Ok(found)
+    }
+
+    /// What a held breakpoint shows of `node` (it writes nothing), the request its CLI is then
+    /// handed in `run-1`, and its `.flow-inputs` folder.
+    async fn hold_then_run(
+        workspace: &WorkspacePaths,
+        node: FlowNode,
+        inputs: &BTreeMap<PortId, FlowValue>,
+    ) -> TestResult<(HeldBreakpointState, HarnessRequest, PathBuf)> {
+        let fakes = Arc::new(Fakes::default());
+        let worktrees = Arc::new(LeaseTrackingWorktreeDriver::new(fakes.clone()));
+        let sink = Arc::new(NoopEventSink);
+        let executor = AgentExecutor::new(worktrees, fakes.clone(), fakes.clone(), sink)
+            .with_workspace_config(false, None, BTreeMap::new());
+        let run = RunId::from("run-1");
+        let scratch = workspace.run_scratch_dir(&run, &node.id).ok_or("scratch")?;
+        let plan = BreakpointPlan {
+            session_id: SessionId::from("s1"),
+            turn_id: None,
+            card_id: None,
+            targets: Vec::new(),
+            step_mode: true,
+            output_contracts: BTreeMap::new(),
+            unrequired_outputs: BTreeSet::new(),
+            pause_next: false,
+        };
+        let target = BreakpointTarget::Node {
+            node_id: node.id.clone(),
+        };
+        let held = plan.held_state(target, &node, inputs, Some(&scratch), 1, false, 0);
+        assert!(!scratch.exists(), "a held breakpoint writes nothing");
+        let cancel = CancellationToken::new();
+        let req = NodeExecutionRequest::new(
+            run,
+            workspace.clone(),
+            node,
+            1,
+            inputs.clone(),
+            cancel,
+            None,
+        );
+        executor.execute(req).await?;
+        let seen = fakes.0.lock().map_err(|_| "lock")?.take();
+        Ok((
+            held,
+            seen.ok_or("the CLI never started")?,
+            inputs_dir(&scratch),
+        ))
+    }
+
+    #[test]
+    fn a_note_in_the_prompt_leaves_the_other_input_files_listed_and_the_folder_lists_none() {
+        let dir = Path::new("/s/.flow-inputs");
+        let (asset, spilled) = (dir.join("asset/ref.png"), dir.join("prompt/prompt.md"));
+        let files = [asset.clone(), spilled.clone()];
+        let note = format!("Read it from the file {}", spilled.display());
+        let inputs = BTreeMap::from([(PortId::from("prompt"), FlowValue::Text(note.clone()))]);
+        let (run, node, args) = (
+            RunId::from("r"),
+            NodeId::from("n"),
+            ["{{prompt}}".to_owned()],
+        );
+        let prompt = |template: &str| {
+            let files = Some((dir, files.as_slice()));
+            let cli = "fake-cli".to_owned();
+            let cmd = build_node_command_line(
+                &run, &node, 1, dir, &inputs, files, cli, &args, template, None, None, None, None,
+            );
+            cmd.args.concat()
+        };
+        let listed = format!("{note}\nInput files: {}", asset.display());
+        assert_eq!(prompt("{{prompt}}"), listed);
+        let named = format!("{note} in {}", dir.display());
+        assert_eq!(prompt("{{prompt}} in {{inputs_dir}}"), named);
+    }
+
+    #[tokio::test]
+    async fn a_long_text_reaches_the_cli_as_a_note_naming_its_file_in_the_run_scratch_folder()
+    -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let workspace = WorkspacePaths::of(tmp.path());
+        // Counted in characters: 12,000 two-byte ones stay in the brief, one more is a file.
+        let long = "é".repeat(HANDOFF_INLINE_MAX_CHARS + 1);
+        let fits = "é".repeat(HANDOFF_INLINE_MAX_CHARS);
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        let port = |s: &str| PortId::from(s);
+        let inputs = BTreeMap::from([(port("prompt"), text(&long)), (port("spec"), text(&fits))]);
+        let writer = agent("writer", "{{prompt}}\n{{spec}}");
+        let (held, seen, dir) = hold_then_run(&workspace, writer, &inputs).await?;
+        let file = dir.join("prompt").join("prompt.md");
+        let note = format!(
+            "This value is long (12001 characters). Read it from the file {}",
+            file.display()
+        );
+        let brief = format!("{note}\n{fits}");
+        assert_eq!(seen.command_line.stdin.as_deref(), Some(brief.as_str()));
+        assert_eq!((held.brief, held.resolved_prompt), (note, brief));
+        assert_eq!(std::fs::read_to_string(&file)?, long);
+        // The whole value is what was hashed and recorded: a spill changes no handoff hash.
+        assert_eq!(seen.inputs, inputs);
+
+        // A port that is not a plain name gets a safe folder; out of the brief, it is listed.
+        let odd = BTreeMap::from([
+            (port("prompt"), text("short")),
+            (port("../../x"), text(&long)),
+        ]);
+        let (_, seen, odd_dir) =
+            hold_then_run(&workspace, agent("other", "{{prompt}}"), &odd).await?;
+        let written = files_under(tmp.path())?;
+        let spilled = written
+            .iter()
+            .find(|p| p.starts_with(&odd_dir))
+            .ok_or("no file")?;
+        assert_eq!(
+            spilled.parent().and_then(Path::parent),
+            Some(odd_dir.as_path())
+        );
+        assert_eq!(std::fs::read_to_string(spilled)?, long);
+        let listed = format!("short\nInput files: {}", spilled.display());
+        assert_eq!(seen.command_line.stdin, Some(listed));
+        // Nothing else anywhere: not in the person's folder, not beside the run's scratch.
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert!(written.contains(&file));
+        Ok(())
+    }
 
     #[test]
     fn builds_command_line_with_expanded_prompt_args_scratch_and_stdin_templates() {

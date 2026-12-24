@@ -30,12 +30,43 @@ pub fn effective_tool_permissions(
     }
 }
 
-/// Run tools a consult keeps: only those that read. A consult never writes, asks the user or
-/// asks another agent, so `writable_paths` and `ask_agents` are cleared too.
+const fn is_grantable_run_tool(tool: AgentToolName) -> bool {
+    match tool {
+        AgentToolName::AskAgent
+        | AgentToolName::AskUser
+        | AgentToolName::SubmitOutput
+        | AgentToolName::SaveArtifact
+        | AgentToolName::GetArtifact
+        | AgentToolName::StateGet
+        | AgentToolName::StateSet
+        | AgentToolName::OpenContext
+        | AgentToolName::ReportKpi
+        | AgentToolName::ListTemplates
+        | AgentToolName::FillTemplate
+        | AgentToolName::MakePicture
+        | AgentToolName::AskForPicture
+        | AgentToolName::SaveAsset => true,
+        AgentToolName::HostModuleTool
+        | AgentToolName::PluginTool
+        | AgentToolName::CoordinatorCommand => false,
+    }
+}
+
+/// Run tools an invocation keeps: work keeps every grantable run tool (never log-only variants),
+/// while a consult keeps only those that read and clears `writable_paths` and `ask_agents`.
 #[must_use]
 pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> ToolGrantSet {
     match kind {
-        InvocationKind::Work => granted.clone(),
+        InvocationKind::Work => ToolGrantSet {
+            tools: granted
+                .tools
+                .iter()
+                .copied()
+                .filter(|tool| is_grantable_run_tool(*tool))
+                .collect(),
+            ask_agents: granted.ask_agents.clone(),
+            writable_paths: granted.writable_paths.clone(),
+        },
         InvocationKind::Consult => ToolGrantSet {
             tools: granted
                 .tools
@@ -54,6 +85,7 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::ReportKpi
                     | AgentToolName::HostModuleTool
                     | AgentToolName::PluginTool
+                    | AgentToolName::CoordinatorCommand
                     | AgentToolName::FillTemplate
                     | AgentToolName::MakePicture
                     | AgentToolName::AskForPicture
@@ -188,27 +220,37 @@ mod tests {
 
     #[test]
     fn consult_keeps_only_reading_run_tools() {
+        let grantable = vec![
+            AgentToolName::AskAgent,
+            AgentToolName::AskUser,
+            AgentToolName::SubmitOutput,
+            AgentToolName::SaveArtifact,
+            AgentToolName::GetArtifact,
+            AgentToolName::StateGet,
+            AgentToolName::StateSet,
+            AgentToolName::OpenContext,
+            AgentToolName::ReportKpi,
+            AgentToolName::ListTemplates,
+            AgentToolName::FillTemplate,
+            AgentToolName::MakePicture,
+            AgentToolName::AskForPicture,
+            AgentToolName::SaveAsset,
+        ];
+        let mut tools = grantable.clone();
+        tools.extend([
+            AgentToolName::HostModuleTool,
+            AgentToolName::PluginTool,
+            AgentToolName::CoordinatorCommand,
+        ]);
         let all = ToolGrantSet {
-            tools: vec![
-                AgentToolName::AskAgent,
-                AgentToolName::AskUser,
-                AgentToolName::SubmitOutput,
-                AgentToolName::SaveArtifact,
-                AgentToolName::GetArtifact,
-                AgentToolName::StateGet,
-                AgentToolName::StateSet,
-                AgentToolName::OpenContext,
-                AgentToolName::PluginTool,
-                AgentToolName::ListTemplates,
-                AgentToolName::FillTemplate,
-                AgentToolName::MakePicture,
-                AgentToolName::AskForPicture,
-                AgentToolName::SaveAsset,
-            ],
+            tools,
             ask_agents: vec!["reviewer".into()],
             writable_paths: vec!["docs".into()],
         };
-        assert_eq!(effective_tool_grants(InvocationKind::Work, &all), all);
+        let work = effective_tool_grants(InvocationKind::Work, &all);
+        assert_eq!(work.tools, grantable);
+        assert_eq!(work.ask_agents, all.ask_agents);
+        assert_eq!(work.writable_paths, all.writable_paths);
         let consult = effective_tool_grants(InvocationKind::Consult, &all);
         assert_eq!(
             consult.tools,

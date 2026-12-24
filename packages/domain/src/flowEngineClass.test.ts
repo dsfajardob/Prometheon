@@ -23,6 +23,7 @@ import type {
   FlowGraph,
   FlowInputBindingDef,
   FlowLoopBindingDef,
+  FlowRepeat,
   FlowNode,
   FlowOverviewResponse,
   FlowRouterBindingDef,
@@ -40,7 +41,7 @@ import type {
   SessionTemplateTurnDef,
   TurnOutputSpec,
 } from '@prometheon/contracts';
-import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
+import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseFlowRepeat, parseNodeKind, parsePluginOverrides } from './apiClient';
 import { cloneTurnDef } from './flowConfigHelpers';
 import { mayCarryStopsYolo } from './reviewAdvisers';
 import {
@@ -102,6 +103,17 @@ function rectGap(a: TurnContainerLayout, b: TurnContainerLayout): number {
   const gapX = Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width));
   const gapY = Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height));
   return Math.max(gapX, gapY);
+}
+
+/** Every field of a repeat set: a field a parser or a copy drops fails a deep equality. */
+const FULL_REPEAT: Required<FlowRepeat> = {
+  mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, on_failed_step: 'go_on',
+  rules: [{ when: 'risk.verdict == "fail"', ends: 'round', reason: 'Rejected: {risk.findings}' }],
+  max_duration_ms: 3_600_000, max_tokens: 200_000,
+};
+
+function isRecordForTest(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', () => {
@@ -209,6 +221,17 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(recompiled.ui_meta?.config_file_path).toBe(
       'flow-templates/tpl_software_factory.json',
     );
+
+    // The flow's chat default responder goes to the graph and comes back to the file.
+    const withResponder = turnRoundFlowEngine.compileConfigToGraph({ ...config, default_responder_agent_id: 'agt_lead' });
+    expect(withResponder.ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    expect(turnRoundFlowEngine.extractConfigFile(withResponder).default_responder_agent_id).toBe('agt_lead');
+
+    // So does who may ask the person, and how much.
+    const asking = { question_policy: 'when_unclear', max_questions_per_asking: 3 } as const;
+    const withAsking = turnRoundFlowEngine.compileConfigToGraph({ ...config, ...asking });
+    expect(withAsking.ui_meta).toMatchObject(asking);
+    expect(turnRoundFlowEngine.extractConfigFile(withAsking)).toMatchObject(asking);
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
@@ -701,12 +724,12 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
 
     useFlowGraphStore
       .getState()
-      .renameFlowTurn('turn_1_spec', '1 Discovery & Spec');
+      .renameFlowTurn('turn_1_spec', '1 Discovery and Spec');
     expect(
       useFlowGraphStore
         .getState()
         .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec')?.title,
-    ).toBe('1 Discovery & Spec');
+    ).toBe('1 Discovery and Spec');
     expect(useFlowGraphStore.getState().isDirty).toBe(true);
 
     // 2. moveTurnNodes translates turn_3_impl LoopController + all packaged loop members snapped to 20px
@@ -931,11 +954,34 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     ).toThrow(/Missing FlowConfigFile\.appetite\.medium_minutes/);
   });
 
+  it('a flow file, its graph and the file again keep repeat; the shared repeat cases read as in Rust', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('repeat');
+    const file = parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, repeat: FULL_REPEAT })) as unknown);
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph(file))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.repeat).toEqual(FULL_REPEAT);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).repeat).toEqual(FULL_REPEAT);
+
+    // `tests/fixtures/repeat-cases.json`, which the Rust contract test reads too.
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const cases: unknown = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'repeat-cases.json'), 'utf8'));
+    const parse = isRecordForTest(cases) && Array.isArray(cases['parse']) ? cases['parse'] : [];
+    expect(parse.length).toBeGreaterThan(5);
+    for (const item of parse) {
+      if (!isRecordForTest(item)) throw new Error('a parse case is an object');
+      const read = (): FlowRepeat => parseFlowRepeat(item['repeat'], 'repeat');
+      if (item['ok'] === true) expect(read(), JSON.stringify(item)).toEqual(item['repeat']);
+      else expect(read, JSON.stringify(item)).toThrow();
+    }
+  });
+
   it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     const codeNode: Required<FlowCodeBindingDef> = {
       node_id: 'code_1', label: 'Lint', language: 'Shell', script: 'echo ok', output_kind: 'Text',
       writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
+      data_fields: [{ name: 'warnings', field_type: 'number', required: true, description: 'How many warnings' }],
       turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
     };
     // Every nested value Required too: a field the parser drops fails the deep equality below.
@@ -958,10 +1004,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     };
     const turn: Required<FlowTurnDef> = {
       id: 'turn_1', order_index: 0, title: 'Review', description: 'Check the work', output_name: 'verdict', output_kind: 'Verdict',
+      wait_for_me: true, inputs: [{ mode: 'none', source: 'input' }, { mode: 'selected_fields', source: 'agent_0', fields: ['price'] }], allow_subflow: false,
       conversation_turns: 2, gate: { kind: 'approve_output', prompt: 'Ship it?' }, requires: ['turn_0'],
       app_tools: ['ask_agent', 'host_module_tool', 'plugin_tool'], optional: true, parallel_fan_out: false, conversations_allowed: true,
       skippable_when: 'input_is_spec', step_mode: 'standard', prerequisite_outputs: ['spec'], max_parallel_cards: 2, check_by: 'agent_1',
       max_check_retries: 1, protected_documents: ['docs/spec.md'], forbid_protected_doc_edits: true, allow_off_round_consults: true,
+      question_policy: 'always',
     };
     const settings: Required<FlowSettings> = {
       auto_resolve_gates: ['approve_card'], auto_answer_questions: true, max_rounds: 2, delivery_policy: 'AfterEachCard', commit_author_mode: 'UseGitConfig',
@@ -996,7 +1044,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       default_pins: [
         { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
       ],
+      repeat: FULL_REPEAT,
       definition_version: 2,
+      default_responder_agent_id: 'agt_lead',
+      question_policy: 'when_unclear',
+      max_questions_per_asking: 3,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1007,6 +1059,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+    // And the flow's chat default responder, which a save from the editor writes back to the file.
+    const withResponder = { ...sent, ui_meta: { ...sent.ui_meta, default_responder_agent_id: 'agt_lead' } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withResponder)) as unknown, 'FlowGraph').ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    const asking = { question_policy: 'never', max_questions_per_asking: 2 } as const;
+    const withAsking = { ...sent, ui_meta: { ...sent.ui_meta, ...asking } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withAsking)) as unknown, 'FlowGraph').ui_meta).toMatchObject(asking);
 
     // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
     expect(cloneTurnDef(turn)).toEqual(turn);
@@ -1034,6 +1092,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
     loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+    coordinator_commands: ['session_state', 'request_cards_step'],
   };
 
   it('parseAgentConfigFile keeps every key of AgentConfigFile and names the field it refuses', () => {
@@ -1043,6 +1102,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     for (const [key, bad] of [
       ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+      ['coordinator_commands', ['approve']],
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
     }
@@ -1128,7 +1188,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
-    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullAgent), 1);
+    // `fullAgent` sets every key, so it is a custom program: one may carry the key, empty only.
+    const importable = { ...fullAgent, coordinator_commands: [] };
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify(importable), 1);
     if (!imported.ok) throw new Error(imported.errors.join('; '));
     let posted: unknown = null;
     vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -1804,6 +1866,21 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
 
     const extracted = turnRoundFlowEngine.extractConfigFile(compiled);
     expect(extracted.code_nodes).toEqual([codeBinding]);
+    expect(codeNode?.kind).not.toHaveProperty('Code.data_fields');
+    expect(extracted.code_nodes?.[0]).not.toHaveProperty('data_fields');
+
+    // A code node that declares its fields keeps them through the parsers and both conversions.
+    const withFields: FlowConfigFile = {
+      ...config,
+      code_nodes: [{ ...codeBinding, data_fields: [{ name: 'ok', field_type: 'yes_no', required: true, description: 'Whether it went well' }] }],
+    };
+    const parsedConfig = parseFlowConfigFile(JSON.parse(JSON.stringify(withFields)) as unknown);
+    expect(parsedConfig.code_nodes).toEqual(withFields.code_nodes);
+    const compiledWithFields = turnRoundFlowEngine.compileConfigToGraph(parsedConfig);
+    const kindWithFields = compiledWithFields.nodes.find((n) => n.id === 'code-1')?.kind;
+    expect(kindWithFields).toHaveProperty('Code.data_fields', withFields.code_nodes?.[0]?.data_fields);
+    expect(parseNodeKind(JSON.parse(JSON.stringify(kindWithFields)) as unknown, 'kind')).toEqual(kindWithFields);
+    expect(turnRoundFlowEngine.extractConfigFile(compiledWithFields).code_nodes).toEqual(withFields.code_nodes);
   });
 
   it('FlowApiClient supports testRunCodeNode and markCodeNodeReviewed with NodeKind::Code decoding', async () => {

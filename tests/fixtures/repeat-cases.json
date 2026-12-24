@@ -1,0 +1,48 @@
+{
+  "about": "The rules of repeating rounds, run by flow-engine (repeat_problems, resolved_repeat, round_plan) and by their TypeScript twin. parse: what a FlowRepeat reads (ok) or refuses. problems: the problems of a repeat in this order: rounds, wait, the time limit, the token limit, a per-card step, the number of rules; field names the limit. resolve: a start's repeat replaces the flow's whole. plan: what a session runs.",
+  "bounds": {"max_rounds": 10000, "default_max_rounds": 100, "max_delay_secs": 86400, "break_rules_max": 20, "break_rule_reason_max_chars": 200, "stop_reason_max_chars": 500, "failed_rounds_in_a_row_max": 3, "default_kept_rounds": 200, "session_items_kept_rounds": 20},
+  "parse": [
+    {"repeat": {"mode": {"kind": "once"}}, "ok": true},
+    {"repeat": {"mode": {"kind": "rounds", "count": 5}, "delay_secs": 0}, "ok": true},
+    {"repeat": {"mode": {"kind": "until_stopped", "max_rounds": 20}, "delay_secs": 30, "on_failed_step": "go_on", "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round", "reason": "Rejected: {risk.findings}"}, {"when": "execution.stocks <= 0", "ends": "session", "reason": "Nothing left to sell."}], "max_duration_ms": 3600000, "max_tokens": 200000}, "ok": true},
+    {"repeat": {"mode": {"kind": "until_stopped"}}, "ok": false},
+    {"repeat": {"mode": {"kind": "until_stopped", "max_rounds": 0}}, "ok": false},
+    {"repeat": {"mode": {"kind": "rounds", "count": 0}}, "ok": false},
+    {"repeat": {"mode": {"kind": "rounds"}}, "ok": false},
+    {"repeat": {"mode": {"kind": "forever"}}, "ok": false},
+    {"repeat": {"delay_secs": 30}, "ok": false},
+    {"repeat": {"mode": {"kind": "once"}, "delay_secs": -1}, "ok": false},
+    {"repeat": {"mode": {"kind": "once"}, "rules": [{"when": "round >= 2", "ends": "flow"}]}, "ok": false}
+  ],
+  "problems": [
+    {"repeat": {"mode": {"kind": "once"}}, "has_per_card_step": false, "problems": []},
+    {"repeat": {"mode": {"kind": "until_stopped", "max_rounds": 20}, "delay_secs": 30, "on_failed_step": "go_on", "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round", "reason": "Rejected: {risk.findings}"}, {"when": "execution.stocks <= 0", "ends": "session", "reason": "Nothing left to sell."}], "max_duration_ms": 3600000, "max_tokens": 200000}, "has_per_card_step": false, "problems": []},
+    {"repeat": {"mode": {"kind": "rounds", "count": 10000}, "delay_secs": 86400, "rules": [{"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}]}, "has_per_card_step": false, "problems": []},
+    {"repeat": {"mode": {"kind": "rounds", "count": 10001}}, "has_per_card_step": false, "problems": [{"code": "repeat_rounds_too_many"}]},
+    {"repeat": {"mode": {"kind": "until_stopped", "max_rounds": 10001}}, "has_per_card_step": false, "problems": [{"code": "repeat_rounds_too_many"}]},
+    {"repeat": {"mode": {"kind": "once"}, "delay_secs": 86401}, "has_per_card_step": false, "problems": [{"code": "repeat_delay_too_long"}]},
+    {"repeat": {"mode": {"kind": "once"}, "max_duration_ms": 0}, "has_per_card_step": false, "problems": [{"code": "repeat_limit_zero", "field": "max_duration_ms"}]},
+    {"repeat": {"mode": {"kind": "once"}, "max_tokens": 0}, "has_per_card_step": false, "problems": [{"code": "repeat_limit_zero", "field": "max_tokens"}]},
+    {"repeat": {"mode": {"kind": "once"}}, "has_per_card_step": true, "problems": [{"code": "repeat_with_cards"}]},
+    {"repeat": {"mode": {"kind": "once"}, "rules": [{"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}]}, "has_per_card_step": false, "problems": [{"code": "break_rules_too_many"}]},
+    {"repeat": {"mode": {"kind": "rounds", "count": 20000}, "delay_secs": 90000, "max_duration_ms": 0, "max_tokens": 0, "rules": [{"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}, {"when": "round >= 2", "ends": "session"}]}, "has_per_card_step": true, "problems": [{"code": "repeat_rounds_too_many"}, {"code": "repeat_delay_too_long"}, {"code": "repeat_limit_zero", "field": "max_duration_ms"}, {"code": "repeat_limit_zero", "field": "max_tokens"}, {"code": "repeat_with_cards"}, {"code": "break_rules_too_many"}]}
+  ],
+  "sentences": {
+    "repeat_rounds_too_many": "A flow repeats at most 10,000 rounds.",
+    "repeat_delay_too_long": "The wait between rounds is at most 24 hours.",
+    "repeat_limit_zero": "A limit of 0 would stop the session before it starts. Leave it empty for no limit.",
+    "repeat_with_cards": "A flow with a step that runs once per card cannot repeat: its rounds already go on while cards are left.",
+    "break_rules_too_many": "A flow has at most 20 break rules."
+  },
+  "resolve": [
+    {"flow": null, "start": null, "resolved": null},
+    {"flow": {"mode": {"kind": "rounds", "count": 3}}, "start": null, "resolved": {"mode": {"kind": "rounds", "count": 3}}},
+    {"flow": null, "start": {"mode": {"kind": "once"}}, "resolved": {"mode": {"kind": "once"}}},
+    {"flow": {"mode": {"kind": "until_stopped", "max_rounds": 20}, "delay_secs": 30, "on_failed_step": "go_on", "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round", "reason": "Rejected: {risk.findings}"}, {"when": "execution.stocks <= 0", "ends": "session", "reason": "Nothing left to sell."}], "max_duration_ms": 3600000, "max_tokens": 200000}, "start": {"mode": {"kind": "rounds", "count": 2}}, "resolved": {"mode": {"kind": "rounds", "count": 2}}}
+  ],
+  "plan": [
+    {"repeat": {"mode": {"kind": "once"}}, "max_rounds": 1, "at_last": "Completed", "delay_ms": 0, "on_failed": "wait_for_me", "max_duration_ms": null, "max_tokens": null},
+    {"repeat": {"mode": {"kind": "rounds", "count": 5}, "delay_secs": 30}, "max_rounds": 5, "at_last": "Completed", "delay_ms": 30000, "on_failed": "wait_for_me", "max_duration_ms": null, "max_tokens": null},
+    {"repeat": {"mode": {"kind": "until_stopped", "max_rounds": 20}, "delay_secs": 30, "on_failed_step": "go_on", "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round", "reason": "Rejected: {risk.findings}"}, {"when": "execution.stocks <= 0", "ends": "session", "reason": "Nothing left to sell."}], "max_duration_ms": 3600000, "max_tokens": 200000}, "max_rounds": 20, "at_last": "StoppedAtLimit", "delay_ms": 30000, "on_failed": "go_on", "max_duration_ms": 3600000, "max_tokens": 200000}
+  ]
+}

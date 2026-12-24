@@ -1,6 +1,11 @@
 import type {
+  AgentAttribution,
+  AgentDecisionRecord,
   AssetKind,
   BoardColumn,
+  HarnessOverview,
+  FlowRepeat,
+  RepeatMode,
   RouteTarget,
   Session,
   SessionCard,
@@ -8,7 +13,19 @@ import type {
   SessionTurn,
   TurnOutputSpec,
   TurnStatus,
+  UserQuestion,
 } from '@prometheon/contracts';
+import { resolveRepeat } from '@prometheon/contracts';
+import { getModelsForProvider } from '@prometheon/domain';
+
+const SUMMARY_STRINGS = {
+  decidedForYou: 'Decided for you',
+  agentDecisions: 'Agent decisions & assumptions',
+  orchestrator: 'Orchestrator',
+  defaultTaken: 'Default taken',
+  defaultModel: 'default model',
+  leftToAgent: 'Left to the agent',
+} as const;
 
 /** An owner route as a picker shows it: the agent, and the tag that leads there. */
 export function ownerLabel(route: RouteTarget): string {
@@ -44,6 +61,53 @@ export function formatDurationCompact(ms: number): string {
     return `${String(seconds)} s`;
   }
   return `${String(minutes)} min ${String(seconds)} s`;
+}
+
+/**
+ * A running time as a clock (`0:40`, `1:03`, `1:02:03`), the one form of the card, the turn row,
+ * the node and the inspector: a count that ticks keeps its words and, in `tabular-nums`, its width.
+ */
+export function formatLiveElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1_000));
+  const hours = Math.floor(total / 3_600), minutes = Math.floor((total % 3_600) / 60);
+  const seconds = String(total % 60).padStart(2, '0');
+  return hours > 0 ? `${String(hours)}:${String(minutes).padStart(2, '0')}:${seconds}` : `${String(minutes)}:${seconds}`;
+}
+
+const LAST_ACTION_VALUE_CHARS = 60;
+const cutValue = (text: string): string => (text.length > LAST_ACTION_VALUE_CHARS ? `${text.slice(0, LAST_ACTION_VALUE_CHARS - 1)}…` : text);
+
+function firstString(value: unknown): string | null {
+  if (typeof value === 'string') return value.length > 0 ? value : null;
+  if (value === null || typeof value !== 'object') return null;
+  for (const inner of Object.values(value)) {
+    const found = firstString(inner);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * The last action in words, never raw JSON: a tool's name and, when its input is a JSON object,
+ * the first string in it, cut (`Read docs/brief.md`); a JSON input without one gives the name alone.
+ * A search reads with its pattern first (`Grep "todo" in src`). A line that is not JSON is kept as it is.
+ */
+export function formatLastAction(action: string): string {
+  const space = action.indexOf(' ');
+  const name = space < 0 ? action : action.slice(0, space), input = space < 0 ? '' : action.slice(space + 1).trim();
+  if (!input.startsWith('{') && !input.startsWith('[')) return action;
+  let value: string | null;
+  try {
+    const parsed: unknown = JSON.parse(input);
+    const fields = new Map<string, unknown>(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.entries(parsed) : []);
+    const pattern = fields.get('pattern') ?? fields.get('query'), where = fields.get('path');
+    if (typeof pattern === 'string' && pattern.length > 0) return `${name} "${cutValue(pattern)}"${typeof where === 'string' && where.length > 0 ? ` in ${cutValue(where)}` : ''}`;
+    value = Array.isArray(parsed) ? null : firstString(parsed);
+  } catch {
+    // The daemon cuts a long line, so its JSON may end early: the first quoted value is still there.
+    value = /^\{\s*"(?:[^"\\]|\\.)*"\s*:\s*"((?:[^"\\]|\\.)+)/.exec(input)?.[1] ?? null;
+  }
+  return value === null ? name : `${name} ${cutValue(value)}`;
 }
 
 export function formatTokensCompact(count: number): string {
@@ -113,11 +177,10 @@ interface StampParts {
   readonly seconds: number;
 }
 
-function stampParts(utcMs: number, local: boolean): StampParts {
+// Every time a person reads is in their own time zone: two screens never give two clock times for one moment.
+function stampParts(utcMs: number): StampParts {
   const d = new Date(utcMs);
-  return local
-    ? { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() }
-    : { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate(), hours: d.getUTCHours(), minutes: d.getUTCMinutes(), seconds: d.getUTCSeconds() };
+  return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() };
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
@@ -145,29 +208,18 @@ function formatDate(p: StampParts): string {
   }
 }
 
-function formatStamp(utcMs: number | null | undefined, local: boolean): string {
+/** A date and time, in local time; `—` when there is none. */
+export function formatDateTimeStamp(utcMs: number | null | undefined): string {
   if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
     return '—';
   }
-  const p = stampParts(utcMs, local);
+  const p = stampParts(utcMs);
   return `${formatDate(p)} at ${formatTime(p, false)}`;
 }
 
-export function formatDateTimeStamp(utcMs: number | null | undefined): string {
-  return formatStamp(utcMs, false);
-}
-
-/** The same stamp in the person's own time zone. */
-export function formatLocalDateTimeStamp(utcMs: number | null | undefined): string {
-  return formatStamp(utcMs, true);
-}
-
-export function formatClockTime(utcMs: number): string {
-  return formatTime(stampParts(utcMs, false), true);
-}
-
-export function formatTimelineTick(utcMs: number): string {
-  return formatTime(stampParts(utcMs, false), false);
+/** A clock time, in local time; without seconds for the ticks of a time axis. */
+export function formatClockTime(utcMs: number, withSeconds = true): string {
+  return formatTime(stampParts(utcMs), withSeconds);
 }
 
 export function formatRelativeTime(
@@ -254,6 +306,7 @@ export function formatSessionStatusDotClass(status: SessionStatus): string {
       return 'bg-status-warning';
     case 'Paused':
     case 'Pausing':
+    case 'BetweenRounds':
     case 'Stopped':
     case 'Cancelled':
       return 'bg-status-idle';
@@ -280,10 +333,58 @@ export function isSessionEnded(status: SessionStatus): boolean {
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
+    case 'BetweenRounds':
       return false;
     default:
       return status satisfies never;
   }
+}
+
+/** How many rounds a repeat runs at most. */
+export function repeatRoundCount(mode: RepeatMode): number {
+  switch (mode.kind) {
+    case 'once':
+      return 1;
+    case 'rounds':
+      return mode.count;
+    case 'until_stopped':
+      return mode.max_rounds;
+    default:
+      return mode satisfies never;
+  }
+}
+
+/** The repeat the session runs (the start's, else its flow's), only when it runs more than one round. */
+export function sessionRepeat(session: Session): FlowRepeat | null {
+  const snap = session.launch_snapshot;
+  const repeat = resolveRepeat(snap?.flow.repeat, snap?.repeat);
+  return repeat !== null && repeatRoundCount(repeat.mode) > 1 ? repeat : null;
+}
+
+/**
+ * Where and why the session stopped: "Stopped: {reason} · Round 3 · {step}"; null when nothing
+ * stopped it. The person's and a gate's reasons already say "Stopped". The reason is shown as the
+ * daemon sent it (masked and cut there).
+ */
+export function formatSessionStop(session: Session): string | null {
+  const stop = session.stop;
+  if (stop == null) return null;
+  const { cause } = stop;
+  let lead: string;
+  switch (cause.cause) {
+    case 'rule':
+    case 'limit':
+      lead = `Stopped: ${stop.reason}`;
+      break;
+    case 'user':
+    case 'gate':
+      lead = stop.reason;
+      break;
+    default:
+      lead = cause satisfies never;
+  }
+  const step = stop.turn_id == null ? undefined : session.turns.find((t) => t.id === stop.turn_id)?.title;
+  return [lead, `Round ${String(stop.round)}`, ...(step === undefined ? [] : [step])].join(' · ');
 }
 
 /**
@@ -368,7 +469,54 @@ export function formatAssetKindLabel(kind: AssetKind): string {
   }
 }
 
-export function buildSessionSummaryMarkdown(session: Session): string {
+export interface SessionSummaryExtra {
+  readonly questions?: readonly UserQuestion[] | undefined;
+  readonly decisions?: readonly AgentDecisionRecord[] | undefined;
+  readonly harnesses?: readonly HarnessOverview[] | undefined;
+}
+
+export function isDecidedForYouQuestion(question: UserQuestion): boolean {
+  return question.answered_by === 'orchestrator' || question.answered_by === 'default_fallback';
+}
+
+export function formatQuestionAnswerText(question: UserQuestion): string {
+  if (question.answer != null && question.answer.length > 0) {
+    return question.answer;
+  }
+  if (question.answer_mode === 'you_decide') {
+    return SUMMARY_STRINGS.leftToAgent;
+  }
+  return question.default_answer;
+}
+
+export function formatAgentAttribution(
+  attribution: AgentAttribution,
+  harnesses: readonly HarnessOverview[] = [],
+): string {
+  const modelId = attribution.model_id ?? null;
+  const modelLabel =
+    modelId !== null && modelId.length > 0
+      ? (getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === modelId)?.label ?? modelId)
+      : SUMMARY_STRINGS.defaultModel;
+  return `${attribution.agent_name} · ${attribution.harness_display_name} · ${modelLabel}`;
+}
+
+export function formatDecidedByLabel(
+  question: UserQuestion,
+  harnesses: readonly HarnessOverview[] = [],
+): string {
+  if (question.answered_by === 'orchestrator') {
+    return question.attribution != null
+      ? formatAgentAttribution(question.attribution, harnesses)
+      : SUMMARY_STRINGS.orchestrator;
+  }
+  return SUMMARY_STRINGS.defaultTaken;
+}
+
+export function buildSessionSummaryMarkdown(
+  session: Session,
+  extra?: SessionSummaryExtra,
+): string {
   const unfinishedCards: readonly SessionCard[] = session.cards.filter(
     (card) => card.column !== 'Done',
   );
@@ -378,6 +526,11 @@ export function buildSessionSummaryMarkdown(session: Session): string {
   const doneTurns: readonly SessionTurn[] = session.turns.filter(
     (turn) => turn.status === 'Done',
   );
+  const decidedQuestions: readonly UserQuestion[] = (extra?.questions ?? []).filter(
+    isDecidedForYouQuestion,
+  );
+  const decisions: readonly AgentDecisionRecord[] = extra?.decisions ?? [];
+  const harnesses: readonly HarnessOverview[] = extra?.harnesses ?? [];
 
   const lines: string[] = [
     `# ${session.title}`,
@@ -415,12 +568,37 @@ export function buildSessionSummaryMarkdown(session: Session): string {
     lines.push('- Nothing completed yet.');
   }
 
+  if (decidedQuestions.length > 0) {
+    lines.push('', `## ${SUMMARY_STRINGS.decidedForYou}`, '');
+    for (const question of decidedQuestions) {
+      const answer = formatQuestionAnswerText(question);
+      const attribution = formatDecidedByLabel(question, harnesses);
+      const reason = question.answer_reason?.trim() ?? '';
+      const tail = reason.length > 0 ? ` — ${reason}` : '';
+      lines.push(`- **${question.prompt_text}** → ${answer} (${attribution})${tail}`);
+    }
+  }
+
+  if (decisions.length > 0) {
+    lines.push('', `## ${SUMMARY_STRINGS.agentDecisions}`, '');
+    for (const decision of decisions) {
+      const rationale = decision.rationale?.trim() ?? '';
+      lines.push(rationale.length > 0 ? `- ${decision.summary} — ${rationale}` : `- ${decision.summary}`);
+    }
+  }
+
   return lines.join('\n');
 }
 
-export function buildSessionSummaryText(session: Session): string {
+export function buildSessionSummaryText(
+  session: Session,
+  extra?: SessionSummaryExtra,
+): string {
   const doneCards = session.cards.filter((card) => card.column === 'Done');
   const doneTurns = session.turns.filter((turn) => turn.status === 'Done');
+  const decidedQuestions = (extra?.questions ?? []).filter(isDecidedForYouQuestion);
+  const decisions = extra?.decisions ?? [];
+  const harnesses = extra?.harnesses ?? [];
 
   const lines: string[] = [
     session.title,
@@ -438,6 +616,25 @@ export function buildSessionSummaryText(session: Session): string {
         : `* ${turn.title}: Completed (no output required)`,
     ),
   ];
+
+  if (decidedQuestions.length > 0) {
+    lines.push('', `${SUMMARY_STRINGS.decidedForYou}:`);
+    for (const question of decidedQuestions) {
+      const answer = formatQuestionAnswerText(question);
+      const attribution = formatDecidedByLabel(question, harnesses);
+      const reason = question.answer_reason?.trim() ?? '';
+      const tail = reason.length > 0 ? ` — ${reason}` : '';
+      lines.push(`* ${question.prompt_text} -> ${answer} (${attribution})${tail}`);
+    }
+  }
+
+  if (decisions.length > 0) {
+    lines.push('', `${SUMMARY_STRINGS.agentDecisions}:`);
+    for (const decision of decisions) {
+      const rationale = decision.rationale?.trim() ?? '';
+      lines.push(rationale.length > 0 ? `* ${decision.summary} — ${rationale}` : `* ${decision.summary}`);
+    }
+  }
 
   return lines.join('\n');
 }

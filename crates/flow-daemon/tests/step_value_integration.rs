@@ -22,10 +22,15 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AppetiteChoice, CardExecutionState, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
-    HarnessDetection, HarnessId, LoginState, Session, SessionCheckpoint,
+    AgentConfigFile, AgentId, AppetiteChoice, CardExecutionState, CliProviderDetector,
+    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, OutputContract,
+    Session, SessionCheckpoint, SessionStatus,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    session_driver::{node_is_disabled, step_value_node},
+    start_daemon_with_detector,
+};
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -310,4 +315,279 @@ async fn a_checker_verdict_is_read_from_its_answer() -> TestResult {
     let check = got?;
     assert!(check.passed, "{check:?}");
     Ok(())
+}
+
+#[test]
+fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatches_are_listed()
+-> TestResult {
+    let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
+    let mut agents = std::collections::BTreeMap::<AgentId, OutputContract>::new();
+    for entry in std::fs::read_dir(defs.join("agents"))? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            let cfg: AgentConfigFile = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            agents.insert(cfg.agent_id, cfg.output_contract);
+        }
+    }
+    let mut flow_paths: Vec<_> = std::fs::read_dir(defs.join("flows"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    flow_paths.sort();
+
+    let (mut all_steps, mut id_mismatches) = (Vec::new(), Vec::new());
+    for path in &flow_paths {
+        let flow: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+        let mut steps = flow.turns.clone();
+        steps.sort_by_key(|s| s.order_index);
+        for step in &steps {
+            let right = step_value_node(&graph, step, &agents, &node_is_disabled)
+                .ok_or_else(|| format!("{}/{}: no value node", flow.flow_id, step.id))?
+                .id
+                .as_str();
+            let mut ids: Vec<&str> = (graph.nodes.iter())
+                .filter(|n| {
+                    n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+                        && !node_is_disabled(n)
+                })
+                .map(|n| n.id.as_str())
+                .collect();
+            ids.sort_unstable();
+            let by_id = ids.last().copied().unwrap_or_default();
+            if by_id != right {
+                id_mismatches.push(format!("{}/{}: {by_id} -> {right}", flow.flow_id, step.id));
+            }
+            all_steps.push(format!("{}/{} -> {right}", flow.flow_id, step.id));
+        }
+    }
+
+    assert_eq!(
+        all_steps,
+        [
+            "flw_single_agent/turn_1_work -> worker",
+            "tpl_bounded_loop/turn_1_iterate -> harness-loop-body",
+            "tpl_bounded_loop/turn_2_summary -> harness-exit",
+            "tpl_code_qa_loop/turn_1_design -> agent-architect",
+            "tpl_code_qa_loop/turn_2_verify -> agent-qa",
+            "tpl_code_qa_loop/turn_3_docs -> agent-writer",
+            "tpl_direct_cli_harness/turn_1_exec -> agent-antigravity",
+            "tpl_nano_banana_studio/turn_1_brief -> agent-pm",
+            "tpl_nano_banana_studio/turn_2_studio -> agent-qa",
+            "tpl_nano_banana_studio/turn_3_integrate -> agent-frontend-dev",
+            "tpl_parallel_fanout/turn_1_branches -> harness-branch-a",
+            "tpl_research_report/turn_1_gather -> agent-researcher",
+            "tpl_research_report/turn_2_verify -> agent-reviewer",
+            "tpl_research_report/turn_3_report -> agent-writer",
+            "tpl_review_my_code/turn_1_audit -> agent-reviewer",
+            "tpl_review_my_code/turn_2_report -> agent-writer",
+            "tpl_small_fix/turn_1_plan -> agent-fix-planner",
+            "tpl_small_fix/turn_2_implement -> agent-reviewer",
+            "tpl_small_fix/turn_3_summary -> agent-writer",
+            "tpl_software_factory/turn_1_spec -> agent-architect",
+            "tpl_software_factory/turn_2_plan -> agent-pm",
+            "tpl_software_factory/turn_3_impl -> agent-qa",
+            "tpl_software_factory/turn_4_assets -> agent-review-gate",
+            "tpl_software_factory/turn_5_ship -> agent-qa-int",
+        ]
+    );
+    // The 8 of 24 steps where sorting by node id named another node, with the right node.
+    assert_eq!(
+        id_mismatches,
+        [
+            "tpl_bounded_loop/turn_1_iterate: loop-controller -> harness-loop-body",
+            "tpl_code_qa_loop/turn_2_verify: verify-loop -> agent-qa",
+            "tpl_nano_banana_studio/turn_2_studio: asset-loop -> agent-qa",
+            "tpl_parallel_fanout/turn_1_branches: harness-branch-b -> harness-branch-a",
+            "tpl_small_fix/turn_2_implement: fix-loop -> agent-reviewer",
+            "tpl_software_factory/turn_1_spec: agent-qa-spec -> agent-architect",
+            "tpl_software_factory/turn_3_impl: impl-router -> agent-qa",
+            "tpl_software_factory/turn_5_ship: int-loop -> agent-qa-int",
+        ]
+    );
+
+    // Matching declared kind wins (first by flow node order); loops, routers and off nodes never give it.
+    let ag = |id: &str, aid: &str, kind: &str, y: i32| json!({"node_id": id, "label": id, "agent_id": aid, "output_kind": kind, "turn_id": "s1", "position": {"x": 1, "y": y}});
+    let edge = |id: &str, from: &str, fp: &str, to: &str, tp: &str| json!({"id": id, "from_node": from, "from_port": fp, "to_node": to, "to_port": tp, "kind": "Forward", "interaction": "OutputHandoff"});
+    let multi: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_tie", "name": "tie", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s1", "order_index": 1, "title": "S1", "description": "", "output_kind": "Cards"}],
+        "inputs": [],
+        "agents": [ag("z_verdict", "agt_starter_qa", "Verdict", 0), ag("m_cards_1", "agt_starter_pm", "Cards", 1), ag("y_cards_2", "agt_starter_pm", "Cards", 2)],
+        "loops": [{"node_id": "zz_loop", "label": "L", "turn_id": "s1", "member_node_ids": ["z_verdict"],
+            "policy": {"max_iterations": 2, "break_on_quota_warning": false, "until_data": []}, "position": {"x": 2, "y": 0}}],
+        "routers": [{"node_id": "zz_router", "label": "R", "turn_id": "s1", "routes": [], "position": {"x": 3, "y": 0}}],
+        "connections": [
+            edge("e1", "start", "out", "z_verdict", "prompt"),
+            edge("e2", "start", "out", "m_cards_1", "prompt"),
+            edge("e3", "start", "out", "y_cards_2", "prompt"),
+            edge("e4", "y_cards_2", "result", "zz_router", "in"),
+        ],
+    }))?;
+    let multi_graph = TurnRoundFlowEngine.compile_config_to_graph(&multi)?;
+    let s1 = multi.turns.first().ok_or("no s1")?;
+    let pick = |off: &[&str]| {
+        step_value_node(&multi_graph, s1, &agents, &|n| off.contains(&n.id.as_str()))
+            .map(|n| n.id.as_str())
+    };
+    assert_eq!(pick(&[]), Some("m_cards_1"));
+    assert_eq!(pick(&["m_cards_1"]), Some("y_cards_2"));
+    assert_eq!(pick(&["m_cards_1", "y_cards_2"]), Some("z_verdict"));
+    assert_eq!(pick(&["m_cards_1", "y_cards_2", "z_verdict"]), None);
+    Ok(())
+}
+
+async fn run_to_end(d: &RunningDaemon, root: &Path, req: Value) -> TestResult<Session> {
+    let (st, body) = send(d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let sid = body["id"].as_str().ok_or("no session id")?;
+    let s = wait_until(d, root, sid, |s, _| {
+        matches!(
+            s.status,
+            SessionStatus::Completed | SessionStatus::Failed | SessionStatus::NeedsYou
+        )
+        .then(|| s.clone())
+    })
+    .await?;
+    assert_eq!(s.status, SessionStatus::Completed, "{:?}", s.turns);
+    Ok(s)
+}
+
+#[tokio::test]
+async fn a_shipped_flow_ending_a_step_in_two_agents_hands_the_next_step_and_summary_the_right_ones_value()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, cli, dir) = (root.join("ws"), root.join("claude"), root.display());
+    std::fs::create_dir_all(&ws)?;
+    for (name, text) in [
+        ("reviewer.jsonl", "approved\nFROM-REVIEWER-AUDIT"),
+        ("qa.jsonl", "approved\nFROM-QA-AUDIT"),
+        ("writer.jsonl", "# Review Report\nDistilled findings."),
+        (
+            "cards1.jsonl",
+            r#"[{"code":"K-1","title":"First","brief":"From first Cards node"}]"#,
+        ),
+        (
+            "cards2.jsonl",
+            r#"[{"code":"K-2","title":"Second","brief":"From second Cards node"}]"#,
+        ),
+        ("done.jsonl", "done"),
+    ] {
+        std::fs::write(root.join(name), claude_stream(text))?;
+    }
+    let script = format!(
+        "#!/bin/sh\np=$(cat)\ncase \"$p\" in\n\
+         *'security and architecture audit'*) printf '%s\\n' \"$p\" >> '{dir}/reviewer.log'; exec cat '{dir}/reviewer.jsonl' ;;\n\
+         *'audit of edge cases'*) printf '%s\\n' \"$p\" >> '{dir}/qa.log'; exec cat '{dir}/qa.jsonl' ;;\n\
+         *'Distill the audit findings'*) printf '%s\\n' \"$p\" > '{dir}/writer.prompt'; exec cat '{dir}/writer.jsonl' ;;\n\
+         *MAKE_CARDS_ONE*) exec cat '{dir}/cards1.jsonl' ;;\n\
+         *MAKE_CARDS_TWO*) exec cat '{dir}/cards2.jsonl' ;;\n\
+         *SIDE_VERDICT_LAST_ID*) exec cat '{dir}/qa.jsonl' ;;\n\
+         *) exec cat '{dir}/done.jsonl' ;;\nesac\n"
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let cfg = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(cfg), Arc::new(FakeClaude(cli))).await?;
+    let outcome = async {
+        let (st, project) = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "P", "description": "", "root_path": ws}),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED, "{project}");
+
+        // Shipped `tpl_review_my_code`: `turn_1_audit` ends in `agent-reviewer` and `agent-qa`.
+        // Both run; `agent-reviewer` (first in flow node order) feeds Summary and `turn_2_report`.
+        let s = run_to_end(
+            &d,
+            &root,
+            json!({"project_id": project["id"], "flow_id": "tpl_review_my_code", "title": "Audit",
+                "brief": "Audit workspace", "yolo_enabled": true, "turns": [], "delivery_policy": "Manual"}),
+        )
+        .await?;
+        assert!(!std::fs::read_to_string(root.join("reviewer.log"))?.is_empty());
+        assert!(!std::fs::read_to_string(root.join("qa.log"))?.is_empty());
+        let summary = &s.turns[0].outputs.first().ok_or("no audit output")?.summary;
+        assert!(
+            summary.contains("FROM-REVIEWER-AUDIT") && !summary.contains("FROM-QA-AUDIT"),
+            "{summary}"
+        );
+        let writer_prompt = std::fs::read_to_string(root.join("writer.prompt"))?;
+        assert!(
+            writer_prompt.contains("FROM-REVIEWER-AUDIT")
+                && !writer_prompt.contains("FROM-QA-AUDIT")
+                && !writer_prompt.contains("session_id"),
+            "{writer_prompt}"
+        );
+
+        // `Cards` step ending in three agents (`z_side` Verdict sorting last by id, `a_cards`
+        // Cards first, `b_cards` Cards second): contract check and cards read `a_cards`, and
+        // when `a_cards` is off (`disabled_node_ids`), `b_cards` gives the step's value instead.
+        let ag = |id: &str, aid: &str, kind: &str, prompt: &str, y: i32| {
+            json!({"node_id": id, "label": id, "agent_id": aid, "output_kind": kind,
+                "overrides": {"main_prompt": prompt}, "turn_id": "s_plan", "position": {"x": 1, "y": y}})
+        };
+        let edge = |id: &str, to: &str| {
+            json!({"id": id, "from_node": "start", "from_port": "out", "to_node": to,
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+        };
+        let cards_flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_cards_kind", "name": "cards kind", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "s_plan", "order_index": 1, "title": "Plan", "description": "", "output_kind": "Cards"}],
+            "inputs": [], "loops": [],
+            "agents": [
+                ag("z_side", "agt_starter_qa", "Verdict", "SIDE_VERDICT_LAST_ID", 0),
+                ag("a_cards", "agt_starter_pm", "Cards", "MAKE_CARDS_ONE", 1),
+                ag("b_cards", "agt_starter_architect", "Cards", "MAKE_CARDS_TWO", 2),
+            ],
+            "connections": [edge("e1", "z_side"), edge("e2", "a_cards"), edge("e3", "b_cards")],
+        }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&cards_flow)?)?;
+        let (st, body) = send(&d, Method::POST, "/api/flows", graph).await?;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+
+        let s_all = run_to_end(
+            &d,
+            &root,
+            json!({"project_id": project["id"], "flow_id": "flw_cards_kind", "title": "Cards 1",
+                "brief": "Plan", "yolo_enabled": true, "turns": [], "delivery_policy": "Manual"}),
+        )
+        .await?;
+        assert_eq!(
+            s_all.cards.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(),
+            ["K-1"]
+        );
+
+        let s_off = run_to_end(
+            &d,
+            &root,
+            json!({"project_id": project["id"], "flow_id": "flw_cards_kind", "title": "Cards 2",
+                "brief": "Plan", "yolo_enabled": true, "turns": [],
+                "disabled_node_ids": ["a_cards"], "delivery_policy": "Manual"}),
+        )
+        .await?;
+        assert_eq!(
+            s_off.cards.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(),
+            ["K-2"]
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
 }

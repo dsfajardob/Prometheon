@@ -25,7 +25,7 @@ pub struct StepGateDef {
 
 /// How a flow runs as a session. In a flow file every field is optional and a missing field
 /// means "not set here". In a session's events the settings are resolved: every field is
-/// present except `max_rounds`, where a missing value means there is no limit, and an empty
+/// present except `max_rounds`, where a missing value means one round, and an empty
 /// `auto_resolve_gates` means no gate resolves by itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowSettings {
@@ -35,7 +35,9 @@ pub struct FlowSettings {
     /// Let an agent of the flow answer questions meant for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_answer_questions: Option<bool>,
-    /// How many rounds the session may run before it stops and asks.
+    /// The most rounds a session runs while cards are left (it counts only for a flow with a
+    /// per-card step); at the cap the session ends `StoppedAtLimit` and asks nothing. Missing
+    /// means one round. A flow that repeats takes its rounds from `FlowConfigFile::repeat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

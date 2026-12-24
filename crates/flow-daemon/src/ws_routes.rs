@@ -20,8 +20,8 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::{Router, response::Response, routing::get};
 use flow_contracts::{
-    EphemeralEvent, EventFilter, EventPayload, EventStore, SessionEvent, SessionId, StoredEvent,
-    WsClientCommand, now_utc_ms,
+    AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EphemeralPayload, EventFilter,
+    EventPayload, EventStore, SessionEvent, SessionId, StoredEvent, WsClientCommand, now_utc_ms,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,7 @@ use tokio::sync::{
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::attention_watch::{AttentionReceiver, AttentionWatch};
 use crate::error::Spec002ApiError;
 use crate::event_store::{
     EventRecvOutcome, InvocationDeltaSnapshot, LagAwareReceiver, MAX_SUBSCRIBER_LAG_EVENTS,
@@ -49,6 +50,12 @@ const GLOBAL_SESSION_KINDS: &str = "session_started,settings_changed,session_pau
 session_paused,session_resumed,session_finished,session_reopened,round_started,turn_started,\
 turn_finished,turn_held,turn_skipped,turn_progress,gate_opened,gate_resolved,limit_reached,\
 limit_hit,limit_cleared";
+/// The stored session events that can change "Needs you" and poke its watch (never a run
+/// event, progress or output).
+const ATTENTION_KINDS: &str = "session_started,session_paused,session_resumed,session_finished,\
+session_reopened,turn_started,turn_finished,turn_held,turn_skipped,gate_opened,gate_resolved,\
+card_moved,question_asked,question_answered,delivery_finished,appetite_exceeded,\
+breakpoint_reached,breakpoint_resolved,limit_hit,limit_cleared";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct WsCursorQuery {
@@ -56,6 +63,14 @@ pub struct WsCursorQuery {
     pub since_seq: u64,
     #[serde(default)]
     pub tail: bool,
+    /// `/ws/global` only: also send `attention.changed` frames (`attention=1`).
+    #[serde(default, deserialize_with = "query_flag")]
+    pub attention: bool,
+}
+
+/// A flag of a query string: `1` or `true`.
+fn query_flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    Ok(matches!(String::deserialize(de)?.as_str(), "1" | "true"))
 }
 
 pub fn ws_router() -> Router<AppState> {
@@ -72,9 +87,13 @@ const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
 /// Pure predicate selecting session-level status, turn, gate, and limit events for `/ws/global`.
 #[must_use]
 pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
+    has_session_kind(stored, GLOBAL_SESSION_KINDS)
+}
+
+fn has_session_kind(stored: &StoredEvent, kinds: &str) -> bool {
     event_kind_label(&stored.payload)
         .strip_prefix("session.")
-        .is_some_and(|k| GLOBAL_SESSION_KINDS.split(',').any(|allowed| allowed == k))
+        .is_some_and(|k| kinds.split(',').any(|allowed| allowed == k))
 }
 
 fn is_inv_finished(stored: &StoredEvent, target: &str) -> bool {
@@ -352,6 +371,14 @@ where
                 }
             }
             cursor = cursor.max(watermark);
+            // Once, after the last replayed event: the running read covers every start before it.
+            let done = EphemeralEvent {
+                session_id: Some(sid.clone()),
+                ..EphemeralEvent::new(now_utc_ms(), String::new(), EphemeralPayload::ReplayDone)
+            };
+            if !send_json(&mut ws_tx, &done).await {
+                return;
+            }
         }
         SingleStoreMode::Invocation { id, has_inv_row } => {
             let (saw_any, saw_fin) = if sub.tail {
@@ -509,6 +536,7 @@ struct GlobalAttachedStore {
 struct GlobalHub {
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
+    attention: Arc<AttentionWatch>,
     since_seq: u64,
     tail: bool,
     attached: HashMap<PathBuf, GlobalAttachedStore>,
@@ -571,6 +599,7 @@ impl GlobalHub {
                 },
             );
             let (tx, superseded) = (self.tx.clone(), store.superseded());
+            let attention = Arc::clone(&self.attention);
             self.tasks.spawn(async move {
                 loop {
                     tokio::select! {
@@ -580,6 +609,10 @@ impl GlobalHub {
                         }
                         out = rx.recv() => match out {
                             EventRecvOutcome::Event(ev) => {
+                                // Poke site 1: a stored event that can change "Needs you".
+                                if has_session_kind(&ev, ATTENTION_KINDS) {
+                                    attention.poke();
+                                }
                                 if is_global_stream_event(&ev) && tx.send((root.clone(), Some(Ok(ev)))).await.is_err() {
                                     return;
                                 }
@@ -593,6 +626,10 @@ impl GlobalHub {
                     }
                 }
             });
+            // A store attached late was replayed, not relayed: what it holds may be new.
+            if !initial {
+                self.attention.poke();
+            }
         }
         true
     }
@@ -604,10 +641,20 @@ async fn ws_global_events(
     ws: WebSocketUpgrade,
 ) -> Result<Response, Spec002ApiError> {
     let (db, workspaces) = (state.db.clone(), Arc::clone(&state.workspaces));
+    let attention = Arc::clone(&state.attention);
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
-        drive_global_stream(tx, rx, db, workspaces, query)
+        drive_global_stream(tx, rx, db, workspaces, query, attention)
     }))
+}
+
+/// The next snapshot published to `rx`; never, without one.
+async fn attention_changed(rx: &mut Option<AttentionReceiver>) -> Option<Arc<AttentionSnapshot>> {
+    let Some(rx) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    rx.changed().await.ok()?;
+    rx.borrow_and_update().clone()
 }
 
 async fn drive_global_stream<Tx, Rx, E>(
@@ -616,6 +663,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
     query: WsCursorQuery,
+    attention: Arc<AttentionWatch>,
 ) where
     Tx: Sink<Message, Error = E> + Unpin,
     Rx: Stream<Item = Result<Message, E>> + Unpin,
@@ -624,6 +672,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     let mut hub = GlobalHub {
         db,
         workspaces,
+        attention,
         since_seq: query.since_seq,
         tail: query.tail,
         attached: HashMap::new(),
@@ -633,6 +682,7 @@ async fn drive_global_stream<Tx, Rx, E>(
     if !hub.sync(true, &mut ws_tx).await {
         return;
     }
+    let mut frames = query.attention.then(|| hub.attention.subscribe());
     let mut tick = tokio::time::interval(GLOBAL_DISCOVERY_INTERVAL);
     loop {
         let mut resync = false;
@@ -659,6 +709,12 @@ async fn drive_global_stream<Tx, Rx, E>(
                 Some((_, None)) => resync = true,
                 None => {}
             },
+            Some(snapshot) = attention_changed(&mut frames) => {
+                let frame = AttentionChangedFrame::new(now_utc_ms(), (*snapshot).clone());
+                if !send_json(&mut ws_tx, &frame).await {
+                    return;
+                }
+            }
             _ = tick.tick() => resync = true,
         }
         if resync && !hub.sync(false, &mut ws_tx).await {
@@ -791,6 +847,24 @@ mod tests {
             serde_json::from_str::<StoredEvent>(first_txt.as_str())?.seq,
             2
         );
+        // The replay is over: said once, before any live event.
+        let Some(Message::Text(done_txt)) = out_rx.recv().await else {
+            return Err("expected the end of the replay".into());
+        };
+        let done: EphemeralEvent = serde_json::from_str(done_txt.as_str())?;
+        assert_eq!(
+            (
+                done.seq,
+                done.invocation_id.as_str(),
+                done.session_id.as_ref()
+            ),
+            (0, "", Some(&sid))
+        );
+        assert_eq!(done.payload, EphemeralPayload::ReplayDone);
+        assert_eq!(
+            serde_json::from_str::<Value>(done_txt.as_str())?["payload"],
+            serde_json::json!({"type": "replay_done"})
+        );
 
         let mut hidden = EphemeralEvent::new(
             101,
@@ -826,9 +900,10 @@ mod tests {
         };
         let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
         assert_eq!(catchup.seq, 0);
+        // The answer to a follow says it is the whole text so far; the live delta below does not.
         assert_eq!(
             catchup.payload,
-            EphemeralPayload::TextDelta {
+            EphemeralPayload::TextSoFar {
                 text: "buffered still_hidden ".to_owned()
             }
         );
@@ -883,6 +958,35 @@ mod tests {
 
         drop(in_tx);
         driver.await?;
+
+        // A subscriber that tails replays nothing and hears at once that the replay is over.
+        let (tail_tx, mut tail_rx) = mpsc::unbounded_channel();
+        let (tail_in_tx, tail_in_rx) = mpsc::unbounded_channel::<Message>();
+        let tail_sub = SingleStoreSub {
+            mode: SingleStoreMode::Session(sid.clone()),
+            since_seq: 0,
+            tail: true,
+            snap: None,
+            durable_rx: store.subscribe_lag_aware(),
+            ephemeral_rx: store.subscribe_ephemeral(),
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        let tail_driver = tokio::spawn(drive_single_store_stream(
+            ChannelSink(tail_tx),
+            ChannelStream(tail_in_rx),
+            tail_sub,
+        ));
+        let Some(Message::Text(tail_first)) = tail_rx.recv().await else {
+            return Err("expected the end of the replay at once".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<EphemeralEvent>(tail_first.as_str())?.payload,
+            EphemeralPayload::ReplayDone
+        );
+        drop(tail_in_tx);
+        tail_driver.await?;
 
         let mut tx = ws_db.pool().begin().await?;
         for _ in 0..10_005 {
@@ -960,6 +1064,11 @@ mod tests {
             event_store: Arc::clone(&store),
         };
         drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub).await;
+        // The store holds nothing to replay: the end of the replay comes at once, then the lag.
+        let Some(Message::Text(done)) = out_rx.recv().await else {
+            return Err("expected the end of the replay".into());
+        };
+        assert!(done.as_str().contains(r#""type":"replay_done""#), "{done}");
         let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
             return Err("expected live 1013 close frame".into());
         };
@@ -1131,6 +1240,17 @@ mod tests {
         };
         assert!(is_global_stream_event(&keep));
         assert!(!is_global_stream_event(&skip));
+        // A round's start reaches the global stream but changes nothing that waits.
+        let round = StoredEvent {
+            payload: EventPayload::Session(SessionEvent::RoundStarted { round: 2 }),
+            ..keep.clone()
+        };
+        let pokes = |ev: &StoredEvent| has_session_kind(ev, ATTENTION_KINDS);
+        assert_eq!(
+            (pokes(&keep), pokes(&skip), pokes(&round)),
+            (true, false, false)
+        );
+        assert!(is_global_stream_event(&round));
     }
 
     #[tokio::test]
@@ -1185,7 +1305,9 @@ mod tests {
             WsCursorQuery {
                 since_seq: 50,
                 tail: false,
+                attention: false,
             },
+            Arc::default(),
         ));
 
         // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:

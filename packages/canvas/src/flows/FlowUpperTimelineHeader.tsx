@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { describeNodeAgent } from '@prometheon/contracts';
+import { describeNodeAgent, stepNameRefusal, stepWaitsForMe } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowNode,
@@ -33,6 +33,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
 import { useStepHoverStore } from './stepHoverStore';
 
@@ -200,18 +201,22 @@ function describeStepRuns(
   return lines;
 }
 
+/** A gate after the step, or with `waits` the stop before a step that waits for the person. */
 function TimelineGateDiamond(props: {
   readonly turn: FlowTurnDef;
   readonly className?: string | undefined;
+  readonly waits?: boolean | undefined;
 }): ReactElement | null {
-  const { turn, className = 'mx-1' } = props;
-  if (turn.gate == null) return null;
-  const prompt = turn.gate.prompt?.trim() ?? '';
-  const title = prompt.length > 0 ? `Gate (${turn.gate.kind}): ${prompt}` : `Gate: ${turn.gate.kind}`;
+  const { turn, className = 'mx-1', waits = false } = props;
+  if (waits ? !stepWaitsForMe(turn) : turn.gate == null || turn.gate.kind === 'pre_turn_wait_for_me') return null;
+  const prompt = turn.gate?.prompt?.trim() ?? '';
+  const title = waits
+    ? `Wait for me: the session stops before ${turn.title} until you say Continue`
+    : prompt.length > 0 ? `Gate (${turn.gate?.kind ?? ''}): ${prompt}` : `Gate: ${turn.gate?.kind ?? ''}`;
   return (
     <span
-      data-testid={`timeline-gate-diamond-${turn.id}`}
-      data-gate-kind={turn.gate.kind}
+      data-testid={`timeline-${waits ? 'wait' : 'gate'}-diamond-${turn.id}`}
+      data-gate-kind={waits ? 'wait_for_me' : turn.gate?.kind}
       title={title}
       className={`relative inline-flex size-4 shrink-0 items-center justify-center ${className}`}
     >
@@ -225,15 +230,18 @@ function StepRail(props: {
   readonly tone?: 'default' | 'done' | undefined;
   readonly withArrow?: boolean | undefined;
   readonly gateTurn?: FlowTurnDef | undefined;
+  /** The step after the rail: its Wait for me stop sits here, before it starts. */
+  readonly waitTurn?: FlowTurnDef | undefined;
 }): ReactElement {
-  const { tone = 'default', withArrow = true, gateTurn } = props;
+  const { tone = 'default', withArrow = true, gateTurn, waitTurn } = props;
   const lineClass = tone === 'done' ? 'bg-status-success/70' : 'bg-border-strong';
   const arrowClass = tone === 'done' ? 'text-status-success' : 'text-muted-foreground/70';
-  const hasGate = gateTurn?.gate != null;
+  const hasGate = (gateTurn?.gate != null && gateTurn.gate.kind !== 'pre_turn_wait_for_me') || (waitTurn !== undefined && stepWaitsForMe(waitTurn));
   return (
     <span aria-hidden={hasGate ? undefined : true} className="flex min-w-6 max-w-24 flex-1 items-center">
       <span className={`h-px min-w-0 flex-1 transition-colors ${lineClass}`} />
-      {hasGate && gateTurn !== undefined ? <TimelineGateDiamond turn={gateTurn} /> : null}
+      {gateTurn !== undefined ? <TimelineGateDiamond turn={gateTurn} /> : null}
+      {waitTurn !== undefined ? <TimelineGateDiamond turn={waitTurn} waits /> : null}
       {hasGate ? <span className={`h-px min-w-1 flex-1 transition-colors ${lineClass}`} /> : null}
       {withArrow ? <ChevronRight className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`} /> : null}
     </span>
@@ -277,6 +285,23 @@ export function FlowUpperTimelineHeader(
   const [previewAnchor, setPreviewAnchor] = useState<StepPreviewAnchor | null>(
     null,
   );
+  // Rename in place: the step's title becomes a field; its refusal floats under it like the preview.
+  const [renaming, setRenaming] = useState<
+    (StepPreviewAnchor & { readonly draft: string; readonly error: string | null }) | null
+  >(null);
+  const skipRenameBlurRef = useRef<boolean>(false);
+  const focusStepIdRef = useRef<string | null>(null);
+  const renameErrorId = useId();
+
+  // After a move or a rename the step keeps the focus, wherever its button now sits.
+  useLayoutEffect(() => {
+    const stepId = focusStepIdRef.current;
+    if (stepId === null) return;
+    focusStepIdRef.current = null;
+    railRef.current?.querySelectorAll<HTMLButtonElement>('button[data-step-node="true"]').forEach((button) => {
+      if (button.dataset.stepId === stepId) button.focus();
+    });
+  });
 
   const sortedTurns = useMemo<readonly FlowTurnDef[]>(() => {
     const turns = flowUiMeta?.turns ?? [];
@@ -488,7 +513,7 @@ export function FlowUpperTimelineHeader(
     };
   }, []);
 
-  const openStepPreview = (stepId: string, element: HTMLElement): void => {
+  const anchorLeft = (element: HTMLElement): number => {
     const rootRect = rootRef.current?.getBoundingClientRect();
     const stepRect = element.getBoundingClientRect();
     const rawLeft = rootRect !== undefined ? stepRect.left - rootRect.left : 0;
@@ -499,10 +524,11 @@ export function FlowUpperTimelineHeader(
             rootRect.width - STEP_PREVIEW_WIDTH_PX - STEP_PREVIEW_EDGE_GAP_PX,
           )
         : rawLeft;
-    setPreviewAnchor({
-      stepId,
-      left: Math.min(Math.max(STEP_PREVIEW_EDGE_GAP_PX, rawLeft), maxLeft),
-    });
+    return Math.min(Math.max(STEP_PREVIEW_EDGE_GAP_PX, rawLeft), maxLeft);
+  };
+
+  const openStepPreview = (stepId: string, element: HTMLElement): void => {
+    setPreviewAnchor({ stepId, left: anchorLeft(element) });
     useStepHoverStore.getState().setHoveredStepId(stepId);
   };
 
@@ -517,6 +543,44 @@ export function FlowUpperTimelineHeader(
   const dismissStepPreview = (): void => {
     setPreviewAnchor(null);
     useStepHoverStore.getState().setHoveredStepId(null);
+  };
+
+  const otherStepNames = (stepId: string): string[] =>
+    sortedTurns.filter((other) => other.id !== stepId).map((other) => other.title);
+
+  // A name an older flow kept against the rule says why at once.
+  const beginRename = (turn: FlowTurnDef, element: HTMLElement): void => {
+    skipRenameBlurRef.current = false;
+    dismissStepPreview();
+    setRenaming({ stepId: turn.id, left: anchorLeft(element), draft: turn.title, error: stepNameRefusal(turn.title, otherStepNames(turn.id)) });
+  };
+
+  /** Closes the field without a second commit from its blur, and gives the focus back to the step. */
+  const endRename = (stepId: string): void => {
+    skipRenameBlurRef.current = true;
+    focusStepIdRef.current = stepId;
+    setRenaming(null);
+  };
+
+  /** One place earlier or later in the step order; nothing at the ends. */
+  const moveStep = (stepId: string, delta: -1 | 1): void => {
+    const to = (turnIndexById.get(stepId) ?? -1) + delta;
+    if (to < 0 || to >= sortedTurns.length) return;
+    focusStepIdRef.current = stepId;
+    useFlowGraphStore.getState().moveFlowTurn(stepId, to);
+  };
+
+  // F2 renames the focused step; Alt+←/→ move it. The canvas keys use no Alt and no F2.
+  const handleStepKeyDown = (turn: FlowTurnDef, event: KeyboardEvent<HTMLButtonElement>): void => {
+    const arrow = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    if (event.key === 'F2') {
+      event.preventDefault();
+      beginRename(turn, event.currentTarget);
+    } else if (arrow !== 0 && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      moveStep(turn.id, arrow);
+    }
   };
 
   const handleRailKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -580,11 +644,60 @@ export function FlowUpperTimelineHeader(
     const isConversation = (turn.conversation_turns ?? 0) > 0;
     const turnDiag = validationByTurnId.get(turn.id);
 
+    // Same box as the step's button, so nothing on the rail moves while the name is written.
+    if (renaming !== null && renaming.stepId === turn.id) {
+      return (
+        <div key={turn.id} data-testid={`timeline-turn-${turn.id}`} className="flex shrink-0 items-center gap-2 rounded-lg bg-primary/10 py-1 pr-2.5 pl-1">
+          <span aria-hidden="true" className={`flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${getStepNodeClass({ tone, isSelected: true, isEmpty, runState })}`}>
+            {stepNumber}
+          </span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <input
+              type="text"
+              autoFocus
+              data-testid={`timeline-turn-rename-${turn.id}`}
+              aria-label={`Name of step ${stepNumber}`}
+              aria-invalid={renaming.error !== null}
+              aria-describedby={renaming.error !== null ? renameErrorId : undefined}
+              value={renaming.draft}
+              onChange={(event): void => {
+                const draft = event.currentTarget.value;
+                setRenaming({ ...renaming, draft, error: stepNameRefusal(draft, otherStepNames(turn.id)) });
+              }}
+              onKeyDown={(event): void => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  const refusal = useFlowGraphStore.getState().renameFlowTurn(turn.id, renaming.draft);
+                  if (refusal === null) endRename(turn.id);
+                  else setRenaming({ ...renaming, error: refusal });
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  endRename(turn.id);
+                }
+              }}
+              onBlur={(): void => {
+                if (skipRenameBlurRef.current) return;
+                // Leaving keeps a name the store takes; a refused one changes nothing.
+                useFlowGraphStore.getState().renameFlowTurn(turn.id, renaming.draft);
+                setRenaming(null);
+              }}
+              className={`h-4 w-[132px] rounded-sm bg-field px-1 text-xs font-semibold text-foreground ring-1 outline-none focus:ring-2 ${renaming.error !== null ? 'ring-status-error/70' : 'ring-ring/50'}`}
+            />
+            <span className="max-w-[168px] truncate font-mono text-[10px] leading-3 text-muted-foreground">{stepOutputLabel}</span>
+          </span>
+        </div>
+      );
+    }
+
     return (
       <button
         key={turn.id}
         type="button"
         data-testid={`timeline-turn-${turn.id}`}
+        data-step-id={turn.id}
+        aria-keyshortcuts="F2 Alt+ArrowLeft Alt+ArrowRight"
+        onKeyDown={(event): void => { handleStepKeyDown(turn, event); }}
+        onDoubleClick={(event): void => { beginRename(turn, event.currentTarget); }}
         data-step-node="true"
         data-step-tone={tone}
         data-step-run-state={runState}
@@ -817,6 +930,7 @@ export function FlowUpperTimelineHeader(
                   <StepRail
                     tone={isPreviousDone ? 'done' : 'default'}
                     gateTurn={previousTurn}
+                    waitTurn={segment.kind === 'turn' ? segment.turn : segment.turns[0]}
                   />
 
                   {segment.kind === 'round' ? (
@@ -877,6 +991,7 @@ export function FlowUpperTimelineHeader(
                                   <span className="flex items-center">
                                     <span className="h-px w-4 shrink-0 border-t border-dashed border-border-strong" aria-hidden="true" />
                                     {prevInnerTurn !== undefined ? <TimelineGateDiamond turn={prevInnerTurn} className="mx-0.5" /> : null}
+                                    <TimelineGateDiamond turn={turn} waits className="mx-0.5" />
                                   </span>
                                 ) : null}
                                 {renderStepNode(turn, turnIndexById.get(turn.id) ?? innerIdx)}
@@ -1042,9 +1157,22 @@ export function FlowUpperTimelineHeader(
               <span>Legacy rounds</span>
             </button>
           ) : null}
+          <FlowRepeatDrawer agents={effectiveRosterAgents} />
         </div>
 
-        {previewAnchor !== null && previewTurn !== null ? (
+        {renaming !== null && renaming.error !== null ? (
+          <p
+            id={renameErrorId}
+            role="alert"
+            data-testid="timeline-rename-error"
+            style={{ left: `${String(renaming.left)}px`, maxWidth: `${String(STEP_PREVIEW_WIDTH_PX)}px` }}
+            className="pointer-events-none absolute top-full z-40 mt-1.5 rounded-md bg-popover px-2.5 py-1.5 text-[11px] leading-4 text-status-error shadow-pop"
+          >
+            {renaming.error}
+          </p>
+        ) : null}
+
+        {previewAnchor !== null && previewTurn !== null && renaming === null ? (
           <div
             data-testid="timeline-step-preview"
             role="tooltip"
@@ -1089,7 +1217,7 @@ export function FlowUpperTimelineHeader(
             </dl>
 
             <span className="text-[10.5px] leading-4 text-muted-foreground">
-              Click to focus it on the canvas.
+              Click to focus it on the canvas. F2 renames it; Alt+← and Alt+→ move it.
             </span>
           </div>
         ) : null}

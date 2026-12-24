@@ -20,10 +20,15 @@ describe('parseInvocationRecord', () => {
     expect(parseInvocationRecord({ ...BASE, error_class: 'local_server_unreachable' }).error_class)
       .toBe('local_server_unreachable');
   });
+
+  it('keeps the sub-agent count a finished run recorded, and none when it is not recorded', () => {
+    expect(parseInvocationRecord({ ...BASE, sub_agent_count: 4 }).sub_agent_count).toBe(4);
+    expect('sub_agent_count' in parseInvocationRecord({ ...BASE, sub_agent_count: null })).toBe(false);
+  });
 });
 
 describe('parseToolCallRecords', () => {
-  it('leaves out a call whose tool it does not know and keeps the module and plugin names', () => {
+  it('leaves out a call whose tool it does not know and keeps the module, plugin and coordinator names', () => {
     const row = (seq: number, tool: string, extra: Record<string, string>): Record<string, unknown> => ({
       id: `tc_${String(seq)}`, invocation_id: 'inv_1', seq, tool, args_json: '{}', result_preview: '',
       is_error: false, started_at_utc_ms: 1, duration_ms: 2, ...extra,
@@ -33,9 +38,12 @@ describe('parseToolCallRecords', () => {
       row(2, 'from_a_newer_daemon', {}),
       row(3, 'host_module_tool', { module_tool: 'records/list' }),
       row(4, 'save_asset', {}),
+      row(5, 'coordinator_command', { coordinator_command: 'session_state' }),
     ]);
-    expect(records.map((r) => r.seq)).toEqual([1, 3, 4]);
+    expect(records.map((r) => r.seq)).toEqual([1, 3, 4, 5]);
     expect(records[0]?.plugin_tool).toBe('echo-plugin/echo');
     expect(records[1]?.module_tool).toBe('records/list');
+    expect(records[2]?.tool).toBe('save_asset');
+    expect(records[3]?.coordinator_command).toBe('session_state');
   });
 });

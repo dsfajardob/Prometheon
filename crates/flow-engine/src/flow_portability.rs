@@ -305,6 +305,16 @@ fn has_generic_secret_assignment(text: &str, known_vars: &[String]) -> bool {
     false
 }
 
+/// Whether a line of `text` opens a block whose following lines are the secret (the header of a
+/// PEM private key): those lines match no shape of their own. `true` when the patterns cannot
+/// be read.
+#[must_use]
+pub fn has_secret_line_marker(text: &str) -> bool {
+    patterns().map_or(true, |defs| {
+        (defs.line_markers.iter()).any(|marker| matches_line_marker(text, marker))
+    })
+}
+
 /// Returns all distinct credential/secret pattern IDs detected inside `text`.
 #[must_use]
 pub fn collect_secret_pattern_hits(text: &str) -> Vec<String> {
@@ -626,6 +636,10 @@ mod tests {
         FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
+            repeat: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -718,6 +732,7 @@ mod tests {
                 "GITHUB_TOKEN".to_owned(),
             ],
             reviewed: true,
+            data_fields: None,
             turn_id: None,
             round_id: None,
             parent_loop_id: None,
@@ -803,6 +818,7 @@ mod tests {
             timeout_secs: 30,
             env_names: vec!["M_TOKEN=abc".to_owned()],
             reviewed: true,
+            data_fields: None,
             turn_id: None,
             round_id: None,
             parent_loop_id: None,

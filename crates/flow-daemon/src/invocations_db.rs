@@ -13,7 +13,7 @@ use std::path::Path;
 
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, Blake3Hash, ComposedPromptBundle, ComposedPromptPart,
-    HarnessId, NodeId, PromptPartRecord, PromptSection, TokenUsage,
+    EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection, TokenUsage,
     session_runtime::{InvocationPlan, InvocationResult},
 };
 use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config, truncate_for_db_utf8};
@@ -23,7 +23,7 @@ use serde::Serialize;
 use crate::{WorkspaceDb, error::DaemonError};
 
 /// The snake_case wire name of a unit enum value (`work`, `invalid_output`).
-fn wire_name(value: &impl Serialize) -> Option<String> {
+pub(crate) fn wire_name(value: &impl Serialize) -> Option<String> {
     serde_json::to_value(value)
         .ok()?
         .as_str()
@@ -40,7 +40,7 @@ fn int(value: u64) -> i64 {
 
 type OffloadOut = (Option<String>, Option<Blake3Hash>, Option<u64>);
 
-async fn offload_opt(
+pub(crate) async fn offload_opt(
     db: &WorkspaceDb,
     assets: Option<&Path>,
     node: &NodeId,
@@ -189,18 +189,20 @@ impl WorkspaceDb {
         plan: &InvocationPlan,
         result: &InvocationResult,
     ) -> Result<(), DaemonError> {
-        self.record_invocation_with_assets(None, None, plan, result)
+        self.record_invocation_with_assets(None, None, plan, result, None)
             .await
     }
 
     /// Stores how an invocation ran and ended, preserving an immutable agent snapshot and
-    /// offloading >64 KB prompt, reasoning, and output payloads into the workspace CAS.
+    /// offloading >64 KB prompt, reasoning, and output payloads into the workspace CAS. The
+    /// environment audit (variable names only) goes into the same row.
     pub async fn record_invocation_with_assets(
         &self,
         assets_dir: Option<&Path>,
         sealed_log: Option<&AssetHandle>,
         plan: &InvocationPlan,
         result: &InvocationResult,
+        env_audit: Option<&EnvAuditSummary>,
     ) -> Result<(), DaemonError> {
         let (prompt_bundle, prompt_records, prompt_hash, prompt_size) =
             prepare_prompt(self, assets_dir, plan).await?;
@@ -238,10 +240,10 @@ impl WorkspaceDb {
                 cut_patch_artifact_id, stuck_json, final_text, log_blob_hash, log_size_bytes,
                 agent_definition_snapshot_json, prompt_records_json, prompt_blob_hash,
                 prompt_size_bytes, reasoning_blob_hash, reasoning_size_bytes,
-                output_blob_hash, output_size_bytes)
+                output_blob_hash, output_size_bytes, env_audit_json)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44)",
         )
         .bind(&plan.invocation_id)
         .bind(plan.run_id.as_str())
@@ -286,6 +288,7 @@ impl WorkspaceDb {
         .bind(reasoning_size.map(int))
         .bind(output_hash.as_ref().map(Blake3Hash::as_str))
         .bind(output_size.map(int))
+        .bind(env_audit.map(json))
         .execute(&mut *tx)
         .await?;
         for u in &result.usage {

@@ -1,23 +1,26 @@
 import type { GateKind, Session, YoloConfig } from '@prometheon/contracts';
 
+/** Any switch shown in the YOLO popover: one of the automated gate stops, or automatic answers to agents' questions. */
+export type YoloSwitchKind = GateKind | 'auto_answer_questions';
+
 /** One switch turned on or off by the person, not yet confirmed by the daemon. */
 export interface YoloFlip {
-  readonly kind: GateKind;
+  readonly kind: YoloSwitchKind;
   readonly on: boolean;
 }
 
-/** Whether YOLO ever decides a gate of `kind`: delivery and limits always wait for the user (the engine's rule). */
+/** Whether YOLO ever decides a gate of `kind`: delivery, limits and Wait for me always wait for the user (the engine's rule). */
 export function yoloCanDecide(kind: GateKind): boolean {
   switch (kind) {
     case 'approve_output':
     case 'select_items':
     case 'approve_card':
     case 'approve_fix':
-    case 'pre_turn_wait_for_me':
     case 'node_human_review':
       return true;
     case 'confirm_delivery':
     case 'limit_decision':
+    case 'pre_turn_wait_for_me':
       return false;
     default:
       return kind satisfies never;
@@ -36,7 +39,10 @@ export function isYoloOn(value: YoloConfig): boolean {
 }
 
 /** `value` with one switch turned on or off; the other switches and settings stay. */
-export function withYoloSwitch(value: YoloConfig, kind: GateKind, on: boolean): YoloConfig {
+export function withYoloSwitch(value: YoloConfig, kind: YoloSwitchKind, on: boolean): YoloConfig {
+  if (kind === 'auto_answer_questions') {
+    return { ...value, auto_answer_questions: on };
+  }
   const rest = (value.auto_resolve_gates ?? []).filter((k) => k !== kind);
   return { ...value, auto_resolve_gates: on ? [...rest, kind] : rest };
 }

@@ -53,6 +53,9 @@ pub enum AgentToolName {
     AskForPicture,
     /// Hand in the files the agent made for one asset.
     SaveAsset,
+    /// A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
+    /// are logged. Never granted: commands come only from the coordinator ticket's declared set.
+    CoordinatorCommand,
 }
 
 /// One call an agent makes.
@@ -369,6 +372,9 @@ pub struct ToolCallRecord {
     /// `<plugin>/<tool>` when `tool` is `plugin_tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_tool: Option<String>,
+    /// `<command>` when `tool` is `coordinator_command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_command: Option<String>,
 }
 
 #[cfg(test)]
@@ -405,9 +411,26 @@ mod tests {
             duration_ms: 12,
             module_tool: None,
             plugin_tool: None,
+            coordinator_command: None,
         };
-        let back: ToolCallRecord = serde_json::from_str(&serde_json::to_string(&record)?)?;
+        let encoded = serde_json::to_string(&record)?;
+        assert!(!encoded.contains("coordinator_command"));
+        let back: ToolCallRecord = serde_json::from_str(&encoded)?;
         assert_eq!(back, record);
+
+        let coord = ToolCallRecord {
+            tool: AgentToolName::CoordinatorCommand,
+            coordinator_command: Some("session_state".into()),
+            ..record
+        };
+        assert_eq!(
+            serde_json::from_str::<ToolCallRecord>(&serde_json::to_string(&coord)?)?,
+            coord
+        );
+        assert_eq!(
+            serde_json::to_value(AgentToolName::CoordinatorCommand)?,
+            serde_json::json!("coordinator_command")
+        );
 
         let kpi_call = AgentToolCall::ReportKpi {
             name: "pass_rate".into(),

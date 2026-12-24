@@ -1,14 +1,21 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, SessionRecordLocator,
+    StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState,
+    UsageScope, live_line,
 };
 use serde_json::{Map, Value};
 
 use super::{
-    build_usage_event, combine_system_and_task, ev_reasoning, ev_session_started, ev_text,
-    ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
-    parse_structured_or_text_line, resolve_resume_id, trimmed_effort, trimmed_model,
+    combine_system_and_task, ev_reasoning, ev_session_started, ev_text, ev_unknown_event,
+    finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
+    resolve_resume_id, trimmed_effort, trimmed_model,
 };
+pub use crate::codex_session::{
+    codex_sub_run_tokens, parse_codex_child_session_events, parse_codex_child_session_tokens,
+    parse_codex_parent_session_sub_agent_line, parse_codex_session_turn_usages,
+};
+use crate::codex_session::{codex_usage_event_from_obj, parse_sub_agent_activity_item};
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
 /// Concrete `CliHarnessBackend` implementation for Codex (`codex`).
@@ -17,8 +24,20 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// to make a folder writable, and no write-deny form, so the class does not advertise read-only
 /// folders. A shell tool can still write there unless the `--sandbox` mode already keeps the
 /// folder out of the writable ones.
+///
+/// Clean runs: every run passes `--disable memories --disable hooks --disable plugins`, before
+/// `resume` too (`codex exec [OPTIONS] <COMMAND>`). `codex exec --help` and `codex features list`
+/// at 0.179.0 confirm the flag and the three features; `-c` is deprecated there, and both it and
+/// `--disable` fail on a feature name the CLI does not know. Not held: instruction files
+/// (`AGENTS.md`) in the working folder and above it, and the user's own `config.toml` (its MCP
+/// servers among them), since the class passes no switch for either. See
+/// `docs/cli-isolation-limits.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodexHarness;
+
+/// The Codex features every run switches off with `--disable <name>`, as `codex features list`
+/// names them at 0.179.0: the CLI's own memories, the user's hooks and plugins.
+const CODEX_CLEAN_RUN_DISABLED: [&str; 3] = ["memories", "hooks", "plugins"];
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for CodexHarness {
@@ -49,7 +68,9 @@ impl_cli_harness_backend! {
 
         fn harness_capabilities(&self) -> HarnessCapabilities {
             // `system_prompt` stays false: `build_invocation` folds it into the task prompt
-            // rather than passing a system prompt separately.
+            // rather than passing a system prompt separately. `sub_agents` stays false:
+            // `codex exec --help` confirms no flag that turns collaboration (`spawn_agent`) off,
+            // so the class offers no switch and asks nothing of it.
             HarnessCapabilities {
                 structured_stream: true,
                 live_tool_events: true,
@@ -58,12 +79,22 @@ impl_cli_harness_backend! {
                 reasoning: true,
                 session_resume: true,
                 permission_rules: true,
+                // Decision 2: `build_invocation` always passes `--sandbox read-only` (or
+                // `-c sandbox_mode="read-only"` on resume) when neither `edit` nor `shell` is
+                // granted, holding model shell commands to read-only. Local Codex MCP servers
+                // and plugins configured in the user's `config.toml` remain reachable and are
+                // disclosed in Settings > Orchestrator and the session chat drawer.
+                holds_tool_limits: true,
                 ..HarnessCapabilities::default()
             }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["exec".to_owned()];
+            for feature in CODEX_CLEAN_RUN_DISABLED {
+                args.push("--disable".to_owned());
+                args.push(feature.to_owned());
+            }
             let resume_id = resolve_resume_id(invocation, false);
             if let Some(session_id) = resume_id {
                 args.push("resume".to_owned());
@@ -80,21 +111,21 @@ impl_cli_harness_backend! {
                 args.push("-c".to_owned());
                 args.push(format!("model_reasoning_effort=\"{level}\""));
             }
+            // Always a sandbox, so the user's own config never decides: read-only unless edit or
+            // shell is on.
             let p = &invocation.permissions;
-            if p.read || p.edit || p.shell || p.web {
-                let mode = if p.edit || p.shell {
-                    "workspace-write"
-                } else {
-                    "read-only"
-                };
-                // `codex exec resume` has no `--sandbox`; a config override works on both.
-                if resume_id.is_some() {
-                    args.push("-c".to_owned());
-                    args.push(format!("sandbox_mode=\"{mode}\""));
-                } else {
-                    args.push("--sandbox".to_owned());
-                    args.push(mode.to_owned());
-                }
+            let mode = if p.edit || p.shell {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            // `codex exec resume` has no `--sandbox`; a config override works on both.
+            if resume_id.is_some() {
+                args.push("-c".to_owned());
+                args.push(format!("sandbox_mode=\"{mode}\""));
+            } else {
+                args.push("--sandbox".to_owned());
+                args.push(mode.to_owned());
             }
             // No MCP flag: `codex exec --help` offers none, and its `-c` keys for MCP servers are
             // not confirmed, so `mcp` stays false and runs reach the tools through the helper.
@@ -112,6 +143,54 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_codex_json)
+        }
+
+        /// `codex exec --json` prints usage only with `turn.completed`, at the end. While it
+        /// runs, its counts come from the session record (`session_record_locator`).
+        fn live_usage_reporting(&self) -> TelemetryReportingState {
+            TelemetryReportingState::NotReportedUntilEnd
+        }
+
+        /// Codex keeps each session as `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`
+        /// below `CODEX_HOME`, or below `~/.codex` when that is not set.
+        fn session_record_locator(&self, session_id: &str) -> Option<SessionRecordLocator> {
+            Some(SessionRecordLocator {
+                search_dirs: vec!["$CODEX_HOME/sessions".to_owned(), "~/.codex/sessions".to_owned()],
+                file_name_suffix: format!("-{session_id}.jsonl"),
+            })
+        }
+
+        /// Reads only `token_count` lines, and of them only the session's running total: every
+        /// other line of the record holds prompts, answers or tool output and is never parsed.
+        fn parse_session_record_line(&self, line: &str) -> Vec<HarnessStreamEvent> {
+            if !line.contains(r#""token_count""#) {
+                return Vec::new();
+            }
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) else {
+                return Vec::new();
+            };
+            let payload = map.get("payload").and_then(Value::as_object);
+            if payload.and_then(|p| p.get("type")).and_then(Value::as_str) != Some("token_count") {
+                return Vec::new();
+            }
+            payload
+                .and_then(|p| p.get("info"))
+                .and_then(|info| info.get("total_token_usage"))
+                .and_then(Value::as_object)
+                .and_then(|u| codex_usage_event_from_obj(u, None, UsageScope::Total))
+                .into_iter()
+                .collect()
+        }
+
+        fn reports_sub_agents(&self) -> bool {
+            true
+        }
+
+        fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+                return Vec::new();
+            };
+            codex_sub_agent_events(&map)
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {
@@ -134,40 +213,6 @@ impl_cli_harness_backend! {
     }
 }
 
-fn codex_usage_from_obj(
-    u: &Map<String, Value>,
-    model: Option<String>,
-) -> Option<HarnessStreamEvent> {
-    let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
-    let cache_write = u
-        .get("cache_creation_input_tokens")
-        .or_else(|| u.get("cache_write_tokens"))
-        .and_then(Value::as_u64);
-    let fresh_input = u
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
-    let reasoning = u
-        .get("reasoning_tokens")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            u.get("output_tokens_details")
-                .and_then(Value::as_object)
-                .and_then(|d| d.get("reasoning_tokens"))
-                .and_then(Value::as_u64)
-        });
-    build_usage_event(
-        fresh_input,
-        u.get("output_tokens").and_then(Value::as_u64),
-        cache_write,
-        cached,
-        reasoning,
-        u.get("cost_usd").and_then(Value::as_f64),
-        model,
-        UsageScope::Delta,
-    )
-}
-
 fn parse_codex_json(
     map: &Map<String, Value>,
     trimmed: &str,
@@ -186,7 +231,7 @@ fn parse_codex_json(
             let mut events: Vec<HarnessStreamEvent> = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model))
+                .and_then(|u| codex_usage_event_from_obj(u, model, UsageScope::Delta))
                 .into_iter()
                 .collect();
             let is_error = map.get("status").and_then(Value::as_str) == Some("failed")
@@ -213,7 +258,7 @@ fn parse_codex_json(
             let usage = map
                 .get("usage")
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_from_obj(u, model));
+                .and_then(|u| codex_usage_event_from_obj(u, model, UsageScope::Delta));
             let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true);
             finalize_result_events(map, trimmed, source, usage, is_error)
         }
@@ -234,18 +279,24 @@ fn parse_codex_item(
     match item.get("type").and_then(Value::as_str) {
         Some("agent_message") if completed => ev_text(first_non_empty_str(item, &["text"])),
         Some("reasoning") if completed => ev_reasoning(first_non_empty_str(item, &["text"])),
-        Some("agent_message" | "reasoning" | "todo_list") => Vec::new(),
-        Some(kind @ ("command_execution" | "mcp_tool_call" | "file_change" | "web_search")) => {
+        Some("agent_message" | "reasoning" | "todo_list" | "sub_agent_activity" | "tool_call") => {
+            Vec::new()
+        }
+        Some(
+            kind @ ("command_execution" | "mcp_tool_call" | "file_change" | "web_search"
+            | "collab_tool_call"),
+        ) => {
             let name = first_non_empty_str(item, &["tool", "name"])
                 .unwrap_or(kind)
                 .to_owned();
-            let summary = first_non_empty_str(item, &["command"])
+            let summary = first_non_empty_str(item, &["command", "prompt"])
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
                     value_summary(
                         item.get("arguments")
                             .or_else(|| item.get("query"))
-                            .or_else(|| item.get("changes")),
+                            .or_else(|| item.get("changes"))
+                            .or_else(|| item.get("receiver_thread_ids")),
                     )
                 });
             if completed {
@@ -290,6 +341,170 @@ fn parse_codex_item(
     }
 }
 
+/// What one `codex exec --json` line says about sub-agents (`tests/fixtures/subagents/`):
+/// - `item.started` of `collab_tool_call` `spawn_agent` (or `resume_agent`) starts each thread
+///   in `receiver_thread_ids`. `item.completed` of `spawn_agent` with empty `agents_states` is
+///   only the return of the spawn call (30 ms in `codex-first.stdout.jsonl` while the threads
+///   ran on) and ends nothing unless the spawn call itself failed (`status == "failed"`).
+/// - `send_input` on `item.started` and running entries in `agents_states` emit `Activity`.
+/// - `agents_states` on `item.completed` (from `wait`, `close_agent`, etc.) and completed
+///   `close_agent` calls emit `Started`, `Activity`, or `Ended` per agent state, carrying
+///   `tokens` only when the stream object includes usage (never `0` when unreported).
+/// - `sub_agent_activity` on `item.completed` emits `Started` / `Ended` only when it names
+///   `agent_thread_id` (absent on stdout in 0.179.0; present in the session record).
+fn codex_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
+    let (started, completed) = match map.get("type").and_then(Value::as_str) {
+        Some("item.started") => (true, false),
+        Some("item.completed") => (false, true),
+        Some(_) | None => return Vec::new(),
+    };
+    let Some(item) = map.get("item").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    match item.get("type").and_then(Value::as_str) {
+        Some("collab_tool_call") => parse_collab_sub_agent_events(item, started, completed),
+        Some("sub_agent_activity") if completed => parse_sub_agent_activity_item(item, None),
+        Some(_) | None => Vec::new(),
+    }
+}
+
+fn parse_collab_sub_agent_events(
+    item: &Map<String, Value>,
+    started: bool,
+    completed: bool,
+) -> Vec<SubAgentStreamEvent> {
+    let receivers: Vec<String> = item
+        .get("receiver_thread_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(live_line)
+        .filter(|id| !id.is_empty())
+        .collect();
+    let prompt = first_non_empty_str(item, &["prompt"]).map(str::to_owned);
+    let tool = first_non_empty_str(item, &["tool"]);
+
+    if started {
+        return match tool {
+            Some("spawn_agent" | "resume_agent") => receivers
+                .into_iter()
+                .map(|cli_ref| {
+                    SubAgentStreamEvent::Started(SubAgentStart {
+                        cli_ref,
+                        prompt: prompt.clone(),
+                        ..SubAgentStart::default()
+                    })
+                })
+                .collect(),
+            Some("send_input") => receivers
+                .into_iter()
+                .map(|cli_ref| SubAgentStreamEvent::Activity {
+                    cli_ref,
+                    event: HarnessStreamEvent::Reasoning {
+                        text: prompt.clone().unwrap_or_default(),
+                    },
+                })
+                .collect(),
+            Some(_) | None => Vec::new(),
+        };
+    }
+
+    if !completed {
+        return Vec::new();
+    }
+
+    let mut events = Vec::new();
+    let mut covered = Vec::new();
+    if let Some(states) = item.get("agents_states").and_then(Value::as_object) {
+        for (raw_id, state_val) in states {
+            let cli_ref = live_line(raw_id);
+            if cli_ref.is_empty() {
+                continue;
+            }
+            if let Some(ev) = parse_collab_agent_state(cli_ref.clone(), state_val) {
+                covered.push(cli_ref);
+                events.push(ev);
+            }
+        }
+    }
+
+    let call_failed = item.get("status").and_then(Value::as_str) == Some("failed");
+    for cli_ref in receivers {
+        if covered.iter().any(|id| id == &cli_ref) {
+            continue;
+        }
+        match tool {
+            Some("spawn_agent" | "resume_agent") if call_failed => {
+                events.push(SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref,
+                    ok: Some(false),
+                    ..SubAgentEnd::default()
+                }));
+            }
+            Some("close_agent") if !call_failed => {
+                events.push(SubAgentStreamEvent::Ended(SubAgentEnd {
+                    cli_ref,
+                    ok: None,
+                    ..SubAgentEnd::default()
+                }));
+            }
+            Some(_) | None => {}
+        }
+    }
+    events
+}
+
+fn parse_collab_agent_state(cli_ref: String, state_val: &Value) -> Option<SubAgentStreamEvent> {
+    let (status, message, tokens) = if let Value::String(s) = state_val {
+        (Some(s.as_str()), None, None)
+    } else if let Value::Object(obj) = state_val {
+        let status = first_non_empty_str(obj, &["status", "state"]);
+        let message = first_non_empty_str(obj, &["message", "result", "error"]).map(str::to_owned);
+        let tokens = obj
+            .get("usage")
+            .or_else(|| obj.get("token_usage"))
+            .and_then(Value::as_object)
+            .and_then(codex_sub_run_tokens);
+        (status, message, tokens)
+    } else {
+        (None, None, None)
+    };
+    match status {
+        Some("pending_init") => Some(SubAgentStreamEvent::Started(SubAgentStart {
+            cli_ref,
+            ..SubAgentStart::default()
+        })),
+        Some("running" | "in_progress") => {
+            let event = match message {
+                Some(text) => HarnessStreamEvent::Text { text },
+                None => HarnessStreamEvent::Reasoning {
+                    text: String::new(),
+                },
+            };
+            Some(SubAgentStreamEvent::Activity { cli_ref, event })
+        }
+        Some(
+            kind @ ("completed" | "errored" | "failed" | "not_found" | "shutdown" | "closed"
+            | "cancelled"),
+        ) => {
+            let ok = match kind {
+                "completed" => Some(true),
+                "errored" | "failed" | "not_found" => Some(false),
+                _ => None,
+            };
+            Some(SubAgentStreamEvent::Ended(SubAgentEnd {
+                cli_ref,
+                ok,
+                result: message,
+                tokens,
+                ..SubAgentEnd::default()
+            }))
+        }
+        Some(_) | None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use flow_contracts::{
@@ -311,9 +526,27 @@ mod tests {
 
     #[test]
     fn codex_invocation_supports_exec_json_and_exec_resume() {
+        // The clean-run switches lead every path, fresh and resumed alike.
+        const CLEAN: &[&str] = &[
+            "exec",
+            "--disable",
+            "memories",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+        ];
         let base = preview_invocation(None, None, String::new(), "Fix bug".to_owned());
         let fresh = CodexHarness.build_invocation(&base);
-        assert_eq!(fresh.args, vec!["exec", "--json", "--", "Fix bug"]);
+        // Every tool off is read-only, never the user's own config.
+        assert_eq!(
+            fresh.args,
+            [
+                CLEAN,
+                &["--json", "--sandbox", "read-only", "--", "Fix bug"]
+            ]
+            .concat()
+        );
 
         let via_field = CodexHarness.build_invocation(&AgentInvocation {
             resume_session_id: Some("thr_123".to_owned()),
@@ -321,7 +554,19 @@ mod tests {
         });
         assert_eq!(
             via_field.args,
-            vec!["exec", "resume", "--json", "thr_123", "--", "Fix bug"]
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_123",
+                    "-c",
+                    "sandbox_mode=\"read-only\"",
+                    "--",
+                    "Fix bug"
+                ]
+            ]
+            .concat()
         );
 
         let via_mode = CodexHarness.build_invocation(&AgentInvocation {
@@ -332,7 +577,19 @@ mod tests {
         });
         assert_eq!(
             via_mode.args,
-            vec!["exec", "resume", "--json", "thr_456", "--", "Fix bug"]
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_456",
+                    "-c",
+                    "sandbox_mode=\"read-only\"",
+                    "--",
+                    "Fix bug"
+                ]
+            ]
+            .concat()
         );
 
         let mut with_tools = base;
@@ -341,29 +598,29 @@ mod tests {
         let fresh_tools = CodexHarness.build_invocation(&with_tools);
         assert_eq!(
             fresh_tools.args,
-            vec![
-                "exec",
-                "--json",
-                "--sandbox",
-                "workspace-write",
-                "--",
-                "Fix bug"
+            [
+                CLEAN,
+                &["--json", "--sandbox", "workspace-write", "--", "Fix bug"]
             ]
+            .concat()
         );
         with_tools.resume_session_id = Some("thr_789".to_owned());
         let resumed_tools = CodexHarness.build_invocation(&with_tools);
         assert_eq!(
             resumed_tools.args,
-            vec![
-                "exec",
-                "resume",
-                "--json",
-                "thr_789",
-                "-c",
-                "sandbox_mode=\"workspace-write\"",
-                "--",
-                "Fix bug"
+            [
+                CLEAN,
+                &[
+                    "resume",
+                    "--json",
+                    "thr_789",
+                    "-c",
+                    "sandbox_mode=\"workspace-write\"",
+                    "--",
+                    "Fix bug"
+                ]
             ]
+            .concat()
         );
     }
 

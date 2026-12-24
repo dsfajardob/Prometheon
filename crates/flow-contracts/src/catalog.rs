@@ -14,7 +14,10 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
-use crate::HarnessId;
+use crate::{
+    HarnessId,
+    environment::{BillingEnvVar, HarnessEnvFacts},
+};
 
 /// An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
 /// CLI has its own set and adds to it: the levels a model accepts are listed in its harness
@@ -207,6 +210,24 @@ pub struct HarnessCommandDef {
     pub output_parser: Option<String>,
 }
 
+/// How a CLI's own total for a run stands to the tokens of the sub-agents it started. Data of
+/// the CLI's definition file, set only once a recorded stream of that CLI shows it: a wrong
+/// `AddedSeparately` counts tokens twice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SubAgentTokenAccounting {
+    /// The run's total already has its sub-agents' tokens. Theirs are shown as a part of it
+    /// ("of which sub-agents") and added nowhere.
+    IncludedInParent,
+    /// The run's total leaves its sub-agents out. Each sub-agent's reported tokens are added to
+    /// the run once ("with its sub-agents").
+    AddedSeparately,
+    /// The CLI does not say, or nobody has checked. Nothing is added and the run says
+    /// "sub-agents not reported".
+    #[default]
+    NotReported,
+}
+
 /// `definitions/harnesses/<harness_id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessDefinitionFile {
@@ -239,6 +260,45 @@ pub struct HarnessDefinitionFile {
     /// harness have no default estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_defaults: Option<HarnessEstimateDefaults>,
+    /// Names of the environment variables this CLI reads to find the user's own sign-in. Names
+    /// only. Passed on to this CLI's runs in every project, a strict one included. `None`: none
+    /// are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_env_names: Option<Vec<String>>,
+    /// Environment variables that make this CLI bill another account than the user's plan (an
+    /// API key that bills per token). Held back from this CLI's runs unless the project ticks
+    /// the name. `None`: none are known, so its runs are held to every name any CLI declares;
+    /// an empty list: it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_env_vars: Option<Vec<BillingEnvVar>>,
+    /// What this CLI cannot be told to leave out of a run (its own memory, instruction files
+    /// above the working folder), one plain sentence each. Shown to the user; the flags and
+    /// variables that do hold something stay in the harness class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_limits: Option<Vec<String>>,
+    /// How this CLI's total for a run stands to its sub-agents' tokens. Left out, it is
+    /// `NotReported`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agent_token_accounting: Option<SubAgentTokenAccounting>,
+}
+
+impl HarnessDefinitionFile {
+    /// The file's environment facts as one value. `None` when it declares none of the three.
+    #[must_use]
+    pub fn env_facts(&self) -> Option<HarnessEnvFacts> {
+        if self.login_env_names.is_none()
+            && self.billing_env_vars.is_none()
+            && self.isolation_limits.is_none()
+        {
+            return None;
+        }
+        Some(HarnessEnvFacts {
+            login_env_names: self.login_env_names.clone().unwrap_or_default(),
+            billing_env_vars: self.billing_env_vars.clone().unwrap_or_default(),
+            billing_undeclared: self.billing_env_vars.is_none(),
+            isolation_limits: self.isolation_limits.clone().unwrap_or_default(),
+        })
+    }
 }
 
 /// What the user's own OpenAI-compatible local model server answered when asked for its models
@@ -438,6 +498,48 @@ mod tests {
                 "display_name":"Claude Code","binary_name":"claude","commands":[],"models":[]}"#,
         )?;
         assert_eq!(file.estimate_defaults, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_harness_file_declares_how_its_total_stands_to_its_sub_agents()
+    -> Result<(), serde_json::Error> {
+        use SubAgentTokenAccounting as A;
+        let cases = [
+            (
+                r#","sub_agent_token_accounting":"included_in_parent""#,
+                Some(A::IncludedInParent),
+            ),
+            (
+                r#","sub_agent_token_accounting":"added_separately""#,
+                Some(A::AddedSeparately),
+            ),
+            (
+                r#","sub_agent_token_accounting":"not_reported""#,
+                Some(A::NotReported),
+            ),
+            ("", None),
+        ];
+        for (key, want) in cases {
+            let json = format!(
+                r#"{{"schema_version":1,"harness_id":"x","harness_class":"X","display_name":"X",
+                    "binary_name":"x","commands":[],"models":[]{key}}}"#
+            );
+            let file: HarnessDefinitionFile = serde_json::from_str(&json)?;
+            assert_eq!(file.sub_agent_token_accounting, want, "{key}");
+            // A file that leaves it out is written back without it, and reads as not reported.
+            let back = serde_json::to_string(&file)?;
+            assert_eq!(
+                back.contains("sub_agent_token_accounting"),
+                want.is_some(),
+                "{back}"
+            );
+            let read = file.sub_agent_token_accounting.unwrap_or_default();
+            assert_eq!(read, want.unwrap_or(A::NotReported));
+        }
+        let unknown = r#"{"schema_version":1,"harness_id":"x","harness_class":"X","display_name":"X",
+            "binary_name":"x","commands":[],"models":[],"sub_agent_token_accounting":"doubled"}"#;
+        assert!(serde_json::from_str::<HarnessDefinitionFile>(unknown).is_err());
         Ok(())
     }
 }

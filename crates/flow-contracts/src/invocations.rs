@@ -136,6 +136,10 @@ pub struct InvocationRecord {
     pub turn_id: Option<crate::TurnId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<crate::CardId>,
+    /// The sub-agents it started, as its end recorded them. `None`: not recorded (a run still
+    /// going, or from before tracing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agent_count: Option<u32>,
 }
 
 /// A fallback move of one invocation: what it was meant to run on and what it ran on.
@@ -212,6 +216,7 @@ mod tests {
             session_id: None,
             turn_id: None,
             card_id: None,
+            sub_agent_count: Some(3),
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;
