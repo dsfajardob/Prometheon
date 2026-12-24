@@ -97,6 +97,22 @@ describe('Flow editor: a person builds their own steps (1440x900)', () => {
     expect(steps().map((step) => step.order_index)).toEqual([1, 2, 3]);
   });
 
+  it('a step moved after the step that takes its output is an error, and the canvas toolbar counts what the header counts', () => {
+    render(
+      <>
+        <FlowUpperTimelineHeader activeTurnFilter={null} onSelectTurn={vi.fn()} rosterAgents={roster} onToggleValidationPanel={vi.fn()} />
+        <div style={{ width: 1200, height: 700 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" paletteAgents={roster} /></div>
+      </>,
+    );
+    const errorsIn = (testId: string): number => Number(/^(\d+) errors?/.exec(screen.getByTestId(testId).textContent ?? '')?.[1] ?? 0);
+    const before = errorsIn('flow-validation-status-pill');
+    act(() => { useFlowGraphStore.getState().moveFlowTurn('turn_2', 2); });
+    expect(order()).toEqual(['turn_1', 'turn_3', 'turn_2']);
+    expect(errorsIn('flow-validation-status-pill')).toBe(before + 1);
+    expect(errorsIn('toolbar-validation-status')).toBe(before + 1);
+    expect(screen.getByTestId('toolbar-validation-status').textContent).not.toBe('Valid');
+  });
+
   it('renames in place on the timeline: F2 or a double click, the 40-character edge, a taken name, Enter, Escape and blur; canvas keys stay silent', () => {
     render(<Editor stepId="none" canvas />);
     const field = (id: string): HTMLInputElement => screen.getByTestId<HTMLInputElement>(`timeline-turn-rename-${id}`);

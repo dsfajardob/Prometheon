@@ -5,7 +5,7 @@ import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@promet
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
-import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 
 export interface SessionTurnLineProps {
   readonly session: Session;
@@ -125,7 +125,14 @@ interface TurnGroup {
   readonly entries: readonly { readonly turn: SessionTurn; readonly index: number }[];
 }
 
-function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup[] {
+/**
+ * The turns in display groups. A session that repeats runs its steps again each round, with the
+ * same turns: they are one group under `repeatingRound`, the session's round.
+ */
+function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: number | null): readonly TurnGroup[] {
+  if (repeatingRound !== null) {
+    return turns.length > 0 ? [{ roundGroup: repeatingRound, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
+  }
   const maxRound = turns.reduce((acc, t) => Math.max(acc, t.round), 0);
   const roundCounts = new Map<number, number>();
   for (const t of turns) {
@@ -167,7 +174,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn } = props;
-  const groups = groupTurnsForDisplay(session.turns);
+  const groups = groupTurnsForDisplay(session.turns, sessionRepeat(session) !== null ? Math.max(1, session.current_round) : null);
   const yolo = useLiveYolo(session);
   const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
     const kind = gateBetween(session, prev, next);

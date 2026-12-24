@@ -4,7 +4,7 @@
 //! saves and a session on it does not start (D-019). The name rule alone never stops a flow: see
 //! [`step_name_error`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     EdgeInteraction, EdgeKind, FLOW_INPUT_SOURCE, FlowGraph, FlowNode, FlowTurnDef, NodeId,
@@ -158,6 +158,39 @@ pub fn step_last_nodes<'a>(
         .collect()
 }
 
+/// The steps whose output `step` takes although they run after it: a handoff (not one to the
+/// next round) from an enabled node of a later step to an enabled node of `step`. Steps run by
+/// `order_index`, then as listed. A node belongs to its own step (`turn_id`).
+fn later_sources<'a>(
+    graph: &FlowGraph,
+    steps: &'a [FlowTurnDef],
+    step: &StepId,
+    disabled: &dyn Fn(&FlowNode) -> bool,
+) -> Vec<&'a FlowTurnDef> {
+    let mut order: Vec<&FlowTurnDef> = steps.iter().collect();
+    order.sort_by_key(|s| s.order_index);
+    let rank: BTreeMap<&StepId, usize> = (order.iter().enumerate())
+        .map(|(i, s)| (&s.id, i))
+        .collect();
+    let step_of = |id: &NodeId| {
+        let node = graph.nodes.iter().find(|n| &n.id == id && !disabled(n))?;
+        node.ui_meta.as_ref()?.turn_id.as_ref()
+    };
+    let Some(&own) = rank.get(step) else {
+        return Vec::new();
+    };
+    let later: BTreeSet<&StepId> = (graph.edges.iter())
+        .filter(|e| is_handoff(e) && e.interaction != Some(EdgeInteraction::NextRound))
+        .filter(|e| step_of(&e.target_node) == Some(step))
+        .filter_map(|e| step_of(&e.source_node))
+        .filter(|from| rank.get(from).is_some_and(|r| *r > own))
+        .collect();
+    order
+        .into_iter()
+        .filter(|s| later.contains(&s.id))
+        .collect()
+}
+
 /// Every rule of this module that the steps of `graph` break, each naming its step.
 /// `disabled` says which nodes are switched off.
 #[must_use]
@@ -214,6 +247,17 @@ pub fn step_problems(
         }
         for (severity, code, message) in input_problems(graph, step) {
             report(severity, code, message);
+        }
+        for later in later_sources(graph, steps, &step.id, disabled) {
+            let message = format!(
+                "Step '{name}' takes the output of step '{}', which runs after it",
+                later.title.trim()
+            );
+            report(
+                ValidationSeverity::Error,
+                "step_takes_later_output",
+                message,
+            );
         }
     }
     found
@@ -457,6 +501,66 @@ mod tests {
             edge("r", "c", "Forward"),
         ];
         assert_eq!(last(&flow(&[("s", "S")], nodes, edges)?, &[]), ["b", "c"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_never_takes_the_output_of_a_step_that_runs_after_it() -> TestResult {
+        let steps = [
+            ("analyse", "Analyse"),
+            ("risk", "Check risk"),
+            ("order", "Place order"),
+        ];
+        let nodes = || {
+            vec![
+                agent("a", "analyse"),
+                agent("r", "risk"),
+                agent("x", "order"),
+            ]
+        };
+        let mut next_round = edge("x", "a", "Forward");
+        next_round["interaction"] = json!("NextRound");
+        let edges = vec![
+            edge("a", "r", "Forward"),
+            edge("r", "x", "Forward"),
+            next_round,
+            edge("x", "r", "LoopBack"),
+        ];
+        let mut graph = flow(&steps, nodes(), edges)?;
+        // A handoff to the next round and a loop back are no problem.
+        assert_eq!(codes(&graph, &[]), []);
+        // Check risk moved after Place order, which takes its output.
+        for (step, order) in
+            (graph.ui_meta.as_mut().ok_or("no steps")?.turns.iter_mut()).zip([1, 3, 2])
+        {
+            step.order_index = order;
+        }
+        let found: Vec<(String, String, String)> = step_problems(&graph, &|_| false)
+            .into_iter()
+            .map(|d| {
+                (
+                    d.code,
+                    d.message,
+                    d.turn_id.map(|id| id.0).unwrap_or_default(),
+                )
+            })
+            .collect();
+        let sentence =
+            "Step 'Place order' takes the output of step 'Check risk', which runs after it";
+        assert_eq!(
+            found,
+            [(
+                "step_takes_later_output".to_owned(),
+                sentence.to_owned(),
+                "order".to_owned()
+            )]
+        );
+        // A switched-off node hands nothing on.
+        let off: Vec<String> = codes(&graph, &["r"])
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(off, ["turn_missing_active_node"]);
         Ok(())
     }
 

@@ -29,10 +29,18 @@ const preflight: SessionPreflightResponse = {
 };
 
 /** Opens the start dialog on `flow` against a fake daemon; returns the bodies posted to start a session. */
-async function renderStart(flow: FlowGraph, refused: readonly FieldValidationError[] = []): Promise<Array<Record<string, unknown>>> {
+async function renderStart(
+  flow: FlowGraph,
+  refused: readonly FieldValidationError[] = [],
+  refuseChecks: (body: string) => FieldValidationError | null = () => null,
+): Promise<Array<Record<string, unknown>>> {
   const created: Array<Record<string, unknown>> = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
-    if (url.endsWith('/api/sessions/preflight')) return Promise.resolve(new Response(JSON.stringify(preflight)));
+    if (url.endsWith('/api/sessions/preflight')) {
+      const refusal = typeof init?.body === 'string' ? refuseChecks(init.body) : null;
+      if (refusal !== null) return Promise.resolve(new Response(JSON.stringify({ status: 422, detail: 'Session launch validation failed', fields: [refusal] }), { status: 422 }));
+      return Promise.resolve(new Response(JSON.stringify(preflight)));
+    }
     if (url.endsWith('/api/sessions') && init?.method === 'POST' && typeof init.body === 'string') {
       const body: unknown = JSON.parse(init.body);
       created.push(typeof body === 'object' && body !== null ? Object.fromEntries(Object.entries(body)) : {});
@@ -117,6 +125,9 @@ describe('starting a session that repeats (ROUND-04C)', () => {
       expect(lines).toContain(line);
       expect(lines.some((l) => l.includes('and asks you'))).toBe(false);
     }
+    // A number the start refuses is never printed as what will happen.
+    const refused = formatLaunchSummary({ ...base, repeat: { mode: { kind: 'rounds', count: 10_001 } } }, null, new Map(), TRADING);
+    expect(refused.some((l) => l.includes('10,001'))).toBe(false);
   });
 
   it('shows the warning as the daemon sends it, above the start button, with no second click', async () => {
@@ -128,6 +139,23 @@ describe('starting a session that repeats (ROUND-04C)', () => {
     expect(screen.getByTestId('new-session-launch-summary').textContent).toContain('Runs 20 rounds at most, 30 s apart.');
     fireEvent.click(submit);
     await waitFor(() => expect(created).toHaveLength(1));
+  });
+
+  it('at a number of rounds the daemon refuses, drops the old answer, says the refusal and keeps Start off', async () => {
+    const tooMany: FieldValidationError = { field: 'repeat.mode', code: 'repeat_rounds_too_many', message: 'A flow repeats at most 10,000 rounds.' };
+    await renderStart(flowOf(TRADING), [], (body) => (body.includes('"max_rounds":10001') ? tooMany : null));
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '10001' } });
+    expect((await screen.findByTestId('new-session-preflight-refused')).textContent).toContain(tooMany.message);
+    expect(screen.queryByTestId('new-session-preflight-repeat_rounds')).toBeNull();
+    const summary = screen.getByTestId('new-session-launch-summary').textContent ?? '';
+    expect(summary).not.toContain('10,001');
+    expect(summary).not.toContain('can still start');
+    expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', true);
+    fireEvent.change(field('new-session-repeat-rounds'), { target: { value: '6' } });
+    await screen.findByTestId('new-session-preflight-repeat_rounds');
+    expect(screen.queryByTestId('new-session-preflight-refused')).toBeNull();
+    expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', false);
   });
 
   it('says a refused repeat at its field', async () => {

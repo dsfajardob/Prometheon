@@ -30,8 +30,10 @@ import {
   createSpec002ApiClient,
   createSpec003ApiClient,
   detectLoopExecutionGroups,
+  createStarterAgents,
   findBuiltInFlowGraphTemplate,
   getRememberedFlowWorkspace,
+  useAgentRosterStore,
   useFlowGraphStore,
   useNavigationStore,
   useProjectStore,
@@ -174,10 +176,13 @@ beforeEach(() => {
   useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
   useRunTelemetryStore.getState().reset();
   useSessionStore.getState().reset();
+  // The starter flows name the starter agents; without them the toolbar counts unknown agents.
+  useAgentRosterStore.setState({ agents: createStarterAgents(0) });
 });
 
 afterEach(() => {
   cleanup();
+  useAgentRosterStore.getState().reset();
   vi.restoreAllMocks();
   Reflect.deleteProperty(globalThis, '__PROMETHEON_DAEMON_ORIGIN__');
 });
@@ -935,8 +940,9 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(
       screen.getByTestId('loop-step-count-loop-controller').textContent,
     ).toBe('2 steps packaged');
+    // The new step still needs an agent and a step: the toolbar counts what the header counts.
     expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
-      'Valid',
+      '2 errors',
     );
 
     const updatedState = useFlowGraphStore.getState();

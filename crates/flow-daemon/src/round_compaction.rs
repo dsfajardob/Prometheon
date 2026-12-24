@@ -8,7 +8,8 @@
 //! Old rounds keep one line (ROUND-03D). When a round of a session that repeats starts, each
 //! round that ended more than `kept_rounds` rounds before it (the app setting,
 //! [`DEFAULT_KEPT_ROUNDS`] when it is missing) and still holds its details is reduced to its row
-//! in `session_rounds`: the count and the bytes of its outputs are written there, and its round
+//! in `session_rounds`: the count and the bytes of what its steps returned (the outputs its
+//! turns showed) are written there, and its round
 //! folder, its runs' folders (logs and scratch), its checkpoints and its runs' events go, except
 //! the usage and the starts and ends of rounds. The session keeps the turn items of its last
 //! [`SESSION_ITEMS_KEPT_ROUNDS`] rounds only.
@@ -28,13 +29,15 @@ use std::{
 };
 
 use flow_contracts::{
-    AppSettings, CardExecutionState, DEFAULT_KEPT_ROUNDS, NodeRunStatus, RoundSummary, RunId,
-    SESSION_ITEMS_KEPT_ROUNDS, SessionId, SessionRoundRecord, SessionTurn, WorkspacePaths,
+    AppSettings, CardExecutionState, DEFAULT_KEPT_ROUNDS, EventPayload, FlowValue, NodeRunStatus,
+    OutputKind, RoundSummary, RunId, SESSION_ITEMS_KEPT_ROUNDS, SessionCheckpoint, SessionEvent,
+    SessionId, SessionRoundRecord, SessionTurn, WorkspacePaths,
 };
 use flow_engine::session_engine::rounds::plan_round_compaction;
 
 use crate::{
-    dashboard_recorder::list_round_run_ids, error::DaemonError, workspace_stores::WorkspaceStore,
+    dashboard_recorder::list_round_run_ids, db::WorkspaceDb, error::DaemonError,
+    trial_runs::step_value, workspace_stores::WorkspaceStore,
 };
 
 /// How many rounds keep their details: the setting, else [`DEFAULT_KEPT_ROUNDS`].
@@ -91,28 +94,22 @@ async fn compact_round(
         .into_iter()
         .collect();
     runs.extend(checkpoints.iter().filter_map(|cp| cp.run_id.clone()));
-    // What the round handed in: the outputs of each step's passing attempt, from the run
-    // records, which stay.
+    // What the round's steps returned, as its turns showed it: one output for each passing
+    // attempt that handed one in, and its size, from the run records, which stay.
     let mut summary = RoundSummary {
         outputs: 0,
         output_bytes: 0,
     };
-    let passed = (checkpoints.iter())
-        .filter(|cp| cp.state == CardExecutionState::Succeeded)
-        .filter_map(|cp| cp.run_id.as_ref());
-    for run_id in passed {
-        let Some(details) = db.get_run_details(run_id).await? else {
-            continue;
+    for (cp, kind) in checkpoints
+        .iter()
+        .filter_map(|cp| Some((cp, handed_in(cp)?)))
+    {
+        let bytes = match &cp.run_id {
+            Some(run_id) => returned_bytes(db, run_id, kind).await?,
+            None => 0,
         };
-        let nodes = (details.nodes.iter()).filter(|n| n.status == NodeRunStatus::Succeeded);
-        for value in nodes
-            .flat_map(|n| n.outputs.values())
-            .filter(|v| !v.is_skip())
-        {
-            let bytes = u64::try_from(serde_json::to_vec(value)?.len()).unwrap_or(u64::MAX);
-            summary.outputs = summary.outputs.saturating_add(1);
-            summary.output_bytes = summary.output_bytes.saturating_add(bytes);
-        }
+        summary.outputs = summary.outputs.saturating_add(1);
+        summary.output_bytes = summary.output_bytes.saturating_add(bytes);
     }
     let mut doomed: Vec<PathBuf> = paths.session_round_dir(sid, round).into_iter().collect();
     doomed.extend(runs.iter().filter_map(|run| paths.run_dir(run)));
@@ -125,6 +122,61 @@ async fn compact_round(
         .map_err(DaemonError::Internal)?;
     let runs: Vec<RunId> = runs.into_iter().collect();
     db.compact_session_round(sid, round, &runs, summary).await
+}
+
+/// The kind of the output a passing step attempt handed in; `None` when it did not pass or
+/// handed in nothing (its turn then shows no output for it).
+fn handed_in(cp: &SessionCheckpoint) -> Option<OutputKind> {
+    let passing = (cp.state == CardExecutionState::Succeeded)
+        .then(|| cp.output_validation.iter().rev().find(|r| r.passed))
+        .flatten();
+    passing.and_then(|r| r.delivered_kind)
+}
+
+/// The size of what the step of `run_id` returned: the value of the node its output check read
+/// (the run's `session.output_checked` event), else of its last succeeded node with a value.
+async fn returned_bytes(
+    db: &WorkspaceDb,
+    run_id: &RunId,
+    kind: OutputKind,
+) -> Result<u64, DaemonError> {
+    let Some(details) = db.get_run_details(run_id).await? else {
+        return Ok(0);
+    };
+    let checked: Vec<String> = sqlx::query_scalar(
+        "SELECT payload_json FROM events WHERE run_id = ?1 AND kind = 'session.output_checked'
+         ORDER BY seq DESC",
+    )
+    .bind(run_id.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    let node_id = checked.iter().find_map(|raw| {
+        let payload = serde_json::from_str::<EventPayload>(raw).ok();
+        if let Some(EventPayload::Session(SessionEvent::OutputChecked { node_id, .. })) = payload {
+            Some(node_id)
+        } else {
+            None
+        }
+    });
+    let succeeded =
+        || (details.nodes.iter().rev()).filter(|n| n.status == NodeRunStatus::Succeeded);
+    let value = (node_id.as_ref())
+        .and_then(|id| details.nodes.iter().find(|n| &n.node_id == id))
+        .and_then(|n| step_value(kind, &n.outputs))
+        .or_else(|| succeeded().find_map(|n| step_value(kind, &n.outputs)));
+    Ok(value.as_ref().map_or(0, value_bytes))
+}
+
+/// The bytes of a returned value as it was handed on: a text's, a file's, the JSON of the rest.
+fn value_bytes(value: &FlowValue) -> u64 {
+    let len = match value {
+        FlowValue::Text(text) => text.len(),
+        FlowValue::Asset(file) => return file.size_bytes,
+        FlowValue::Json(json) => serde_json::to_vec(json).map_or(0, |b| b.len()),
+        FlowValue::Workspace(snapshot) => serde_json::to_vec(snapshot).map_or(0, |b| b.len()),
+        FlowValue::Skip => 0,
+    };
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 /// Removes `target`, a file or a folder inside `<workspace>/.prometheon`, never through a link.
