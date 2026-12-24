@@ -19,21 +19,21 @@ use std::{
 
 use async_trait::async_trait;
 use axum::{
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    body::{to_bytes, Body},
+    http::{header, Method, Request, StatusCode},
 };
 use flow_contracts::{
-    Actor, AgentProfile, BoardColumn, CardMoveReason, CliProviderDetector, DeliveryId, EventFilter,
-    EventPayload, EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId,
-    LoginState, Session, SessionCard, SessionEvent, SessionStatus, session_branch_name,
-    session_runtime::OpenGate,
+    session_branch_name, session_runtime::OpenGate, Actor, AgentProfile, BoardColumn,
+    CardMoveReason, CliProviderDetector, DeliveryId, EventFilter, EventPayload, EventStore,
+    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
+    SessionCard, SessionEvent, SessionStatus,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
-    start_daemon_with_detector,
+    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon,
 };
 use flow_engine::TurnRoundFlowEngine;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -482,8 +482,8 @@ async fn a_card_set_done_on_the_board_while_it_works_is_refused_and_finishes() -
 /// waits for its turn is (200), and a dependency added to it reaches the run that goes on:
 /// C-2, moved from waiting for C-1 to waiting for C-3, starts only once C-3 is Done.
 #[tokio::test]
-async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one_is_not()
--> TestResult {
+async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one_is_not(
+) -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, s) = session_of(data.path(), ws.path(), false).await?;
     // C-1's work holds until the edits are made, so the same driver decides what runs next.
@@ -734,8 +734,8 @@ async fn sync_cards_skips_a_card_that_is_in_progress() -> TestResult {
 /// return; returning it leaves it in Backlog with no `CardMoved`, makes it editable, and drops
 /// it from the round.
 #[tokio::test]
-async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_then_edited()
--> TestResult {
+async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_then_edited(
+) -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let hold = data.path().join("hold");
     std::fs::write(&hold, "")?;
@@ -1037,9 +1037,13 @@ async fn card_text_routes_refuse_secrets_control_chars_and_oversize_values() -> 
         .await?
         .ok_or("session")?
         .cards;
+    // The held card's run keeps logging while the routes are tried: count only the events
+    // a card route could add, which carry no run.
+    let routes_only =
+        |evs: &[flow_contracts::StoredEvent]| evs.iter().filter(|e| e.run_id.is_none()).count();
     assert_eq!(
-        after_ev.len(),
-        before_ev.len(),
+        routes_only(&after_ev),
+        routes_only(&before_ev),
         "refused write logged event"
     );
     assert_eq!(after_cards, before_cards, "refused write mutated cards");
