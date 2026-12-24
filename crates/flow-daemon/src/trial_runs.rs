@@ -292,6 +292,7 @@ async fn start_custom_program_trial(
             session_id: None,
             turn_id: None,
             card_id: None,
+            sub_agent_count: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {

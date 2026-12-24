@@ -945,6 +945,10 @@ function validateHarnesses(harnessEntries, errors) {
       errors.push(`${fileName}: polling_tools must be an array of tool names without spaces`);
     }
     validateEstimateDefaults(fileName, data.estimate_defaults, errors);
+    const accounting = data.sub_agent_token_accounting;
+    if (accounting !== undefined && accounting !== null && !['included_in_parent', 'added_separately', 'not_reported'].includes(accounting)) {
+      errors.push(`${fileName}: sub_agent_token_accounting must be included_in_parent, added_separately or not_reported`);
+    }
 
     const seenCmds = new Set();
     if (!Array.isArray(data.commands)) {

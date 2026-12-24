@@ -17,6 +17,7 @@ import {
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
   parseHarnessEstimateDefaults,
+  parseSubAgentTokenAccounting,
   validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
@@ -337,6 +338,17 @@ describe('definitionRegistry harness estimate defaults', () => {
         expect(() => parseHarnessEstimateDefaults(value)).toThrow(field);
       }
     }
+  });
+});
+
+describe('definitionRegistry harness sub-agent token accounting', () => {
+  it('keeps the key a harness file declares and refuses any value but the three', () => {
+    expect(defaultDefinitionRegistry.getHarness('ClaudeCode')?.sub_agent_token_accounting).toBe('included_in_parent');
+    expect(defaultDefinitionRegistry.getHarness('Hermes')).not.toHaveProperty('sub_agent_token_accounting');
+    for (const value of ['included_in_parent', 'added_separately', 'not_reported']) {
+      expect(parseSubAgentTokenAccounting(value)).toBe(value);
+    }
+    expect(() => parseSubAgentTokenAccounting('both')).toThrow('sub_agent_token_accounting');
   });
 });
 

@@ -62,6 +62,10 @@ pub enum PiBillingMode {
 /// its own, all read in `pi --help` 1.8.0. Not held: the user's own extensions, which stay on,
 /// and Pi's own folder of settings and sign-in, which every run reads. See
 /// `docs/cli-isolation-limits.md`.
+///
+/// Sub-agents: Pi 1.8.0 has none. Asked to start two, it said it has no sub-agent tool and ran
+/// the work with its own `bash` (`tests/fixtures/subagents/pi-first.stdout.jsonl`), so the class
+/// reads none (`reports_sub_agents` stays false).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PiHarness;
 

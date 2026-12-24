@@ -102,10 +102,11 @@ const MIGRATION_EPC011_SESSION_CHATS: &str = include_str!("../migrations/epc011_
 const MIGRATION_EPC011_QUESTIONS: &str = include_str!("../migrations/epc011_questions.sql");
 const MIGRATION_EPC011_EVENTS_KIND_INDEX: &str =
     include_str!("../migrations/epc011_events_kind_index.sql");
+const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_runs.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 42;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 43;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1385,6 +1386,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // The Prompt Lab review a trial ran for (`TrialRunSummary::review`) (step 42; written as 38
     // on the EPC-014 branch while `dev` took 38 to 41 for EPC-018 and EPC-011).
     apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN review_id TEXT").await?;
+    // The sub-agents a CLI started inside one invocation and the processes kept below a run
+    // (EPC-012 FTR-INSIDE, step 43; written as 38 on its own branch).
+    apply_additive_migration(pool, MIGRATION_EPC012_SUB_RUNS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2810,7 +2814,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2880,7 +2884,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2927,7 +2931,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (42, 42));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (43, 43));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',

@@ -90,8 +90,8 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
     for (id, expected_full, expected_ro) in [
         (
             "ClaudeCode",
-            "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch",
-            "Read,Glob,Grep,WebFetch,WebSearch",
+            "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch,Task",
+            "Read,Glob,Grep,WebFetch,WebSearch,Task",
         ),
         ("Codex", "workspace-write", "read-only"),
         (
@@ -203,6 +203,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
@@ -338,6 +339,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     assert!(
         codex_cmd
@@ -371,6 +373,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         fork_session: None,
         stdin_prompt: None,
         workspace_root: None,
+        sub_agents: None,
     });
     assert!(consult_cmd.scratch_files.is_empty());
     assert!(!consult_cmd.args.iter().any(|a| a == "--mcp-config"));
@@ -378,7 +381,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         consult_cmd
             .args
             .windows(2)
-            .any(|w| w == ["--tools", "Read,Glob,Grep,WebFetch,WebSearch"])
+            .any(|w| w == ["--tools", "Read,Glob,Grep,WebFetch,WebSearch,Task"])
     );
 
     Ok(())

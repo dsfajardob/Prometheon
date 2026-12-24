@@ -1136,6 +1136,8 @@ async fn run_reply(
         fork_session,
         stdin_prompt: None,
         workspace_root: Some(paths.workspace_root.clone()),
+        // A reply runs as a consult, which starts no sub-agent (the runner holds it so too).
+        sub_agents: Some(false),
     };
     let conversation_id = mention.and_then(|m| {
         reply

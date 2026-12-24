@@ -747,6 +747,7 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
             fork_session: None,
             stdin_prompt: None,
             workspace_root: None,
+            sub_agents: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),

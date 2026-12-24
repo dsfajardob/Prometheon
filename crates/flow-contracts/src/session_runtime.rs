@@ -1638,12 +1638,18 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// A CLI started a sub-agent inside the invocation `parent_invocation_id` (FTR-INSIDE).
+    /// `subagent_id` is its `SubRunId` and `label` its name.
     SubagentStarted {
         parent_invocation_id: String,
         subagent_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        /// The sub-agent as it stood when the event was written, without prompt and result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_run: Option<Box<crate::inside::SubRunRecord>>,
     },
+    /// A sub-agent ended, or its run ended while it was at work (`sub_run.state` says which).
     SubagentEnded {
         parent_invocation_id: String,
         subagent_id: String,
@@ -1651,6 +1657,14 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(type = Option<specta_typescript::Number>)]
         duration_ms: Option<u64>,
+        /// The sub-agent as it ended, without prompt and result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_run: Option<Box<crate::inside::SubRunRecord>>,
+    },
+    /// A process that ran below the invocation's CLI was still alive when the run ended.
+    ProcessLeftRunning {
+        invocation_id: String,
+        process: Box<crate::inside::RunProcessRecord>,
     },
     ErrorOccurred {
         scope: String,
@@ -2061,9 +2075,10 @@ pub enum EphemeralPayload {
     /// second per invocation, never stored. On the wire its fields sit next to `type`, so a
     /// frame that holds only `last_action` and `elapsed_ms` still decodes.
     Progress(crate::live::InvocationProgressEvent),
-    InsideChanged {
-        active_subagents: u32,
-    },
+    /// The inside of the invocation changed (the spec's `inside.changed`): a sub-agent started,
+    /// moved or ended, or a process was kept. Never stored. On the wire its fields sit next to
+    /// `type`.
+    InsideChanged(crate::inside::InsideChangedEvent),
     /// Sent once on a session stream, after its last replayed event (at once to a subscriber
     /// that tails). Its `invocation_id` is empty. Every start before it is covered by
     /// `GET /api/sessions/{id}/invocations/running`, so a client builds its running list from
@@ -2582,6 +2597,9 @@ pub struct InvocationDetailResponse {
     /// process. Stored as `invocations.env_audit_json` in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_audit: Option<crate::environment::EnvAuditSummary>,
+    /// As [`crate::InvocationRecord::sub_agent_count`]: the detail holds what its record holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agent_count: Option<u32>,
 }
 
 #[cfg(test)]
@@ -3055,6 +3073,7 @@ mod tests {
             r#"{"type":"limit_cleared","harness_id":"claude","detail":"resumed"}"#,
             r#"{"type":"subagent_started","parent_invocation_id":"inv_1","subagent_id":"sub_1","label":"search"}"#,
             r#"{"type":"subagent_ended","parent_invocation_id":"inv_1","subagent_id":"sub_1","succeeded":true,"duration_ms":320}"#,
+            r#"{"type":"process_left_running","invocation_id":"inv_1","process":{"pid":4242,"kind":"server","command":"vite","first_seen_utc_ms":1,"last_seen_utc_ms":9,"left_running":true}}"#,
             r#"{"type":"error_occurred","scope":"runner","message":"boom","details":"stderr"}"#,
         ];
         for raw in cases {
@@ -3152,9 +3171,10 @@ mod tests {
             ),
             (
                 "inside_changed",
-                EphemeralPayload::InsideChanged {
+                EphemeralPayload::InsideChanged(crate::inside::InsideChangedEvent {
                     active_subagents: 2,
-                },
+                    ..Default::default()
+                }),
             ),
             ("replay_done", EphemeralPayload::ReplayDone),
             (

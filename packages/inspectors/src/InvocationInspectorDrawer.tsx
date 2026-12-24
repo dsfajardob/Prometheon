@@ -3,11 +3,15 @@ import type { ReactElement } from 'react';
 import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, PromptPartOrigin, PromptPartRecord, PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
 import { LiveActivitySection } from './LiveActivitySection';
 import type { LiveActivityView } from './LiveActivitySection';
+import { InsideTabPanel } from './InsideTabPanel';
+import type { InsideTabSource } from './InsideTabPanel';
+
+export type InspectorTab = 'run' | 'inside';
 
 export interface InvocationInspectorDrawerProps {
   readonly invocationId?: string | null | undefined;
@@ -20,6 +24,10 @@ export interface InvocationInspectorDrawerProps {
   readonly live?: LiveActivityView | null | undefined;
   /** Whether this run asked the person something: it ends as a cancelled run and is shown as "Asked a question", never as failed or stopped. */
   readonly asked?: boolean | undefined;
+  /** What the Inside tab reads and its two loaders; without it the drawer shows the run alone, with no tabs. */
+  readonly inside?: InsideTabSource | undefined;
+  /** The tab it opens on (a link's `?tab=inside`); another run always opens on "Run". */
+  readonly initialTab?: InspectorTab | undefined;
   readonly onClose: () => void;
 }
 
@@ -122,7 +130,7 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, onClose } = props;
   const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
@@ -130,6 +138,10 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   // A run that just ended has a record now: forget the answer read while it ran and read it again.
   const [wasRunning, setWasRunning] = useState<boolean>(running);
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
+  // The tab is kept while the drawer stays on the same run; another run opens on "Run".
+  const [tabOf, setTabOf] = useState<{ readonly forId: string | null; readonly tab: InspectorTab }>({ forId: targetId, tab: initialTab ?? 'run' });
+  const showInside = inside !== undefined && targetId !== null;
+  const tab: InspectorTab = showInside && tabOf.forId === targetId ? tabOf.tab : 'run';
 
   useEffect(() => {
     if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
@@ -193,6 +205,23 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         </>
       ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
+      <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
+      {showInside ? (
+        <TabsList ariaLabel="Inspector views" className="self-start" testId="invocation-inspector-tabs">
+          <TabsTrigger value="run" testId="invocation-tab-run">Run</TabsTrigger>
+          <TabsTrigger value="inside" testId="invocation-tab-inside">Inside</TabsTrigger>
+        </TabsList>
+      ) : null}
+      {showInside ? (
+        <TabsContent value="inside">
+          <InsideTabPanel
+            key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
+            runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
+            runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
+          />
+        </TabsContent>
+      ) : null}
+      <TabsContent value="run">
       {liveActivity != null ? <LiveActivitySection live={liveActivity} />
         : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
         : loadError !== null ? <ErrorBanner title="Failed to load invocation" messages={[loadError]} testId="invocation-inspector-error" />
@@ -299,6 +328,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
             </div>
           )}
+      </TabsContent>
+      </Tabs>
     </DrawerShell>
   );
 }
