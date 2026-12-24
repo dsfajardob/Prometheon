@@ -22,7 +22,7 @@ use flow_contracts::{
     Actor, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EventStore, FieldValidationError,
-    FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode, FolderAssetRules,
     FolderPreflightReport, ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, NewEvent,
     Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
     ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SessionEvent,
@@ -31,10 +31,10 @@ use flow_contracts::{
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    DEFAULT_SPEC_DOC_PATH, compute_spec_progress, compute_spec_version_diff, evaluate_flow_binding,
-    evaluate_folder_preflight, flow_template_from_config, validate_agent_profile_fields,
-    validate_asset_output_subdir, validate_ignored_files_to_copy, validate_project_settings,
-    validate_spec_documents,
+    DEFAULT_SPEC_DOC_PATH, asset_paths::validate_folder_asset_rules, compute_spec_progress,
+    compute_spec_version_diff, evaluate_flow_binding, evaluate_folder_preflight,
+    flow_template_from_config, validate_agent_profile_fields, validate_asset_output_subdir,
+    validate_ignored_files_to_copy, validate_project_settings, validate_spec_documents,
 };
 use serde::Deserialize;
 
@@ -671,14 +671,17 @@ async fn update_project(
 
         for (idx, input) in folder_inputs.into_iter().enumerate() {
             let prefix = format!("linked_folders.{idx}");
+            let folder_id = input
+                .id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(generate_linked_folder_id);
+            let kept_rules = stored_asset_rules(&project.linked_folders, &folder_id);
             if let Some(folder) = validate_folder_input(
-                input
-                    .id
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(generate_linked_folder_id),
+                folder_id,
                 input,
                 &[],
+                kept_rules,
                 Some(&prefix),
                 &mut errors,
             )
@@ -886,16 +889,36 @@ async fn get_workspace_entry(
         .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{pid}' not found")))
 }
 
+/// The asset rules stored for the folder `folder_id`: what a save that leaves them out keeps.
+fn stored_asset_rules(stored: &[LinkedFolder], folder_id: &str) -> Option<FolderAssetRules> {
+    let folder = stored.iter().find(|f| f.id == folder_id)?;
+    folder.asset_rules.clone()
+}
+
+/// `kept_rules`: the folder's stored asset rules, kept when `input` leaves them out.
 async fn validate_folder_input(
     folder_id: String,
     input: LinkedFolderInput,
     existing: &[LinkedFolder],
+    kept_rules: Option<FolderAssetRules>,
     prefix: Option<&str>,
     errors: &mut Vec<FieldValidationError>,
 ) -> Option<LinkedFolder> {
     if let Err(e) = ensure_no_secret(&input) {
         errors.push(f_err(prefix, &e.field, &e.code, e.message));
     }
+    if let Some(rules) = &input.asset_rules {
+        // The engine names the fields `linked_folders[0].asset_rules.…`; here they sit under
+        // this route's own prefix, as every other field of the folder does.
+        errors.extend(validate_folder_asset_rules(0, rules).into_iter().map(|e| {
+            let field = e
+                .field
+                .strip_prefix("linked_folders[0].")
+                .unwrap_or(&e.field);
+            f_err(prefix, field, &e.code, e.message)
+        }));
+    }
+    let asset_rules = input.asset_rules.clone().or(kept_rules);
     let label = input.label.trim().to_owned();
     if label.is_empty() {
         errors.push(f_err(
@@ -1005,7 +1028,7 @@ async fn validate_folder_input(
             inspected.is_writable_on_disk,
             is_git,
         )),
-        asset_rules: None,
+        asset_rules,
     })
 }
 
@@ -1082,7 +1105,9 @@ async fn save_folder_in_store(
 ) -> Result<Response, Spec002ApiError> {
     let confirm = input.confirm_git_init;
     let mut errors = Vec::new();
-    let folder_opt = validate_folder_input(folder_id, input, existing, None, &mut errors).await;
+    let kept_rules = stored_asset_rules(existing, &folder_id);
+    let folder_opt =
+        validate_folder_input(folder_id, input, existing, kept_rules, None, &mut errors).await;
     if !errors.is_empty() {
         return Err(Spec002ApiError::unprocessable(
             "Folder validation failed",
