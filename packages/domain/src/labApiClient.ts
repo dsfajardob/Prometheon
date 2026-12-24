@@ -351,6 +351,7 @@ const parseReviewPreflight: P<LabReviewPreflight> = (v, f) => {
     source: at(r, 'source', parseSource, f), agent_id: at(r, 'agent_id', str, f), harness_id: at(r, 'harness_id', str, f), model: at(r, 'model', opt(str), f),
     plan_label: at(r, 'plan_label', opt(str), f), runs: at(r, 'runs', num, f), estimated_tokens: at(r, 'estimated_tokens', parseUsage, f),
     estimated_cost_usd: at(r, 'estimated_cost_usd', opt(num), f), preflight_hash: at(r, 'preflight_hash', str, f),
+    file_access: at(r, 'file_access', opt(str), f),
   };
 };
 /** `POST /reviews` answers 200 with the preflight or 202 with the review it started; a review has a `review_id`. */
