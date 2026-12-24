@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, EdgeInteraction, EdgeKind, FlowEdge,
     FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, HarnessDescriptor, HarnessId, NodeId,
-    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, ValidateFlowResponse,
+    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, StepMode, ValidateFlowResponse,
     ValidationDiagnostic, ValidationError, ValidationSeverity,
 };
 use petgraph::{algo::tarjan_scc, graph::DiGraph};
@@ -15,6 +15,7 @@ use crate::{
     agent_binding::resolve_agent,
     custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
+    session_engine::rounds::{repeat_problem_text, repeat_problems},
     validator::validate_flow,
 };
 
@@ -73,6 +74,14 @@ pub fn validate_flow_diagnostics(
     v.check_branches();
     v.check_loops();
     v.check_agents();
+    if let Some(repeat) = graph.ui_meta.as_ref().and_then(|m| m.repeat.as_ref()) {
+        let cards = turns
+            .iter()
+            .any(|t| t.step_mode == Some(StepMode::PerCardLoop));
+        for problem in repeat_problems(repeat, cards) {
+            err!(v, problem.code(), repeat_problem_text(&problem));
+        }
+    }
     ValidateFlowResponse {
         valid: v.errors.is_empty(),
         errors: v.errors,
@@ -1812,5 +1821,39 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "missing_node_turn")
         );
+    }
+
+    #[test]
+    fn a_repeat_out_of_bounds_or_beside_a_per_card_step_is_reported() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(
+            serde_json::json!({ "mode": { "kind": "rounds", "count": 10_001 }, "max_tokens": 0 }),
+        )
+        .map_err(|e| e.to_string())?;
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let got: Vec<_> = (res.errors.iter())
+            .filter(|e| e.code.starts_with("repeat_"))
+            .map(|e| (e.code.as_str(), e.message.as_str()))
+            .collect();
+        let zero =
+            "A limit of 0 would stop the session before it starts. Leave it empty for no limit.";
+        let many = "A flow repeats at most 10,000 rounds.";
+        assert_eq!(
+            got,
+            [
+                ("repeat_rounds_too_many", many),
+                ("repeat_limit_zero", zero)
+            ]
+        );
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        meta.repeat = serde_json::from_value(serde_json::json!({ "mode": { "kind": "once" } }))
+            .map_err(|e| e.to_string())?;
+        let first = meta.turns.first_mut().ok_or("a step")?;
+        first.step_mode = Some(StepMode::PerCardLoop);
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
     }
 }

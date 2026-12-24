@@ -8,7 +8,10 @@ use flow_contracts::{
     CardExecutionState as Cp, SessionCheckpoint, SessionEvent, SessionStatus, TurnId, TurnStatus,
 };
 
-use super::state::{Unit, UnitPhase};
+use super::{
+    rounds::fold_round_end,
+    state::{Unit, UnitPhase},
+};
 
 /// What the session's event log says about rounds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +22,12 @@ pub struct LoggedRounds {
     pub completed: BTreeMap<TurnId, u32>,
     /// How the session ended, once it did; `None` again after a `SessionReopened`.
     pub ended: Option<SessionStatus>,
+    /// The latest round a `RoundEnded` ended.
+    pub ended_round: Option<u32>,
+    /// Rounds in a row that ended `Failed`.
+    pub failed_in_a_row: u32,
+    /// The round after which the person asked the session to stop.
+    pub stop_after: Option<u32>,
 }
 
 /// Reads the rounds of the session's events, in log order.
@@ -38,6 +47,15 @@ pub fn logged_rounds<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> 
         } else if let SessionEvent::SessionReopened { .. } = event {
             // Only a reopening logged after the last finish makes the session go on again.
             out.ended = None;
+        } else if let SessionEvent::RoundEnded { round, ending, .. } = event {
+            fold_round_end(
+                &mut out.ended_round,
+                &mut out.failed_in_a_row,
+                *round,
+                *ending,
+            );
+        } else if let SessionEvent::StopAsked { round, .. } = event {
+            out.stop_after = Some(*round);
         }
     }
     out
