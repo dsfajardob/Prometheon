@@ -27,11 +27,16 @@ pub const URL_VAR: &str = "PROMETHEON_TOOL_URL";
 pub const HELPER_NAME: &str = "prometheon-tool";
 
 /// The helper subcommand of each tool the helper offers, as the agent types it.
-pub const HELPER_COMMANDS: [(&str, AgentToolName); 4] = [
+pub const HELPER_COMMANDS: [(&str, AgentToolName); 9] = [
     ("submit", AgentToolName::SubmitOutput),
     ("ask", AgentToolName::AskAgent),
     ("save-artifact", AgentToolName::SaveArtifact),
     ("get-artifact", AgentToolName::GetArtifact),
+    ("list-templates", AgentToolName::ListTemplates),
+    ("fill-template", AgentToolName::FillTemplate),
+    ("make-picture", AgentToolName::MakePicture),
+    ("ask-for-picture", AgentToolName::AskForPicture),
+    ("save-asset", AgentToolName::SaveAsset),
 ];
 
 /// The tool's name on `/mcp` (its snake_case wire name).

@@ -342,6 +342,8 @@ impl Env {
             turn_id: None,
             card_id: None,
             workspace_root: ws.to_path_buf(),
+            working_dir: ws.to_path_buf(),
+            asset_worker: None,
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };

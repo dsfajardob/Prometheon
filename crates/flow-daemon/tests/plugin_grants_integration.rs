@@ -333,6 +333,8 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
                 turn_id: None,
                 card_id: None,
                 workspace_root: ws.clone(),
+                working_dir: ws.clone(),
+                asset_worker: None,
                 grants: ToolGrantSet::default(),
                 output_contract: OutputContract::Any,
             },

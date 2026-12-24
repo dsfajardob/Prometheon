@@ -26,6 +26,7 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
+    asset_worker::{asset_tool_grants, asset_worker_instructions},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
@@ -41,6 +42,7 @@ use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
     plugin_context::{PinnedContext, plugin_still_allowed},
+    tool_service::SERVED_TOOLS,
 };
 
 /// A plugin MCP server wired into a node's command line at run start: the plugin, the source the
@@ -62,6 +64,9 @@ const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
 const TALK_ROSTER_VAR: &str = "talk.peers";
+
+/// The template value that tells an asset worker how it makes assets with its tools.
+const ASSET_TOOLS_VAR: &str = "asset.tools";
 
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
@@ -242,7 +247,9 @@ pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Plann
             Some(plan),
         ) = (&node.kind, planned.get_mut(&node.id))
         {
-            plan.prompt.main_parts = parts(PromptPartOrigin::MainTemplate, prompt_template);
+            let main = &mut plan.prompt.main_parts;
+            main.retain(|p| p.origin != PromptPartOrigin::MainTemplate);
+            main.splice(0..0, parts(PromptPartOrigin::MainTemplate, prompt_template));
         }
     }
 }
@@ -309,6 +316,60 @@ pub fn grant_talk_lines(
         };
         true
     });
+}
+
+/// Grants each asset worker's node the asset tools its settings and its step's `app_tools`
+/// allow (`asset_tool_grants`, the ones this daemon serves), beside what [`grant_talk_lines`]
+/// granted (call it after that, which replaces a node's grants). Its prompt is told about
+/// exactly those tools, from the same list, so the grant and the words never disagree.
+pub fn grant_asset_tools(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    in_session: bool,
+) {
+    let has_prompt_in = prompt_in_targets(flow);
+    let steps = flow
+        .ui_meta
+        .as_ref()
+        .map_or(&[][..], |m| m.turns.as_slice());
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let Some(config) = &plan.snapshot.asset_worker else {
+            continue;
+        };
+        let step = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let step = step.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let app_tools = step.and_then(|s| s.app_tools.as_deref());
+        let granted: Vec<AgentToolName> =
+            asset_tool_grants(config, InvocationKind::Work, in_session, app_tools)
+                .into_iter()
+                .filter(|tool| SERVED_TOOLS.contains(tool))
+                .collect();
+        if granted.is_empty() {
+            continue;
+        }
+        for tool in &granted {
+            if !plan.grants.tools.contains(tool) {
+                plan.grants.tools.push(*tool);
+            }
+        }
+        let part = asset_worker_instructions(config, &granted);
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ASSET_TOOLS_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ASSET_TOOLS_VAR, prompt_in);
+        plan.prompt.main_parts.push(part);
+    }
 }
 
 /// The nodes whose prompt port has an incoming edge.

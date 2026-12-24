@@ -25,14 +25,17 @@ use std::{
 use flow_contracts::{
     AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
     ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
-    NodeId, RunId, ToolGrantSet, ToolPermissions,
+    NodeId, RunId, ToolPermissions,
     harness::AdapterErrorClass as Class,
     now_utc_ms,
     session_runtime::{InvocationKind, InvocationPlan, SessionEvent},
 };
-use flow_engine::consultations::{
-    ConsultRefusal, ConsultRequest, DEFAULT_MAX_CONSULTS, ResolvedTalkLine,
-    check_consultation_guards,
+use flow_engine::{
+    consultations::{
+        ConsultRefusal, ConsultRequest, DEFAULT_MAX_CONSULTS, ResolvedTalkLine,
+        check_consultation_guards,
+    },
+    invocation_rules::effective_tool_grants,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -396,8 +399,9 @@ async fn consult(
             workspace_root: Some(ctx.workspace_root.clone()),
         },
         budgets,
-        // No run tools: no MCP server, so no sub-agents either.
-        grants: ToolGrantSet::default(),
+        // Only the read tools of the peer's own grant (an asset worker's `list_templates`),
+        // through the helper: never an MCP server, never `ask_agent`, so no sub-agents.
+        grants: effective_tool_grants(InvocationKind::Consult, &peer.grants),
         expected_output: None,
         start_ref: None,
     };
