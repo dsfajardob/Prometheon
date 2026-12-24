@@ -39,6 +39,8 @@ use flow_contracts::{
 };
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
+    asset_collection::stray_asset_findings,
+    asset_paths::effective_asset_paths,
     break_rules::eval_break_rules,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths,
@@ -6710,6 +6712,7 @@ impl Driver {
                     card_branch: card_branch.clone(),
                     worktree,
                     mode: session.commit_author_mode,
+                    asset_paths: effective_asset_paths(folder.asset_rules.as_ref()),
                 });
             }
         }
@@ -11211,6 +11214,8 @@ struct CardMerge {
     /// Where `WorkspacePaths::card_worktree` puts the card's checkout in this repository.
     worktree: PathBuf,
     mode: CommitAuthorMode,
+    /// The folder's asset paths: a new binary file outside them is refused; empty checks none.
+    asset_paths: Vec<String>,
 }
 
 fn finding(message: String, path: Option<String>) -> OutputFinding {
@@ -11534,9 +11539,11 @@ async fn merge_all_or_none<'a>(
 /// Checks, under the repository's lock, that a card can be merged without merging it: the
 /// files its commits add against the clean-code patterns, a session branch that is not a
 /// symbolic ref nor open in any checkout (the user's included), the repository's identity
-/// (author and committer), and a dry merge onto the session head with the cards before it in
-/// `probed` (each repository's tree so far). `false` when the card's branch is not in this
-/// repository. Forbidden files and conflicts are the agent's to fix; the rest is the user's.
+/// (author and committer), the binary files the card adds against the folder's asset paths,
+/// and a dry merge onto the session head with the cards before it in `probed` (each
+/// repository's tree so far). `false` when the card's branch is not in this repository.
+/// Forbidden files, stray binary files and conflicts are the agent's to fix; the rest is the
+/// user's.
 async fn precheck_card(
     delivery: &GitDeliveryDriver,
     m: &CardMerge,
@@ -11600,6 +11607,31 @@ async fn precheck_card(
     let rejected = CodeOutputCheck.check_clean_code(&check).findings;
     if !rejected.is_empty() {
         return Err(Refusal::Agent(rejected));
+    }
+    // A new file Git marks binary (`-\t-\t<path>` in numstat) outside the folder's asset paths
+    // is its agent's to move. Git reads the trees: no file is opened here.
+    if !m.asset_paths.is_empty() {
+        let card_side = format!("{session_head}...{card_head}");
+        let numstat = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            "--diff-filter=A",
+            &card_side,
+            "--",
+        ];
+        let listed = git_text(repo, &numstat).await.map_err(Refusal::User)?;
+        let binary: Vec<String> = (listed.split('\0'))
+            .filter_map(|record| record.trim_start().strip_prefix("-\t-\t"))
+            .map(str::to_owned)
+            .collect();
+        let stray = stray_asset_findings(&binary, &m.asset_paths);
+        if !stray.is_empty() {
+            return Err(Refusal::Agent(stray));
+        }
     }
     let is_ancestor = |a: String, b: String| async move {
         git_text(repo, &["merge-base", "--is-ancestor", &a, &b])
@@ -12407,6 +12439,7 @@ mod merge_tests {
                 card_branch: format!("prometheon/card-t-{code}"),
                 worktree: repo.join("none"),
                 mode: CommitAuthorMode::KeepAgentName,
+                asset_paths: Vec::new(),
             };
             let merges = [merge("A"), merge("B")];
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
