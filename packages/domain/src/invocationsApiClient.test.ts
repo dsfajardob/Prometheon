@@ -20,6 +20,11 @@ describe('parseInvocationRecord', () => {
     expect(parseInvocationRecord({ ...BASE, error_class: 'local_server_unreachable' }).error_class)
       .toBe('local_server_unreachable');
   });
+
+  it('keeps the sub-agent count a finished run recorded, and none when it is not recorded', () => {
+    expect(parseInvocationRecord({ ...BASE, sub_agent_count: 4 }).sub_agent_count).toBe(4);
+    expect('sub_agent_count' in parseInvocationRecord({ ...BASE, sub_agent_count: null })).toBe(false);
+  });
 });
 
 describe('parseToolCallRecords', () => {

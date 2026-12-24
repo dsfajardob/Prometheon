@@ -139,6 +139,34 @@ describe('Inside tab of the run inspector (1440x900)', () => {
     expect(screen.getByTestId('inside-processes-more').textContent).toBe('12 more not listed');
   });
 
+  it('nests each process under its parent, the latest earlier row with its pid, in the order of time', () => {
+    const processes = [proc(10), proc(11, { parent_pid: 10 }), proc(13, { parent_pid: 99 }), proc(12, { parent_pid: 11 }), proc(14, { parent_pid: 10 })];
+    openInside(makeSource({ read: inside({ processes }) }));
+    fireEvent.click(screen.getByTestId('inside-processes-toggle'));
+    const rows = Array.from(screen.getByTestId('inside-processes').querySelectorAll('li[data-level]'));
+    expect(rows.map((li) => `${String(li.getAttribute('data-testid'))}:${String(li.getAttribute('data-level'))}`)).toEqual([
+      'inside-process-10:1', 'inside-process-11:2', 'inside-process-12:3', 'inside-process-14:2', 'inside-process-13:1',
+    ]);
+  });
+
+  it('shows a sub-agent\'s kind, task and tool calls in its row, and a timeline with a lane each when it opens', () => {
+    const s1 = sub('s1', { name: 'reader', kind: 'Explore', task: 'Find the specs', tool_calls: 3, started_at_utc_ms: T0 + 3_000, ended_at_utc_ms: T0 + 15_000 });
+    const c1 = sub('c1', { parent_sub_run_id: 's1', depth: 2, state: 'working', started_at_utc_ms: T0 + 6_000, ended_at_utc_ms: null });
+    openInside(makeSource({ read: inside({ sub_runs: [s1, c1], started_while_off: true }) }));
+    expect(screen.getByTestId('inside-sub-run-s1-kind').textContent).toBe('Explore');
+    expect(screen.getByTestId('inside-sub-run-s1-task').textContent).toBe('Find the specs');
+    expect(screen.getByTestId('inside-sub-run-s1-facts').textContent).toBe('Done · 12 s · 3 tool calls · Not reported');
+    expect(screen.getByTestId('inside-turned-off').querySelector('.tabular-nums')?.textContent).toBe('2');
+    fireEvent.click(screen.getByTestId('inside-sub-run-s1-open'));
+    const lane = (id: string): string => screen.getByTestId(`inside-sub-run-s1-lane-${id}`).getAttribute('style') ?? '';
+    // The run went from T0 for 30 s: the main agent is the whole axis, the sub-agent 3 s to 15 s.
+    expect(within(screen.getByTestId('inside-sub-run-s1-timeline')).getByText('Builder')).toBeTruthy();
+    expect(lane('main')).toBe('left: 0.0%; width: 100.0%;');
+    expect(lane('s1')).toBe('left: 10.0%; width: 40.0%;');
+    expect(lane('c1')).toBe('left: 20.0%; width: 80.0%;');
+    expect(screen.getByTestId('inside-sub-run-s1-lane-c1').getAttribute('title')).toBe('Still working');
+  });
+
   it('opens a question the run asked through the existing handler', () => {
     const onInspectInvocation = vi.fn();
     openInside(makeSource({ read: inside({ consult_invocation_ids: ['inv_q1'] }) }), { onInspectInvocation });

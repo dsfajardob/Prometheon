@@ -55,6 +55,9 @@ export interface InsideTabSource {
   readonly readCommand: (invocationId: string, request: ProcessCommandLineRequest) => Promise<InsideCommandRead>;
 }
 
+/** When the run itself started and ended, in ms since the epoch. */
+export interface InsideRunSpan { readonly startedAtMs: number; readonly endedAtMs: number }
+
 export interface InsideTabPanelProps {
   readonly invocationId: string;
   readonly source: InsideTabSource;
@@ -64,6 +67,8 @@ export interface InsideTabPanelProps {
   readonly runTokens: number | null;
   /** The run still goes: how its processes end is not known yet. */
   readonly running: boolean;
+  /** The run's own span, the axis of a sub-agent's timeline; `null`: not known (it still goes). */
+  readonly runSpan?: InsideRunSpan | null | undefined;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }
 
@@ -89,6 +94,10 @@ const HOVER_CLOSE_MS = 150;
 const ENDED_COMMAND = 'The command of a process that has ended is not kept.';
 const UNREAD_COMMAND = 'The command of this process could not be read.';
 const COMMAND_FOOT = 'Read just now and kept nowhere. Known keys and NAME=value values at its end are hidden.';
+/** Lanes for the sub-agents a sub-agent started, in its timeline; the rest are counted. */
+const TIMELINE_CHILDREN = 4;
+/** A bar is never thinner than this, in percent of the axis. */
+const MIN_BAR_PCT = 2;
 
 const count = (n: number): string => NUMBER.format(n);
 const indent = (level: number): string => INDENT[Math.min(level, INDENT.length) - 1] ?? '';
@@ -96,6 +105,7 @@ const isActive = (state: SubRunState | null): boolean => state === 'starting' ||
 const titleOf = (r: InsideSubRun): string => r.name ?? r.kind ?? 'Sub-agent';
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const present = (v: string | null): v is string => v !== null;
+const plural = (n: number, one: string, many: string): string => `${count(n)} ${n === 1 ? one : many}`;
 
 function duration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -198,12 +208,55 @@ interface RowProps {
   readonly level: number;
   readonly subRuns: readonly InsideSubRun[];
   readonly agentName: string | null;
+  readonly runSpan: InsideRunSpan | null;
   readonly loadSubRun: (subRunId: string) => Promise<InsideSubRunDetail>;
+}
+
+interface Lane { readonly id: string; readonly label: string; readonly from: number; readonly to: number | null; readonly tone: string }
+
+/**
+ * A small timeline: a lane for the main agent, one for this sub-agent and one for each it started,
+ * on the run's span (else on what its sub-agents tell). One still at work runs to the axis' end.
+ */
+function SubRunTimeline(props: Omit<RowProps, 'node' | 'level' | 'loadSubRun'> & { readonly subRun: InsideSubRun; readonly testId: string }): ReactElement {
+  const { subRun, subRuns, agentName, runSpan, testId } = props;
+  const started = subRuns.filter((r) => r.parent_sub_run_id === subRun.id);
+  const known = [subRun, ...subRuns].flatMap((r) => [r.started_at_utc_ms, r.ended_at_utc_ms ?? r.started_at_utc_ms]);
+  const start = runSpan?.startedAtMs ?? Math.min(...known);
+  const end = Math.max(runSpan?.endedAtMs ?? Math.max(...known), start + 1);
+  const at = (ms: number): number => Math.min(100, Math.max(0, ((ms - start) / (end - start)) * 100));
+  const lane = (r: InsideSubRun): Lane => ({
+    id: r.id, label: titleOf(r), from: r.started_at_utc_ms, to: r.ended_at_utc_ms ?? null, tone: r.state === null ? 'bg-status-idle' : STATE_STYLE[r.state][1],
+  });
+  const lanes: readonly Lane[] = [
+    { id: 'main', label: agentName ?? 'Main agent', from: start, to: end, tone: 'bg-muted-foreground/40' }, lane(subRun), ...started.slice(0, TIMELINE_CHILDREN).map(lane),
+  ];
+  return (
+    <div data-testid={`${testId}-timeline`} className="space-y-1">
+      <h5 className="font-medium text-muted-foreground">Timeline</h5>
+      {lanes.map((l) => {
+        const left = Math.min(at(l.from), 100 - MIN_BAR_PCT);
+        const width = Math.max(MIN_BAR_PCT, at(l.to ?? end) - left);
+        return (
+          <div key={l.id} className="grid grid-cols-[6rem_1fr] items-center gap-2">
+            <span title={l.label} className="truncate text-muted-foreground">{l.label}</span>
+            <span className="relative h-1.5 rounded-full bg-border">
+              <span
+                data-testid={`${testId}-lane-${l.id}`} title={l.to === null ? 'Still working' : duration(l.to - l.from)}
+                style={{ left: `${left.toFixed(1)}%`, width: `${width.toFixed(1)}%` }} className={cn('absolute inset-y-0 rounded-full', l.tone)}
+              />
+            </span>
+          </div>
+        );
+      })}
+      {started.length > TIMELINE_CHILDREN ? <p className="tabular-nums text-muted-foreground">{`${count(started.length - TIMELINE_CHILDREN)} more not shown`}</p> : null}
+    </div>
+  );
 }
 
 /** One sub-agent: a button that opens its detail in place, read once on demand; then the ones it started. */
 function SubRunRow(props: RowProps): ReactElement {
-  const { node, level, subRuns, agentName, loadSubRun } = props;
+  const { node, level, subRuns, agentName, runSpan, loadSubRun } = props;
   const { subRun } = node;
   const detailId = useId();
   const [open, setOpen] = useState<boolean>(false);
@@ -214,13 +267,17 @@ function SubRunRow(props: RowProps): ReactElement {
   };
   const active = isActive(subRun.state);
   const ended = subRun.ended_at_utc_ms ?? null;
-  const tokens = tokensTotal(subRun.tokens);
+  const tokens = tokensTotal(subRun.tokens), calls = subRun.tool_calls ?? null;
   // A sub-agent's tokens come with its end: one still at work shows none rather than "not reported".
   const facts = [
     stateWords(node),
     ended === null ? null : duration(ended - subRun.started_at_utc_ms),
+    calls === null ? null : plural(calls, 'tool call', 'tool calls'),
     active ? null : tokens === null ? 'Not reported' : `${count(tokens)} tokens${subRun.tokens_incomplete ? ', incomplete' : ''}`,
   ].filter(present);
+  // Its kind beside the name the CLI gave it (the title is the kind when it has no name).
+  const kind = subRun.name != null && subRun.kind != null && subRun.kind !== subRun.name ? subRun.kind : null;
+  const task = subRun.task ?? null;
   const parentId = subRun.parent_sub_run_id ?? null;
   const parent = parentId === null ? undefined : subRuns.find((r) => r.id === parentId);
   const startedBy = parentId === null ? `Started by ${agentName ?? "the run's agent"}` : parent === undefined ? null : `Started by ${titleOf(parent)}`;
@@ -229,11 +286,14 @@ function SubRunRow(props: RowProps): ReactElement {
     <li data-testid={testId} data-level={level} className="min-w-0">
       <button
         type="button" aria-expanded={open} aria-controls={open ? detailId : undefined} data-testid={`${testId}-open`}
-        onClick={(): void => { setOpen(!open); if (!open && detail.kind === 'idle') load(); }} className={cn(ROW, indent(level))}
+        onClick={(): void => { setOpen(!open); if (!open && detail.kind === 'idle') load(); }} className={cn(ROW, 'flex-wrap', indent(level))}
       >
         <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', subRun.state === null ? 'bg-status-idle' : STATE_STYLE[subRun.state][1])} />
-        <span title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
+        <span title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {title}{kind !== null ? <span data-testid={`${testId}-kind`} className="ml-1.5 font-normal text-muted-foreground">{kind}</span> : null}
+        </span>
         <span data-testid={`${testId}-facts`} className="shrink-0 tabular-nums text-muted-foreground">{facts.join(' · ')}</span>
+        {task !== null ? <span data-testid={`${testId}-task`} title={task} className="basis-full truncate pl-4 text-muted-foreground">{task}</span> : null}
       </button>
       {open ? (
         <div id={detailId} data-testid={`${testId}-detail`} className={cn('my-1 min-w-0 space-y-2 rounded-md bg-muted/50 py-2 pr-2.5', indent(level + 1))}>
@@ -242,6 +302,7 @@ function SubRunRow(props: RowProps): ReactElement {
             {subRun.model != null ? <span className="ml-2 font-mono">{subRun.model}</span> : null}
           </p>
           <p className="tabular-nums text-muted-foreground">{`Started ${clock(subRun.started_at_utc_ms)}${ended === null ? '' : ` · ended ${clock(ended)}`}`}</p>
+          <SubRunTimeline subRun={subRun} subRuns={subRuns} agentName={agentName} runSpan={runSpan} testId={testId} />
           {detail.kind === 'ready' ? <SubRunDetail detail={detail.detail} testId={testId} />
             : detail.kind === 'failed' ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -348,6 +409,27 @@ function ProcessCommand(props: { readonly process: InsideProcess; readonly ended
   );
 }
 
+/**
+ * The processes in the order of time, each child right under its parent: the latest row before it
+ * with its parent's pid (a pid comes back later as another process), so a chain never loops.
+ */
+function nestProcesses(processes: readonly InsideProcess[]): ReadonlyArray<{ readonly process: InsideProcess; readonly level: number }> {
+  const childrenOf = new Map<number, number[]>();
+  processes.forEach((p, i) => {
+    let parent = -1;
+    for (let j = i - 1; j >= 0 && p.parent_pid != null; j -= 1) if (processes[j]?.pid === p.parent_pid) { parent = j; break; }
+    childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), i]);
+  });
+  const out: Array<{ readonly process: InsideProcess; readonly level: number }> = [];
+  const visit = (i: number, level: number): void => {
+    const p = processes[i];
+    if (p !== undefined) out.push({ process: p, level });
+    for (const child of childrenOf.get(i) ?? []) visit(child, level + 1);
+  };
+  for (const top of childrenOf.get(-1) ?? []) visit(top, 1);
+  return out;
+}
+
 interface ProcessListProps {
   readonly processes: readonly InsideProcess[];
   readonly more: number;
@@ -369,11 +451,11 @@ function ProcessList(props: ProcessListProps): ReactElement {
         {left > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${count(left)} left running`}</span> : null}
       </button>
       {open ? (
-        <ul className="space-y-0.5 pl-2">
-          {processes.map((p) => {
+        <ul className="space-y-0.5">
+          {nestProcesses(processes).map(({ process: p, level }) => {
             const end = running ? null : processEnd(p);
             return (
-              <li key={`${String(p.pid)}-${String(p.first_seen_utc_ms)}`} data-testid={`inside-process-${String(p.pid)}`} className="flex min-w-0 items-center gap-2 py-1">
+              <li key={`${String(p.pid)}-${String(p.first_seen_utc_ms)}`} data-testid={`inside-process-${String(p.pid)}`} data-level={level} className={cn('flex min-w-0 items-center gap-2 py-1', indent(level))}>
                 <ProcessCommand
                   process={p} ended={p.ended_by != null || (!running && !p.left_running)}
                   read={(): Promise<InsideCommandRead> => readCommand({ pid: p.pid, first_seen_utc_ms: p.first_seen_utc_ms })}
@@ -386,7 +468,7 @@ function ProcessList(props: ProcessListProps): ReactElement {
               </li>
             );
           })}
-          {more > 0 ? <li data-testid="inside-processes-more" className="py-1 tabular-nums text-muted-foreground">{`${count(more)} more not listed`}</li> : null}
+          {more > 0 ? <li data-testid="inside-processes-more" className="py-1 pl-2 tabular-nums text-muted-foreground">{`${count(more)} more not listed`}</li> : null}
         </ul>
       ) : null}
     </section>
@@ -394,7 +476,7 @@ function ProcessList(props: ProcessListProps): ReactElement {
 }
 
 function InsideContent(props: InsideTabPanelProps & { readonly inside: InsideRead }): ReactElement {
-  const { invocationId, inside, source, agentName, runTokens, running, onInspectInvocation } = props;
+  const { invocationId, inside, source, agentName, runTokens, running, runSpan, onInspectInvocation } = props;
   const subRuns = inside.sub_runs ?? [], processes = inside.processes ?? [];
   const questions = inside.consult_invocation_ids ?? [];
   const total = Math.max(inside.usage?.sub_agents ?? 0, subRuns.length);
@@ -409,10 +491,10 @@ function InsideContent(props: InsideTabPanelProps & { readonly inside: InsideRea
           {[`${count(total)} ${total === 1 ? 'sub-agent' : 'sub-agents'}`, working > 0 ? `${count(working)} still working` : null, subAgentTokens(inside.usage, runTokens)].filter(present).join(' · ')}
         </p>
       )}
-      {inside.recorded && inside.started_while_off ? <p data-testid="inside-turned-off" className="text-muted-foreground">{`Sub-agents are turned off for this agent, and it started ${String(total)}`}</p> : null}
+      {inside.recorded && inside.started_while_off ? <p data-testid="inside-turned-off" className="text-muted-foreground">Sub-agents are turned off for this agent, and it started <span className="tabular-nums">{count(total)}</span></p> : null}
       {tree.length > 0 ? (
         <ul aria-label="Sub-agents" className="space-y-0.5">
-          {tree.map((node) => <SubRunRow key={node.subRun.id} node={node} level={1} subRuns={subRuns} agentName={agentName} loadSubRun={source.loadSubRun} />)}
+          {tree.map((node) => <SubRunRow key={node.subRun.id} node={node} level={1} subRuns={subRuns} agentName={agentName} runSpan={runSpan ?? null} loadSubRun={source.loadSubRun} />)}
         </ul>
       ) : null}
       {questions.length > 0 && onInspectInvocation !== undefined ? (

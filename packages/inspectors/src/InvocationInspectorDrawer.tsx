@@ -217,6 +217,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
           <InsideTabPanel
             key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
             runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
+            runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
           />
         </TabsContent>
       ) : null}

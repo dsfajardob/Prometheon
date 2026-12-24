@@ -38,7 +38,7 @@ function setStore(read: InsideReadState | null, live: InsideChangedEvent | null 
   });
 }
 
-function renderGraph(): RenderResult {
+function renderGraph(record: InvocationRecord = RECORD): RenderResult {
   const session: Session = makeSession({
     id: SESSION_ID,
     turns: [makeTurn({
@@ -48,7 +48,7 @@ function renderGraph(): RenderResult {
   });
   return render(
     <div style={{ width: 1440, height: 900 }}>
-      <SessionGraphView session={session} selectedTurnId={null} onSelectTurn={onSelectTurn} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} invocations={[RECORD]} />
+      <SessionGraphView session={session} selectedTurnId={null} onSelectTurn={onSelectTurn} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} invocations={[record]} />
     </div>,
   );
 }
@@ -76,6 +76,16 @@ describe('sub-agents of a node on the session Graph (INSIDE-07B, 1440x900)', () 
     expect(screen.queryByTestId(`${ID}-number`)?.textContent ?? null).toBe(number);
     expect(screen.queryByTestId(`${ID}-count`)?.className.includes('tabular-nums') ?? null).toBe(count === 0 ? null : true);
     expect(watch).not.toHaveBeenCalled();
+  });
+
+  it('counts a finished run\'s sub-agents from its record before the frame is opened, reading nothing', () => {
+    renderGraph({ ...RECORD, sub_agent_count: 4 });
+    const dots = screen.getAllByTestId(`${ID}-dot`);
+    expect(dots.map((d) => d.getAttribute('data-tone'))).toEqual(['other', 'other', 'other', 'other']);
+    expect(screen.getByTestId(`${ID}-open`).getAttribute('aria-label')).toBe('Show the 4 sub-agents of Architect in 1 Build');
+    expect(watch).not.toHaveBeenCalled();
+    setStore(ready(inside([subRun('sr_1'), subRun('sr_2', { state: 'failed' })])));
+    expect(screen.getAllByTestId(`${ID}-dot`).map((d) => d.getAttribute('data-tone'))).toEqual(['done', 'failed']);
   });
 
   it('colours each dot by its state and pulses only the one at work; a run from before tracing has no mark', () => {

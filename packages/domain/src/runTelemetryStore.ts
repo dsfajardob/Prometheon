@@ -108,8 +108,8 @@ export interface RunTelemetryStoreState {
    * A view shows the sub-agents and processes of an invocation. Watches are counted per invocation:
    * the first reads `GET /api/invocations/{id}/inside` and the session's events (`subagent_started`,
    * `subagent_ended`, `process_left_running`) keep the answer current; those that come while a read
-   * is out are laid over its answer in order. A lag, an event this client cannot read and the end of
-   * the invocation read it again. The result ends this watch (a second call does nothing); an answer
+   * is out are laid over its answer in order. A lag, an event this client cannot read, a live frame
+   * that counts more kept processes than the answer holds and the end of the invocation read it again. The result ends this watch (a second call does nothing); an answer
    * that comes after the last watch ended is dropped. Without the route nothing is watched.
    */
   readonly watchInvocationInside: (sessionId: SessionId, invocationId: string) => () => void;
@@ -663,7 +663,12 @@ function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void
     return;
   }
   if (payload.type === 'inside_changed') {
-    setLiveInside(invocationId, { active_subagents: payload.active_subagents, working: payload.working ?? [] });
+    const kept = payload.processes_kept ?? 0;
+    setLiveInside(invocationId, { active_subagents: payload.active_subagents, working: payload.working ?? [], ...(kept > 0 ? { processes_kept: kept } : {}) });
+    // A process kept since the inside was read: a watched inside is read again (its rows are stored first).
+    const inside = insideWatches.get(invocationId), read = useRunTelemetryStore.getState().insideByInvocationId[invocationId];
+    const held = read?.status === 'ready' ? (read.inside.processes ?? []).length : 0;
+    if (inside?.sessionId === sessionId && kept > held) readInside(invocationId, inside);
     return;
   }
   const textual = payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'text_so_far' || payload.type === 'reasoning_so_far';

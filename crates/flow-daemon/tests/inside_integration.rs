@@ -312,10 +312,29 @@ async fn an_ended_run_answers_its_stored_tree_usage_questions_and_processes_afte
     db.upsert_run_processes("inv_done", &[process(42, 6), process(41, 5)])
         .await?;
     columns(&db, "inv_done", 4, None, 3).await?;
+    sqlx::query(
+        "INSERT INTO runs (id, flow_id, flow_snapshot_json, status, started_at_ms)
+         VALUES ('run_a', 'flw_a', '{}', 'Succeeded', 1)",
+    )
+    .execute(db.pool())
+    .await?;
     db.pool().close().await;
 
     let paths = WorkspacePaths::of(&fx.ws);
     let before = std::fs::read(&paths.store_db)?;
+    // A finished run's record carries its recorded count, for a node that reads nothing more.
+    let (status, raw) = get(&router, &daemon, "/api/runs/run_a/invocations").await?;
+    assert_eq!(status, StatusCode::OK);
+    let records: Vec<Value> = serde_json::from_slice(&raw)?;
+    let counts: Vec<(&str, Option<u64>)> = (records.iter())
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap_or(""),
+                r["sub_agent_count"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(counts, [("inv_ask", None), ("inv_done", Some(4))]);
     let (status, raw) = get(&router, &daemon, "/api/invocations/inv_done/inside").await?;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(raw.clone())?;
@@ -2229,22 +2248,26 @@ mod inside_06c {
         .fetch_one(store.db().pool())
         .await?;
         let bridge_inside = inside(&router, &daemon, &bridge_inv_id).await?;
+        // The CLI offers no switch, so it was asked nothing: the record says so (EPC-012 R2).
         assert_eq!(
             (
                 bridge_inside.recorded,
                 bridge_inside.started_while_off,
                 bridge_inside.sub_runs.len()
             ),
-            (true, true, 1)
+            (true, false, 1)
         );
         // `cli-noswitch` has `harness_capabilities().sub_agents == false`, so `build_invocation`
-        // receives `None` both for an explicit `Work + Some(false)` layer and for `Consult`.
+        // receives `None` both for an explicit `Work + Some(false)` layer and for `Consult`. A
+        // consult's plan says off (as every consult and chat reply does), its CLI starts one
+        // anyway, and nothing reads "turned off for this agent".
         let mut consult_noswitch =
             make_plan(&ws, "inv_nosw_consult", "cli-noswitch", Some("ses_sw"))?;
         consult_noswitch.kind = InvocationKind::Consult;
+        consult_noswitch.invocation.sub_agents = Some(false);
         let runner_nosw = make_runner(
             Arc::clone(&reg_arc),
-            ScriptedAttempts::one(Vec::new(), Ending::Exit(0)),
+            ScriptedAttempts::one(sub_steps()?, Ending::Exit(0)),
             &["cli-noswitch", "cli-switch"],
         );
         let res_nosw = runner_nosw
@@ -2264,6 +2287,14 @@ mod inside_06c {
         assert_eq!(
             seen_noswitch.lock().map(|v| v.clone()).unwrap_or_default(),
             vec![None, None]
+        );
+        let consult_inside = inside(&router, &daemon, "inv_nosw_consult").await?;
+        assert_eq!(
+            (
+                consult_inside.started_while_off,
+                consult_inside.sub_runs.len()
+            ),
+            (false, 1)
         );
 
         // Now verify `cli-switch` (`harness_capabilities().sub_agents == true`) across
@@ -2444,10 +2475,11 @@ mod inside_06d {
     use async_trait::async_trait;
     use axum::http::{Method, StatusCode};
     use flow_contracts::{
-        AppSettings, CliProviderDetector, EventFilter, EventPayload, EventStore, HarnessDetection,
-        HarnessId, HarnessInsideNote, HarnessRegistry, HarnessStreamEvent, LogStream, LoginState,
-        ProcessEndedBy, ProcessKind, ProcessWatchPolicy, ProcessWatchSettings, RunProcessRecord,
-        SessionEvent, SessionId, SubAgentTokenAccounting, TokenUsage, ToolEndpoint, UsageScope,
+        AppSettings, CliProviderDetector, EphemeralPayload, EventFilter, EventPayload, EventStore,
+        HarnessDetection, HarnessId, HarnessInsideNote, HarnessRegistry, HarnessStreamEvent,
+        LogStream, LoginState, ProcessEndedBy, ProcessKind, ProcessWatchPolicy,
+        ProcessWatchSettings, RunProcessRecord, SessionEvent, SessionId, SubAgentTokenAccounting,
+        TokenUsage, ToolEndpoint, UsageScope,
     };
     use flow_daemon::{
         AgentToolService, DaemonProcessWatchPolicy, HarnessDetectionCache, InvocationRequest,
@@ -2684,6 +2716,7 @@ mod inside_06d {
             ScriptedAttempts::one(steps, Ending::Exit(0)),
             &["pw-notes"],
         );
+        let mut eph_rx = store.db().event_store().subscribe_ephemeral();
         let res = runner
             .run(
                 &store,
@@ -2720,6 +2753,16 @@ mod inside_06d {
             "invalid commands must be skipped individually while keeping unnamed and login-shell rows"
         );
         assert!(!serde_json::to_string(&ans)?.contains("bad_marker"));
+        // A newly kept process tells `inside.changed` with no sub-agent at all (CR-D5-0302-03).
+        let mut kept_frames = Vec::new();
+        while let Ok(frame) = eph_rx.try_recv() {
+            if let EphemeralPayload::InsideChanged(body) = frame.payload
+                && frame.invocation_id == "inv_pw_traps"
+            {
+                kept_frames.push((body.active_subagents, body.processes_kept));
+            }
+        }
+        assert_eq!(kept_frames.first(), Some(&(0, Some(4))), "{kept_frames:?}");
 
         let replayed = store
             .db()

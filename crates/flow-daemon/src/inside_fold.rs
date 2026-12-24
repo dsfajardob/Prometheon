@@ -345,12 +345,18 @@ impl InsideTracker {
         Some((record, fold.tool_calls(id), transcript))
     }
 
-    /// Current live sub-agent picture of the active attempt.
+    /// Current live sub-agent picture of the active attempt, with the count of the processes
+    /// kept over every attempt (a newly kept one changes the picture).
     #[must_use]
     pub fn live(&self) -> InsideChangedEvent {
-        self.fold
-            .as_ref()
-            .map_or_else(InsideChangedEvent::default, SubRunFold::live)
+        let kept = u32::try_from(self.processes.len()).unwrap_or(u32::MAX);
+        InsideChangedEvent {
+            processes_kept: (kept > 0).then_some(kept),
+            ..self
+                .fold
+                .as_ref()
+                .map_or_else(InsideChangedEvent::default, SubRunFold::live)
+        }
     }
 
     /// How long a changed live picture waits for its frame at `now_ms`, `Some(0)` when due now;

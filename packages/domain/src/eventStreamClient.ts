@@ -163,13 +163,14 @@ const parseSubRunLive = (value: unknown, field: string): SubRunLive[] => {
 
 /** The `inside_changed` frame: the count of sub-agents at work and, when given, the working ones. */
 const parseInsideChangedPayload = (rec: Record<string, unknown>, field: string): EphemeralPayload => {
-  const working = rec['working'];
+  const working = rec['working'], kept = rec['processes_kept'];
   return {
     type: 'inside_changed',
     active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`),
     ...(working !== undefined && working !== null
       ? { working: expectArray(working, `${field}.working`).flatMap((w, i) => parseSubRunLive(w, `${field}.working[${String(i)}]`)) }
       : {}),
+    ...(kept !== undefined && kept !== null ? { processes_kept: expectNumber(kept, `${field}.processes_kept`) } : {}),
   };
 };
 

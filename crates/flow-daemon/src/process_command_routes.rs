@@ -49,6 +49,7 @@ use flow_harnesses::platform::{
 use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
+    tool_service::AgentToolService,
     workspace_stores::WorkspaceLookup,
 };
 
@@ -105,13 +106,7 @@ async fn read_masked(
     let line = read_process_command_line(row.pid, &token, READ_TIMEOUT)
         .await
         .map_err(unavailable)?;
-    let tickets = &state.tool_service;
-    let mask = command_mask(
-        daemon_key_names(),
-        |name| std::env::var(name).ok(),
-        |word| tickets.context(word).is_some(),
-    );
-    let mut masked = line.into_masked(mask);
+    let mut masked = line.into_masked(live_mask(&state.tool_service));
     if masked.cut {
         hide_cut_tail(&mut masked.arguments);
     }
@@ -332,6 +327,16 @@ fn command_mask<'a>(
     }
 }
 
+/// The mask of a command line read now: the daemon's key variables at this moment, and every
+/// live run ticket, a worker's or a coordinator's (a chat reply's).
+fn live_mask(tickets: &AgentToolService) -> impl FnMut(&str) -> String + '_ {
+    command_mask(
+        daemon_key_names(),
+        |name| std::env::var(name).ok(),
+        |word| tickets.is_live_ticket(word),
+    )
+}
+
 /// The names (never the values) of the daemon's environment variables that name keys.
 fn daemon_key_names() -> Vec<String> {
     std::env::vars_os()
@@ -419,6 +424,54 @@ mod tests {
         ] {
             assert_eq!(is_key_name(name), key, "{name}");
         }
+    }
+
+    #[test]
+    fn a_live_worker_or_coordinator_ticket_is_masked_and_a_spent_one_is_not() {
+        use flow_contracts::{
+            NodeId, OutputContract, RunId, SessionId, ToolGrantSet, session_runtime::InvocationKind,
+        };
+        let ctx = || crate::tool_service::ToolContext {
+            invocation_id: "inv_mask".to_owned(),
+            run_id: RunId::new("run_mask"),
+            node_id: NodeId::from("n"),
+            kind: InvocationKind::Consult,
+            session_id: Some(SessionId::new("ses_mask")),
+            turn_id: None,
+            card_id: None,
+            workspace_root: std::path::PathBuf::from("/w"),
+            grants: ToolGrantSet::default(),
+            output_contract: OutputContract::Any,
+        };
+        let service = AgentToolService::default();
+        let ttl = std::time::Duration::from_secs(60);
+        let scope = crate::coordinator_tools::CoordinatorScope::new(
+            SessionId::new("ses_mask"),
+            None,
+            Vec::new(),
+            0,
+        );
+        let reply = service.issue_coordinator(ctx(), scope, ttl);
+        let reply = reply.map(|t| t.expose().to_owned()).unwrap_or_default();
+        let worker = service.issue(ctx(), ttl);
+        let spent = service.issue(ctx(), ttl);
+        let spent_raw = spent.expose().to_owned();
+        service.revoke(&spent);
+        let mut mask = live_mask(&service);
+        let line = [
+            format!("curl https://h/a?ticket={reply}"),
+            format!("--ticket={}", worker.expose()),
+            spent_raw.clone(),
+        ];
+        let shown: Vec<String> = line.iter().map(|a| mask(a)).collect();
+        assert_eq!(
+            shown,
+            [
+                "curl https://h/a?ticket=…".to_owned(),
+                "--ticket=…".to_owned(),
+                spent_raw
+            ]
+        );
     }
 
     #[test]

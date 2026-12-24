@@ -170,6 +170,7 @@ impl SubRunFold {
         InsideChangedEvent {
             active_subagents: u32::try_from(active().count()).unwrap_or(u32::MAX),
             working: working.collect(),
+            processes_kept: None,
         }
     }
 

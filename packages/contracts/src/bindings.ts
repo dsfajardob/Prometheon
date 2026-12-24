@@ -4017,6 +4017,11 @@ export type InsideChangedEvent = {
 	 *  [`INSIDE_LIVE_WINDOW`].
 	 */
 	working?: SubRunLive[],
+	/**
+	 *  How many of the run's processes are kept so far; a page of processes that holds fewer
+	 *  reads the inside again. `None`: none is kept, or a sender older than this field.
+	 */
+	processes_kept?: number | null,
 };
 
 /**  Pointer to an oversized CAS-backed text or log blob served lazily by the inspector. */
@@ -4347,6 +4352,11 @@ export type InvocationRecord = {
 	session_id?: SessionId | null,
 	turn_id?: TurnId | null,
 	card_id?: CardId | null,
+	/**
+	 *  The sub-agents it started, as its end recorded them. `None`: not recorded (a run still
+	 *  going, or from before tracing).
+	 */
+	sub_agent_count?: number | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
