@@ -9,13 +9,14 @@ use std::{
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
-    OutputFinding, OutputKind, OutputValidationRecord, StepId, StepMode, TurnId,
+    OutputFinding, OutputKind, OutputValidationRecord, RoundEnding, StepId, StepMode, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
 use super::{
     gates::{EngineGate, GateConflictError, apply_gate_decision},
     integration::{IntegrationEnd, all_settled, integration_due, integration_step},
+    rounds::{RoundPlan, fold_round_end},
 };
 use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
@@ -134,6 +135,15 @@ pub struct SessionState {
     pub integration_cards: BTreeMap<u32, CardId>,
     /// How each integration attempt ended, once its run finished and was classified.
     pub integration_ends: BTreeMap<UnitKey, IntegrationEnd>,
+    /// How the session repeats its rounds (set by the driver after [`Self::new`]); `None` runs
+    /// as a session always did. Read through [`Self::repeating`].
+    pub repeat: Option<RoundPlan>,
+    /// The round a `RoundEnded` ended: the rest of its steps are left out.
+    pub ended_round: Option<u32>,
+    /// The round after which the person asked the session to stop.
+    pub stop_after: Option<u32>,
+    /// Rounds in a row that ended `Failed`.
+    pub failed_in_a_row: u32,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -210,6 +220,16 @@ pub enum EngineEvent {
     CardBecameRegression {
         card_id: CardId,
     },
+    /// The round ended before its steps were done (a rule or a stop), or the driver logged how
+    /// it ended: the rest of its steps are left out.
+    RoundEnded {
+        round: u32,
+        ending: RoundEnding,
+    },
+    /// The person asked a session that repeats to stop once `round` is over.
+    StopAsked {
+        round: u32,
+    },
 }
 
 /// Why an event does not fit the state.
@@ -258,7 +278,18 @@ impl SessionState {
             integration_turn: None,
             integration_cards: BTreeMap::new(),
             integration_ends: BTreeMap::new(),
+            repeat: None,
+            ended_round: None,
+            stop_after: None,
+            failed_in_a_row: 0,
         }
+    }
+
+    /// The plan of a session that repeats its rounds. A flow with a per-card step does not
+    /// (its rounds go on while cards are left), whatever `repeat` holds.
+    #[must_use]
+    pub fn repeating(&self) -> Option<&RoundPlan> {
+        (self.repeat.as_ref()).filter(|_| !self.turns.iter().any(PlannedTurn::per_card))
     }
 
     /// Marks the turn whose step id is `step_id` as this session's integration step (`None`
@@ -337,9 +368,10 @@ impl SessionState {
     /// turn with a unit to run again this round (a card sent back at its gate) is open again,
     /// unless [`Self::turn_done`] leaves that card out: not open (Done, returned to the Backlog,
     /// deferred) or sent back by an earlier step to the next round. It will not run this round.
+    /// In a session that repeats every step runs again in each round, a Cards step included.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
-        let plans = turn.step.output_kind == Some(OutputKind::Cards);
+        let plans = turn.step.output_kind == Some(OutputKind::Cards) && self.repeating().is_none();
         let reopened = turn.per_card()
             && (self.units.iter()).any(|((t, c), u)| {
                 t == &turn.turn_id
@@ -934,6 +966,17 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             card.column = BoardColumn::Backlog;
             card.selected = true;
         }
+        EngineEvent::RoundEnded { round, ending } => {
+            if *round != state.round {
+                return Err(ApplyError::OutOfOrderRound {
+                    expected: state.round,
+                    got: *round,
+                });
+            }
+            let (ended, failed) = (&mut state.ended_round, &mut state.failed_in_a_row);
+            fold_round_end(ended, failed, *round, *ending);
+        }
+        EngineEvent::StopAsked { round } => state.stop_after = Some(*round),
     }
     Ok(state)
 }
