@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
 import { computeContinueSessions } from './sessionRules';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
+import { parseReviewComment, parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -88,5 +88,18 @@ describe('spec003ApiClient repeating rounds', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(report), { status: 200 })));
     const progress = await createSpec002ApiClient('http://127.0.0.1:1').getSpecProgress?.('spc_1');
     expect(progress?.linked_sessions[0]?.status).toBe('BetweenRounds');
+  });
+});
+
+describe('spec003ApiClient review comments', () => {
+  it('reads a comment on a card or on a step in a round, and refuses one with neither', () => {
+    const base = { id: 'cmt_1', session_id: 'ses_1', folder_id: 'fld_1', commit_sha: 'abc', path: 'src/a.rs', side: 'New', start_line: 1, end_line: 1, line_text: 'x', body: 'Fix', state: 'Draft', anchor_status: 'Anchored', created_at_ms: 1, updated_at_ms: 1 };
+    const onCard = parseReviewComment({ ...base, card_id: 'crd_1' }, 'ReviewComment');
+    expect([onCard.card_id, 'turn_id' in onCard, 'round' in onCard]).toEqual(['crd_1', false, false]);
+    const onStep = parseReviewComment({ ...base, turn_id: 'trn_1', round: 2 }, 'ReviewComment');
+    expect([onStep.turn_id, onStep.round, 'card_id' in onStep]).toEqual(['trn_1', 2, false]);
+    for (const bad of [base, { ...base, card_id: null }, { ...base, turn_id: 'trn_1' }, { ...base, card_id: 'crd_1', turn_id: 'trn_1', round: 2 }]) {
+      expect(() => parseReviewComment(bad, 'ReviewComment')).toThrow('ReviewComment must name a card, or a turn and a round');
+    }
   });
 });

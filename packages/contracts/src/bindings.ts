@@ -5504,13 +5504,17 @@ export type ReturnCardRequest = {
 };
 
 /**
- *  A line-anchored comment left on a card's diff during review, stored per workspace in
- *  `review_comments`.
+ *  A line-anchored comment left during review on a card's diff, or on the change a step made
+ *  in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+ *  (`card_id`), or a step in a round (`turn_id` and `round`).
  */
 export type ReviewComment = {
 	id: ReviewCommentId,
 	session_id: SessionId,
-	card_id: CardId,
+	card_id?: CardId | null,
+	/**  The step whose change in `round` the comment is on, for a comment without a card. */
+	turn_id?: TurnId | null,
+	round?: number | null,
 	folder_id: string,
 	commit_sha: string,
 	path: string,
