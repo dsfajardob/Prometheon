@@ -949,7 +949,13 @@ mod tests {
         let up_to = "This session runs up to";
         // (repeat, agt_b is a program, model changes, expected warning); a2 and a3 run agt_b,
         // which is on the local server unless it is a program.
-        let cases: [(Option<FlowRepeat>, bool, &[(&str, &str)], Option<String>); 6] = [
+        type RepeatCase<'a> = (
+            Option<FlowRepeat>,
+            bool,
+            &'a [(&'a str, &'a str)],
+            Option<String>,
+        );
+        let cases: [RepeatCase<'_>; 6] = [
             (None, false, &[], None),
             (mode(json!({"kind": "once"})), false, &[], None),
             (
