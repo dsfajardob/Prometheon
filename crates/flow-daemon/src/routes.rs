@@ -653,6 +653,7 @@ pub fn build_router(
         .merge(crate::change_sets_routes::change_sets_router())
         .merge(crate::card_reviews_routes::card_reviews_router())
         .merge(crate::card_comments_routes::card_comments_router())
+        .merge(crate::step_comments_routes::step_comments_router())
         .merge(crate::diff_routes::diff_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())

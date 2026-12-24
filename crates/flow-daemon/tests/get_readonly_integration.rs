@@ -975,6 +975,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::NOT_FOUND,
         ),
         (
+            "/api/sessions/{id}/turns/{turn_id}/comments",
+            format!("/api/sessions/{}/turns/trn_x/comments?round=1", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/ws",
             format!("/api/sessions/{}/ws", session.id),
             StatusCode::BAD_REQUEST,

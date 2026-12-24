@@ -167,6 +167,32 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
     })
 }
 
+/// What review comments are about: a card, or a step in one round (CHANGES-04D). A card's id
+/// stands for its card, so a card's callers pass `&CardId` as they did.
+#[derive(Clone, Copy, Debug)]
+pub enum CommentSubject<'a> {
+    Card(&'a CardId),
+    Step { turn_id: &'a TurnId, round: u32 },
+}
+
+impl<'a> From<&'a CardId> for CommentSubject<'a> {
+    fn from(card_id: &'a CardId) -> Self {
+        Self::Card(card_id)
+    }
+}
+
+impl<'a> CommentSubject<'a> {
+    /// The `card_id`, `turn_id` and `round` the subject's rows hold, matched by
+    /// `card_id = ?2 AND turn_id IS ?3 AND round IS ?4`: a step's comment holds `card_id = ''`,
+    /// a card's no turn and no round.
+    fn columns(self) -> (&'a str, Option<&'a str>, Option<i64>) {
+        match self {
+            Self::Card(card_id) => (card_id.as_str(), None, None),
+            Self::Step { turn_id, round } => ("", Some(turn_id.as_str()), Some(i64::from(round))),
+        }
+    }
+}
+
 /// Whether the user finished the session: it is completed and carries when they did.
 #[must_use]
 pub fn finished_by_user(session: &Session) -> bool {
@@ -1177,23 +1203,26 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Lists all inline diff review comments for a card, ordered by path, line, and creation time.
-    /// Read-only: takes no write lock.
+    /// Lists the inline diff review comments of `subject` (a card, or a step in a round),
+    /// ordered by path, line, and creation time. Read-only: takes no write lock.
     pub async fn list_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
     ) -> Result<Vec<ReviewComment>, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let rows = sqlx::query(
             "SELECT id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                     start_line, end_line, line_text, body, state, developer_answer,
                     anchor_status, created_at_ms, updated_at_ms
              FROM review_comments
-             WHERE session_id = ?1 AND card_id = ?2
+             WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
              ORDER BY path ASC, start_line ASC, created_at_ms ASC, id ASC",
         )
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
         .fetch_all(self.pool())
         .await?;
         rows.iter().map(row_to_review_comment).collect()
@@ -1238,30 +1267,33 @@ impl WorkspaceDb {
     }
 
     /// Updates a review comment's `body` and/or `state`, returning the updated row or `None` if
-    /// no matching comment exists for `(session_id, card_id, comment_id)`.
+    /// `subject` (a card, or a step in a round) has no comment `comment_id`.
     pub async fn update_review_comment(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
         body: Option<&str>,
         state: Option<ReviewCommentState>,
         updated_at_ms: i64,
     ) -> Result<Option<ReviewComment>, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let masked_body = body.map(mask_secrets);
         let row = sqlx::query(
             "UPDATE review_comments
-             SET body = COALESCE(?4, body),
-                 state = COALESCE(?5, state),
-                 updated_at_ms = ?6
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3
+             SET body = COALESCE(?6, body),
+                 state = COALESCE(?7, state),
+                 updated_at_ms = ?8
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
              RETURNING id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                        start_line, end_line, line_text, body, state, developer_answer,
                        anchor_status, created_at_ms, updated_at_ms",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
         .bind(masked_body.as_deref())
         .bind(state.map(review_comment_state_to_str))
         .bind(updated_at_ms)
@@ -1270,24 +1302,28 @@ impl WorkspaceDb {
         row.as_ref().map(row_to_review_comment).transpose()
     }
 
-    /// Records the developer's answer on a review comment. Returns `true` if a row was updated.
+    /// Records the developer's answer on a review comment of `subject`. Returns `true` if a row
+    /// was updated.
     pub async fn set_review_comment_answer(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
         developer_answer: &str,
         updated_at_ms: i64,
     ) -> Result<bool, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let masked_answer = mask_secrets(developer_answer);
         let result = sqlx::query(
             "UPDATE review_comments
-             SET developer_answer = ?4, updated_at_ms = ?5
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+             SET developer_answer = ?6, updated_at_ms = ?7
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
         .bind(masked_answer.as_ref())
         .bind(updated_at_ms)
         .execute(self.pool())
@@ -1295,58 +1331,62 @@ impl WorkspaceDb {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Deletes one inline review comment. Returns `true` if a row was removed.
+    /// Deletes one inline review comment of `subject`. Returns `true` if a row was removed.
     pub async fn delete_review_comment(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
     ) -> Result<bool, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let result = sqlx::query(
             "DELETE FROM review_comments
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
         .execute(self.pool())
         .await?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// Counts a card's [`ReviewCommentState::Open`] comments. Read-only: takes no write lock.
+    /// Counts the [`ReviewCommentState::Open`] comments of `subject`. Read-only: takes no write
+    /// lock.
     pub async fn count_open_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
     ) -> Result<u64, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM review_comments
-             WHERE session_id = ?1 AND card_id = ?2 AND state = 'Open'",
+             WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
+               AND state = 'Open'",
         )
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
         .fetch_one(self.pool())
         .await?;
         u64::try_from(count).map_err(|_| DaemonError::Database(format!("negative count: {count}")))
     }
 
-    /// Promotes every [`ReviewCommentState::Draft`] comment on a card to
+    /// Promotes every [`ReviewCommentState::Draft`] comment of `subject` to
     /// [`ReviewCommentState::Open`] in one SQL statement. Returns how many rows were promoted.
     pub async fn promote_draft_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         updated_at_ms: i64,
     ) -> Result<u64, DaemonError> {
         let mut conn = self.pool().acquire().await?;
-        promote_draft_review_comments_on(
-            &mut conn,
-            session_id.as_str(),
-            card_id.as_str(),
-            updated_at_ms,
-        )
-        .await
+        let subject = subject.into();
+        promote_draft_review_comments_on(&mut conn, session_id.as_str(), subject, updated_at_ms)
+            .await
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
@@ -1510,12 +1550,12 @@ impl WorkspaceDb {
         // Only a person's send back releases the person's drafts; the system's own leaves them.
         if matches!(record.decision, GateDecision::SendBack { .. })
             && record.by == Actor::User
-            && let Some(card_id) = card_id.as_deref().filter(|id| !id.is_empty())
+            && let Some(card_id) = card_id.filter(|id| !id.is_empty()).map(CardId::new)
         {
             promote_draft_review_comments_on(
                 &mut tx,
                 record.session_id.as_str(),
-                card_id,
+                CommentSubject::Card(&card_id),
                 record.decided_at_utc_ms,
             )
             .await?;
@@ -1779,20 +1819,24 @@ async fn insert_review_comment_on(
     Ok(())
 }
 
-/// Promotes every `Draft` review comment of `(session_id, card_id)` to `Open` on `conn`.
+/// Promotes every `Draft` review comment of `subject` in `session_id` to `Open` on `conn`.
 async fn promote_draft_review_comments_on(
     conn: &mut SqliteConnection,
     session_id: &str,
-    card_id: &str,
+    subject: CommentSubject<'_>,
     updated_at_ms: i64,
 ) -> Result<u64, DaemonError> {
+    let (card, turn, round) = subject.columns();
     let result = sqlx::query(
         "UPDATE review_comments
-         SET state = 'Open', updated_at_ms = ?3
-         WHERE session_id = ?1 AND card_id = ?2 AND state = 'Draft'",
+         SET state = 'Open', updated_at_ms = ?5
+         WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
+           AND state = 'Draft'",
     )
     .bind(session_id)
-    .bind(card_id)
+    .bind(card)
+    .bind(turn)
+    .bind(round)
     .bind(updated_at_ms)
     .execute(conn)
     .await?;
