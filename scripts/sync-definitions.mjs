@@ -1,11 +1,16 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
-const defsRoot = path.join(repoRoot, 'definitions');
+// `--definitions-dir <dir>` checks another folder and writes nothing (the self-test's bad files).
+const defsDirArg = process.argv.indexOf('--definitions-dir');
+const defsRoot =
+  defsDirArg === -1 ? path.join(repoRoot, 'definitions') : path.resolve(process.argv[defsDirArg + 1] ?? '');
 const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
 
 const MIN_BOUNDING_BOX_GAP_PX = 36;
@@ -129,6 +134,7 @@ function validateAgents(agentEntries, errors) {
     }
     validateOptionalSortIndex(fileName, data, errors);
     validateOptionalDefinitionVersion(fileName, data, errors);
+    validateAssetWorkerBlock(fileName, data, errors);
   }
   return knownAgentIds;
 }
@@ -899,6 +905,250 @@ function validateHarnesses(harnessEntries, errors) {
   }
 }
 
+// Asset workers and templates: the rules of `AssetWorkerConfig`, `AssetFolder` and `AssetTemplate`
+// (crates/flow-contracts/src/assets.rs) and of the template check (flow-engine asset_templates.rs).
+const ASSET_WAYS = ['template', 'code', 'picture', 'tool', 'by_hand'];
+const ASSET_WORKER_KEYS = ['ways', 'output_path', 'max_tries', 'candidate_count', 'watch_folder'];
+const COLOUR_RE = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
+// oxlint-disable-next-line no-control-regex -- control characters are what this refuses
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const WINDOWS_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/;
+const PATH_D_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9 .,+\-eE]+$/;
+const TEMPLATE_KEYS = ['schema_version', 'id', 'name', 'description', 'sort_index', 'view_width', 'view_height', 'params', 'shapes'];
+const PARAM_KEYS = { color: ['name', 'default'], text: ['name', 'default', 'max_chars'], size: ['name', 'default', 'min', 'max'] };
+const STYLE_KEYS = ['fill', 'stroke', 'stroke_width', 'opacity'];
+// Each shape: [numbers it needs, numbers it may have, its other keys].
+const SHAPES = {
+  rect: [['x', 'y', 'width', 'height'], ['radius'], ['style']],
+  circle: [['cx', 'cy', 'r'], [], ['style']],
+  ellipse: [['cx', 'cy', 'rx', 'ry'], [], ['style']],
+  line: [['x1', 'y1', 'x2', 'y2'], [], ['style']],
+  polygon: [[], [], ['points', 'style']],
+  path: [[], [], ['d', 'style']],
+  text: [['x', 'y', 'size'], [], ['text', 'anchor', 'weight', 'style']],
+  group: [[], ['dx', 'dy'], ['shapes']],
+};
+
+const isWhole = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+const isTemplateNumber = (n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 100_000;
+const unknownKeys = (obj, allowed) => Object.keys(obj).filter((key) => !allowed.includes(key));
+const isPlainText = (text, maxChars) => typeof text === 'string' && !CONTROL_RE.test(text) && [...text].length <= maxChars;
+
+// `AssetFolder::new`: relative, inside the project, never `.git` or `.prometheon`.
+function isAssetFolder(raw) {
+  if (typeof raw !== 'string' || [...raw].length > 200 || CONTROL_RE.test(raw) || /[\\:*?"<>|]/.test(raw)) return false;
+  const device = (part) => {
+    const stem = part.split('.')[0].replace(/[a-z]/g, (c) => c.toUpperCase());
+    return WINDOWS_DEVICE_RE.test(stem.replace(/\u00b9/g, '1').replace(/\u00b2/g, '2').replace(/\u00b3/g, '3'));
+  };
+  const inside = (part) =>
+    part.length > 0 && part !== '.' && part !== '..' && part.trim() === part && !part.endsWith('.') &&
+    !['.git', '.prometheon'].includes(part.toLowerCase()) && !device(part);
+  return isSafeRelativePath(raw) && raw.split('/').every(inside);
+}
+
+function validateAssetWorkerBlock(fileName, data, errors) {
+  const block = data.asset_worker;
+  if (block === undefined || block === null) return;
+  const tag = `${fileName}: asset_worker`;
+  if (!isNonNullObject(block)) {
+    errors.push(`${tag} must be an object`);
+    return;
+  }
+  if (data.runtime_kind === 'custom_program') errors.push(`${tag} belongs to a CLI agent, not a custom program`);
+  for (const key of unknownKeys(block, ASSET_WORKER_KEYS)) errors.push(`${tag} has an unknown key '${key}'`);
+  if (!Array.isArray(block.ways) || block.ways.length === 0) {
+    errors.push(`${tag}.ways must list at least one way`);
+  } else {
+    for (const way of block.ways.filter((w) => !ASSET_WAYS.includes(w))) {
+      errors.push(`${tag}.ways has an unknown way ${JSON.stringify(way)} (known: ${ASSET_WAYS.join(', ')})`);
+    }
+  }
+  for (const key of ['output_path', 'watch_folder']) {
+    const optional = key === 'watch_folder' && (block[key] === undefined || block[key] === null);
+    if (!optional && !isAssetFolder(block[key])) {
+      errors.push(`${tag}.${key} must be a relative folder inside the project (got ${JSON.stringify(block[key])})`);
+    }
+  }
+  if (block.max_tries !== undefined && !isWhole(block.max_tries, 1, 10)) {
+    errors.push(`${tag}.max_tries must be a whole number from 1 to 10 (got ${JSON.stringify(block.max_tries)})`);
+  }
+  if (block.candidate_count !== undefined && !isWhole(block.candidate_count, 1, 4)) {
+    errors.push(`${tag}.candidate_count must be a whole number from 1 to 4 (got ${JSON.stringify(block.candidate_count)})`);
+  }
+}
+
+function checkPaint(paint, at, paramKinds, problems) {
+  if (paint === undefined || paint === null || paint === 'none') return;
+  const keys = isNonNullObject(paint) ? Object.keys(paint) : [];
+  if (keys.length === 1 && keys[0] === 'param') {
+    if (paramKinds.get(paint.param) !== 'color') problems.push(`${at} names no colour param ${JSON.stringify(paint.param)}`);
+  } else if (!(keys.length === 1 && keys[0] === 'hex' && typeof paint.hex === 'string' && COLOUR_RE.test(paint.hex))) {
+    problems.push(`${at} must be "none", {"hex": "#RRGGBB"} or {"param": "<colour param>"} (got ${JSON.stringify(paint)})`);
+  }
+}
+
+function checkTemplateShapes(shapes, tag, groupDepth, paramKinds, count, problems) {
+  for (const [i, shape] of shapes.entries()) {
+    const at = `${tag}[${String(i)}]`;
+    count.shapes += 1;
+    const kind = isNonNullObject(shape) && typeof shape.shape === 'string' && Object.hasOwn(SHAPES, shape.shape) ? shape.shape : null;
+    if (kind === null) {
+      problems.push(`${at}.shape must be one of ${Object.keys(SHAPES).join(', ')} (got ${JSON.stringify(shape?.shape)})`);
+      continue;
+    }
+    const [needed, optional, others] = SHAPES[kind];
+    for (const key of unknownKeys(shape, ['shape', ...needed, ...optional, ...others])) problems.push(`${at} has an unknown key '${key}'`);
+    for (const key of [...needed, ...optional.filter((k) => shape[k] !== undefined)]) {
+      if (!isTemplateNumber(shape[key])) problems.push(`${at}.${key} must be a finite number within ±100000`);
+    }
+    if (shape.style !== undefined) {
+      if (!isNonNullObject(shape.style)) problems.push(`${at}.style must be an object`);
+      else {
+        for (const key of unknownKeys(shape.style, STYLE_KEYS)) problems.push(`${at}.style has an unknown key '${key}'`);
+        checkPaint(shape.style.fill, `${at}.style.fill`, paramKinds, problems);
+        checkPaint(shape.style.stroke, `${at}.style.stroke`, paramKinds, problems);
+        for (const key of ['stroke_width', 'opacity']) {
+          const value = shape.style[key];
+          if (value !== undefined && value !== null && !isTemplateNumber(value)) problems.push(`${at}.style.${key} must be a finite number`);
+        }
+      }
+    }
+    if (kind === 'polygon' && !(Array.isArray(shape.points) && shape.points.every((p) => Array.isArray(p) && p.length === 2 && p.every(isTemplateNumber)))) {
+      problems.push(`${at}.points must be a list of [x, y] numbers`);
+    }
+    if (kind === 'path' && !(typeof shape.d === 'string' && PATH_D_RE.test(shape.d))) {
+      problems.push(`${at}.d holds only path letters, digits, spaces and . , + - e E`);
+    }
+    if (kind === 'text') {
+      const text = shape.text;
+      const keys = isNonNullObject(text) ? Object.keys(text) : [];
+      if (keys.length === 1 && keys[0] === 'param') {
+        if (paramKinds.get(text.param) !== 'text') problems.push(`${at}.text names no text param ${JSON.stringify(text.param)}`);
+      } else if (!(keys.length === 1 && keys[0] === 'literal' && isPlainText(text.literal, 200))) {
+        problems.push(`${at}.text must be {"literal": "<at most 200 characters>"} or {"param": "<text param>"}`);
+      }
+      if (shape.anchor !== undefined && !['start', 'middle', 'end'].includes(shape.anchor)) problems.push(`${at}.anchor must be start, middle or end`);
+      if (shape.weight !== undefined && !['normal', 'bold'].includes(shape.weight)) problems.push(`${at}.weight must be normal or bold`);
+    }
+    if (kind === 'group') {
+      if (groupDepth >= 4) problems.push(`${at} is a fifth level of groups (at most 4)`);
+      else if (!Array.isArray(shape.shapes)) problems.push(`${at}.shapes must be a list`);
+      else checkTemplateShapes(shape.shapes, `${at}.shapes`, groupDepth + 1, paramKinds, count, problems);
+    }
+  }
+}
+
+function validateAssetTemplates(templateEntries, secretPatterns, errors) {
+  for (const { fileName, rawJson, data } of templateEntries) {
+    const problems = [];
+    const stem = path.basename(fileName, '.json');
+    for (const key of unknownKeys(data, TEMPLATE_KEYS)) problems.push(`unknown key '${key}'`);
+    if (data.schema_version !== 1) problems.push('schema_version must be 1');
+    if (typeof data.id !== 'string' || !SAFE_ID_RE.test(data.id) || data.id !== stem) {
+      problems.push(`id must equal the file name '${stem}' (got ${JSON.stringify(data.id)})`);
+    }
+    for (const key of ['name', 'description']) {
+      if (typeof data[key] !== 'string' || data[key].trim().length === 0) problems.push(`${key} must be a non-empty string`);
+    }
+    validateOptionalSortIndex(fileName, data, errors);
+    for (const key of ['view_width', 'view_height']) {
+      if (!isWhole(data[key], 1, 4096)) problems.push(`${key} must be a whole number from 1 to 4096`);
+    }
+    const paramKinds = new Map();
+    let sizeParams = 0;
+    if (!Array.isArray(data.params) || data.params.length > 24) problems.push('params must be a list of at most 24');
+    else {
+      for (const [i, param] of data.params.entries()) {
+        const at = `params[${String(i)}]`;
+        if (!isNonNullObject(param) || typeof param.kind !== 'string' || !Object.hasOwn(PARAM_KEYS, param.kind)) {
+          problems.push(`${at}.kind must be color, text or size (got ${JSON.stringify(param?.kind)})`);
+          continue;
+        }
+        for (const key of unknownKeys(param, ['kind', ...PARAM_KEYS[param.kind]])) problems.push(`${at} has an unknown key '${key}'`);
+        if (typeof param.name !== 'string' || !/^[a-z0-9_]{1,40}$/.test(param.name)) problems.push(`${at}.name must be 1 to 40 of a-z, 0-9 and _`);
+        else if (paramKinds.has(param.name)) problems.push(`${at}.name '${param.name}' is used twice`);
+        else paramKinds.set(param.name, param.kind);
+        if (param.kind === 'color' && !(typeof param.default === 'string' && COLOUR_RE.test(param.default))) {
+          problems.push(`${at}.default must be a colour #RGB, #RRGGBB or #RRGGBBAA (got ${JSON.stringify(param.default)})`);
+        }
+        if (param.kind === 'text') {
+          if (!isWhole(param.max_chars, 1, MAX_U32)) problems.push(`${at}.max_chars must be a whole number of 1 or more`);
+          else if (param.default !== undefined && param.default !== null && !isPlainText(param.default, param.max_chars)) {
+            problems.push(`${at}.default must be plain text of at most ${String(param.max_chars)} characters`);
+          }
+        }
+        if (param.kind === 'size') {
+          sizeParams += 1;
+          if (!(isWhole(param.min, 16, 4096) && isWhole(param.max, param.min, 4096) && isWhole(param.default, param.min, param.max))) {
+            problems.push(`${at} needs whole numbers 16 <= min <= default <= max <= 4096`);
+          }
+        }
+      }
+    }
+    if (sizeParams > 1) problems.push(`has ${String(sizeParams)} size params; a template has at most one`);
+    const count = { shapes: 0 };
+    if (!Array.isArray(data.shapes)) problems.push('shapes must be a list');
+    else checkTemplateShapes(data.shapes, 'shapes', 0, paramKinds, count, problems);
+    if (count.shapes > 500) problems.push(`has ${String(count.shapes)} shapes; a template has at most 500`);
+    const hit = findSecretShape(rawJson, secretPatterns);
+    if (hit !== null) problems.push(`holds a secret-shaped value (${hit})`);
+    for (const problem of problems) errors.push(`${fileName}: ${problem}`);
+  }
+}
+
+// `--self-test`: a copy of the shipped definitions with one bad file at a time must fail and
+// name that file; with good files it must pass. The copy lives in the system's temp folder.
+function runSelfTest() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheon-defs-'));
+  const failures = [];
+  try {
+    fs.cpSync(defsRoot, tmp, { recursive: true });
+    const read = (rel) => JSON.parse(fs.readFileSync(path.join(defsRoot, rel), 'utf8'));
+    const goodTemplate = { ...read('asset-templates/icon.json'), id: 'bad' };
+    const goodAgent = {
+      ...read('agents/agt_cli_claude.json'),
+      agent_id: 'agt_self_test',
+      asset_worker: { ways: ['template', 'by_hand'], output_path: 'art/ui', max_tries: 3, candidate_count: 2, watch_folder: 'art/in' },
+    };
+    const templateFile = 'asset-templates/bad.json';
+    const agentFile = 'agents/agt_self_test.json';
+    const cases = [
+      ['good files', null, null, null],
+      ['an id that differs from the file name', templateFile, (t) => { t.id = 'other'; }, "id must equal the file name 'bad'"],
+      ['an unknown shape', templateFile, (t) => { t.shapes.push({ shape: 'image', x: 0 }); }, 'shape must be one of'],
+      ['a param reference that does not resolve', templateFile, (t) => { t.shapes.push({ shape: 'circle', cx: 1, cy: 1, r: 1, style: { fill: { param: 'missing' } } }); }, 'names no colour param "missing"'],
+      ['a bad colour default', templateFile, (t) => { t.params.find((p) => p.kind === 'color').default = 'red'; }, 'default must be a colour'],
+      ['two size params', templateFile, (t) => { t.params.push({ kind: 'size', name: 'height', default: 64, min: 16, max: 512 }); }, 'has 2 size params'],
+      ['an unknown key', templateFile, (t) => { t.script = 'alert(1)'; }, "unknown key 'script'"],
+      ['no way', agentFile, (a) => { a.asset_worker.ways = []; }, 'ways must list at least one way'],
+      ['an unknown way', agentFile, (a) => { a.asset_worker.ways = ['magic']; }, 'unknown way "magic"'],
+      ['an absolute output_path', agentFile, (a) => { a.asset_worker.output_path = '/tmp/art'; }, 'output_path must be a relative folder'],
+      ['an output_path with ..', agentFile, (a) => { a.asset_worker.output_path = 'art/../../x'; }, 'output_path must be a relative folder'],
+      ['0 tries', agentFile, (a) => { a.asset_worker.max_tries = 0; }, 'max_tries must be a whole number from 1 to 10'],
+      ['11 tries', agentFile, (a) => { a.asset_worker.max_tries = 11; }, 'max_tries must be a whole number from 1 to 10'],
+      ['5 candidates', agentFile, (a) => { a.asset_worker.candidate_count = 5; }, 'candidate_count must be a whole number from 1 to 4'],
+    ];
+    for (const [label, badFile, spoil, expected] of cases) {
+      const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent) };
+      if (badFile !== null) spoil(files[badFile]);
+      for (const [rel, value] of Object.entries(files)) fs.writeFileSync(path.join(tmp, rel), JSON.stringify(value, null, 2));
+      const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--definitions-dir', tmp], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      });
+      const passed = badFile === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${badFile}: `) && run.stderr.includes(expected);
+      if (!passed) failures.push(`${label}: exit ${String(run.status)}\n${run.stderr.trim()}`);
+    }
+    if (failures.length > 0) console.error(`sync-definitions self-test failed:\n${failures.join('\n')}`);
+    else console.log(`sync-definitions self-test: ${String(cases.length)} cases ok`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  return failures.length > 0 ? 1 : 0;
+}
+
 const DISCLAIMER_TOPICS = [
   'user_permissions', 'file_edits', 'shell_commands', 'network', 'plan_costs', 'review_duty', 'no_app_telemetry',
 ];
@@ -924,11 +1174,15 @@ function validateDisclaimer(entry, errors) {
   }
 }
 
+if (process.argv.includes('--self-test')) process.exit(runSelfTest());
+
 const errors = [];
 const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
 const sessionEntries = readDirJsonEntries('sessions', errors);
+// Checked only: no screen reads templates yet, so nothing of them goes into the bundle.
+const assetTemplateEntries = readDirJsonEntries('asset-templates', errors);
 const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
 const cleanCodePatternsEntry = readJsonFileEntry('clean-code-patterns.json', errors);
 const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
@@ -941,6 +1195,7 @@ validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
+validateAssetTemplates(assetTemplateEntries, secretPatternsEntry?.data, errors);
 
 if (errors.length > 0) {
   console.error('Definition validation failed:');
@@ -949,6 +1204,7 @@ if (errors.length > 0) {
   }
   process.exit(1);
 }
+if (defsDirArg !== -1) process.exit(0);
 
 const harnessDefs = toBundledEntries(harnessEntries, 'harness_id');
 const agentDefs = toBundledEntries(agentEntries, 'agent_id');
