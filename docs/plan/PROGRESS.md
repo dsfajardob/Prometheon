@@ -46,7 +46,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 19 | 19 | 100% | Done: COACH on `dev` (`4e3b4228`, schema 42, 2026-12-24) after the epic gate |
 | 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 72 | 39 | 54% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` on epic (`f070d371`) & `INSIDE` (`1edbbada`, 17/25 merged, `06C` & `06D` done) |
+| 012 Run visibility | 72 | 43 | 60% | `PINS`, `EVENTS`, `INSPECT`, `LIVE`, `INSIDE` (21/25; 06E, 08, 08B, 08C wait for Line B) on `dev` (`e95da540`, schema 43, H6) |
 | 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
@@ -116,7 +116,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | delivered (`45c6b6da`) | 2026-12-21 |
 | H4 | A → B | 011 ORCHESTRATOR, ATTENTION | delivered (`51a698eb`, schema 41) | 2026-12-24 |
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
-| H6 | A → B | 012 INSIDE | waiting | |
+| H6 | A → B | 012 INSIDE | delivered (`e95da540`, schema 43) | 2026-12-24 |
 | H7 | B → A | 012 PINS, 013 USAGE, PRICING | waiting | |
 | H8 | A → B | 006 ROUND | waiting | |
 | H9 | A → B | all of 006 | waiting | |

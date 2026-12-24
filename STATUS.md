@@ -10,11 +10,13 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
 - **EPC-014 DONE:** on `dev` (`4e3b4228`, **schema 42**). Epic gate: full gate green x2, review R1-R2 and browser
   check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
-- **H6 in progress:** `gate/EPC-012-dev` (`.worktrees/EPIC-012-DEV`, INSIDE migration 43); review FIX R1-R3, fix round
-  building on `fix/EPC-012-epic`; then merge dev (schema 42) in, full gate, browser check, onto dev.
-- **Building:** `ROUND-04D` (UI), `ASSET-03B` (daemon). ROUND 01..03E, 04, 04B, 04C on `feature/EPC-006-ROUND`.
-- **Next:** `ROUND-04E` (after 04D) -> H8; `MASKING-07` after H6; ROUND-03C's mask swap to `mask_secrets` at the
-  EPC-006 merge; EPC-015 `ASSET-03C`, `ASSET-04`, `ASSETPATH-01`.
+- **H6 DELIVERED:** EPC-012 INSIDE on `dev` (`e95da540`, **schema 43**). Epic gate: full gate green, review R1-R3
+  and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
+- **ROUND complete** (merged into `epic/EPC-006`); **H8 next:** gate branch from dev + epic EPC-006 (KEYS, CUSTOM,
+  CONTEXT, ROUND), renumber ROUND's `session_rounds` migration to 44, swap ROUND-03C's mask to `mask_secrets` if
+  on dev, full gate, review, browser check.
+- **Building:** `CHANGES-01` (contract, `feature/EPC-006-CHANGES`), `ASSET-04B`, `ASSET-03D`.
+- **Next:** CHANGES rows; `MASKING-07` (H6 is in); EPC-015 `ASSETPATH-02` (needs FTR-OVERRIDES, FTR-FOLDER).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -45,8 +47,8 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `steps_progress_in_order_and_prerequisites_hold`, `turn_transitions_integration::a_stopped_daemons…`,
 `provider_detect::timeout_guard_aborts_hanging_probe…`, `coordinator_chat_integration::a_plain_message_is_answered…`, `ws_routes::tests::global_stream_replays_discovers…` (hangs: evict race), `cards_board_integration::card_text_routes_refuse_secrets…`,
 `card_review_integration::a_verdict_of_the_gated_step…`, `card_progress_integration::the_read_shows_the_cards_at_work…`,
-`lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
+`lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `attention_integration::a_cli_limit_hold_lists…` (lock files caught mid-release), `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
 607 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
-003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012, 015, 018.
+003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012 (Line B part), 015, 018.
