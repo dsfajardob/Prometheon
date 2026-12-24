@@ -90,8 +90,12 @@ import type {
   SessionNodeOverride,
   SessionPreflightCheck,
   SessionPreflightResponse,
+  SessionRepeatState,
   SessionStatus,
+  SessionStop,
   SessionPlanResponse,
+  StopCause,
+  StopWhen,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTimelineSpan,
@@ -132,7 +136,7 @@ import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
+import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
@@ -1552,6 +1556,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
     ...(has('commit_author_mode') && rec['commit_author_mode'] !== null ? { commit_author_mode: parseCommitAuthorMode(rec['commit_author_mode'], `${field}.commit_author_mode`) } : {}),
     ...(yolo !== undefined ? { yolo: yolo === null ? null : parseYoloConfig(yolo, `${field}.yolo`) } : {}),
     ...(has('max_rounds') ? { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) } : {}),
+    ...(has('repeat') ? { repeat: rec['repeat'] === null ? null : parseFlowRepeat(rec['repeat'], `${field}.repeat`) } : {}),
     ...(has('cards_by') && rec['cards_by'] !== null ? { cards_by: parseCardsBy(rec['cards_by'], `${field}.cards_by`) } : {}),
     ...(has('input_is_spec') ? { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) } : {}),
     ...(folders !== undefined ? { selected_folder_ids: folders === null ? null : expectStringArray(folders, `${field}.selected_folder_ids`) } : {}),
@@ -1614,6 +1619,50 @@ function parsePauseReason(value: unknown, field: string): PauseReason {
   }
 }
 
+function parseStopWhen(value: unknown, field: string): StopWhen {
+  if (value === 'after_round' || value === 'now') return value;
+  throw new Error(`Invalid StopWhen for ${field}`);
+}
+
+function parseStopCause(value: unknown, field: string): StopCause {
+  const rec = expectRecord(value, field);
+  const kind = LIMIT_KINDS.find((k) => k === rec['kind']);
+  switch (rec['cause']) {
+    case 'rule':
+      return { cause: 'rule', index: expectNumber(rec['index'], `${field}.index`) };
+    case 'limit':
+      if (kind !== undefined) return { cause: 'limit', kind };
+      throw new Error(`Invalid LimitKind for ${field}.kind`);
+    case 'user':
+      return { cause: 'user', when: parseStopWhen(rec['when'], `${field}.when`) };
+    case 'gate':
+      return { cause: 'gate' };
+    default:
+      throw new Error(`Invalid StopCause for ${field}`);
+  }
+}
+
+/** Why and where a session stopped (`Session.stop`). */
+function parseSessionStop(value: unknown, field: string): SessionStop {
+  const rec = expectRecord(value, field);
+  return {
+    cause: parseStopCause(rec['cause'], `${field}.cause`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    reason: expectString(rec['reason'], `${field}.reason`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+  };
+}
+
+/** What changes while a session repeats (`Session.repeat_state`). */
+function parseSessionRepeatState(value: unknown, field: string): SessionRepeatState {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['next_round_at_utc_ms'] !== undefined ? { next_round_at_utc_ms: expectNullableNumber(rec['next_round_at_utc_ms'], `${field}.next_round_at_utc_ms`) } : {}),
+    ...(rec['stop_after_round'] !== undefined ? { stop_after_round: expectNullableNumber(rec['stop_after_round'], `${field}.stop_after_round`) } : {}),
+  };
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -1671,6 +1720,8 @@ export function parseSession(
     ...(rec['appetite'] !== undefined ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
     ...(rec['resolved_appetite'] !== undefined ? { resolved_appetite: parseAppetite(rec['resolved_appetite'], `${field}.resolved_appetite`) } : {}),
     ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
+    ...(rec['repeat_state'] !== undefined ? { repeat_state: rec['repeat_state'] === null ? null : parseSessionRepeatState(rec['repeat_state'], `${field}.repeat_state`) } : {}),
+    ...(rec['stop'] !== undefined ? { stop: rec['stop'] === null ? null : parseSessionStop(rec['stop'], `${field}.stop`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1722,6 +1773,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         skipped_step_ids: expectStringArray(rec['skipped_step_ids'], `${field}.skipped_step_ids`),
         ...(rec['yolo'] === undefined ? {} : { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) }),
         ...(rec['max_rounds'] === undefined ? {} : { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) }),
+        ...(rec['repeat'] === undefined ? {} : { repeat: rec['repeat'] === null ? null : parseFlowRepeat(rec['repeat'], `${field}.repeat`) }),
         ...(rec['cards_by'] === undefined ? {} : { cards_by: rec['cards_by'] === null ? null : parseCardsBy(rec['cards_by'], `${field}.cards_by`) }),
         ...(rec['input_is_spec'] === undefined ? {} : { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) }),
         ...(rec['selected_folder_ids'] === undefined ? {} : { selected_folder_ids: rec['selected_folder_ids'] === null ? null : expectStringArray(rec['selected_folder_ids'], `${field}.selected_folder_ids`) }),

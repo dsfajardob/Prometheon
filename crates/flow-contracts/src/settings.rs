@@ -81,6 +81,10 @@ pub struct AppSettings {
     /// The confirmations the user turned off (only those of actions with an undo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<ConfirmationPreferences>,
+    /// How many of a session's latest rounds keep their details; older rounds keep one line.
+    /// [`crate::DEFAULT_KEPT_ROUNDS`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_rounds: Option<NonZeroU32>,
     /// The execution disclaimer version the user accepted on this computer. Written only by
     /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

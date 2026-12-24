@@ -22,6 +22,7 @@ pub mod preferences;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod repeat;
 pub mod run_keys;
 pub mod session_runtime;
 pub mod sessions_turns;
@@ -128,6 +129,7 @@ pub use projects_agents::{
     generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use repeat::*;
 pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
@@ -946,6 +948,10 @@ pub struct FlowGraphUiMeta {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// How the flow repeats its steps (`FlowConfigFile::repeat`), carried both ways so the
+    /// editor saves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1196,6 +1202,9 @@ pub struct FlowConfigFile {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// How a session of this flow repeats its steps; missing means once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<FlowRepeat>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2092,10 +2101,59 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_file_and_its_graph_keep_repeat_and_refuse_one_without_a_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = include_str!("../../../definitions/flows/tpl_parallel_fanout.json");
+        let file: serde_json::Value = serde_json::from_str(raw)?;
+        let plain: FlowConfigFile = serde_json::from_value(file.clone())?;
+        assert!(plain.repeat.is_none());
+        assert!(serde_json::to_value(&plain)?.get("repeat").is_none());
+        let meta = serde_json::json!({"turns": [], "is_template": false});
+        for (repeat, ok) in [
+            (serde_json::json!({"mode": {"kind": "once"}}), true),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 3}, "delay_secs": 30}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped", "max_rounds": 20},
+                    "on_failed_step": "go_on", "max_tokens": 5000,
+                    "rules": [{"when": "risk.verdict == \"fail\"", "ends": "round"}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "until_stopped"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"mode": {"kind": "rounds", "count": 0}}),
+                false,
+            ),
+        ] {
+            let (mut with_file, mut with_meta) = (file.clone(), meta.clone());
+            with_file["repeat"] = repeat.clone();
+            with_meta["repeat"] = repeat.clone();
+            let parsed_file = serde_json::from_value::<FlowConfigFile>(with_file);
+            let parsed_meta = serde_json::from_value::<FlowGraphUiMeta>(with_meta);
+            assert_eq!(
+                (parsed_file.is_ok(), parsed_meta.is_ok()),
+                (ok, ok),
+                "{repeat}"
+            );
+            if let (Ok(parsed_file), Ok(parsed_meta)) = (parsed_file, parsed_meta) {
+                assert_eq!(serde_json::to_value(&parsed_file)?["repeat"], repeat);
+                assert_eq!(serde_json::to_value(&parsed_meta)?["repeat"], repeat);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            repeat: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),

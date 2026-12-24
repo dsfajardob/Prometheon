@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
-import { parseSession } from './spec003ApiClient';
+import { parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -46,5 +46,30 @@ describe('spec003ApiClient round team', () => {
     for (const role of ['checker', 'Owner', null, undefined]) {
       expect(() => parseSession(withRole(role))).toThrow('Invalid RoundTeamRole for Session.round_team.members[0].role');
     }
+  });
+});
+
+describe('spec003ApiClient repeating rounds', () => {
+  it('keeps repeat on a start request and a launch snapshot, and repeat_state and stop on a session', () => {
+    const repeat = { mode: { kind: 'rounds', count: 3 }, delay_secs: 60, rules: [{ when: 'round >= 2', ends: 'session', reason: 'Enough.' }] };
+    const endpoint = (node_id: string) => ({ node_id, label: node_id, position: { x: 0, y: 0 } });
+    const flow = {
+      schema_version: 1, flow_id: 'flw_rep', name: 'Rep', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: endpoint('node-start'), end_node: endpoint('node-end'), turns: [], inputs: [], agents: [], loops: [], connections: [], repeat,
+    };
+    const stop = { cause: { cause: 'limit', kind: 'rounds' }, round: 3, reason: 'Limit of 3 rounds reached.', at_utc_ms: 9 };
+    const launch_snapshot = { flow, skipped_step_ids: [], repeat: { mode: { kind: 'once' } }, launched_at_utc_ms: 1 };
+    const state = { next_round_at_utc_ms: 5, stop_after_round: 2 };
+    const parsed = parseSession({ ...makeSession({ id: 'ses_rep' }), repeat_state: state, stop, launch_snapshot });
+    expect([parsed.repeat_state, parsed.stop]).toEqual([state, stop]);
+    expect([parsed.launch_snapshot?.repeat, parsed.launch_snapshot?.flow.repeat]).toEqual([{ mode: { kind: 'once' } }, repeat]);
+    const plain = parseSession(makeSession({ id: 'ses_plain' }));
+    expect(['repeat_state' in plain, 'stop' in plain]).toEqual([false, false]);
+    const unknownLimit = { ...stop, cause: { cause: 'limit', kind: 'money' } };
+    expect(() => parseSession({ ...makeSession({ id: 'ses_bad' }), stop: unknownLimit })).toThrow(/LimitKind/);
+
+    const defaults = { title: 'T', brief: '', yolo_enabled: false, turns: [], repeat };
+    const report = { can_launch: true, skipped_step_ids: [], checks: [] };
+    expect(parseSessionPreflightResponse({ report, defaults, inputs: [] }).defaults.repeat).toEqual(repeat);
   });
 });

@@ -2120,6 +2120,8 @@ mod tests {
             appetite: None,
             resolved_appetite: None,
             appetite_warned_at_utc_ms: None,
+            repeat_state: None,
+            stop: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,

@@ -23,6 +23,7 @@ import type {
   FlowGraph,
   FlowInputBindingDef,
   FlowLoopBindingDef,
+  FlowRepeat,
   FlowNode,
   FlowOverviewResponse,
   FlowRouterBindingDef,
@@ -40,7 +41,7 @@ import type {
   SessionTemplateTurnDef,
   TurnOutputSpec,
 } from '@prometheon/contracts';
-import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
+import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseFlowRepeat, parseNodeKind, parsePluginOverrides } from './apiClient';
 import { cloneTurnDef } from './flowConfigHelpers';
 import { mayCarryStopsYolo } from './reviewAdvisers';
 import {
@@ -102,6 +103,17 @@ function rectGap(a: TurnContainerLayout, b: TurnContainerLayout): number {
   const gapX = Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width));
   const gapY = Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height));
   return Math.max(gapX, gapY);
+}
+
+/** Every field of a repeat set: a field a parser or a copy drops fails a deep equality. */
+const FULL_REPEAT: Required<FlowRepeat> = {
+  mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, on_failed_step: 'go_on',
+  rules: [{ when: 'risk.verdict == "fail"', ends: 'round', reason: 'Rejected: {risk.findings}' }],
+  max_duration_ms: 3_600_000, max_tokens: 200_000,
+};
+
+function isRecordForTest(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', () => {
@@ -931,6 +943,28 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     ).toThrow(/Missing FlowConfigFile\.appetite\.medium_minutes/);
   });
 
+  it('a flow file, its graph and the file again keep repeat; the shared repeat cases read as in Rust', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('repeat');
+    const file = parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, repeat: FULL_REPEAT })) as unknown);
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph(file))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.repeat).toEqual(FULL_REPEAT);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).repeat).toEqual(FULL_REPEAT);
+
+    // `tests/fixtures/repeat-cases.json`, which the Rust contract test reads too.
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const cases: unknown = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'repeat-cases.json'), 'utf8'));
+    const parse = isRecordForTest(cases) && Array.isArray(cases['parse']) ? cases['parse'] : [];
+    expect(parse.length).toBeGreaterThan(5);
+    for (const item of parse) {
+      if (!isRecordForTest(item)) throw new Error('a parse case is an object');
+      const read = (): FlowRepeat => parseFlowRepeat(item['repeat'], 'repeat');
+      if (item['ok'] === true) expect(read(), JSON.stringify(item)).toEqual(item['repeat']);
+      else expect(read, JSON.stringify(item)).toThrow();
+    }
+  });
+
   it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     const codeNode: Required<FlowCodeBindingDef> = {
@@ -998,6 +1032,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       default_pins: [
         { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
       ],
+      repeat: FULL_REPEAT,
       definition_version: 2,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);

@@ -1025,6 +1025,11 @@ async fn check_flow_launch(
         .compile_config_to_graph(&flow)
         .map_err(|err| unprocessable_field("flow_id", "flow_invalid", err.to_string()))?;
     let mut errors = Vec::new();
+    // A start's repeat holds text (rules and their reasons) that the records keep.
+    if let Err(mut err) = ensure_no_secret(&req.repeat) {
+        err.field = format!("repeat.{}", err.field);
+        errors.push(err);
+    }
     for (idx, change) in req.node_overrides.iter().flatten().enumerate() {
         let prefix = format!("node_overrides.{idx}.changes");
         if let Err(mut err) = ensure_no_secret(&change.changes) {
@@ -1758,6 +1763,7 @@ pub(crate) async fn create_session_as(
         skipped_step_ids: l.report.skipped_step_ids.clone(),
         yolo: req.yolo.clone(),
         max_rounds: req.max_rounds,
+        repeat: req.repeat.clone(),
         cards_by: req.cards_by,
         input_is_spec: req.input_is_spec,
         selected_folder_ids: req.selected_folder_ids.clone(),
@@ -1802,6 +1808,8 @@ pub(crate) async fn create_session_as(
         appetite: Some(appetite),
         resolved_appetite,
         appetite_warned_at_utc_ms: None,
+        repeat_state: None,
+        stop: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -2890,7 +2898,8 @@ pub(crate) async fn open_gates_state(
 /// them); then the driver is woken. Answers 202, or
 /// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
-    control_session_as(state, sid, control, PauseReason::User).await
+    // Boxed: the future holds whole sessions, and stays off the caller's stack.
+    Box::pin(control_session_as(state, sid, control, PauseReason::User)).await
 }
 
 /// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
@@ -2900,7 +2909,13 @@ pub(crate) async fn stop_session_now_as(
     sid: SessionId,
     reason: PauseReason,
 ) -> Controlled {
-    control_session_as(state, sid, SessionControl::StopNow, reason).await
+    Box::pin(control_session_as(
+        state,
+        sid,
+        SessionControl::StopNow,
+        reason,
+    ))
+    .await
 }
 
 async fn control_session_as(
