@@ -22,6 +22,7 @@ import { AgentsTab } from '../workspace/AgentsTab';
 import { createDefaultPluginRegistry } from '../registry';
 import { runtimeLimitsSectionPlugin } from './builtinSections';
 import { SettingsPage } from './SettingsPage';
+import { searchSettings } from './settingsSearch';
 
 const REGISTRY = createDefaultPluginRegistry();
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -257,6 +258,11 @@ describe('SettingsPage (1440x900)', () => {
     const state = useAppSettingsStore.getState();
     expect(state.settings).toEqual(current);
     expect(state.effective?.settings).toEqual(current);
+  });
+
+  it('finds Rounds kept in full by rounds, and opens the panel that holds it', () => {
+    const hits = searchSettings([runtimeLimitsSectionPlugin], 'rounds');
+    expect(hits.map((h) => [h.entryId, h.label])).toEqual([['kept-rounds', 'Rounds kept in full']]);
   });
 
   it('announces the result count, and a section hit moves focus to that section in the list', async () => {

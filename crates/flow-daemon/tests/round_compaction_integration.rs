@@ -309,6 +309,34 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
     assert_eq!(left.len(), 4);
     left.iter().take(2).for_each(assert_one_line);
     left.iter().skip(2).for_each(assert_whole);
+    // The line counts what the steps returned, as the turns showed it: one output for each of
+    // the two steps, and the bytes of those outputs.
+    let (_, shown) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}"),
+        Value::Null,
+    )
+    .await?;
+    let shown: Session = serde_json::from_value(shown)?;
+    for round in left.iter().take(2) {
+        let row = &round["row"];
+        let within = |at: i64| {
+            Some(at) >= row["started_at_utc_ms"].as_i64()
+                && Some(at) <= row["ended_at_utc_ms"].as_i64()
+        };
+        let outputs: Vec<&str> = (shown.turns.iter().flat_map(|t| &t.outputs))
+            .filter(|o| within(o.created_at_utc_ms))
+            .map(|o| o.summary.as_str())
+            .collect();
+        let bytes: usize = outputs.iter().map(|o| o.len()).sum();
+        assert_eq!(outputs.len(), 2, "{round} {outputs:?}");
+        assert_eq!(
+            row["summary"],
+            json!({"outputs": 2, "output_bytes": bytes}),
+            "{round}"
+        );
+    }
     let before = usage(&d, &store, &sid).await?;
     assert_eq!(before["pins"], json!([1, 2, 3, 4]), "{before}");
     assert_eq!(before["invoked"][0], json!(12), "{before}");
@@ -350,7 +378,10 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
 
     // With 1 kept round, the round before the latest still stays whole: a break rule reads
     // `previous.*` from it (H8 review R1).
-    assert_eq!(compact_old_rounds(&store, Some(&data), &sid, 4).await?, None);
+    assert_eq!(
+        compact_old_rounds(&store, Some(&data), &sid, 4).await?,
+        None
+    );
     assert_eq!(rounds_left(&d, &store, &sid).await?, left);
     // When round 5 starts, a compaction of round 3 that stopped after removing its folder is
     // finished in full, with the same line; the usage and the pins' points are the same after it.

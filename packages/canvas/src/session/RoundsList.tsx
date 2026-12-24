@@ -42,27 +42,32 @@ function RoundRow(props: { readonly round: SessionRoundRecord }): ReactElement {
         <span className="min-w-0 truncate" title={round.reason}>{round.reason}</span>
       ) : null}
       {kept != null ? (
-        <span className="ml-auto shrink-0 tabular-nums" title="The details of this round were removed; this line is what is kept.">
-          {`${String(kept.outputs)} ${kept.outputs === 1 ? 'output' : 'outputs'}, ${formatByteSize(kept.output_bytes)}`}
+        <span className="ml-auto shrink-0 tabular-nums" title="What the steps returned. The other details of this round were removed.">
+          {kept.outputs === 0 ? 'Nothing returned' : `${String(kept.outputs)} ${kept.outputs === 1 ? 'output' : 'outputs'} returned, ${formatByteSize(kept.output_bytes)}`}
         </span>
       ) : null}
     </li>
   );
 }
 
-export interface RoundsListProps {
-  readonly session: Session;
-  /** Reads the rounds; without one the store's client does. */
-  readonly client?: Pick<Spec003ApiClient, 'getSessionRounds'> | null | undefined;
+/** The rounds of a session as the daemon answered them, or why they could not be read. */
+export interface SessionRoundsAnswer {
+  readonly data: SessionRoundsResponse | null;
+  readonly error: string | null;
 }
 
-/** The rounds of a session that repeats, newest first: number, time, how each ended and why. */
-export function RoundsList(props: RoundsListProps): ReactElement | null {
-  const { session } = props;
+/**
+ * Reads the rounds of `session` while `enabled` (a session that repeats), again when a round
+ * starts or the session changes state; `null` until the answer for this session is in.
+ */
+export function useSessionRounds(
+  session: Session,
+  enabled: boolean,
+  client?: Pick<Spec003ApiClient, 'getSessionRounds'> | null,
+): SessionRoundsAnswer | null {
   const storeClient = useSessionStore((state) => state.client);
-  const load = (props.client !== undefined ? props.client : storeClient)?.getSessionRounds;
-  const [answer, setAnswer] = useState<{ readonly sessionId: SessionId; readonly data: SessionRoundsResponse | null; readonly error: string | null } | null>(null);
-  const [showAll, setShowAll] = useState<boolean>(false);
+  const load = enabled ? (client !== undefined ? client : storeClient)?.getSessionRounds : undefined;
+  const [answer, setAnswer] = useState<(SessionRoundsAnswer & { readonly sessionId: SessionId }) | null>(null);
 
   useEffect(() => {
     if (load === undefined) return undefined;
@@ -75,7 +80,13 @@ export function RoundsList(props: RoundsListProps): ReactElement | null {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when a round starts or the session changes state
   }, [load, session.id, session.current_round, session.status]);
 
-  const current = answer?.sessionId === session.id ? answer : null;
+  return answer?.sessionId === session.id ? answer : null;
+}
+
+/** The rounds of a session that repeats, newest first: number, time, how each ended and why. */
+export function RoundsList(props: { readonly answer: SessionRoundsAnswer | null }): ReactElement | null {
+  const current = props.answer;
+  const [showAll, setShowAll] = useState<boolean>(false);
   const rounds = [...(current?.data?.rounds ?? [])].reverse();
   const shown = showAll ? rounds : rounds.slice(0, FIRST_SHOWN);
   return (
@@ -96,5 +107,41 @@ export function RoundsList(props: RoundsListProps): ReactElement | null {
         </Button>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * What the latest finished round of a session that repeats returned, step by step: each round
+ * runs the same steps again, so the outputs of earlier rounds are not listed with it.
+ */
+export function LatestRoundOutputs(props: { readonly session: Session; readonly answer: SessionRoundsAnswer | null }): ReactElement | null {
+  const { session, answer } = props;
+  if (answer?.data == null) return null;
+  const last = [...answer.data.rounds].reverse().find((r) => r.ended_at_utc_ms != null);
+  if (last === undefined) return <p className="text-[13px] text-muted-foreground">No round has finished yet.</p>;
+  const ended = last.ended_at_utc_ms ?? last.started_at_utc_ms;
+  const rows = session.turns.flatMap((turn) => {
+    const outputs = turn.outputs.filter((o) => o.created_at_utc_ms >= last.started_at_utc_ms && o.created_at_utc_ms <= ended);
+    return outputs.length > 0 ? [{ turn, outputs }] : [];
+  });
+  return (
+    <div data-testid="summary-round-outputs" className="space-y-1.5">
+      <p className="text-xs tabular-nums text-muted-foreground">{`From round ${String(last.number)}, the latest that finished.`}</p>
+      {rows.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">It returned nothing.</p>
+      ) : (
+        <ul className="space-y-1.5 text-xs text-secondary-foreground">
+          {rows.map(({ turn, outputs }) => (
+            <li key={turn.id} className="flex items-start gap-2">
+              <span className="mt-1.5 size-1 shrink-0 rounded-full bg-status-success" />
+              <span>
+                <span className="font-medium text-foreground">{turn.title}</span>{' '}&middot;{' '}
+                <span className="text-muted-foreground">{outputs.map((o) => `${o.label} (${o.kind})`).join(', ')}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

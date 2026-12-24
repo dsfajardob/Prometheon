@@ -5,6 +5,7 @@ import type { PluginsApiClient } from '@prometheon/domain';
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
 export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general', label: 'After a restart', keywords: ['restart', 'resume', 'paused', 'interrupted sessions'] },
+  { id: 'kept-rounds', label: 'Rounds kept in full', keywords: ['rounds', 'kept', 'repeat', 'history', 'old rounds'] },
   { id: 'models', label: 'Models', keywords: ['model list', 'catalog', 'labels', 'refresh'] },
   { id: 'local-models', label: 'Local model server', keywords: ['local', 'server', 'address', 'url', 'openai-compatible'] },
   { id: 'stall-guard', label: 'Stall guard', keywords: ['stall', 'warn', 'stop', 'minutes', 'quiet', 'limits'] },

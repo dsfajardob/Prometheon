@@ -22,6 +22,7 @@ import {
   PortPill,
   QuotaStatusBadge,
   RunStatusBadge,
+  Input,
   SettingRow,
   THEME_STORAGE_KEY,
   Tabs,
@@ -497,6 +498,23 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     expect(onReset).toHaveBeenCalledTimes(canReset ? 1 : 0);
     expect(screen.getByRole('alert').textContent).toBe('Not allowed');
     expect(document.activeElement).toBe(screen.getByTestId('row'));
+  });
+
+  it('Input fills its row unless the caller gives it a width; a max- or min-width keeps the full width', () => {
+    render(
+      <>
+        <Input testId="input-plain" />
+        <Input testId="input-narrow" className="w-20 tabular-nums" />
+        <Input testId="input-capped" className="max-w-xs min-w-16" />
+        <Input testId="input-responsive" className="md:w-40" />
+      </>,
+    );
+    const classes = (testId: string): string[] => screen.getByTestId(testId).className.split(' ');
+    expect(classes('input-plain')).toContain('w-full');
+    expect(classes('input-narrow')).toContain('w-20');
+    expect(classes('input-narrow')).not.toContain('w-full');
+    expect(classes('input-capped')).toContain('w-full');
+    expect(classes('input-responsive')).toContain('w-full');
   });
 
   it('SettingRow names a plain control by its label and describes it only by the text it shows', () => {

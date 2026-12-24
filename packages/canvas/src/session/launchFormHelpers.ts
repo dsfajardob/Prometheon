@@ -1,4 +1,4 @@
-import { resolveRepeat } from '@prometheon/contracts';
+import { repeatProblems, resolveRepeat } from '@prometheon/contracts';
 import type {
   CreateSessionRequest,
   FlowInputBindingDef,
@@ -137,7 +137,9 @@ export function formatLaunchSummary(
   } else if (req.cards_by === 'agents') {
     lines.push('Agents write the cards.');
   }
-  lines.push(roundsLine(resolveRepeat(flowRepeat, req.repeat), req.max_rounds));
+  // A repeat that is refused is said at its field; the summary never repeats its number.
+  const repeat = resolveRepeat(flowRepeat, req.repeat);
+  if (repeat === null || repeatProblems(repeat, false).length === 0) lines.push(roundsLine(repeat, req.max_rounds));
   lines.push(req.yolo_enabled ? 'Goes on without waiting for your approvals.' : 'Waits for you at each approval.');
   const disabled = req.disabled_node_ids?.length ?? 0;
   if (disabled > 0) {

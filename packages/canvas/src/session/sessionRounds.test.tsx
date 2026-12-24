@@ -1,11 +1,12 @@
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowConfigFile, FlowRepeat, Session, SessionRoundsResponse, SessionStop, SessionViewProps } from '@prometheon/contracts';
+import type { FlowConfigFile, FlowRepeat, Session, SessionRoundsResponse, SessionStop, SessionViewProps, TurnOutputRecord } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, turnRoundFlowEngine, useSessionStore } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SessionRoundsBar } from './SessionRoundsBar';
+import { SessionTurnLine } from './SessionTurnLine';
 import { SessionWorkspace } from './SessionWorkspace';
 import { STARTER_SESSION_VIEW_PLUGINS } from './sessionViews';
 import { SummaryView } from './SummaryView';
@@ -186,7 +187,50 @@ describe('a session that repeats shows its round, its wait and why it stopped (1
     const first = screen.getByTestId('session-round-1').textContent ?? '';
     expect(first).toContain('1 min 5 s');
     expect(first).toContain('Completed');
-    expect(first).toContain('4 outputs, 2.0 KB');
+    expect(first).toContain('4 outputs returned, 2.0 KB');
+  });
+
+  it('the step line names the round the bar names, not the round its turns were made in', () => {
+    const turns = [
+      makeTurn({ id: 'trn_a', session_id: 'ses_r', title: 'Analyse', round: 1 }),
+      makeTurn({ id: 'trn_b', session_id: 'ses_r', title: 'Check risk', round: 1 }),
+    ];
+    render(<SessionTurnLine session={repeating({ current_round: 4, turns })} selectedTurnId={null} onSelectTurn={vi.fn()} />);
+    const line = screen.getByTestId('session-turn-line').textContent ?? '';
+    expect(line).toContain('Round 4');
+    expect(line).not.toContain('Round 1');
+  });
+
+  it('Summary shows what the latest finished round returned and says which round, never every round', async () => {
+    const T = NOW - 3_600_000;
+    const tokens = { input_tokens: 1, output_tokens: 1 };
+    const out = (id: string, at: number, label: string): TurnOutputRecord => ({ id, label, kind: 'Text', summary: label, created_at_utc_ms: at });
+    const turns = [
+      makeTurn({ id: 'trn_a', session_id: 'ses_r', title: 'Analyse', status: 'Running', outputs: [out('o1', T + 10, 'idea'), out('o2', T + 110, 'idea'), out('o3', T + 210, 'idea')] }),
+      makeTurn({ id: 'trn_b', session_id: 'ses_r', title: 'Check risk', status: 'Pending', outputs: [out('o4', T + 20, 'risk'), out('o5', T + 120, 'risk')] }),
+    ];
+    let answer: SessionRoundsResponse = {
+      kept_rounds: 200,
+      rounds: [
+        { number: 1, started_at_utc_ms: T, ended_at_utc_ms: T + 50, ending: 'completed', tokens },
+        { number: 2, started_at_utc_ms: T + 100, ended_at_utc_ms: T + 150, ending: 'completed', tokens },
+        { number: 3, started_at_utc_ms: T + 200, tokens },
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://daemon.test'), getSessionRounds: vi.fn(() => Promise.resolve(answer)) });
+    render(<SummaryView {...summaryProps(repeating({ turns }))} />);
+    const built = await screen.findByTestId('summary-round-outputs');
+    expect(built.textContent).toContain('From round 2, the latest that finished.');
+    expect(built.textContent).toContain('Analyse · idea (Text)');
+    expect(built.textContent).toContain('Check risk · risk (Text)');
+    expect(built.textContent?.match(/idea/g)).toHaveLength(1);
+    expect(screen.getByTestId('summary-built').textContent).not.toContain('No completed cards');
+    cleanup();
+
+    answer = { kept_rounds: 200, rounds: [{ number: 1, started_at_utc_ms: T, tokens }] };
+    render(<SummaryView {...summaryProps(repeating({ turns: [], current_round: 1 }))} />);
+    await waitFor(() => { expect(screen.getByTestId('summary-built').textContent).toContain('No round has finished yet.'); });
   });
 
   it("Home's row of a stopped session says where and why", () => {

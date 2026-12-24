@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   ALL_TURN_OUTPUT_REQUIREMENTS,
+  repeatProblems,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -83,7 +84,7 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
-import { extractInputFields, formatLaunchSummary, isRepeatField, setNodeEnabled } from './launchFormHelpers';
+import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
 import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
@@ -122,6 +123,11 @@ function setSessionNodeGrant(
 function seedYoloEnabled(project: boolean | null | undefined, flowDefault: boolean): boolean {
   return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
 }
+
+/** What the start checks said: the daemon's answer, or why it refused these choices (a 422). */
+type CheckOutcome =
+  | { readonly answer: SessionPreflightResponse; readonly refusal: null }
+  | { readonly answer: null; readonly refusal: string };
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -403,6 +409,8 @@ function NewSessionModalBody(
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
   const [attachments, setAttachments] = useState<readonly SessionAttachment[]>([]);
   const [preflight, setPreflight] = useState<SessionPreflightResponse | null>(null);
+  // Why the daemon refused the checks of these choices (a 422), in its words.
+  const [preflightRefusal, setPreflightRefusal] = useState<string | null>(null);
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
@@ -808,6 +816,22 @@ function NewSessionModalBody(
     launchReqRef.current = launchReq;
   });
 
+  /**
+   * The checks of `req`: the daemon's answer, or its refusal (a 422, in its words), which takes
+   * the place of the answer before it. `null` when nothing new is known (no daemon, or it could
+   * not be reached). The caller applies it, so an answer that came too late is dropped.
+   */
+  const runChecks = useCallback((req: CreateSessionRequest): Promise<CheckOutcome | null> => {
+    const client = spec003Client ?? useSessionStore.getState().client;
+    if (client?.preflightSession === undefined) return Promise.resolve(null);
+    return client.preflightSession(req).then(
+      (answer): CheckOutcome => ({ answer, refusal: null }),
+      (err: unknown): CheckOutcome | null => (err instanceof Spec002ApiError && err.status === 422
+        ? { answer: null, refusal: err.fields.length > 0 ? err.fields.map((f) => f.message).join(' ') : err.detail }
+        : null),
+    );
+  }, [spec003Client]);
+
   // Checks run again whenever a launch choice changes; typed text does not re-run them.
   useEffect(() => {
     const current = launchReqRef.current;
@@ -816,10 +840,12 @@ function NewSessionModalBody(
     const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
-    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => {
-      if (cancelled || res === null) return;
-      setPreflight(res);
-      if (seededLaunchRef.current === seedKey) return;
+    void runChecks(req).then((checked) => {
+      if (cancelled || checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+      const res = checked.answer;
+      if (res === null || seededLaunchRef.current === seedKey) return;
       seededLaunchRef.current = seedKey;
       // The choices of the latest session of this project and flow are the starting point.
       const d = res.defaults;
@@ -840,7 +866,7 @@ function NewSessionModalBody(
     return () => {
       cancelled = true;
     };
-  }, [preflightKey, spec003Client, launchReqRef]);
+  }, [preflightKey, runChecks, launchReqRef]);
 
   // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
   // latest session a person started of this project and flow.
@@ -870,9 +896,16 @@ function NewSessionModalBody(
     const current = launchReqRef.current;
     if (current === null) return;
     const { attachments: _files, ...req } = current;
-    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => { if (res !== null) setPreflight(res); });
+    void runChecks(req).then((checked) => {
+      if (checked === null) return;
+      setPreflight(checked.answer);
+      setPreflightRefusal(checked.refusal);
+    });
   };
-  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
+  // A repeat the form already refuses (too many rounds, too long a wait) never starts.
+  const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
+    repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
@@ -913,6 +946,7 @@ function NewSessionModalBody(
   const resetLaunch = (): void => {
     setChoices(EMPTY_CHOICES);
     setPreflight(null);
+    setPreflightRefusal(null);
     seededLaunchRef.current = '';
   };
 
@@ -1156,6 +1190,12 @@ function NewSessionModalBody(
                       <IdentityBlockerList blockers={missingIdentity} testId="new-session-missing-git-identity-list" />
                       <Button variant="ghost" size="xs" testId="new-session-identity-check" onClick={recheckIdentity}>Check again</Button>
                     </AlertDescription>
+                  </Alert>
+                ) : null}
+                {preflightRefusal !== null ? (
+                  <Alert variant="destructive" testId="new-session-preflight-refused">
+                    <AlertTitle>The session cannot start like this</AlertTitle>
+                    <AlertDescription>{preflightRefusal}</AlertDescription>
                   </Alert>
                 ) : null}
                 {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (

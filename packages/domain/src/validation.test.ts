@@ -638,7 +638,7 @@ describe('validateFlowDiagnostics semantic checks', () => {
 
 // The step rules say what `crates/flow-engine/src/custom_turns.rs::step_problems` says, word for word.
 describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problems)', () => {
-  const STEP_CODES = new Set(['step_name_invalid', 'step_name_taken', 'step_id_invalid', 'turn_missing_active_node', 'step_input_duplicate', 'step_input_no_fields', 'step_input_unused']);
+  const STEP_CODES = new Set(['step_name_invalid', 'step_name_taken', 'step_id_invalid', 'turn_missing_active_node', 'step_input_duplicate', 'step_input_no_fields', 'step_input_unused', 'step_takes_later_output']);
   const agentIn = (id: string, step: string): FlowNode => makeAgentNode(id, 'writer', step, id);
   const forward = (from: string, to: string, kind: FlowEdge['kind'] = 'Forward'): FlowEdge => ({
     id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind,
@@ -674,6 +674,17 @@ describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problem
         ['step_input_unused', 'turn_5', "Step 'Narrow' narrows 'elsewhere', which nothing hands to it"],
       ],
     });
+  });
+
+  it('refuses a step that takes the output of a step that runs after it, as the engine does', () => {
+    const nodes = [agentIn('a', 'analyse'), agentIn('r', 'risk'), agentIn('x', 'order')];
+    const edges = [forward('a', 'r'), forward('r', 'x'), { ...forward('x', 'a'), interaction: 'NextRound' as const }, forward('x', 'r', 'LoopBack')];
+    const ordered = (orders: readonly number[]): FlowTurnDef[] => [['analyse', 'Analyse'], ['risk', 'Check risk'], ['order', 'Place order']].map(([id = '', title = ''], i) => makeTurn(id, orders[i] ?? 0, { title }));
+    expect(found(flow(ordered([1, 2, 3]), nodes, edges))).toEqual({ errors: [], warnings: [] });
+    expect(found(flow(ordered([1, 3, 2]), nodes, edges)).errors).toEqual([
+      ['step_takes_later_output', 'order', "Step 'Place order' takes the output of step 'Check risk', which runs after it"],
+    ]);
+    expect(found(flow(ordered([1, 3, 2]), nodes, edges), new Set(['r'])).errors.map(([code]) => code)).toEqual(['turn_missing_active_node']);
   });
 
   it('keeps a flow whose step name breaks the rule valid, with a warning', () => {
