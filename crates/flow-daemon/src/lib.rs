@@ -80,6 +80,7 @@ pub mod live_progress;
 pub mod lock;
 pub mod mcp_routes;
 pub mod node_review_gates;
+pub mod old_text_scrub;
 pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;

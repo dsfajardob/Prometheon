@@ -7656,10 +7656,10 @@ impl Driver {
                 for draft in drafts {
                     if ensure_no_secret(&draft.title).is_err()
                         || ensure_no_secret(&draft.brief).is_err()
-                        || draft
-                            .folder_id
-                            .as_ref()
-                            .is_some_and(|f| ensure_no_secret(f).is_err())
+                        || draft.folder_id.as_ref().is_some_and(|f| {
+                            ensure_no_secret(f).is_err()
+                                || f.contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
+                        })
                     {
                         continue;
                     }

@@ -11,6 +11,7 @@ use flow_contracts::{
     JudgeVerdict, LabCaseId, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef,
     LabVariantId, PluginId, WorkspacePaths,
 };
+use flow_engine::mask_secrets;
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions,
@@ -115,14 +116,15 @@ impl LabStore {
         (experiment, key): (&LabExperimentId, &str),
         value: &impl Serialize,
     ) -> Result<(), DaemonError> {
-        let json = serde_json::to_string(value)?;
+        let raw_json = serde_json::to_string(value)?;
+        let json = mask_secrets(&raw_json);
         let mut conn = self.write().await?;
         let sql =
             format!("INSERT OR REPLACE INTO {table} (experiment_id, k, json) VALUES (?1, ?2, ?3)");
         sqlx::query(AssertSqlSafe(sql))
             .bind(experiment.as_str())
             .bind(key)
-            .bind(json)
+            .bind(json.as_ref())
             .execute(&mut conn)
             .await?;
         Ok(())
@@ -211,7 +213,8 @@ impl LabStore {
     /// Keeps a cell that runs again, and in the same write removes the user's mark on it and every
     /// verdict that compared it: they were given for the output it replaces.
     pub async fn save_rerun_cell(&self, cell: &LabCell) -> Result<(), DaemonError> {
-        let (key, json) = (cell_key(&cell.cell)?, serde_json::to_string(cell)?);
+        let (key, raw_json) = (cell_key(&cell.cell)?, serde_json::to_string(cell)?);
+        let json = mask_secrets(&raw_json);
         let experiment = cell.cell.experiment_id.as_str();
         let mut conn = self.write().await?;
         let mut tx = conn.begin().await?;
@@ -238,7 +241,7 @@ impl LabStore {
         sqlx::query("INSERT OR REPLACE INTO cells (experiment_id, k, json) VALUES (?1, ?2, ?3)")
             .bind(experiment)
             .bind(key)
-            .bind(json)
+            .bind(json.as_ref())
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -292,7 +295,8 @@ impl LabStore {
             ),
             Stale::Verdicts => (&[("verdicts", "$.experiment_id")], id.as_str()),
         };
-        let json = serde_json::to_string(exp)?;
+        let raw_json = serde_json::to_string(exp)?;
+        let json = mask_secrets(&raw_json);
         let mut conn = self.write().await?;
         let mut tx = conn.begin().await?;
         for (table, path) in deletes {
@@ -309,7 +313,7 @@ impl LabStore {
             "INSERT OR REPLACE INTO experiments (experiment_id, k, json) VALUES (?1, '', ?2)",
         )
         .bind(id.as_str())
-        .bind(json)
+        .bind(json.as_ref())
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

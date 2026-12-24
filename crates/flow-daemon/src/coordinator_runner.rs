@@ -1360,7 +1360,10 @@ async fn apply_auto_answer(
     use QuestionAnsweredBy::Orchestrator;
     use flow_contracts::QuestionAnswerMode as M;
     let (raw, attribution, inv_id) = answer.map_err(|(w, _)| scrub_agent_chat_text(&w))?;
-    let has_sec = |s: &str| detect_secret_pattern(s).is_some();
+    // The runner masks a key before the reply is read here: its mark counts as the key it was.
+    let has_sec = |s: &str| {
+        detect_secret_pattern(s).is_some() || s.contains(flow_engine::SECRET_REMOVED_MARK)
+    };
     if has_sec(&raw) {
         return Err("The answering agent's reply held a secret pattern.".into());
     }
