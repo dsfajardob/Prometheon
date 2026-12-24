@@ -34,6 +34,7 @@ use flow_contracts::{
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
+use flow_contracts::{LimitKind, SessionStop, StopCause, StopWhen};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     coordinator::continuations_restarting_with_loop,
@@ -62,6 +63,7 @@ use flow_engine::{
         },
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
+        rounds::{limit_reason, resolved_repeat, round_ending, round_plan},
         routing::{
             card_run_graph, checks_owners, compute_round_team, merge_round_team,
             resolve_fix_card_owner, route_of,
@@ -100,6 +102,7 @@ use crate::{
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
+    rounds_db::round_tokens,
     run_manager::{PickUp, RunLaunch, RunManager},
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
@@ -1700,7 +1703,13 @@ impl Driver {
         }
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
+        // The start's repeat replaces the flow's whole; a flow that repeats counts its rounds
+        // from it only.
+        let repeat = resolved_repeat(snap.flow.repeat.as_ref(), snap.repeat.as_ref());
+        let repeat = repeat.map(round_plan);
+        let max_rounds = repeat.map_or(max_rounds, |plan| plan.max_rounds);
         let mut state = SessionState::new(planned, max_rounds);
+        state.repeat = repeat;
         state.set_integration_from_graph(&graph);
         state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
@@ -1764,6 +1773,8 @@ impl Driver {
         // A session reopened after it finished (`SessionReopened`) has not ended.
         let logged = logged_rounds(&log);
         state.round = logged.round;
+        (state.ended_round, state.stop_after) = (logged.ended_round, logged.stop_after);
+        state.failed_in_a_row = logged.failed_in_a_row;
         // A turn completes in the round its log says; one a person marked done, in this one.
         for turn in session
             .turns
@@ -1927,8 +1938,10 @@ impl Driver {
         // already asked again for.
         let mut previous: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
         let mut contracts_of: Option<BTreeMap<AgentId, OutputContract>> = None;
+        let kept = kept_attempts(&checkpoints);
         for (seq, mut cp) in (0u64..).zip(checkpoints) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
+                && usize::try_from(seq).is_ok_and(|at| kept.contains(&at))
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
                 let step = state.turn(&cp.turn_id).map(|t| &t.step);
@@ -2345,6 +2358,8 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
+            // The round before ends in the log before this one starts.
+            Box::pin(self.end_round(round.saturating_sub(1))).await?;
             Box::pin(self.record_round_dashboard(round.saturating_sub(1))).await;
             let round_end = round_integrated_trigger(&self.state);
             Box::pin(self.deliver_when_due(&[round_end])).await;
@@ -2359,14 +2374,58 @@ impl Driver {
             off_round_node_ids: Vec::new(),
             ..self.round_team(&self.session().await?)
         };
+        // In a session that repeats every step runs again: it shows Pending, and its time
+        // counts from its start in this round.
+        let repeats = self.state.repeating().is_some() && round > 1;
+        let again: BTreeSet<TurnId> = (self.state.turns.iter())
+            .filter(|_| repeats)
+            .map(|t| t.turn_id.clone())
+            .collect();
         self.edit(|s| {
             s.current_round = round;
             s.round_team = Some(team.clone());
             settle_running(s);
+            let now = now_utc_ms();
+            for turn in s.turns.iter_mut().filter(|t| again.contains(&t.id)) {
+                apply_turn_status_transition(turn, TurnStatus::Pending, now);
+                (turn.started_at_utc_ms, turn.ended_at_utc_ms) = (None, None);
+                turn.duration_ms = 0;
+                turn.agents.iter_mut().for_each(|a| a.duration_ms = 0);
+            }
         })
         .await?;
         self.turn_progress.clear();
+        if let Some(number) = NonZeroU32::new(round) {
+            let db = self.store.db();
+            db.open_session_round(&self.sid, number, now_utc_ms())
+                .await?;
+        }
         self.event(SessionEvent::RoundStarted { round }, None).await
+    }
+
+    /// Ends `round`, the current one: its row is closed with how it ended and the tokens its
+    /// runs used, then `RoundEnded` is logged and applied, once.
+    async fn end_round(&mut self, round: u32) -> Result<(), DaemonError> {
+        let Some(number) = NonZeroU32::new(round).filter(|_| self.state.round == round) else {
+            return Ok(());
+        };
+        let ending = round_ending(&self.state, round);
+        let db = self.store.db();
+        let tokens = round_tokens(db, &self.sid, round).await?;
+        let closed = (ending, None);
+        db.close_session_round(&self.sid, number, now_utc_ms(), closed, tokens)
+            .await?;
+        if self.state.ended_round != Some(round) {
+            let reason = None;
+            let logged = SessionEvent::RoundEnded {
+                round,
+                ending,
+                reason,
+            };
+            self.event(logged, None).await?;
+            self.apply(EngineEvent::RoundEnded { round, ending })?;
+        }
+        Ok(())
     }
 
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
@@ -2497,9 +2556,12 @@ impl Driver {
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
+                    Box::pin(self.end_round(self.state.round)).await?;
+                    let stop = session_stop(&self.state, status, now_utc_ms());
                     // Stopped at a gate: the turn that waited for the decision waits no more.
                     let stopped = status == SessionStatus::Stopped;
                     self.edit(|s| {
+                        s.stop = stop.clone().or_else(|| s.stop.take());
                         settle_running(s);
                         let now = now_utc_ms();
                         let waiting = s
@@ -2533,6 +2595,7 @@ impl Driver {
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
+                    Box::pin(self.end_round(self.state.round)).await?;
                     // Before the session reads as completed: whoever sees "Completed" also
                     // finds the last round's dashboard points.
                     self.record_round_dashboard(self.state.round).await;
@@ -8522,6 +8585,41 @@ const fn settles(command: &EngineCommand) -> bool {
 
 /// Between rounds nothing runs: a turn still marked running (a review that sent its cards
 /// back) waits again.
+/// The places in `checkpoints` whose run's outputs a pass keeps: the latest finished
+/// (succeeded) attempt of each step and card, in the order of the checkpoints. A later attempt
+/// of a step overwrote what an earlier one handed on, so the values kept are the same.
+fn kept_attempts(checkpoints: &[SessionCheckpoint]) -> BTreeSet<usize> {
+    let mut latest = BTreeMap::new();
+    for (at, cp) in checkpoints.iter().enumerate() {
+        if cp.state == Cp::Succeeded && cp.run_id.is_some() {
+            latest.insert((&cp.turn_id, &cp.card_id), at);
+        }
+    }
+    latest.into_values().collect()
+}
+
+/// Why a session that repeats stopped with `status`: at the cap of its rounds, or after the
+/// round the person asked it to stop after. `None` for any other end.
+fn session_stop(state: &SessionState, status: SessionStatus, at: i64) -> Option<SessionStop> {
+    let plan = state.repeating()?;
+    let (cause, reason) = if status == SessionStatus::StoppedAtLimit {
+        let kind = LimitKind::Rounds;
+        (StopCause::Limit { kind }, limit_reason(kind, plan))
+    } else if status == SessionStatus::Stopped && !state.stopped && state.stop_after.is_some() {
+        let when = StopWhen::AfterRound;
+        (StopCause::User { when }, "Stopped by you.".to_owned())
+    } else {
+        return None;
+    };
+    Some(SessionStop {
+        cause,
+        round: state.round,
+        turn_id: None,
+        reason,
+        at_utc_ms: at,
+    })
+}
+
 fn settle_running(session: &mut Session) {
     let now = now_utc_ms();
     let running = session
@@ -11503,6 +11601,84 @@ mod merge_tests {
             "unexpected reason: {}",
             none_err.1
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod kept_attempts_tests {
+    use super::*;
+
+    /// A pass keeps the outputs of the latest finished attempt of each step and card only, in
+    /// the checkpoints' order, and for a session with cards that gives the same values as
+    /// keeping every finished attempt in turn.
+    #[test]
+    fn a_pass_keeps_the_latest_finished_attempt_of_each_step_and_card() -> Result<(), String> {
+        let cp = |turn: &str, card: Option<&str>, attempt: u32, state: Cp| SessionCheckpoint {
+            session_id: SessionId::from("ses_kept"),
+            turn_id: TurnId::from(turn),
+            card_id: card.map(CardId::from),
+            attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
+            state,
+            run_id: Some(RunId::from(format!(
+                "run_{turn}_{}_{attempt}",
+                card.unwrap_or("-")
+            ))),
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            ended_by: None,
+            round: Some(attempt),
+            updated_at_utc_ms: 0,
+        };
+        let (ok, failed) = (Cp::Succeeded, Cp::Failed);
+        // (checkpoints, the places kept)
+        let cases: [(Vec<SessionCheckpoint>, Vec<usize>); 2] = [
+            // A step that runs in three rounds, its last attempt failed: the second one is kept.
+            (
+                vec![
+                    cp("one", None, 1, ok),
+                    cp("two", None, 1, ok),
+                    cp("one", None, 2, ok),
+                    cp("one", None, 3, failed),
+                ],
+                vec![1, 2],
+            ),
+            // Cards: each card's latest finished attempt of the same step.
+            (
+                vec![
+                    cp("plan", None, 1, ok),
+                    cp("build", Some("c1"), 1, ok),
+                    cp("build", Some("c2"), 1, ok),
+                    cp("build", Some("c1"), 2, ok),
+                ],
+                vec![0, 2, 3],
+            ),
+        ];
+        for (cps, want) in cases {
+            let kept = kept_attempts(&cps);
+            assert_eq!(kept.iter().copied().collect::<Vec<_>>(), want);
+            // What each run handed on, keyed by its step's node: every card's run writes the
+            // same node; a later write wins.
+            let write = |values: &mut BTreeMap<String, String>, cp: &SessionCheckpoint| {
+                let run = cp
+                    .run_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                values.insert(cp.turn_id.to_string(), run);
+            };
+            let (mut every, mut latest) = (BTreeMap::new(), BTreeMap::new());
+            for (at, c) in cps.iter().enumerate() {
+                if c.state == ok {
+                    write(&mut every, c);
+                }
+                if kept.contains(&at) {
+                    write(&mut latest, c);
+                }
+            }
+            assert_eq!(latest, every);
+        }
         Ok(())
     }
 }

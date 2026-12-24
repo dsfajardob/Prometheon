@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -41,6 +42,7 @@ use flow_contracts::{
     UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms,
 };
+use flow_contracts::{DEFAULT_KEPT_ROUNDS, SessionRoundsResponse};
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
@@ -56,6 +58,7 @@ use flow_engine::{
         progress::{
             active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
         },
+        rounds::{RepeatProblem, repeat_problem_text, repeat_problems, resolved_repeat},
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -189,6 +192,7 @@ pub fn sessions_router() -> Router<AppState> {
             post(retry_card_merge),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
+        .route("/sessions/{id}/rounds", get(get_session_rounds))
         .route("/sessions/{id}/routes", get(get_session_routes))
         .route(
             "/sessions/{id}/cards/{card_id}/dependencies",
@@ -975,6 +979,38 @@ async fn load_launch_flow(
     Ok(Some(template?.config))
 }
 
+/// What is wrong with a start's `repeat`, checked as a flow's is (it replaces the flow's
+/// whole), each with its field; and a flow that repeats takes its number of rounds from
+/// `repeat` only, never from `max_rounds`.
+fn repeat_start_errors(
+    flow: &FlowConfigFile,
+    req: &CreateSessionRequest,
+) -> Vec<FieldValidationError> {
+    let cards = (flow.turns.iter()).any(|t| t.step_mode == Some(StepMode::PerCardLoop));
+    let problems = req.repeat.iter().flat_map(|r| repeat_problems(r, cards));
+    let mut errors: Vec<_> = problems
+        .map(|problem| {
+            let field = match problem {
+                RepeatProblem::TooManyRounds => "repeat.mode".to_owned(),
+                RepeatProblem::DelayTooLong => "repeat.delay_secs".to_owned(),
+                RepeatProblem::LimitZero(limit) => format!("repeat.{limit}"),
+                RepeatProblem::WithCards => "repeat".to_owned(),
+                RepeatProblem::TooManyRules => "repeat.rules".to_owned(),
+            };
+            field_err(field, problem.code(), repeat_problem_text(&problem))
+        })
+        .collect();
+    let repeats = resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()).is_some();
+    if repeats && req.max_rounds.is_some() {
+        errors.push(field_err(
+            "max_rounds",
+            "max_rounds_with_repeat",
+            "This flow repeats. Set its number of rounds under Repeat.",
+        ));
+    }
+    errors
+}
+
 /// `top` laid over `base`: every field `top` sets wins.
 fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOverride {
     let fields = |o: &AgentOverride| {
@@ -1030,6 +1066,7 @@ async fn check_flow_launch(
         err.field = format!("repeat.{}", err.field);
         errors.push(err);
     }
+    errors.extend(repeat_start_errors(&flow, req));
     for (idx, change) in req.node_overrides.iter().flatten().enumerate() {
         let prefix = format!("node_overrides.{idx}.changes");
         if let Err(mut err) = ensure_no_secret(&change.changes) {
@@ -3817,6 +3854,34 @@ async fn get_session_plan(
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     Ok(Json(plan))
+}
+
+/// `GET /api/sessions/{id}/rounds`: the record of each round of the session, read from its
+/// workspace store, and how many rounds keep their details. Read only.
+async fn get_session_rounds(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionRoundsResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let project = Some((&entry.id, entry.name.as_str()));
+                if store.db().get_session(&sid, project).await?.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some(store.db().list_session_rounds(&sid).await?))
+            }
+        })
+        .await?;
+    let rounds = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let kept = user_settings(&state).await.kept_rounds;
+    let kept_rounds = (kept.or(NonZeroU32::new(DEFAULT_KEPT_ROUNDS))).unwrap_or(NonZeroU32::MIN);
+    Ok(Json(SessionRoundsResponse {
+        rounds,
+        kept_rounds,
+    }))
 }
 
 /// The graph a session runs and the per-card steps whose owners take its cards.
