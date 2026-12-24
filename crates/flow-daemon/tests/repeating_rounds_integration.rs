@@ -365,6 +365,61 @@ async fn a_start_with_a_repeat_it_cannot_run_is_refused_with_the_field_named() -
 }
 
 #[tokio::test]
+async fn the_start_check_names_the_rounds_and_the_agents_and_a_trigger_keeps_the_repeat()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let rig = Rig::boot(&root, &[]).await?;
+    let agents = "Each round runs a (ClaudeCode), b (ClaudeCode), c (ClaudeCode).";
+    let until = json!({"mode": {"kind": "until_stopped", "max_rounds": 2}});
+    // (the start's repeat, the warning): the flow's 3 rounds, the start's own number, once.
+    let cases = [
+        (
+            Value::Null,
+            Some(format!("This session runs up to 3 rounds. {agents}")),
+        ),
+        (
+            until.clone(),
+            Some(format!("This session runs up to 2 rounds. {agents}")),
+        ),
+        (json!({"mode": {"kind": "once"}}), None),
+    ];
+    for (repeat, expected) in cases {
+        let req = json!({"project_id": rig.project["id"], "flow_id": "flw_rounds", "title": "r",
+            "brief": "B", "yolo_enabled": false, "turns": [], "repeat": repeat});
+        let (code, body) = send(&rig.d, Method::POST, "/api/sessions/preflight", req).await?;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let checks = body["report"]["checks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let warnings: Vec<_> = (checks.iter())
+            .filter(|c| c["id"] == "repeat_rounds")
+            .collect();
+        let summaries: Vec<_> = (warnings.iter()).map(|c| c["summary"].clone()).collect();
+        let expected: Vec<Value> = expected.into_iter().map(Value::from).collect();
+        assert_eq!(summaries, expected, "{body}");
+        for w in warnings {
+            assert_eq!(w["status"], "Warn", "{w}");
+            assert!(!w.to_string().to_lowercase().contains("paid"), "{w}");
+        }
+        assert_eq!(body["report"]["can_launch"], true, "{body}");
+    }
+    // A trigger made from a session that repeats starts the same repeat, with its cap.
+    let (code, body) = rig.start(json!({"repeat": until})).await?;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    let sid = body["id"].as_str().ok_or("no id")?;
+    rig.wait(sid, |s| s.status.is_ended_like()).await?;
+    let ask = json!({"kind": {"kind": "local_call"}, "daily_ceiling": 1});
+    let uri = format!("/api/sessions/{sid}/to-trigger");
+    let (code, made) = send(&rig.d, Method::POST, &uri, ask).await?;
+    assert_eq!(code, StatusCode::CREATED, "{made}");
+    assert_eq!(made["launch"]["repeat"], until, "{made}");
+    rig.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn with_go_on_a_failed_step_fails_its_round_and_the_next_round_runs() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
