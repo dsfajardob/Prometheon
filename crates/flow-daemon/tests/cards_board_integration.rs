@@ -1037,9 +1037,13 @@ async fn card_text_routes_refuse_secrets_control_chars_and_oversize_values() -> 
         .await?
         .ok_or("session")?
         .cards;
+    // The held card's run keeps logging while the routes are tried: count only the events
+    // a card route could add, which carry no run.
+    let routes_only =
+        |evs: &[flow_contracts::StoredEvent]| evs.iter().filter(|e| e.run_id.is_none()).count();
     assert_eq!(
-        after_ev.len(),
-        before_ev.len(),
+        routes_only(&after_ev),
+        routes_only(&before_ev),
         "refused write logged event"
     );
     assert_eq!(after_cards, before_cards, "refused write mutated cards");
