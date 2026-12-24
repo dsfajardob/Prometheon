@@ -173,5 +173,3 @@ Present all five results on the epic branch before asking a human to merge to `m
 3. **Backend Functional & Cycle Tests:** `cargo test --workspace`
 4. **Frontend Core Flow Tests & `DESIGN.md` Token Compliance:** `pnpm test` (`1440x900` desktop baseline) + zero hardcoded color/`transition-all` matches per [`DESIGN.md`](DESIGN.md) §6
 5. **Diff Review Summary:** `git log --oneline main..<epic branch>` and `git diff --stat main...<epic branch>`
-
-@RTK.md
