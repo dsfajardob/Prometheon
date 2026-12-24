@@ -13,6 +13,7 @@ pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
 pub mod asset_measures;
+pub mod asset_paths;
 pub mod asset_probe;
 pub mod asset_templates;
 pub mod asset_worker;

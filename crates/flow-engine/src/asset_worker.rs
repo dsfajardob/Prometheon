@@ -245,10 +245,18 @@ pub enum AssetRefusal {
     PictureOutsideSession,
     #[error("This agent's CLI cannot make pictures itself. Use another way.")]
     PictureNotSupported,
+    #[error("The output path '{path}' cannot be used for this run.")]
+    OutputPathUnusable { path: String },
+    #[error("'{path}' is not a plain file. Choose another name.")]
+    NotAPlainFile { path: String },
+    #[error("'{path}' already holds a file this app did not put there. Choose another name.")]
+    NotKeptHere { path: String },
+    #[error("'{path}' differs from '{other}' only by upper and lower case. Choose another name.")]
+    CaseClash { path: String, other: String },
 }
 
 /// A way as the tools name it.
-const fn way_word(way: AssetWay) -> &'static str {
+pub(crate) const fn way_word(way: AssetWay) -> &'static str {
     match way {
         AssetWay::Template => "template",
         AssetWay::Code => "code",
