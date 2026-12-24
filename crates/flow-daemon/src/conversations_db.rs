@@ -354,6 +354,22 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// What the invocation handed in through `submit_output`; `None` when it handed in nothing
+    /// or the stored output does not read as the payload.
+    pub async fn invocation_output(
+        &self,
+        invocation_id: &str,
+    ) -> Result<Option<SubmitOutputPayload>, DaemonError> {
+        let stored: Option<Option<String>> =
+            sqlx::query_scalar("SELECT output_json FROM invocations WHERE id = ?1")
+                .bind(invocation_id)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(stored
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
     /// What the agents of `session_id` decided themselves and handed in with their output: one
     /// record per decision of each stored `submit_output` payload, oldest first by the end of
     /// the deciding run. Reads the outputs of the newest [`DECISION_OUTPUTS_READ_MAX`]

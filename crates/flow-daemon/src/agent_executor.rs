@@ -321,6 +321,53 @@ pub fn grant_talk_lines(
     });
 }
 
+/// Grants each planned node of `flow` the app tools its step lists in `app_tools` that the tool
+/// service answers, before its command line is built. `ask_agent` still comes only with talk
+/// lines ([`grant_talk_lines`]) and `ask_user` only where [`is_ask_user_enabled`] holds
+/// ([`grant_question_asking`]). A step that lists none grants nothing here, so its runs keep
+/// the tools, the ticket and the prompt they had.
+pub fn grant_step_app_tools(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, PlannedNode>) {
+    let steps = flow
+        .ui_meta
+        .as_ref()
+        .map_or(&[][..], |m| m.turns.as_slice());
+    for node in &flow.nodes {
+        let Some(plan) = planned.get_mut(&node.id) else {
+            continue;
+        };
+        let step_id = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let step = step_id.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let listed = step
+            .and_then(|s| s.app_tools.as_deref())
+            .unwrap_or_default();
+        for tool in listed {
+            let own_rule = matches!(tool, AgentToolName::AskAgent | AgentToolName::AskUser);
+            let served = crate::tool_service::SERVED_TOOLS.contains(tool);
+            if served && !own_rule && !plan.grants.tools.contains(tool) {
+                plan.grants.tools.push(*tool);
+            }
+        }
+    }
+}
+
+/// What a node answers when its run handed in `output` through `submit_output`: the text the
+/// step's output check reads, in the shape the check reads for that kind. `None` for files,
+/// which the check finds in the folder.
+fn handed_in_answer(output: &SubmittedOutput) -> Option<String> {
+    match output {
+        SubmittedOutput::Text { text } => Some(text.clone()),
+        SubmittedOutput::Code { summary } => Some(summary.clone()),
+        SubmittedOutput::Cards { cards } => {
+            serde_json::to_string(&serde_json::json!({ "cards": cards })).ok()
+        }
+        SubmittedOutput::Verdict { passed, reason } => {
+            serde_json::to_string(&serde_json::json!({ "passed": passed, "reason": reason })).ok()
+        }
+        SubmittedOutput::Data { value } => serde_json::to_string(value).ok(),
+        SubmittedOutput::Asset { .. } => None,
+    }
+}
+
 /// Grants `ask_user` to each planned work node of `authored_flow` where
 /// [`is_ask_user_enabled`] holds, and returns each node's `(work, consult)` runtime question
 /// prompt parts from that exact same decision so grant and prompt instructions never disagree.
@@ -978,7 +1025,25 @@ impl HarnessAdapter for InvocationBridge {
             coordinator: None,
         };
         let result = runner.run(&self.store, request).await;
-        let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
+        let mut outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
+        // An output handed in through `submit_output` is the node's answer, so the step's
+        // output check reads it exactly as an answer the CLI printed.
+        if result.error_class.is_none()
+            && node.grants.tools.contains(&AgentToolName::SubmitOutput)
+            && let Some(outcome) = outcome.as_mut()
+        {
+            let handed = self
+                .store
+                .db()
+                .invocation_output(&result.invocation_id)
+                .await;
+            let handed = handed.map_err(|e| {
+                ContractError::Other(format!("The output it handed in could not be read: {e}"))
+            })?;
+            if let Some(answer) = handed.and_then(|p| handed_in_answer(&p.output)) {
+                outcome.stdout_text = answer;
+            }
+        }
         match (result.error_class, outcome) {
             (Some(Class::Cancelled), _) => {
                 if crate::invocation_runner::invocation_asked(

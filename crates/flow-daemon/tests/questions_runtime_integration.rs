@@ -19,6 +19,8 @@
 //!   output (AC5).
 //! - Holding turn-level (`card_id: None`) questions, gating a 2nd turn asking on `ask_more: true`,
 //!   and accepting answers while `Paused` without starting any CLI until `Resume` (AC4 & AC6).
+//! - `QUESTIONS-09`: a work run is granted its step's `app_tools`, so `submit_output` records
+//!   decisions over HTTP and its output is the step's output; a step without them is refused.
 
 mod support;
 
@@ -38,8 +40,8 @@ use flow_contracts::{
     AgentId, AgentPerformanceCardPayload, AgentProfile, AnswerQuestionsResponse, BoardColumn,
     CliProviderDetector, FlowConfigFile, FlowEngineBackend as _, FlowGraph, GateDecision,
     HarnessDetection, HarnessId, InvocationRecord, LoginState, RunDetailsResponse, RunStatus,
-    Session, SessionCard, SessionQuestionsResponse, SessionStatus, TurnStatus, WorkspacePaths,
-    session_runtime::OpenGate,
+    Session, SessionCard, SessionDecisionsResponse, SessionQuestionsResponse, SessionStatus,
+    TurnStatus, WorkspacePaths, session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
 use flow_engine::TurnRoundFlowEngine;
@@ -96,7 +98,8 @@ fn init_git_repo(ws: &Path) -> TestResult<()> {
 
 /// Installs a `claude` shim backed by `tests/fixtures/fake-cli-provider.mjs` that dispatches
 /// per-invocation behavior from `<script_dir>/dispatch.mjs`, recording every prompt, cwd, and
-/// pre-existing file check into `<rec_dir>/invocations.jsonl`.
+/// pre-existing file check into `<rec_dir>/invocations.jsonl` and its stderr (the fake CLI's
+/// tool call statuses) into `<rec_dir>/stderr.log`.
 fn install_scripted_claude_shim(bin_dir: &Path, rec_dir: &Path, dispatch_js: &Path) -> TestResult {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture =
@@ -156,6 +159,7 @@ const r = spawnSync('node', ['{fixture}', '--provider', 'claude', ...argv], {{
 }});
 if (r.stdout) process.stdout.write(r.stdout);
 if (r.stderr) process.stderr.write(r.stderr);
+fs.appendFileSync(path.join('{rec}', 'stderr.log'), r.stderr ?? '', 'utf8');
 process.exit(r.status ?? 0);
 "#,
         dispatch = dispatch_js.display(),
@@ -1473,6 +1477,197 @@ async fn turn_level_questions_respect_paused_sessions_and_gate_second_round_on_a
         1,
         "2nd turn asking without ask_more must be refused"
     );
+
+    d.shutdown().await;
+    Ok(())
+}
+
+/// QUESTIONS-09: a step that lists `submit_output` in `app_tools` gets the tool, so its agent
+/// hands in its output and decisions through the real tool over HTTP; the output is the step's
+/// output (checked and handed on as an answer in text would be) and the decisions route lists
+/// the decisions. The next step lists no `app_tools`: its run keeps only `ask_user` (the flow
+/// asks when unclear) and its `submit_output` call is refused with 403, recording nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step_app_tools_grant_submit_output_so_decisions_are_recorded_and_others_are_refused()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(
+        &dispatch_js,
+        r#"export function decide({ nodeId }) {
+  const handIn = (text, summary) => JSON.stringify([{
+    name: 'submit_output',
+    arguments: {
+      output: { kind: 'text', text },
+      decisions: [{ summary, rationale: 'The brief left it open.' }],
+    },
+  }]);
+  if (nodeId === 'node_spec') {
+    return { env: {
+      FAKE_CLI_NO_DELIVERABLE: '1',
+      FAKE_CLI_TOOL_CALLS: handIn('Spec handed in through the tool.', 'Chose REST over GraphQL'),
+      FAKE_CLI_RESULT_TEXT: 'I handed in my output.',
+    } };
+  }
+  return { env: {
+    FAKE_CLI_NO_DELIVERABLE: '1',
+    FAKE_CLI_TOOL_CALLS: handIn('Plan through the tool.', 'Must not be recorded'),
+    FAKE_CLI_RESULT_TEXT: 'Plan written as text.',
+  } };
+}
+"#,
+    )?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+
+    let d = boot_daemon(&data_dir, &bin_dir).await?;
+    let writer = create_worker_agent(
+        &d,
+        "Spec Writer",
+        json!({ "kind": "text", "expected_files": [] }),
+    )
+    .await?;
+    let step = |id: &str, order: u32, tools: Option<Value>| {
+        let mut step = json!({
+            "id": id, "order_index": order, "title": id, "description": "",
+            "output_kind": "Text", "output_name": id
+        });
+        if let (Some(tools), Some(obj)) = (tools, step.as_object_mut()) {
+            obj.insert("app_tools".to_owned(), tools);
+        }
+        step
+    };
+    let agent = |node: &str, turn: &str, x: f64| {
+        json!({
+            "node_id": node, "label": node, "agent_id": writer, "turn_id": turn,
+            "output_kind": "Text", "position": { "x": x, "y": 0.0 }
+        })
+    };
+    let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "flow_id": "flw_handed_in",
+        "name": "Handed In Flow",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "question_policy": "when_unclear",
+        "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "end", "label": "End", "position": { "x": 600.0, "y": 0.0 } },
+        "turns": [
+            step("stp_spec", 1, Some(json!(["submit_output"]))),
+            step("stp_plan", 2, None)
+        ],
+        "inputs": [],
+        "agents": [agent("node_spec", "stp_spec", 200.0), agent("node_plan", "stp_plan", 400.0)],
+        "loops": [],
+        "connections": [
+            {
+                "id": "e1", "from_node": "start", "from_port": "out", "to_node": "node_spec",
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"
+            },
+            {
+                "id": "e2", "from_node": "node_spec", "from_port": "text", "to_node": "node_plan",
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"
+            }
+        ]
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+    let _: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(graph)?),
+    )
+    .await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "HandedInProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let session: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_handed_in",
+            "title": "Handed In Session",
+            "brief": "Design the API.",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    let sid = session.id.as_str().to_owned();
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed
+    })
+    .await?;
+
+    // The tool's answer, as the fake CLI saw it: accepted for the step that lists it, refused
+    // for the step that does not.
+    let stderr = std::fs::read_to_string(rec_dir.join("stderr.log"))?;
+    assert!(stderr.contains("tool submit_output: HTTP 200"), "{stderr}");
+    assert!(stderr.contains("tool submit_output: HTTP 403"), "{stderr}");
+    // The handed-in output is the step's output and the next step's input; the CLI's own
+    // reply is not. The step without the tool keeps its text answer.
+    let spec_turn = done.turns.first().ok_or("spec turn")?;
+    let summaries: Vec<&str> = (spec_turn.outputs.iter())
+        .map(|o| o.summary.as_str())
+        .collect();
+    assert_eq!(summaries, ["Spec handed in through the tool."]);
+    let plan_turn = done.turns.get(1).ok_or("plan turn")?;
+    let summaries: Vec<&str> = (plan_turn.outputs.iter())
+        .map(|o| o.summary.as_str())
+        .collect();
+    assert_eq!(summaries, ["Plan written as text."]);
+    let runs = read_recorded_invocations(&rec_dir)?;
+    let plan_run = (runs.iter())
+        .find(|r| r["nodeId"] == "node_plan")
+        .ok_or("node_plan run")?;
+    let plan_stdin = plan_run["stdin"].as_str().unwrap_or_default();
+    assert!(
+        plan_stdin.contains("Spec handed in through the tool.")
+            && !plan_stdin.contains("I handed in my output."),
+        "{plan_stdin}"
+    );
+
+    // Only the decision handed in through the granted tool is listed.
+    let listed: SessionDecisionsResponse = send_json(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}/decisions"),
+        None,
+    )
+    .await?;
+    let decided: Vec<(&str, &str, Option<&str>)> = (listed.decisions.iter())
+        .map(|r| {
+            let rationale = r.rationale.as_deref();
+            (r.node_id.as_str(), r.summary.as_str(), rationale)
+        })
+        .collect();
+    assert_eq!(
+        decided,
+        [(
+            "node_spec",
+            "Chose REST over GraphQL",
+            Some("The brief left it open.")
+        )]
+    );
+    assert_eq!(listed.decisions[0].turn_id, spec_turn.id);
 
     d.shutdown().await;
     Ok(())
