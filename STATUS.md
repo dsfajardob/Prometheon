@@ -8,7 +8,7 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
 - **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
   FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
-- **Building:** `INSIDE-07D`; `ROUND-03B`; `COACH-SYNC` (dev into EPC-014, prompt lab
+- **Building:** `ROUND-03B`; `COACH-SYNC` (dev into EPC-014, prompt lab
   migration -> 42) then `COACH-07`. ROUND 01, 01B, 02, 04 merged on `feature/EPC-006-ROUND` (`a0a093b0`).
 - `QUESTIONS-09` on `dev` (work runs get their step's `app_tools`; review it with the next epic gate onto dev).
 - **Next:** `INSIDE-06G`, `07D` -> H6; `MASKING-07`; `ROUND-03B..04E` -> H8; then H9 and EPC-015.
@@ -45,5 +45,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-594 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+595 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 023, 024. In progress: 006, 008, 010, 011, 012, 014, 015, 018.
