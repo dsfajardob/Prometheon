@@ -18,6 +18,8 @@ export interface InvocationInspectorDrawerProps {
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   /** The live picture while the invocation runs: it has no record yet, so the detail loads when it ends. */
   readonly live?: LiveActivityView | null | undefined;
+  /** Whether this run asked the person something: it ends as a cancelled run and is shown as "Asked a question", never as failed or stopped. */
+  readonly asked?: boolean | undefined;
   readonly onClose: () => void;
 }
 
@@ -120,7 +122,7 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, onClose } = props;
   const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
@@ -144,6 +146,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const isLoading = !hasMatchingProp && detail === null && loadError === null && targetId !== null && loadInvocationDetail !== undefined;
   // Mirror of `TelemetryReportingState::at_end`: a count is shown only when usage was reported, and it is incomplete when the run was cut.
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
+  const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
   const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
   const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
@@ -185,8 +188,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         <>
           {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">Consult</Badge> : null}
           {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
-          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title="Stopped before the end: the counts are what was collected until then" testId="invocation-incomplete-badge">Incomplete</Badge> : null}
-          <Badge tone={detail.succeeded ? 'success' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : 'Failed'}</Badge>
+          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={`${askedRun ? 'Asked a question' : 'Stopped'} before the end: the counts are what was collected until then`} testId="invocation-incomplete-badge">Incomplete</Badge> : null}
+          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : askedRun ? 'Asked a question' : 'Failed'}</Badge>
         </>
       ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
@@ -210,7 +213,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   </div>
                   {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
                   {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">Inspect parent invocation</Button> : null}
-                  {detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
+                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
                 </div>
               </Panel>
               <Panel title="Prompt parts" testId="invocation-prompt-parts-panel">

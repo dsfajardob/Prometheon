@@ -1728,3 +1728,199 @@ async fn turn_level_asking_auto_answers_and_active_plan_limit_hold_falls_back_to
     d.shutdown().await;
     Ok(())
 }
+
+/// EPC-011 epic review R1: the person answers one question while the auto-answer CLI runs. The
+/// person's answer stands, and the agent's answers to the other questions are kept (not the
+/// defaults with "Invalid reply: unknown question_id").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_answering_mid_run_keeps_the_agents_other_answers() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+    let (started, release) = (root.join("coord.started"), root.join("coord.release"));
+
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(
+        &dispatch_js,
+        format!(
+            r#"export function decide({{ nodeId, stdin, fs }}) {{
+  if (nodeId === '_coordinator') {{
+    fs.writeFileSync('{started}', '1');
+    const t0 = Date.now();
+    while (!fs.existsSync('{release}') && Date.now() - t0 < 30000) {{
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }}
+    return {{
+      env: {{
+        FAKE_CLI_AUTO_ANSWER_SPEC: JSON.stringify([
+          {{ mode: 'choice', answer: 'SQLite', reason: 'Small data.' }},
+          {{ mode: 'choice', answer: 'Redis', reason: 'Brief asks for a cache.' }},
+          {{ mode: 'free_text', answer: '30 days', reason: 'Brief keeps a month.' }},
+        ]),
+      }},
+    }};
+  }}
+  if (!stdin.includes('## Answers to your questions')) {{
+    return {{
+      env: {{
+        FAKE_CLI_ASK_USER_JSON: JSON.stringify({{
+          questions: [
+            {{ question: 'Which database?', why: 'Storage.', choices: ['SQLite', 'Postgres'],
+               default_answer: 'SQLite' }},
+            {{ question: 'Which cache?', why: 'Speed.', choices: ['None', 'Redis'],
+               default_answer: 'None' }},
+            {{ question: 'How many days are logs kept?', why: 'Policy.', choices: [],
+               default_answer: '90 days' }},
+          ],
+        }}),
+      }},
+    }};
+  }}
+  return {{
+    env: {{ FAKE_CLI_DELIVERABLE: 'mid.txt', FAKE_CLI_DELIVERABLE_CONTENT: 'done\n' }},
+  }};
+}}
+"#,
+            started = started.display(),
+            release = release.display(),
+        ),
+    )?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+
+    let d = boot_daemon(&data_dir, &bin_dir, true).await?;
+    let worker = create_agent(
+        &d,
+        "Worker",
+        json!({ "kind": "code", "check_command": null }),
+        None,
+    )
+    .await?;
+    let responder = create_agent(
+        &d,
+        "Auto Lead",
+        json!({ "kind": "any" }),
+        Some(vec![CoordinatorCommandKind::SessionState]),
+    )
+    .await?;
+    register_card_flow(&d, "flw_yolo_mid", &worker, Some(&responder)).await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "MidProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let session: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_yolo_mid",
+            "title": "Mid-run answer",
+            "brief": "Use a cache; keep logs a month.",
+            "yolo_enabled": true,
+            "yolo": { "auto_resolve_gates": [], "auto_answer_questions": true },
+            "turns": [],
+            "cards_by": "user"
+        })),
+    )
+    .await?;
+    let sid = session.id.as_str().to_owned();
+    let with_card: Session = send_json(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        Some(json!({
+            "code": "C1",
+            "title": "Storage",
+            "brief": "Set up storage",
+            "column": "Backlog",
+            "tags": [],
+            "depends_on_codes": []
+        })),
+    )
+    .await?;
+    let c1 = card_by_code(&with_card, "C1")?.id.clone();
+
+    let t0 = Instant::now();
+    while !started.exists() {
+        if t0.elapsed() >= WAIT {
+            return Err("timed out waiting for the auto-answer CLI to start".into());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let qs: SessionQuestionsResponse = send_json(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}/questions"),
+        None,
+    )
+    .await?;
+    assert_eq!(qs.questions.len(), 3);
+    let ans: AnswerQuestionsResponse = send_json(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards/{c1}/questions/answer"),
+        Some(json!({
+            "answers": [{
+                "question_id": qs.questions[0].id,
+                "mode": "choice",
+                "answer": "Postgres"
+            }]
+        })),
+    )
+    .await?;
+    assert_eq!(ans.pending, 2);
+    std::fs::write(&release, "1")?;
+
+    let done = wait_session(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    assert_eq!(card_by_code(&done, "C1")?.column, BoardColumn::Done);
+    let end: SessionQuestionsResponse = send_json(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}/questions"),
+        None,
+    )
+    .await?;
+    let got: Vec<_> = end
+        .questions
+        .iter()
+        .map(|q| (q.answered_by, q.answer.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some(QuestionAnsweredBy::Human), Some("Postgres")),
+            (Some(QuestionAnsweredBy::Orchestrator), Some("Redis")),
+            (Some(QuestionAnsweredBy::Orchestrator), Some("30 days")),
+        ]
+    );
+    let chat: ChatMessagesResponse = send_json(
+        &d,
+        Method::GET,
+        &format!("/api/chats/{}/messages", default_chat_id(&done.id)),
+        None,
+    )
+    .await?;
+    assert_eq!(chat.messages.len(), 1);
+    assert!(
+        chat.messages[0]
+            .content
+            .contains("Auto-answered 2 questions on C1:"),
+        "{}",
+        chat.messages[0].content
+    );
+
+    d.shutdown().await;
+    Ok(())
+}
