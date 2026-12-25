@@ -204,14 +204,14 @@ pub use sessions_turns::{
     SessionTimelineResponse, SessionTimelineSpan, SessionTurn, ShareableReportPart,
     ShareableReportPreview, ShareableReportRequest, ShareableReportSection, SpecCheckAttempt,
     StructuredCardDraft, SummaryAgentUsage, SummaryCardLine, SummaryChanges, SummaryDelivery,
-    SummaryDisagreement, SummaryFallback, SummaryImage, SummaryObjection, SummaryOutputLine,
-    SummarySendBack, SyncTurnCardsRequest, TestCaseEntry, TestCaseState, TestIterationDelta,
-    TestResultsResponse, TestRunReport, TestRunnerFormat, TimelineArrow, TimelineLane,
-    TimelineLaneSpan, TimelineMark, TimelineMarkKind, TimelineSpanKind, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnLineEntry, TurnLineResponse,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnProgressFigure, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, YoloConfig,
+    SummaryDisagreement, SummaryFallback, SummaryImage, SummaryLeftRunningProcess,
+    SummaryObjection, SummaryOutputLine, SummaryRunInside, SummarySendBack, SummarySubAgentLine,
+    SyncTurnCardsRequest, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
+    TestRunReport, TestRunnerFormat, TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark,
+    TimelineMarkKind, TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
+    TurnId, TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{
