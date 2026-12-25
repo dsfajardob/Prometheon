@@ -688,6 +688,7 @@ pub fn build_router(
         .merge(crate::asset_templates::asset_templates_router())
         .merge(crate::picture_requests_routes::picture_requests_router())
         .merge(crate::asset_catalog_routes::asset_catalog_router())
+        .merge(crate::scene_routes::scene_router())
         .merge(crate::chat_routes::chat_router())
         .merge(crate::questions_routes::questions_router())
         .merge(crate::coordinator_tools::coordinator_tools_router())

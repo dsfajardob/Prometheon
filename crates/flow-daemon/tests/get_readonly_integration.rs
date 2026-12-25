@@ -23,13 +23,13 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetKind, AssetMadeBy, AssetStore,
+    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
     FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
     HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
     ProjectFlowBinding, ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus,
-    RunDetailsResponse, RunStatus, Session, StartRunResponse, TurnId, WorkspacePaths,
-    default_ports_for_kind,
+    RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session, StartRunResponse, TurnId,
+    WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -586,10 +586,30 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         made_by: AssetMadeBy::NotReported,
         in_lfs: false,
     };
+    // A kept scene of one page, served from the same kept bytes.
+    let scene = CollectedFile {
+        relative_path: "art/scene".to_owned(),
+        file: AssetHandle {
+            kind: AssetKind::Scene,
+            mime: "text/html".to_owned(),
+            ..asset.clone()
+        },
+        scene: Some(SceneManifest {
+            entry: "index.html".to_owned(),
+            files: vec![SceneFile {
+                path: "index.html".to_owned(),
+                hash: asset.hash.clone(),
+                mime: "text/html".to_owned(),
+                size_bytes: asset.size_bytes,
+            }],
+        }),
+        ..collected.clone()
+    };
     let catalog = seed_db
-        .keep_collected_assets(&catalog_row, vec![collected])
+        .keep_collected_assets(&catalog_row, vec![collected, scene])
         .await?;
     let catalog_id = catalog.first().ok_or("no catalog row")?.id.clone();
+    let scene_id = catalog.get(1).ok_or("no scene row")?.id.clone();
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -1216,6 +1236,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/assets/{asset_id}/content",
             format!("/api/sessions/{}/assets/{catalog_id}/content", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/scene/{*path}",
+            format!(
+                "/api/sessions/{}/assets/{scene_id}/scene/index.html",
+                session.id
+            ),
             StatusCode::OK,
         ),
         (
