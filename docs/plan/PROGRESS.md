@@ -34,7 +34,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 844 | 575 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011`; `QUESTIONS` 12/13 (`d3daf752`); `INSIDE` 17/25 (`1edbbada`) | — |
+| **Whole plan** | 844 | 672 | 80% | Line A on 006 (CHANGES, NESTED, HANDOVER) and 015 (ASSETPATH, ASSET) | — |
 | **Line A** | 394 | 224 | 57% | `QUESTIONS-04B` merged (`d3daf752`); `QUESTIONS-05` (`1ee275db`) fast-gated `exit 0` — paused at 98% weekly quota | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
@@ -50,9 +50,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 101 | 52 | 51% | H8 on `dev` (`181a8533`): `KEYS`, `CUSTOM`, `CONTEXT`, `ROUND` 35/35; `CHANGES` 6/17 (dev sync), `MIXED` 11/12; NESTED, HANDOVER, TREE to start |
+| 006 Custom and composite | 101 | 71 | 70% | `KEYS`, `CUSTOM`, `CONTEXT`, `ROUND` 35/35 on `dev`; `MIXED` 12/12, `CHANGES` 15/17, `NESTED` 8/15, `HANDOVER` 1/10 on their features; `TREE` 0/12 |
 | 016 Workspace navigation | 22 | 0 | 0% | — |
-| 015 Asset production | 81 | 25 | 31% | `ASSET` 20/23, `ASSETPATH` 5/22 (ASSET synced in); `ART`, `MEDIA`, `STUDIO` to start |
+| 015 Asset production | 81 | 39 | 48% | `ASSET` 21/23, `ASSETPATH` 18/22 (last 4 building); `ART`, `MEDIA`, `STUDIO` to start |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
 
 ## 3. Line A features

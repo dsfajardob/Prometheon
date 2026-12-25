@@ -719,3 +719,116 @@ async fn static_preview_opens_folder_directly_without_http_server_and_blocks_esc
     daemon.shutdown().await;
     Ok(())
 }
+
+/// Prefix of the variables the child process of the environment test is given.
+#[cfg(unix)]
+const PROBE: &str = "PREVIEWFIX_PROBE";
+
+#[cfg(unix)]
+fn probe(suffix: &str) -> String {
+    format!("{PROBE}_{suffix}")
+}
+
+/// Runs `test` again in a child process with a known environment: a few names of this one and
+/// the probe variables (a value made here, never printed).
+#[cfg(unix)]
+fn run_in_child(test: &str) -> TestResult {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let value = format!("v{}x{nanos}", std::process::id());
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env_clear()
+        .stdin(std::process::Stdio::null());
+    for kept in [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "FLOW_PLUGINS_DIR",
+        "FLOW_DEFINITIONS_DIR",
+    ] {
+        if let Some(kept_value) = std::env::var_os(kept) {
+            child.env(kept, kept_value);
+        }
+    }
+    for suffix in ["TOKEN", "PLAIN", "HELD"] {
+        child.env(probe(suffix), &value);
+    }
+    let out = child.output()?;
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(!text.contains(&value), "the child's output held a value");
+    let ran = out.status.success() && text.contains("test result: ok. 1 passed");
+    assert!(ran, "{}", text.replace(&value, "<value>"));
+    Ok(())
+}
+
+/// B4 review #1: a preview command starts from an empty environment and inherits only what the
+/// project's `preview` rules pass (`EnvScope::Preview`): not a secret-named variable, not one the
+/// preview rules hold back, but a plain one, even when the `check` rules hold that one back.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_preview_command_inherits_only_what_the_preview_rules_pass() -> TestResult {
+    let test = "a_preview_command_inherits_only_what_the_preview_rules_pass";
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        return run_in_child(test);
+    }
+    let (token, plain, held) = (probe("TOKEN"), probe("PLAIN"), probe("HELD"));
+    let tmp = TempDir::new()?;
+    let (data_dir, project_dir) = (tmp.path().join("data"), tmp.path().join("app"));
+    tokio::fs::create_dir_all(&project_dir).await?;
+    let daemon = boot_daemon(&data_dir).await?;
+    let proj = create_project(&daemon, &project_dir).await?;
+    let folder = &proj.linked_folders[0];
+    let settings = flow_contracts::WorkspacePaths::of(&project_dir).settings_file;
+    std::fs::create_dir_all(settings.parent().ok_or("no .prometheon")?)?;
+    let rules = json!({ "environment": {
+        "preview": { "hold_back": [held] }, "check": { "hold_back": [plain] } } });
+    std::fs::write(&settings, rules.to_string())?;
+
+    // The command prints the NAMES it sees, never a value.
+    let cmd = "awk 'BEGIN { for (k in ENVIRON) print \"NAME=\" k }'; echo ENV-DONE; sleep 30";
+    let folder_uri = format!("/api/folders/{}", folder.id);
+    let body = json!({ "path": folder.path, "label": folder.label, "is_primary_output": true,
+        "access": "ReadWrite", "description": "", "proposed_preview_command": cmd });
+    let (st, _): (_, LinkedFolder) =
+        send_json(&daemon, Method::PUT, &folder_uri, Some(body)).await?;
+    assert_eq!(st, StatusCode::OK);
+    let accept = format!("{folder_uri}/preview/accept");
+    let (st, _): (_, LinkedFolder) = send_json(&daemon, Method::POST, &accept, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let start = json!({ "folder_id": folder.id, "acknowledge_first_start_warning": true,
+        "open_on_start": false });
+    let (st, started): (_, PreviewInstance) =
+        send_json(&daemon, Method::POST, "/api/previews/start", Some(start)).await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let mut logs = String::new();
+    for _ in 0..250 {
+        let uri = format!("/api/previews/{}/logs", started.id);
+        let (_, resp): (_, PreviewLogResponse) =
+            send_json(&daemon, Method::GET, &uri, None).await?;
+        logs = resp.logs;
+        if logs.contains("ENV-DONE") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(logs.contains("ENV-DONE"), "the preview command did not run");
+    let names: std::collections::BTreeSet<&str> = logs
+        .lines()
+        .filter_map(|l| l.strip_prefix("NAME="))
+        .collect();
+    for seen in [plain.as_str(), "PATH", "PORT", "HOST"] {
+        assert!(names.contains(seen), "the preview did not see {seen}");
+    }
+    for unseen in [token.as_str(), held.as_str()] {
+        assert!(!names.contains(unseen), "the preview saw {unseen}");
+    }
+    let stop = format!("/api/previews/{}/stop", started.id);
+    let (st, _): (_, PreviewInstance) = send_json(&daemon, Method::POST, &stop, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    daemon.shutdown().await;
+    Ok(())
+}

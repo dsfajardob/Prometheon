@@ -2534,28 +2534,84 @@ async fn export_bundle_holds_session_commits_only_and_refuses_user_history() -> 
     Ok(())
 }
 
+/// The heads a bundle file holds, as `<sha> <ref>` lines.
+async fn bundle_heads(repo: &Path, bundle: &Path) -> TestResult<String> {
+    run_git_test(repo, &["bundle", "list-heads", &bundle.to_string_lossy()]).await
+}
+
 #[tokio::test]
-async fn export_bundle_of_a_session_created_repo_holds_its_whole_history() -> TestResult {
+async fn export_bundle_of_a_session_created_repo_holds_the_session_refs_only() -> TestResult {
     let tmp = TempDir::new()?;
     let repo = tmp.path().join("made-by-session");
-    init_temp_git_repo(&repo).await?;
+    let base = init_temp_git_repo(&repo).await?;
     let out = tmp.path().join("workspace.bundle");
+    // The user's refs: a branch with a commit of its own, a tag on it and a stash.
+    run_git_test(&repo, &["switch", "-qc", "feature"]).await?;
+    tokio::fs::write(repo.join("src/user.rs"), "pub fn user() {}\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(&repo, &["commit", "-qm", "user feature"]).await?;
+    run_git_test(&repo, &["tag", "v1"]).await?;
+    run_git_test(&repo, &["switch", "-q", "main"]).await?;
+    tokio::fs::write(repo.join("src/lib.rs"), "pub fn stashed() {}\n").await?;
+    run_git_test(&repo, &["stash", "-q"]).await?;
+    let session_branch = "prometheon/session-0a1b2c3d";
+    run_git_test(&repo, &["switch", "-qc", session_branch]).await?;
+    tokio::fs::write(repo.join("src/lib.rs"), "pub fn session() {}\n").await?;
+    run_git_test(&repo, &["commit", "-qam", "session work"]).await?;
+    let session_head = run_git_test(&repo, &["rev-parse", "HEAD"]).await?;
+    run_git_test(&repo, &["switch", "-q", "main"]).await?;
+
+    let refs = vec![session_branch.to_owned()];
     let req = ExportBundleRequest {
         repo: &repo,
-        session_refs: &[],
+        session_refs: &refs,
         session_created_repo: true,
         out_file: &out,
     };
-    let ExportBundleOutcome::Bundled {
-        refs,
-        user_history_excluded,
-    } = create_export_bundle(req).await?
-    else {
-        return Err("a session-created repository is bundled".into());
+    assert_eq!(
+        create_export_bundle(req).await?,
+        ExportBundleOutcome::Bundled {
+            refs: vec![format!("refs/heads/{session_branch}")],
+            user_history_excluded: true,
+        }
+    );
+    // No user branch, tag, stash or HEAD, and none of their commits: cut at the user's main.
+    assert_eq!(
+        bundle_heads(&repo, &out).await?,
+        format!("{session_head} refs/heads/{session_branch}")
+    );
+    assert_eq!(bundle_prerequisites(&out).await?, vec![base.commit_sha]);
+    let no_refs = ExportBundleRequest {
+        session_refs: &[],
+        ..req
     };
-    assert!(refs.iter().any(|r| r == "refs/heads/main"), "{refs:?}");
-    assert!(!user_history_excluded);
+    assert_eq!(
+        create_export_bundle(no_refs).await?,
+        ExportBundleOutcome::Omitted(BundleOmitReason::NoSessionRefs),
+        "a session-created repository is never bundled whole"
+    );
+
+    // A repository with no ref but the session's: the session refs' whole history.
+    let solo = tmp.path().join("solo");
+    init_temp_git_repo(&solo).await?;
+    run_git_test(&solo, &["branch", "-m", "main", session_branch]).await?;
+    let solo_req = ExportBundleRequest { repo: &solo, ..req };
+    assert_eq!(
+        create_export_bundle(solo_req).await?,
+        ExportBundleOutcome::Bundled {
+            refs: vec![format!("refs/heads/{session_branch}")],
+            user_history_excluded: false,
+        }
+    );
     assert!(bundle_prerequisites(&out).await?.is_empty());
+    let users = ExportBundleRequest {
+        session_created_repo: false,
+        ..solo_req
+    };
+    assert_eq!(
+        create_export_bundle(users).await?,
+        ExportBundleOutcome::Omitted(BundleOmitReason::UserRepositoryHistory)
+    );
 
     let plain = tmp.path().join("plain");
     tokio::fs::create_dir_all(&plain).await?;
@@ -2568,5 +2624,52 @@ async fn export_bundle_of_a_session_created_repo_holds_its_whole_history() -> Te
         create_export_bundle(not_git).await?,
         ExportBundleOutcome::Omitted(BundleOmitReason::NotAGitRepository)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_bundle_cut_keeps_out_a_commit_a_tag_or_remote_still_reaches_after_an_amend()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("user-repo");
+    let root = init_temp_git_repo(&repo).await?;
+    let out = tmp.path().join("workspace.bundle");
+    tokio::fs::write(repo.join("src/lib.rs"), "pub fn base() {}\n").await?;
+    run_git_test(&repo, &["commit", "-qam", "base"]).await?;
+    let base = run_git_test(&repo, &["rev-parse", "HEAD"]).await?;
+    run_git_test(&repo, &["tag", "v1"]).await?;
+    let session_branch = "prometheon/session-0a1b2c3d";
+    run_git_test(&repo, &["switch", "-qc", session_branch]).await?;
+    tokio::fs::write(repo.join("src/lib.rs"), "pub fn session() {}\n").await?;
+    run_git_test(&repo, &["commit", "-qam", "session work"]).await?;
+    // The user amends the base: main no longer reaches `base`, the tag still does.
+    run_git_test(&repo, &["switch", "-q", "main"]).await?;
+    run_git_test(&repo, &["commit", "-q", "--amend", "-m", "base, amended"]).await?;
+    assert_ne!(run_git_test(&repo, &["rev-parse", "HEAD"]).await?, base);
+
+    let refs = vec![session_branch.to_owned()];
+    let req = ExportBundleRequest {
+        repo: &repo,
+        session_refs: &refs,
+        session_created_repo: false,
+        out_file: &out,
+    };
+    let bundled = ExportBundleOutcome::Bundled {
+        refs: vec![format!("refs/heads/{session_branch}")],
+        user_history_excluded: true,
+    };
+    assert_eq!(create_export_bundle(req).await?, bundled);
+    assert_eq!(bundle_prerequisites(&out).await?, vec![base.clone()]);
+
+    // The tag goes and a remote-tracking ref holds the old base: still cut there.
+    run_git_test(&repo, &["tag", "-d", "v1"]).await?;
+    run_git_test(&repo, &["update-ref", "refs/remotes/origin/main", &base]).await?;
+    assert_eq!(create_export_bundle(req).await?, bundled);
+    assert_eq!(bundle_prerequisites(&out).await?, vec![base]);
+
+    // With neither, only main marks the user's history and the old base rides along.
+    run_git_test(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]).await?;
+    assert_eq!(create_export_bundle(req).await?, bundled);
+    assert_eq!(bundle_prerequisites(&out).await?, vec![root.commit_sha]);
     Ok(())
 }

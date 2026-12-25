@@ -322,3 +322,108 @@ async fn an_imported_flow_whose_name_is_taken_is_named_name_2() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+/// Standard base64 with padding, as a chat attachment's `path` carries it.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let n = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for i in 0..4_usize {
+            let six = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or(0);
+            out.push(if i <= chunk.len() {
+                char::from(ABC[six])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// EXPORT review #1: redaction goes by the bytes, not the mime. A chat attachment of an unknown
+/// kind is stored as `application/octet-stream`; one that reads as UTF-8 and one with a byte
+/// that does not are both redacted in the zip, and a binary with nothing to remove is kept as is.
+#[tokio::test]
+async fn an_octet_stream_attachment_is_redacted_in_the_export() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let (_, body) = send(&d, Method::POST, "/api/projects", project).await?;
+    let project: Value = serde_json::from_slice(&body)?;
+    let session = json!({"project_id": project["id"], "title": "S", "brief": "",
+        "yolo_enabled": false, "turns": []});
+    let (status, body) = send(&d, Method::POST, "/api/sessions", session).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let session: Value = serde_json::from_slice(&body)?;
+    let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
+
+    let home = std::env::var("HOME").unwrap_or_default();
+    let key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
+    let env_file = format!("DEPLOY_DIR={home}/deploy\nOPENAI_API_KEY={key}\n");
+    let mut latin1 = format!("caf\u{e9} log under {home}/logs, key {key}\n").into_bytes();
+    latin1.push(0xE9);
+    let binary = [0x89_u8, b'P', b'N', b'G', 0, 0xFF, 0, 1];
+    let files = [
+        ("deploy.env", env_file.as_bytes()),
+        ("run.log", latin1.as_slice()),
+        ("pixel.bin", binary.as_slice()),
+    ];
+    let attachments: Vec<Value> = (files.iter())
+        .map(|(name, bytes)| json!({"name": name, "path": base64(bytes), "kind": "Text"}))
+        .collect();
+    let message = json!({"content": "see the attached files", "attachments": attachments});
+    let uri = format!("/api/chats/cht_default_{sid}/messages");
+    let (status, body) = send(&d, Method::POST, &uri, message).await?;
+    assert!(
+        status.is_success(),
+        "{status} {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let (status, zip) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/export"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&zip));
+    let entries = unzip(&zip)?;
+    let manifest = entries
+        .iter()
+        .find(|(n, _)| n == "session.json")
+        .map(|(_, b)| serde_json::from_slice::<Value>(b))
+        .ok_or("no manifest")??;
+    let listed = manifest["artifacts"].as_array().ok_or("no artifacts")?;
+    for (name, original) in files {
+        let entry = (listed.iter())
+            .find(|a| a["name"] == name)
+            .ok_or(format!("{name} is not in the zip"))?;
+        assert_eq!(entry["mime"], "application/octet-stream", "{name}");
+        let path = entry["path"].as_str().ok_or("no path")?;
+        let bytes = entries
+            .iter()
+            .find(|(n, _)| n == path)
+            .map(|(_, b)| b.clone())
+            .ok_or("no entry")?;
+        if name == "pixel.bin" {
+            assert_eq!(
+                bytes, original,
+                "a binary with nothing to remove is kept as stored"
+            );
+            assert_eq!(entry["redacted"], false);
+            continue;
+        }
+        let text = String::from_utf8(bytes)?;
+        assert_eq!(entry["redacted"], true, "{name}");
+        assert!(!text.contains(key), "{name} holds the key");
+        if !home.is_empty() {
+            assert!(!text.contains(home.as_str()), "{name} holds the home path");
+            assert!(text.contains("~/"), "{name}: {text}");
+        }
+    }
+    d.shutdown().await;
+    Ok(())
+}
