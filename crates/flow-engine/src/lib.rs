@@ -174,7 +174,9 @@ pub use flow_tree_bundle::{
     BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,
     plan_bundled_flow_import,
 };
-pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
+pub use flow_validation::{
+    ValidationContext, validate_flow_diagnostics, validate_step_diagnostics,
+};
 pub use folder_rules::{
     EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
     PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,

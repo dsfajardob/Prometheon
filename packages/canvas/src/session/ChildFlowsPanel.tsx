@@ -19,8 +19,8 @@ import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatDurationCompact, formatSessionStatusDotClass, formatTokensCompact } from './sessionFormatters';
 
 // The sessions a session's flow steps started, in Summary and Turn (one list, by round, a retry
-// under the attempt that counts now), the Board's boards of the flows inside, and the sessions
-// inside folded into the summary's Markdown. Sessions inside open as sessions of their own.
+// under the attempt that counts now, of the same card), the Board's boards of the flows inside, and
+// the sessions inside folded into the summary's Markdown. Sessions inside open as sessions of their own.
 
 function statusWords(status: SessionStatus): string {
   const words = status.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
@@ -78,7 +78,7 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
         <div key={round} data-testid={`child-flows-round-${String(round)}`}>
           {rounds.length > 1 ? <p className="pt-2 text-[11px] font-medium tabular-nums text-muted-foreground">{`Round ${String(round)}`}</p> : null}
           <ul>
-            {work.map(({ nodeId, active, earlier }) => {
+            {work.map(({ nodeId, cardCode, active, earlier }) => {
               const { row, handover } = active;
               const note = handover === undefined ? '' : (handover.note_text ?? '').trim() || handover.deterministic_note;
               const inside = cardsInside(handovers.rows, row.session_id);
@@ -89,6 +89,7 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
                     <div className="flex min-w-0 items-center gap-2">
                       <StatusDot status={row.status} />
                       <span className="truncate font-medium text-foreground" title={row.title}>{steps.find((s) => s.node_id === nodeId)?.label ?? row.title}</span>
+                      {cardCode !== null ? <span data-testid={`child-flow-card-${row.session_id}`} className="shrink-0 font-mono tabular-nums text-muted-foreground">{cardCode}</span> : null}
                       <span data-testid={`child-handover-status-${row.session_id}`} className="shrink-0 text-muted-foreground">{statusWords(row.status)}</span>
                       {(row.attempt ?? 1) > 1 ? <span className="shrink-0 tabular-nums text-muted-foreground">{`Attempt ${String(row.attempt)}`}</span> : null}
                     </div>
@@ -240,7 +241,7 @@ export function CardChildHistory(props: { readonly code: string; readonly runs: 
         {runs.map(({ session: row, summary }) => (
           <li key={row.session_id} data-testid={`board-card-inside-run-${row.session_id}`} className="flex items-center gap-1.5">
             <StatusDot status={row.status} />
-            <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`Attempt ${String(row.attempt ?? 1)} · ${summary}`}</span>
+            <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`${row.round != null ? `Round ${String(row.round)} · ` : ''}Attempt ${String(row.attempt ?? 1)} · ${summary}`}</span>
             <Button variant="ghost" size="xs" testId={`board-card-inside-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id); }}>Open</Button>
           </li>
         ))}

@@ -1209,6 +1209,8 @@ export interface ChildFlowRun {
 /** One run of a flow step: the attempt that counts now and the attempts it took the place of, newest first. */
 export interface ChildFlowWork {
   readonly nodeId: NodeId;
+  /** The card it worked, when its flow step runs once per card. */
+  readonly cardCode: string | null;
   readonly round: number;
   readonly active: ChildFlowRun;
   readonly earlier: readonly ChildFlowRun[];
@@ -1221,9 +1223,10 @@ export interface ChildFlowRound {
 
 /**
  * The sessions `session`'s flow steps started, by round, the newest round first. A child at
- * attempt 1 is a new run of its step; a later attempt takes the place of the step's run at the
- * attempt before it (the tree lists sessions in the order they started). A run's round is the one
- * its handover names, else that of the step's newest turn.
+ * attempt 1 is a new run of its step; a later attempt takes the place of the step's run (of the
+ * same card and round, when its row says them) at the attempt before it (the tree lists sessions
+ * in the order they started). A run's round is the one its row says, else the one its handover
+ * names, else that of the step's newest turn.
  */
 export function groupChildFlowRuns(
   session: Session,
@@ -1236,7 +1239,11 @@ export function groupChildFlowRuns(
     if (row.parent_session_id !== session.id || nodeId == null) continue;
     const run: ChildFlowRun = { row, handover: handovers.get(row.session_id) };
     const attempt = row.attempt ?? 1;
-    const retried = attempt > 1 ? runs.findLast((r) => r.nodeId === nodeId && (r.list.at(-1)?.row.attempt ?? 1) === attempt - 1) : undefined;
+    const same = (other: SessionTreeRow): boolean => (row.card_code == null || other.card_code === row.card_code) && (row.round == null || other.round == null || other.round === row.round);
+    const retried = attempt > 1 ? runs.findLast((r) => {
+      const last = r.list.at(-1)?.row;
+      return r.nodeId === nodeId && last !== undefined && same(last) && (last.attempt ?? 1) === attempt - 1;
+    }) : undefined;
     if (retried !== undefined) retried.list.push(run);
     else runs.push({ nodeId, list: [run] });
   }
@@ -1250,8 +1257,9 @@ export function groupChildFlowRuns(
   for (const { nodeId, list } of runs) {
     const active = list.at(-1);
     if (active === undefined) continue;
-    const round = list.find((r) => r.handover !== undefined)?.handover?.parent_round ?? stepRound(nodeId);
-    byRound.set(round, [...(byRound.get(round) ?? []), { nodeId, round, active, earlier: list.slice(0, -1).reverse() }]);
+    const round = list.find((r) => r.row.round != null)?.row.round ?? list.find((r) => r.handover !== undefined)?.handover?.parent_round ?? stepRound(nodeId);
+    const cardCode = list.find((r) => r.row.card_code != null)?.row.card_code ?? null;
+    byRound.set(round, [...(byRound.get(round) ?? []), { nodeId, cardCode, round, active, earlier: list.slice(0, -1).reverse() }]);
   }
   return [...byRound.entries()].sort(([a], [b]) => b - a).map(([round, work]) => ({ round, work }));
 }
@@ -1309,13 +1317,18 @@ export function nestedCardBoards(pipeline: SessionPipelineResponse, sessionId: S
   return pipelineBelow(pipeline, sessionId).map(([node]) => node).filter((node) => node.session.cards_count > 0 || makesCards(node));
 }
 
-/** The sessions `sessionId`'s flow steps started to work each of its cards, by card code, the newest attempt first. */
+/**
+ * The sessions `sessionId`'s flow steps started to work each of its cards, by the card code their
+ * row says (else the pipeline's), the newest round (when the rows say it) and attempt first.
+ */
 export function childRunsByCard(pipeline: SessionPipelineResponse, sessionId: SessionId): ReadonlyMap<string, readonly SessionPipelineNodeSummary[]> {
   const out = new Map<string, SessionPipelineNodeSummary[]>();
+  const newer = (a: SessionPipelineNodeSummary, b: SessionPipelineNodeSummary): number =>
+    (b.session.round ?? 0) - (a.session.round ?? 0) || (b.session.attempt ?? 1) - (a.session.attempt ?? 1);
   for (const node of pipeline.nodes) {
-    const code = node.card_code;
+    const code = node.session.card_code ?? node.card_code;
     if (node.session.parent_session_id !== sessionId || code == null) continue;
-    out.set(code, [...(out.get(code) ?? []), node].sort((a, b) => (b.session.attempt ?? 1) - (a.session.attempt ?? 1)));
+    out.set(code, [...(out.get(code) ?? []), node].sort(newer));
   }
   return out;
 }

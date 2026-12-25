@@ -10,7 +10,8 @@
 //! beside the code, the app's note). A chain of three flows passes a value the top session was
 //! given, an asset's path and planned cards on; a child that changes a folder it may only read
 //! is refused before its work is folded; a loop of two flow steps keeps the children of both
-//! passes. Real git with a sandboxed global config; only a fake CLI runs.
+//! passes; a flow step's text names a node of an earlier step, and one of a later step or of no
+//! step stops the launch. Real git with a sandboxed global config; only a fake CLI runs.
 
 mod support;
 
@@ -181,7 +182,7 @@ async fn setup(root: &Path) -> TestResult<(RunningDaemon, Value)> {
          *DEV_WORK*) printf '%s' \"$*\" >> '{r}/dev-prompt'; echo dev > dev.txt; echo dev done;;\n\
          *ART_WORK*) printf '%s' \"$*\" >> '{r}/art-prompt'; printf PNG1 > banner.png; echo art done;;\n\
          *RO_WORK*) echo x > '{ro}/oops.txt'; echo kid > kid.txt; echo ro done;;\n\
-         *ROUTER*) echo no;;\n*) echo top;;\nesac\n",
+         *ROUTER*) echo no;;\n*NOTE_WORK*) echo note-42;;\n*) echo top;;\nesac\n",
         ro = ro.display()
     );
     std::fs::write(root.join("hermes"), script)?;
@@ -511,6 +512,82 @@ async fn a_loop_of_two_flow_steps_keeps_the_children_of_both_passes() -> TestRes
             assert_eq!(handed, node == "dev", "{child}");
         }
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_flow_step_names_an_earlier_step_and_a_later_or_unknown_name_stops_the_launch()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project) = setup(&root).await?;
+    let (writer, checker) = (
+        agent(&d, "NOTE_WORK", json!({"kind": "any"})).await?,
+        agent(&d, "CHECK", json!({"kind": "any"})).await?,
+    );
+    let steps = json!([
+        step("s_write", 1, "Any"),
+        step("s_hand", 2, "Any"),
+        step("s_check", 3, "Any")
+    ]);
+    let agents = json!([
+        {"node_id": "writer", "label": "writer", "agent_id": writer, "turn_id": "s_write", "position": {"x": 1, "y": 0}},
+        {"node_id": "checker", "label": "checker", "agent_id": checker, "turn_id": "s_check", "position": {"x": 3, "y": 0}}
+    ]);
+    let links = [
+        ("start", "out", "writer", "prompt", "Forward"),
+        ("writer", "text", "hand", "prompt", "Forward"),
+        ("hand", "text", "checker", "prompt", "Forward"),
+    ];
+    for (id, name) in [
+        ("flw_reads", "writer"),
+        ("flw_reads_later", "checker"),
+        ("flw_reads_ghost", "ghost"),
+    ] {
+        let template = json!({"input_template": format!("Hand on {{{name}.text}}")});
+        let nodes = json!([runs("hand", "flw_dev", "Any", "s_hand", template)]);
+        let parts = [steps.clone(), agents.clone(), nodes, json!([]), Value::Null];
+        save(&d, id, parts, &links).await?;
+    }
+
+    // A name of a later step's node, or of no node, is refused before any step starts.
+    for (flow, said) in [
+        (
+            "flw_reads_later",
+            "'hand' hands its flow '{checker.text}': 'checker' runs in a later step, 's_check', so it has returned nothing yet.",
+        ),
+        (
+            "flw_reads_ghost",
+            "'hand' hands its flow '{ghost.text}': No agent or code node 'ghost' is in this flow, or it is switched off.",
+        ),
+    ] {
+        let binding =
+            json!([{"folder_id": project["linked_folders"][0]["id"], "target_branch": "main"}]);
+        let req = json!({"project_id": project["id"], "flow_id": flow, "title": "s", "brief": "Goal",
+            "yolo_enabled": true, "turns": [], "delivery_policy": "Manual", "folder_bindings": binding});
+        let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let text = body.to_string();
+        assert!(text.contains("nodes.hand") && text.contains(said), "{body}");
+    }
+    let (_, sessions) = send(&d, Method::GET, "/api/sessions", Value::Null).await?;
+    assert_eq!(sessions.as_array().map(Vec::len), Some(0), "{sessions}");
+
+    // A name of an earlier step's node is read at run time from that step's output.
+    let top = run(&d, &project, "flw_reads", &[(0, Some("main"))], Value::Null).await?;
+    assert_eq!(top["status"], "Completed", "{top}");
+    let [handed] = handovers(&d, &root.join("ws"), &top)
+        .await?
+        .try_into()
+        .map_err(|all| format!("one handover expected: {all:?}"))?;
+    let uri = format!("/api/sessions/{}", handed.child_session_id);
+    let brief = send(&d, Method::GET, &uri, Value::Null).await?.1["brief"].clone();
+    let brief = brief.as_str().ok_or("brief")?;
+    assert!(
+        brief.starts_with("Hand on \n```") && brief.contains("note-42"),
+        "{brief}"
+    );
     d.shutdown().await;
     Ok(())
 }

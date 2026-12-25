@@ -24,6 +24,7 @@ function flow(id: string, cards: boolean, steps: FlowConfigFile['subflow_nodes']
 const TOP = flow('flw_top', false, [
   { node_id: 'n_build', label: 'Build app', flow_id: 'flw_work', output_kind: 'Text', turn_id: 'step_a', position: AT },
   { node_id: 'n_plan', label: 'Plan it', flow_id: 'flw_plan', output_kind: 'Cards', turn_id: 'step_a', position: AT },
+  { node_id: 'n_card', label: 'Per card', flow_id: 'flw_work', output_kind: 'Text', turn_id: 'step_a', position: AT },
 ]);
 const SESSION: Session = makeSession({
   id: 'ses_top', status: 'Running', current_round: 2, launch_snapshot: { flow: TOP, skipped_step_ids: [], launched_at_utc_ms: 1 },
@@ -42,11 +43,22 @@ const handover = (child: string, attempt: number, more: Partial<HandoverRecord> 
   child_session_id: child, parent_session_id: 'ses_top', top_session_id: 'ses_top', parent_node_id: 'n_build', parent_round: 1, parent_iteration: 1, attempt,
   flow_id: 'flw_work', status: 'completed', values: {}, deliveries: [], assets: [], deterministic_note: `Note of ${child}.`, open_items: [], created_at_utc_ms: 5, ...more,
 });
+// A step run once per card: cards C-1 and C-2 in round 1, C-1 again after it failed, and C-2 in round 2.
+// Each row says its card and round; no handover names them.
+const card = (id: string, code: string, round: number, attempt: number, status: SessionStatus): SessionTreeRow =>
+  row(id, 'ses_top', attempt, status, { parent_node_id: 'n_card', card_code: code, round });
+const CARD_ROWS: readonly SessionTreeRow[] = [
+  card('ses_c1', 'C-1', 1, 1, 'Failed'),
+  card('ses_c2', 'C-2', 1, 1, 'Completed'),
+  card('ses_c1_again', 'C-1', 1, 2, 'Completed'),
+  card('ses_c2_r2', 'C-2', 2, 1, 'Running'),
+];
 const TREE_ROWS: readonly SessionTreeRow[] = [
   row('ses_top', null, 1, 'Running'),
   row('ses_a1', 'ses_top', 1, 'Failed'),
   row('ses_a2', 'ses_top', 2, 'Completed', { tokens: { input_tokens: 1200, output_tokens: 300 }, active_ms: 120_000 }),
   row('ses_b1', 'ses_top', 1, 'Running'),
+  ...CARD_ROWS,
 ];
 const piece = (r: SessionTreeRow, more: Partial<SessionPipelineNodeSummary> = {}): SessionPipelineNodeSummary => ({
   session: r, active_node_ids: [], waiting_node_ids: [], summary: r.status, started_at_utc_ms: 1, ...more,
@@ -162,5 +174,33 @@ describe('nested session views (1440x900)', () => {
     await waitFor(() => { expect(useNavigationStore.getState().activeSessionId).toBe('ses_plan'); });
     expect(useNavigationStore.getState().activeSessionTab).toBe('board');
     expect(lane.outerHTML).not.toMatch(TOKEN_VIOLATION);
+  });
+
+  it('files a card\'s retry under that card and each run under the round its row says', async () => {
+    const twoCards: Session = { ...SESSION, cards: [...SESSION.cards, makeCard({ id: 'crd_2', session_id: 'ses_top', code: 'C-2', title: 'Signup', column: 'InProgress' })] };
+    const client = useSessionStore.getState().client;
+    if (client == null) throw new Error('no client');
+    // The pipeline's own card code is left out: the row's is read.
+    const pipeline: SessionPipelineResponse = { ...PIPELINE, nodes: [...PIPELINE.nodes, ...CARD_ROWS.map((r) => piece(r, { summary: r.session_id }))] };
+    useSessionStore.setState({ sessions: [twoCards], client: { ...client, getSessionPipeline: vi.fn(async () => pipeline) } });
+
+    render(<SummaryView {...VIEW} session={twoCards} />);
+    const round1 = await screen.findByTestId('child-flows-round-1');
+    const again = within(round1).getByTestId('child-handover-ses_c1_again');
+    expect(within(again).getByTestId('child-flow-card-ses_c1_again').textContent).toBe('C-1');
+    expect(within(again).getByTestId('child-flow-earlier-ses_c1_again').textContent).toContain('Attempt 1 · Failed');
+    const other = within(round1).getByTestId('child-handover-ses_c2');
+    expect(within(other).getByTestId('child-flow-card-ses_c2').textContent).toBe('C-2');
+    expect(within(other).queryByTestId('child-flow-earlier-ses_c2')).toBeNull();
+    expect(screen.queryByTestId('child-handover-ses_c1')).toBeNull();
+    expect(within(screen.getByTestId('child-flows-round-2')).getByTestId('child-handover-ses_c2_r2')).toBeTruthy();
+    cleanup();
+
+    render(<BoardView {...VIEW} session={twoCards} />);
+    const runs = async (code: string): Promise<(string | null)[]> =>
+      [...(await screen.findByTestId(`board-card-inside-${code}`)).querySelectorAll('li')].map((li) => li.getAttribute('data-testid'));
+    expect(await runs('C-2')).toEqual(['board-card-inside-run-ses_c2_r2', 'board-card-inside-run-ses_c2']);
+    expect((await runs('C-1')).filter((id) => id?.includes('ses_c1') === true)).toEqual(['board-card-inside-run-ses_c1_again', 'board-card-inside-run-ses_c1']);
+    expect(screen.getByTestId('board-card-inside-run-ses_c2_r2').textContent).toContain('Round 2 · Attempt 1');
   });
 });

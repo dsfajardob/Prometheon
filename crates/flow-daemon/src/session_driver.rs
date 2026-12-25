@@ -4920,6 +4920,7 @@ impl Driver {
             }),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
+            session_flow: None,
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -4998,6 +4999,7 @@ impl Driver {
         let started = match compiled {
             Ok((mut slice, branch)) => {
                 promote_feedback_handoffs(&mut slice.graph);
+                context.session_flow = Some(Arc::new(self.graph.clone()));
                 let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
                 self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done,
@@ -8517,6 +8519,7 @@ impl Driver {
                 .collect(),
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
+            session_flow: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

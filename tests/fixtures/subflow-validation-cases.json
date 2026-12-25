@@ -23,7 +23,8 @@
     "talk_line_into_subflow",
     "invalid_talk_line_endpoint",
     "subflow_given_invalid",
-    "subflow_input_too_long"
+    "subflow_input_too_long",
+    "subflow_input_ref_invalid"
   ],
   "cases": [
     {
@@ -324,6 +325,35 @@
       ],
       "warnings": [
         { "code": "subflow_unknown_given", "node_id": "s1", "message": "'Art' hands 'tone', which 'flw_b' does not take." }
+      ]
+    },
+    {
+      "about": "a flow step reads the nodes of its own step and of earlier ones, by order_index; a node of a later step has returned nothing yet, though last round's value of it may be read",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t3", "title": "Review", "order_index": 3 }, { "id": "t1", "title": "Write" }, { "id": "t2", "title": "Hand", "order_index": 2 }],
+          "agents": [
+            { "node_id": "writer", "agent_id": "agt_writer", "turn_id": "t1" },
+            { "node_id": "reviewer", "agent_id": "agt_reviewer", "turn_id": "t3" }
+          ],
+          "subflow_nodes": [
+            {
+              "node_id": "s2", "label": "Art", "flow_id": "flw_b", "turn_id": "t2",
+              "input_template": "Draw {writer.text} {s2.status} {reviewer.text} {previous.reviewer.text} {ghost.text}",
+              "given_bindings": [
+                { "name": "brief", "value": { "from": "context", "source": "writer.text" } },
+                { "name": "notes", "value": { "from": "context", "source": "reviewer.text" } }
+              ]
+            }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{reviewer.text}': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." },
+        { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{ghost.text}': No agent or code node 'ghost' is in this flow, or it is switched off." },
+        { "code": "subflow_given_invalid", "node_id": "s2", "message": "'Art' hands 'notes': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." }
       ]
     }
   ]

@@ -538,6 +538,9 @@ pub struct SessionRunContext {
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// The whole session flow this step's run is a slice of: what its flow steps hand their
+    /// flows may name the nodes of its earlier steps. `None` checks the run as a flow of its own.
+    pub session_flow: Option<Arc<FlowGraph>>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for

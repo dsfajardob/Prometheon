@@ -325,6 +325,7 @@ mod tests {
             given: None,
             node_kinds: BTreeMap::new(),
             key_scope,
+            session_flow: None,
         }
     }
 
