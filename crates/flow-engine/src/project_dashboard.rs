@@ -236,8 +236,10 @@ pub fn split_series(
     bucket: DashboardBucket,
 ) -> Vec<DashboardSeries> {
     type Key = (String, Option<String>, Option<String>);
+    /// A bucket's sum, its count of top sessions, and whether any session ended in it.
+    type Slot = (f64, u32, bool);
     let size = bucket_ms(bucket);
-    let mut groups: BTreeMap<Key, (DashboardValueKind, Vec<(f64, u32, bool)>)> = BTreeMap::new();
+    let mut groups: BTreeMap<Key, (DashboardValueKind, Vec<Slot>)> = BTreeMap::new();
     for r in records
         .iter()
         .filter(|r| r.name == name && r.from_pin == from_pin && !left_out_inside(r))
