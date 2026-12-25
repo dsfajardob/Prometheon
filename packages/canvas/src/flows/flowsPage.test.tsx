@@ -433,7 +433,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(dupTplModal.textContent).toContain('Duplicate template?');
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
     expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
-    expect(screen.getByTestId('flows-templates-count').textContent).toBe('10');
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('12');
 
     fireEvent.click(screen.getByTestId('flow-template-menu-tpl_software_factory'));
     fireEvent.click(
@@ -442,7 +442,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-confirm-accept'));
     await waitFor(() => {
       expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
-      expect(screen.getByTestId('flows-templates-count').textContent).toBe('11');
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('13');
     });
 
     // Confirmation Pop-up: Delete Template (Cancel aborts, Confirm deletes)
@@ -454,7 +454,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'Delete template?',
     );
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
-    expect(screen.getByTestId('flows-templates-count').textContent).toBe('11');
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('13');
 
     fireEvent.click(screen.getByTestId('flow-template-menu-tpl_direct_cli_harness'));
     fireEvent.click(
@@ -466,7 +466,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(
         screen.queryByTestId('flow-template-card-tpl_direct_cli_harness'),
       ).toBeNull();
-      expect(screen.getByTestId('flows-templates-count').textContent).toBe('10');
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('12');
     });
 
     // Confirmation Pop-up: Duplicate & Delete Created Flow

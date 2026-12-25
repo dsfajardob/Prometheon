@@ -998,6 +998,12 @@ pub fn collect_types() -> Types {
         .register::<crate::SessionRoundRecord>()
         .register::<crate::SessionRoundsResponse>()
         .register::<crate::StopRoundsRequest>()
+        // MIXED-01: steps before the cards and after the rounds, and what an after step is told.
+        .register::<crate::StepSegment>()
+        .register::<crate::AfterCadence>()
+        .register::<crate::RoundReport>()
+        .register::<crate::RoundCardReport>()
+        .register::<crate::RoundDeliveryReport>()
         // NESTED-01: a step node that runs another flow.
         .register::<crate::SubFlowYolo>()
         .register::<crate::SubFlowGivenValue>()

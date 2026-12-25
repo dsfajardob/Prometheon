@@ -27,8 +27,9 @@ import type {
   OutputKind,
   ValidateFlowResponse,
   ValidationDiagnostic,
+  ValidationError,
 } from '@prometheon/contracts';
-import { createFlowApiClient } from './apiClient';
+import { createFlowApiClient, parseFlowTurnDef } from './apiClient';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import { parseFlowConfigFile } from './harnessApiClient';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -282,6 +283,23 @@ describe('flow graph validation', () => {
         },
       },
     ]);
+  });
+
+  it('closes no cycle with a handoff to the next round or a talk line (twin of validate_flow)', () => {
+    const link = (from: NodeId, to: NodeId, interaction: FlowEdge['interaction'] = null): FlowEdge => ({
+      id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward', interaction,
+    });
+    const graph = (edges: FlowEdge[]): FlowGraph => ({ id: 'f', name: 'F', description: '', nodes: [makeHarnessNode('a'), makeHarnessNode('b')], edges });
+    const cases: ReadonlyArray<readonly [FlowEdge, ValidationError[]]> = [
+      [link('b', 'a', 'NextRound'), []],
+      [link('b', 'b', 'NextRound'), []],
+      [link('b', 'a', 'Conversation'), []],
+      [link('b', 'a', 'OutputHandoff'), [{ UnguardedCycle: { nodes: ['a', 'b'] } }]],
+      [link('b', 'b'), [{ UnguardedCycle: { nodes: ['b'] } }]],
+    ];
+    for (const [back, expected] of cases) expect(validateFlowGraph(graph([link('a', 'b'), back]))).toEqual(expected);
+    // A cycle of handoffs is not laid at the door of a proposed edge to the next round.
+    expect(validateProposedEdge(graph([link('a', 'b'), link('b', 'a')]), { ...link('a', 'b', 'NextRound'), id: 'next' })).toEqual([]);
   });
 
   it('treats node IDs that differ only in case as duplicates', () => {
@@ -697,6 +715,16 @@ describe('validateFlowDiagnostics step rules (twin of custom_turns::step_problem
     expect(found(flow(ordered([1, 3, 2]), nodes, edges), new Set(['r'])).errors.map(([code]) => code)).toEqual(['turn_missing_active_node']);
   });
 
+  it('ends no step and keeps a value in reach with a handoff to the next round, as the engine does', () => {
+    const next = (from: string, to: string): FlowEdge => ({ ...forward(from, to), interaction: 'NextRound' });
+    const inputs: FlowTurnDef['inputs'] = [{ mode: 'whole', source: 'qa' }, { mode: 'whole', source: 'x' }, { mode: 'whole', source: 'dev' }];
+    const turns = [makeTurn('s', 1, { title: 'S', inputs }), makeTurn('t', 2, { title: 'T' })];
+    const edges = [forward('dev', 'qa'), next('qa', 'dev'), next('qa', 'qa'), next('x', 'dev')];
+    const graph = flow(turns, [agentIn('dev', 's'), agentIn('qa', 's'), agentIn('x', 't')], edges);
+    // Only `dev`, handed on inside the round alone, is out of the step's reach.
+    expect(found(graph)).toEqual({ errors: [], warnings: [['step_input_unused', 's', "Step 'S' narrows 'dev', which nothing hands to it"]] });
+  });
+
   it('keeps a flow whose step name breaks the rule valid, with a warning', () => {
     const graph = flow(steps([['turn_2_impl', '2 Implement & Verify']]), [agentIn('dev', 'turn_2_impl')]);
     const res = validateFlowDiagnostics(graph);
@@ -834,6 +862,25 @@ describe('validateFlowDiagnostics repeat (twin of repeat_problems and break_rule
     // A node that is switched off gives no value either.
     expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'once' }, rules: [{ when: 'risk.verdict == "fail"', ends: 'session' }] }), { agents, disabledNodes: new Set(['risk']) })))
       .toEqual([['error', 'break_rule_name', "Rule 1: No agent or code node 'risk' is in this flow, or it is switched off"]]);
+  });
+});
+
+describe('validateFlowDiagnostics before and after marks (twin of mixed_flow::mixed_step_problems)', () => {
+  const MIXED_CODES = new Set(['segment_without_cards', 'segment_on_card_step', 'segment_before_misplaced', 'segment_after_misplaced', 'segment_skippable', 'after_cadence_without_after']);
+  const shared: unknown = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'fixtures', 'mixed-flow-cases.json'), 'utf8'));
+  const cases = typeof shared === 'object' && shared !== null && 'problems' in shared && Array.isArray(shared.problems) ? shared.problems : [];
+  const asCase = (item: unknown): { readonly turns: FlowTurnDef[]; readonly problems: unknown[] } => {
+    if (typeof item !== 'object' || item === null || !('turns' in item) || !('problems' in item) || !Array.isArray(item.turns) || !Array.isArray(item.problems)) throw new Error('a case has turns and problems');
+    return { turns: item.turns.map((t, i) => parseFlowTurnDef(t, `turns[${String(i)}]`)), problems: item.problems };
+  };
+  const pick = (list: readonly ValidationDiagnostic[]): ValidationDiagnostic[] => list.filter((d) => MIXED_CODES.has(d.code));
+
+  it.each(cases.map(asCase))('reports each error and warning of shared case %# on its step', ({ turns, problems }) => {
+    const nodes = [makeNode('start', 'Start', { Start: {} }), ...turns.map((t) => makeAgentNode(`a_${t.id}`, 'writer', t.id, t.id))];
+    const res = validateFlowDiagnostics({ id: 'f', name: 'F', description: '', nodes, edges: [], ui_meta: { is_template: false, turns } });
+    const bySeverity = (severity: string): unknown[] => problems.filter((p) => typeof p === 'object' && p !== null && 'severity' in p && p.severity === severity);
+    expect(pick(res.errors)).toEqual(bySeverity('error'));
+    expect(pick(res.warnings)).toEqual(bySeverity('warning'));
   });
 });
 

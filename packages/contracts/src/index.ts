@@ -9,6 +9,7 @@ export * from './stepRules';
 export * from './contextNames';
 export * from './handoverRules';
 export * from './repeatRules';
+export * from './mixedFlowRules';
 export * from './secretMark';
 export * from './subflowRules';
 
