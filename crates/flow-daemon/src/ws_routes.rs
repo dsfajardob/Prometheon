@@ -97,7 +97,8 @@ async fn watch_active(
         let running = store.db().event_store().watch_running();
         let mut sessions: HashMap<SessionId, Option<flow_contracts::Session>> = HashMap::new();
         // A project's own agents, read once per project rather than once per running agent.
-        let mut project_agents: HashMap<ProjectId, Vec<flow_contracts::AgentProfile>> = HashMap::new();
+        let mut project_agents: HashMap<ProjectId, Vec<flow_contracts::AgentProfile>> =
+            HashMap::new();
         for (sid, run, frame) in running {
             if !sessions.contains_key(&sid) {
                 let found = store.db().get_session(&sid, None).await.ok().flatten();
@@ -111,7 +112,11 @@ async fn watch_active(
             let project_profile = match (profile, &session.project_id) {
                 (None, Some(pid)) => {
                     if !project_agents.contains_key(pid) {
-                        let list = store.db().list_project_agents(pid).await.unwrap_or_default();
+                        let list = store
+                            .db()
+                            .list_project_agents(pid)
+                            .await
+                            .unwrap_or_default();
                         project_agents.insert(pid.clone(), list);
                     }
                     project_agents
