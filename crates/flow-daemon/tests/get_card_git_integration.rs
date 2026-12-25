@@ -234,7 +234,7 @@ async fn gets_start_nothing(
         format!("{s}/change-sets/{change}/diff"),
         format!("{s}/turns/{turn}/comments?round=1"),
         format!("{k1}/diff?since=last_review"),
-        format!("{k1}/diff/raw?path=k.png&commit={head}"),
+        format!("{k1}/diff/raw?path=assets/k.png&commit={head}"),
         format!("{k1}/comments"),
         format!("/api/projects/{pid}"),
         format!("/api/projects/{pid}/folders"),
@@ -293,7 +293,7 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
     std::fs::write(
         &cli,
         cards_script(
-            "echo one > one.txt; printf '\\211PNG\\015\\012\\032\\012\\000\\000' > k.png",
+            "echo one > one.txt; /bin/mkdir -p assets; printf '\\211PNG\\015\\012\\032\\012\\000\\000' > assets/k.png",
             "echo two > two.txt",
         ),
     )?;
@@ -318,7 +318,8 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
 }
 
 /// The fake Hermes: plans K-1 and K-2 (writing `plan.md`, the plan step's change set), and runs
-/// `k1` / `k2` for each card (in the child K-1 also draws the picture `k.png`).
+/// `k1` / `k2` for each card (in the child K-1 also draws the picture `assets/k.png`, inside the
+/// folder's default asset paths, so the card's binary passes the asset check).
 #[cfg(unix)]
 fn cards_script(k1: &str, k2: &str) -> String {
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
