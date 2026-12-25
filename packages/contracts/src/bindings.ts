@@ -5679,10 +5679,13 @@ export type OnFailedStep =
 "go_on";
 
 /**
- *  The `open_context` tool: list the project's context, or read one file or one specification
- *  that is not archived.
+ *  The `open_context` tool, as the agent calls it: with no name it lists the project's context
+ *  files and the specifications offered as context; with a name it answers that file's text or
+ *  that specification (by its title or id).
  */
-export type OpenContextToolArgs = { kind: "list" } | { kind: "file"; file_id: ContextFileId } | { kind: "spec"; spec_id: SpecId };
+export type OpenContextToolArgs = {
+	name?: string | null,
+};
 
 /**
  *  The authoritative state of one open gate, kept in the workspace store's `session_gates`

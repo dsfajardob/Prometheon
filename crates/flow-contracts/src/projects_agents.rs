@@ -418,14 +418,14 @@ pub struct UpdateContextFileRequest {
     pub filename: Option<String>,
 }
 
-/// The `open_context` tool: list the project's context, or read one file or one specification
-/// that is not archived.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OpenContextToolArgs {
-    List,
-    File { file_id: ContextFileId },
-    Spec { spec_id: SpecId },
+/// The `open_context` tool, as the agent calls it: with no name it lists the project's context
+/// files and the specifications offered as context; with a name it answers that file's text or
+/// that specification (by its title or id).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct OpenContextToolArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -427,6 +427,7 @@ export function parseProjectSettings(value: unknown, field: string): ProjectSett
   if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
   if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
   if (rec['yolo'] !== undefined) out.yolo = parseOpt(rec['yolo'], (v) => parseProjectYolo(v, `${field}.yolo`));
+  if (rec['include_specs_as_context'] !== undefined) out.include_specs_as_context = parseOpt(rec['include_specs_as_context'], (v) => expectBoolean(v, `${field}.include_specs_as_context`));
   if (rec['preferences'] !== undefined) out.preferences = parseOpt(rec['preferences'], (v) => parseProjectPreferences(v, `${field}.preferences`));
   return out;
 }
@@ -449,6 +450,7 @@ export function serializeProjectSettings(settings: ProjectSettings): ProjectSett
   if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
   if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
   if (settings.yolo !== undefined) out.yolo = settings.yolo === null ? null : { ...settings.yolo };
+  if (settings.include_specs_as_context !== undefined) out.include_specs_as_context = settings.include_specs_as_context;
   if (settings.preferences !== undefined) out.preferences = settings.preferences === null ? null : { ...settings.preferences };
   return out;
 }

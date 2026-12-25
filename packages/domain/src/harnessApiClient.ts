@@ -517,6 +517,7 @@ export function parseAgentConfigFile(
     ...(rec['env_names'] !== undefined ? { env_names: orNull(rec['env_names'], `${field}.env_names`, expectStringArray) } : {}),
     ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
     ...(rec['brain_write'] !== undefined ? { brain_write: orNull(rec['brain_write'], `${field}.brain_write`, expectBoolean) } : {}),
+    ...(rec['knowledge_enabled'] !== undefined ? { knowledge_enabled: orNull(rec['knowledge_enabled'], `${field}.knowledge_enabled`, expectBoolean) } : {}),
     ...(rec['runtime_kind'] !== undefined ? { runtime_kind: expectNullableString(rec['runtime_kind'], `${field}.runtime_kind`) } : {}),
     ...(rec['source_path'] !== undefined ? { source_path: expectNullableString(rec['source_path'], `${field}.source_path`) } : {}),
     ...(rec['approved_hash'] !== undefined ? { approved_hash: expectNullableString(rec['approved_hash'], `${field}.approved_hash`) } : {}),
