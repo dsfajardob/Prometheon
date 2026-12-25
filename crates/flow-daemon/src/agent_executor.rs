@@ -535,6 +535,8 @@ pub struct SessionRunContext {
     pub appetite: Option<ComposedPromptPart>,
     /// The nodes not told `appetite`: in a spec step, the writers another writer of it feeds.
     pub no_appetite: BTreeSet<NodeId>,
+    /// The values the session was given (`given.<name>`), told to its step ([`given_values_part`]).
+    pub given: Option<ComposedPromptPart>,
     /// The output kind each agent node asks for itself (`required_output`): its prompt names
     /// that kind as the expected output ([`node_output_contract`]).
     pub node_kinds: BTreeMap<NodeId, OutputKind>,
@@ -559,6 +561,47 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
             Some((n.id.clone(), *kind))
         })
         .collect()
+}
+
+/// `text` between backtick fences longer than any run of backticks in it.
+pub(crate) fn fenced(text: &str) -> String {
+    let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run.max(2).saturating_add(1));
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// The values a session was `given`, fenced and masked, for its `step` of a flow of `steps`:
+/// every step of a flow that works no cards, and the steps before the first per-card step of
+/// one that does. The step's input from `given` narrows them as it narrows any value.
+#[must_use]
+pub fn given_values_part(
+    steps: &[FlowTurnDef],
+    step: &FlowTurnDef,
+    given: Option<&BTreeMap<String, String>>,
+) -> Option<ComposedPromptPart> {
+    let per_card = |s: &&FlowTurnDef| s.step_mode == Some(StepMode::PerCardLoop);
+    let cards_from = steps.iter().filter(per_card).map(|s| s.order_index).min();
+    if cards_from.is_some_and(|at| step.order_index >= at) {
+        return None;
+    }
+    let narrowed = (step.inputs.iter().flatten()).find(|i| i.source() == "given");
+    let kept: BTreeMap<&String, &String> = (given.into_iter().flatten())
+        .filter(|(name, _)| match narrowed {
+            None | Some(StepInputDef::Whole { .. }) => true,
+            Some(StepInputDef::SelectedFields { fields, .. }) => fields.contains(name),
+            Some(StepInputDef::None { .. }) => false,
+        })
+        .collect();
+    let text = (!kept.is_empty()).then(|| serde_json::to_string_pretty(&kept).ok())??;
+    let content = format!(
+        "## Given values\n{}",
+        fenced(&flow_engine::mask_secrets(&text))
+    );
+    Some(ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("given".to_owned()),
+        content,
+    })
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -699,6 +742,7 @@ pub fn apply_session_context_with_answers(
                 .clone()
                 .filter(|_| !ctx.no_appetite.contains(&node.id)),
         );
+        extra.extend(ctx.given.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         extra.extend(

@@ -1435,7 +1435,9 @@ impl Driver {
                 }
                 None => Vec::new(),
             };
-            let snapshot = context_snapshot(&session.brief, number, &now, &before);
+            let mut snapshot = context_snapshot(&session.brief, number, &now, &before);
+            snapshot.given =
+                (session.launch_snapshot.as_ref()).and_then(|l| l.given_values.clone());
             eval_break_rules(&self.rules, &snapshot)
         };
         let tokens = (session.turns.iter())
@@ -4856,6 +4858,14 @@ impl Driver {
             },
             appetite,
             no_appetite: BTreeSet::new(),
+            given: session.as_ref().and_then(|s| {
+                let steps = self.graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+                let given = s
+                    .launch_snapshot
+                    .as_ref()
+                    .and_then(|l| l.given_values.as_ref());
+                crate::agent_executor::given_values_part(steps, &step, given)
+            }),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
         };
@@ -8249,6 +8259,7 @@ impl Driver {
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),
+            given: None,
             // As a step run's: each node's prompt follows its own kind, and a check is a verdict.
             node_kinds: crate::agent_executor::node_kinds(&slice.graph)
                 .into_iter()
