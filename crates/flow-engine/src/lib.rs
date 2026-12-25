@@ -42,6 +42,7 @@ pub mod flow_portability;
 pub mod flow_validation;
 pub mod folder_rules;
 pub mod git_identity;
+pub mod handover;
 pub mod invocation_rules;
 pub mod lab_scoring;
 pub mod library_inject;

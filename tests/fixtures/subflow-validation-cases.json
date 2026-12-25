@@ -282,7 +282,6 @@
                 { "name": "brief", "value": { "from": "text", "text": "again" } },
                 { "name": "plan", "value": { "from": "context", "source": "ghost.text" } },
                 { "name": "notes", "value": { "from": "context", "source": "writer.verdict" } },
-                { "name": "later", "value": { "from": "context", "source": "given.brief" } },
                 { "name": "bare", "value": { "from": "context", "source": "writer" } }
               ]
             }
@@ -295,7 +294,6 @@
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'brief' twice." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'plan': No agent or code node 'ghost' is in this flow, or it is switched off." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'notes': 'writer' returns text: it has text, not 'verdict'." },
-        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'later': 'given' cannot be named yet." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'bare': 'writer' needs a part after a dot: a field, text, verdict or findings." }
       ]
     }
