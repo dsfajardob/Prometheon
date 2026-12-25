@@ -1,13 +1,20 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { RenderResult } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InsideChangedEvent, InvocationRecord, Session, SubRunRecord } from '@prometheon/contracts';
-import { createStarterAgents, parseFlowConfigFile, turnRoundFlowEngine, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import type { InsideChangedEvent, InvocationRecord, Session, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
+import {
+  createSpec003ApiClient, createStarterAgents, parseFlowConfigFile, turnRoundFlowEngine, useFlowGraphStore, useRunTelemetryStore, useSessionStore,
+} from '@prometheon/domain';
 import type { InsideReadState, InvocationInsideRead } from '@prometheon/domain';
 import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { FlowCanvas } from '../FlowCanvas';
 import { createDefaultPluginRegistry } from '../registry';
+import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
+import { SessionInvocationContext } from './SessionWorkspace';
+import { formatClockTime } from './sessionFormatters';
+import { TimelineView } from './TimelineView';
 
 const SESSION_ID = 'ses_inside_graph', TURN = 'trn_inside', AGENT = 'agt_arch', INV = 'inv_arch';
 const ID = `graph-inside-${TURN}-${AGENT}`;
@@ -215,5 +222,145 @@ describe('sub-agents of a node on the session Graph (INSIDE-07B, 1440x900)', () 
     expect(node.innerHTML).toBe(html);
     expect(screen.getByTestId('flow-canvas').querySelector('[data-testid^="graph-inside-"]')).toBeNull();
     expect(screen.getByTestId('flow-canvas').textContent).not.toMatch(/sub-agent/i);
+  });
+});
+
+describe('sub-agents in the Timeline and the Replay (INSIDE-08, 1440x900)', () => {
+  const T0 = 1_760_000_000_000;
+  const at = (s: number): number => T0 + s * 1_000;
+  const session: Session = makeSession({
+    id: SESSION_ID, created_at_utc_ms: T0, updated_at_utc_ms: at(10),
+    turns: [makeTurn({ id: TURN, session_id: SESSION_ID, order_index: 0, title: '1 Build', agents: [makeExec({ agent_id: AGENT, agent_name: 'Architect' })] })],
+  });
+  const viewProps: SessionViewProps = { session, agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['timeline', 'replay'], onSelectTurn: vi.fn(), onOpenView: vi.fn(), onAddTurn: vi.fn() };
+  const TIMELINE: SessionTimelineResponse = {
+    lanes: [
+      { name: 'Architect', spans: [{ kind: 'Work', label: 'Plan the app', start_utc_ms: at(1), end_utc_ms: at(6), open: false, invocation_id: INV }] },
+      { name: 'Tester', spans: [{ kind: 'Work', label: 'Check it', start_utc_ms: at(6), end_utc_ms: at(8), open: false, invocation_id: 'inv_test' }] },
+    ],
+    arrows: [{ thread_id: 'th_1', from_lane: 'Architect', to_lane: 'Tester', asked_at_utc_ms: at(2), answered_at_utc_ms: at(3), preview: 'Which port?' }],
+    marks: [],
+  };
+  let storedRuns: SubRunRecord[] = [];
+  const storedInside = (id: string): Promise<InvocationInsideRead> => (id === 'inv_bad' ? Promise.reject(new Error('HTTP 500')) : Promise.resolve(inside(storedRuns)));
+  const readInside = vi.fn(storedInside);
+  function install(): void {
+    useSessionStore.setState({
+      client: {
+        ...createSpec003ApiClient('http://daemon.test'), getInvocationInside: readInside, getSessionTimeline: () => Promise.resolve(TIMELINE),
+        getSessionReplay: () => Promise.resolve({ frames: [
+          { seq: 1, at_utc_ms: at(0), kind: 'NodeState', round: 1, label: 'Running', node_id: AGENT, node_status: 'Running' },
+          { seq: 9, at_utc_ms: at(10), kind: 'NodeState', round: 1, label: 'Succeeded', node_id: AGENT, node_status: 'Succeeded' },
+        ] }),
+      },
+    });
+  }
+  const withRuns = (records: readonly InvocationRecord[], view: ReactElement): ReactElement => (
+    <div style={{ width: 1440, height: 900 }}><SessionInvocationContext value={{ onInspectInvocation: vi.fn(), invocations: records }}>{view}</SessionInvocationContext></div>
+  );
+  const metaOf = (id: string): string => screen.getByTestId(`timeline-sub-meta-${id}`).textContent ?? '';
+  beforeEach(() => {
+    watch = vi.fn((): (() => void) => vi.fn());
+    readInside.mockReset().mockImplementation(storedInside);
+    storedRuns = [];
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+    useRunTelemetryStore.setState({ watchInvocationInside: watch, insideByInvocationId: {}, liveInsideByInvocationId: {} });
+    install();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+    useRunTelemetryStore.setState({ watchInvocationInside: realWatch, insideByInvocationId: {}, liveInsideByInvocationId: {} });
+  });
+
+  it('unfolds a run\'s bar into one lane per sub-agent, two levels deep, the deeper ones counted, and moves the arrows with the lanes', async () => {
+    const { container } = render(withRuns([{ ...RECORD, sub_agent_count: 5 }], <TimelineView {...viewProps} />));
+    const arrow = await screen.findByTestId('timeline-arrow-th_1');
+    expect(arrow.style.height).toBe('41px');
+    expect(watch).not.toHaveBeenCalled();
+    const open = screen.getByTestId('timeline-sub-open-Architect:0');
+    expect(open.textContent).toBe('5');
+    expect(screen.queryByTestId('timeline-sub-open-Tester:0')).toBeNull();
+    fireEvent.click(open);
+    expect(watch).toHaveBeenCalledWith(SESSION_ID, INV);
+    expect(screen.getByTestId(`timeline-sub-note-${INV}`).textContent).toBe('Reading the sub-agents…');
+    setStore(ready(inside([
+      subRun('sr_a', { name: 'reader', mode: 'background', started_at_utc_ms: at(2), ended_at_utc_ms: at(5) }),
+      subRun('sr_b', { parent_sub_run_id: 'sr_a', depth: 2, kind: 'checker', state: 'stopped_with_run', started_at_utc_ms: at(3), ended_at_utc_ms: at(6) }),
+      subRun('sr_c', { parent_sub_run_id: 'sr_b', depth: 3 }),
+      subRun('sr_d', { parent_sub_run_id: 'sr_c', depth: 4 }),
+      subRun('sr_e', { name: 'writer', state: 'end_not_reported', started_at_utc_ms: at(4), ended_at_utc_ms: at(6) }),
+    ])));
+    const lanes = Array.from(container.querySelectorAll<HTMLElement>('[data-testid^="timeline-sub-sr_"]'));
+    expect(lanes.map((l) => [l.dataset['testid'], l.dataset['level']])).toEqual([['timeline-sub-sr_a', '1'], ['timeline-sub-sr_b', '2'], ['timeline-sub-sr_e', '1']]);
+    expect(screen.getByTestId('timeline-sub-mode-sr_a').textContent).toBe('Ran beside');
+    expect(screen.queryByTestId('timeline-sub-mode-sr_b')).toBeNull();
+    expect(metaOf('sr_a')).toBe(`Done · ${formatClockTime(at(2))}–${formatClockTime(at(5))}`);
+    expect(metaOf('sr_b')).toMatch(/^Stopped with its run · .+ · 2 more inside$/);
+    expect(metaOf('sr_e')).toMatch(/^End not reported · /);
+    expect(screen.getByTestId('timeline-sub-meta-sr_b').className).toContain('tabular-nums');
+    for (const id of ['sr_b', 'sr_e']) {
+      expect(screen.getByTestId(`timeline-sub-bar-${id}`).className).not.toContain('status-error');
+      expect(screen.getByTestId(`timeline-sub-${id}`).textContent).not.toContain('Failed');
+    }
+    // The Tester's row is now the fifth: the arrow reaches it across the three lanes.
+    expect(arrow.style.height).toBe(`${String(4 * 41)}px`);
+    expect(TOKEN_VIOLATION.test(container.innerHTML)).toBe(false);
+    fireEvent.click(open);
+    expect(container.querySelector('[data-testid^="timeline-sub-sr_"]')).toBeNull();
+    expect(arrow.style.height).toBe('41px');
+  });
+
+  it('draws a session from before tracing exactly as without sub-agents, reading nothing', async () => {
+    const draw = async (records: readonly InvocationRecord[]): Promise<string> => {
+      const { container } = render(withRuns(records, <TimelineView {...viewProps} />));
+      await screen.findByTestId('timeline-arrow-th_1');
+      const html = container.innerHTML;
+      cleanup();
+      return html;
+    };
+    const before = await draw([]);
+    expect(await draw([RECORD, { ...RECORD, id: 'inv_test', sub_agent_count: 0 }])).toBe(before);
+    expect(before).not.toContain('timeline-sub-');
+    expect(watch).not.toHaveBeenCalled();
+  });
+
+  it('replays the stored sub-agents in their stored order, with no live call, at three points in time', async () => {
+    storedRuns = [
+      subRun('sr_1', { name: 'reader', started_at_utc_ms: at(1), ended_at_utc_ms: at(5) }),
+      subRun('sr_2', { name: 'checker', state: 'stopped_with_run', started_at_utc_ms: at(1), ended_at_utc_ms: at(8) }),
+      subRun('sr_3', { name: 'writer', depth: 2, parent_sub_run_id: 'sr_1', state: 'end_not_reported', started_at_utc_ms: at(6), ended_at_utc_ms: at(9) }),
+    ];
+    const records: InvocationRecord[] = [
+      { ...RECORD, sub_agent_count: 3 }, { ...RECORD, id: 'inv_bad', agent_id: 'agt_rev', node_id: 'Reviewer', sub_agent_count: 1 },
+      { ...RECORD, id: 'inv_none', sub_agent_count: 0 }, { ...RECORD, id: 'inv_old' },
+    ];
+    const view = render(withRuns(records, <ReplayView {...viewProps} />));
+    await screen.findByTestId('replay-sub-failed-inv_bad');
+    const picture = (percent: number): string[] => {
+      fireEvent.change(screen.getByTestId('replay-scrubber'), { target: { value: String(percent) } });
+      return within(screen.getByTestId(`replay-sub-lane-${INV}`)).getAllByRole('listitem')
+        .map((li) => `${li.dataset['testid'] ?? ''}=${li.dataset['state'] ?? ''}:${li.textContent ?? ''}`);
+    };
+    await waitFor(() => { expect(picture(20)).toEqual(['replay-sub-sr_1=working:readerWorking', 'replay-sub-sr_2=working:checkerWorking']); });
+    expect(picture(70)).toEqual(['replay-sub-sr_1=done:readerDone', 'replay-sub-sr_2=working:checkerWorking', 'replay-sub-sr_3=working:writerWorking']);
+    const end = picture(100);
+    expect(end).toEqual(['replay-sub-sr_1=done:readerDone', 'replay-sub-sr_2=stopped_with_run:checkerStopped with its run', 'replay-sub-sr_3=end_not_reported:writerEnd not reported']);
+    expect(end.join(' ')).not.toContain('Failed');
+    expect(screen.getByTestId('replay-sub-lane-inv_bad').textContent).toBe('ReviewerThe sub-agents of this run could not be read.');
+    view.rerender(withRuns(records, <ReplayView {...viewProps} session={{ ...session, updated_at_utc_ms: at(11) }} />));
+    expect(readInside.mock.calls.map(([id]) => id)).toEqual([INV, 'inv_bad']);
+    expect(watch).not.toHaveBeenCalled();
+    expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('keeps at most four reads of stored sub-agents out at once', async () => {
+    const answers: Array<() => void> = [];
+    readInside.mockImplementation(() => new Promise((resolve) => { answers.push(() => { resolve(inside([])); }); }));
+    render(withRuns(['a', 'b', 'c', 'd', 'e'].map((id) => ({ ...RECORD, id: `inv_${id}`, sub_agent_count: 1 })), <ReplayView {...viewProps} />));
+    await waitFor(() => { expect(readInside).toHaveBeenCalledTimes(4); });
+    await act(async () => { answers[0]?.(); await Promise.resolve(); });
+    await waitFor(() => { expect(readInside).toHaveBeenCalledTimes(5); });
   });
 });
