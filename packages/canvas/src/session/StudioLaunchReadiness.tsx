@@ -85,7 +85,8 @@ export function StudioLaunchReadiness(props: {
   readonly agents: readonly AgentProfile[];
   readonly choices: CreateSessionRequest;
   readonly report: SessionPreflightReport | null;
-  readonly onGivenChange: (given: GivenValues | null) => void;
+  /** `typed`: the value was typed (not cleared), so the caller may wait before checking again. */
+  readonly onGivenChange: (given: GivenValues | null, typed: boolean) => void;
 }): ReactElement | null {
   const { flow, agents, choices, report, onGivenChange } = props;
   const harnesses = useAgentRosterStore((s) => s.harnesses);
@@ -107,7 +108,10 @@ export function StudioLaunchReadiness(props: {
               testId={id}
               value={choices.given_values?.[take.name] ?? ''}
               ariaDescribedBy={hint !== null ? `${id}-hint` : undefined}
-              onChange={(event): void => { onGivenChange(withGivenValue(choices.given_values, take.name, event.target.value)); }}
+              onChange={(event): void => {
+                const value = event.target.value;
+                onGivenChange(withGivenValue(choices.given_values, take.name, value), value.length > 0);
+              }}
             />
             {hint !== null ? <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription> : null}
           </Field>

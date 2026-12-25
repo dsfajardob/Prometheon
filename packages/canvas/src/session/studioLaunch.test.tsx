@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentProfile, AssetWay, AutoDisabledNode, FlowGraph, FlowNode, Project, SessionPreflightResponse } from '@prometheon/contracts';
 import { createSpec003ApiClient, parseSessionPreflightResponse, useSessionStore } from '@prometheon/domain';
-import { NewSessionModal } from './NewSessionModal';
+import { GIVEN_RECHECK_DELAY_MS, NewSessionModal } from './NewSessionModal';
 
 const OFF_SUMMARY = 'Its CLI cannot make pictures itself. The session runs without it.';
 const OFF_FIX = 'Choose a CLI that can make pictures for it.';
@@ -74,7 +74,7 @@ async function openStart(): Promise<string[]> {
 const startButton = (): HTMLElement => screen.getByTestId('new-session-submit');
 
 beforeEach(() => { window.innerWidth = 1440; window.innerHeight = 900; useSessionStore.getState().reset(); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
 
 describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
   it('reads given_values and auto_disabled_nodes, keeps them absent when not sent, and refuses an unknown reason', () => {
@@ -113,19 +113,29 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
     expect(screen.getByTestId('studio-launch-readiness').outerHTML).not.toMatch(/(bg|text|border)-(zinc|slate|gray|neutral|black|white)|transition-all|dark:|#[0-9a-fA-F]{3,8}\b/);
   });
 
-  it('checks the start again when a given value changes and holds Start while it reaches only makers that are off', async () => {
+  it('checks the start once typing pauses (never per letter), at once when cleared, and holds Start while it reaches only makers that are off', async () => {
     const checked = await openStart();
+    const way = (): HTMLElement => screen.getByTestId('new-session-given-way');
     const steps: ReadonlyArray<[string, boolean]> = [['all', false], ['picture', true], ['all', false]];
-    for (const [way, held] of steps) {
+    for (const [value, held] of steps) {
       const before = checked.length;
-      fireEvent.change(screen.getByTestId('new-session-given-way'), { target: { value: way } });
-      await waitFor(() => expect(checked.slice(before).some((b) => b.includes(`"given_values":{"way":"${way}"}`)), way).toBe(true));
-      await waitFor(() => expect(startButton(), way).toHaveProperty('disabled', held));
-      expect(screen.queryByTestId('studio-launch-blocked-s_make')?.textContent ?? null, way).toBe(held ? `${BLOCKED} Give other values.` : null);
-      expect(screen.queryByTestId('new-session-preflight-routed_only_disabled'), way).toBeNull();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      for (let n = 1; n <= value.length; n += 1) fireEvent.change(way(), { target: { value: value.slice(0, n) } });
+      await vi.advanceTimersByTimeAsync(GIVEN_RECHECK_DELAY_MS - 1);
+      expect(checked.length, value).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(checked.slice(before), value).toEqual([expect.stringContaining(`"given_values":{"way":"${value}"}`)]);
+      vi.useRealTimers();
+      await waitFor(() => expect(startButton(), value).toHaveProperty('disabled', held));
+      expect(screen.queryByTestId('studio-launch-blocked-s_make')?.textContent ?? null, value).toBe(held ? `${BLOCKED} Give other values.` : null);
+      expect(screen.queryByTestId('new-session-preflight-routed_only_disabled'), value).toBeNull();
     }
-    // Clearing the value gives nothing: every route runs.
-    fireEvent.change(screen.getByTestId('new-session-given-way'), { target: { value: '' } });
-    await waitFor(() => expect(checked.at(-1)).toContain('"given_values":null'));
+    // Clearing the value gives nothing (every route runs) and checks at once, with no wait.
+    const before = checked.length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.change(way(), { target: { value: '' } });
+    expect(checked.slice(before)).toEqual([expect.stringContaining('"given_values":null')]);
+    vi.useRealTimers();
+    await waitFor(() => expect(startButton()).toHaveProperty('disabled', false));
   });
 });
