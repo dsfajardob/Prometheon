@@ -113,6 +113,7 @@ import { CardReviewPanel } from './CardReviewPanel';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
+import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -354,6 +355,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const storeSpecs = useProjectStore((state) => state.specs);
   const [fetchedSpecs, setFetchedSpecs] = useState<readonly ProjectSpecSummary[]>([]);
   const effectiveClient = spec003Client ?? sessionClient;
+  const isChildSession = session.child_of != null;
   const effectiveProjects = projects ?? storeProjects;
 
   useEffect(() => {
@@ -707,6 +709,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
     >
+      <SessionTreeBreadcrumb session={session} client={effectiveClient} />
       {/* Row 1: Session header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -851,6 +854,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
           />
 
+          {/* A session inside never delivers: the flow step that runs it folds its work into the parent. */}
+          {isChildSession ? (
+            <span data-testid="session-delivered-by-parent" className="inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
+              <GitBranch className="size-3.5" aria-hidden="true" />
+              Delivered by its parent step
+            </span>
+          ) : (
           <Popover open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
             <PopoverTrigger
               testId="session-delivery-trigger"
@@ -953,6 +963,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </div>
             </PopoverContent>
           </Popover>
+          )}
 
           {(sessionEnded || repeats) && !canMakeTrigger ? null : (
             <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
@@ -1007,7 +1018,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
-      <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />
+      {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />}
 
       <SessionPauseBanner
         session={session}

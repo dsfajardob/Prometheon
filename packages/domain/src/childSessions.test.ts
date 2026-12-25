@@ -66,18 +66,19 @@ describe('child sessions in the session client', () => {
       top_session_id: 'ses_top', waiting_count: 1, cards_count: 2, tokens: { input_tokens: 20, output_tokens: 10 }, active_ms: 2000,
       rows: [row('ses_top', 0), row('ses_kid', 1, { parent_session_id: 'ses_top', parent_node_id: 'art', attempt: 2, flow_id: 'flw_art', waiting_count: 1 })],
     };
-    const answers = [[makeSession({ id: 'ses_top' })], [], tree, null, { ...tree, rows: [{ ...row('ses_x', 0), status: 'Sleeping' }] }];
-    const fetchMock = vi.fn((_url: string, _init: RequestInit) => {
+    const again = makeSession({ id: 'ses_kid_2' });
+    const answers = [[makeSession({ id: 'ses_top' })], [], tree, again, { ...tree, rows: [{ ...row('ses_x', 0), status: 'Sleeping' }] }];
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
       const answer = answers.shift();
-      return Promise.resolve(answer === null ? new Response(null, { status: 202 }) : new Response(JSON.stringify(answer)));
+      return Promise.resolve(new Response(JSON.stringify(answer), { status: init.method === 'POST' ? 202 : 200 }));
     });
     vi.stubGlobal('fetch', fetchMock);
     const client = createSpec003ApiClient('http://127.0.0.1:4321');
     expect((await client.listSessions('prj 1', { top: true })).map((s) => s.id)).toEqual(['ses_top']);
     expect(await client.listSessions()).toEqual([]);
-    expect(await client.getSessionTree?.('ses_kid')).toEqual(tree);
-    await client.restartSubFlow?.('ses_top', 'art');
-    await expect(client.getSessionTree?.('ses_x')).rejects.toThrow(/SessionTreeResponse\.rows\[0\]\.status/);
+    expect(await client.getSessionTree('ses_kid')).toEqual(tree);
+    expect((await client.restartSubFlow('ses_top', 'art')).id).toBe('ses_kid_2');
+    await expect(client.getSessionTree('ses_x')).rejects.toThrow(/SessionTreeResponse\.rows\[0\]\.status/);
     expect(fetchMock.mock.calls.map(([url, init]) => `${init.method ?? ''} ${url}`)).toEqual([
       'GET http://127.0.0.1:4321/api/sessions?project_id=prj%201&top=true',
       'GET http://127.0.0.1:4321/api/sessions',
