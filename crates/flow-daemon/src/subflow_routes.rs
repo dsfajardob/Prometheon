@@ -20,6 +20,7 @@ use axum::{
 use flow_contracts::{
     CardExecutionState, ChildSessionLink, FieldValidationError, NodeId, RunKeyScope, Session,
     SessionCheckpoint, SessionId, SessionTreeResponse, TokenUsage, TurnStatus, now_utc_ms,
+    session_runtime::HeldBreakpoint,
 };
 use flow_engine::session_engine::tree::{
     SessionTreeCounts, build_session_tree_rows, subflow_terminal_action,
@@ -65,20 +66,30 @@ async fn get_session_tree(
             .child_of
             .map_or(session.id, |link| link.top_session_id);
         let tree = db.session_tree(&top, project).await?;
-        let holds = held.undecided();
-        let mut counts = BTreeMap::new();
-        for one in &tree {
-            let held = holds.iter().filter(|h| h.held.session_id == one.id).count();
-            let held = u32::try_from(held).unwrap_or(u32::MAX);
-            let waiting = db.count_waiting(one).await?.saturating_add(held);
-            counts.insert(one.id.clone(), own_counts(one, waiting));
-        }
+        let counts = tree_counts(db, &tree, &held.undecided()).await?;
         Ok(Some(build_session_tree_rows(&top, &tree, &counts)))
     });
     let tree = found.await?;
     Ok(Json(
         tree.into_write_result(format!("Session '{sid}' not found"))?,
     ))
+}
+
+/// Each session of `tree` with its own numbers, its waits counted with the breakpoints held
+/// on it (of `holds`). Reads only.
+pub(crate) async fn tree_counts(
+    db: &WorkspaceDb,
+    tree: &[Session],
+    holds: &[HeldBreakpoint],
+) -> Result<BTreeMap<SessionId, SessionTreeCounts>, DaemonError> {
+    let mut counts = BTreeMap::new();
+    for one in tree {
+        let held = holds.iter().filter(|h| h.held.session_id == one.id).count();
+        let held = u32::try_from(held).unwrap_or(u32::MAX);
+        let waiting = db.count_waiting(one).await?.saturating_add(held);
+        counts.insert(one.id.clone(), own_counts(one, waiting));
+    }
+    Ok(counts)
 }
 
 /// One session's own numbers in its tree: `waiting` as read, its cards, and its turns' tokens
