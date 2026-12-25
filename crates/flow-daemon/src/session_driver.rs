@@ -5862,7 +5862,8 @@ impl Driver {
                 let mut unread = None;
                 let moved = match moved.await {
                     Ok(moved) if kind == OutputKind::Code => {
-                        let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        let mut ev =
+                            unit_git(&delivery, &branch, &details, (&self.graph, in_step)).await;
                         if let Ok(g) = ev.as_mut()
                             && key.attempt > NonZeroU32::MIN
                             && unit_card_id.is_some()
@@ -11564,13 +11565,18 @@ async fn move_unit_branch(
 /// The Git evidence of a code step's unit once its run's work is on the unit branch: its
 /// commits when the branch changed anything since the run started, and a clean tree when no
 /// node of the step left changes uncommitted (its checkpoint committed none for it). A code
-/// agent that cannot run a shell had its changes committed when it handed them in.
+/// agent that cannot run a shell had its changes committed when it handed them in. A flow
+/// step's `workspace` is no checkpoint but the head of its child's branch, the work the child
+/// delivered from its own base (and checked at its handover): it is never read as leftovers.
 async fn unit_git(
     delivery: &GitDeliveryDriver,
     unit: &UnitBranch,
     details: &RunDetailsResponse,
-    in_step: impl Fn(&NodeId) -> bool,
+    (graph, in_step): (&FlowGraph, impl Fn(&NodeId) -> bool),
 ) -> Result<flow_contracts::GitEvidence, String> {
+    let flow_step = |id: &NodeId| {
+        (graph.nodes.iter()).any(|n| &n.id == id && matches!(n.kind, NodeKind::SubFlow { .. }))
+    };
     let (repo, head) = (&unit.repo, format!("refs/heads/{}", unit.name));
     let changed = git_text(repo, &["diff", "--quiet", &unit.base, &head])
         .await
@@ -11579,7 +11585,9 @@ async fn unit_git(
     let count = git_text(repo, &["rev-list", "--count", &range]).await?;
     let mut tree_clean = true;
     let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
-    for node in details.nodes.iter().filter(|n| in_step(&n.node_id)) {
+    let checkpoints =
+        (details.nodes.iter()).filter(|n| in_step(&n.node_id) && !flow_step(&n.node_id));
+    for node in checkpoints {
         if let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace)
             && !snap.commit_sha.is_empty()
         {
@@ -12856,7 +12864,7 @@ mod merge_tests {
     use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
     use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 
-    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch};
+    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch, unit_git};
 
     type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -13051,6 +13059,71 @@ mod merge_tests {
                 assert_eq!(note, None);
                 assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
             }
+        }
+        Ok(())
+    }
+
+    /// A flow step's head (the child's delivered commit, its tree unlike its parent's) is the
+    /// step's work, never changes left uncommitted; the same commit as an agent's checkpoint is.
+    #[tokio::test]
+    async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?;
+        let card = "prometheon/card-t-G";
+        std::fs::write(repo.join("README.md"), "# Hop\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "base"],
+            &["switch", "-q", "-c", card],
+        ] {
+            git(&repo, args)?;
+        }
+        let base = git(&repo, &["rev-parse", "HEAD"])?;
+        std::fs::write(repo.join("hop.js"), "// hop\n")?;
+        git(&repo, &["add", "-A"])?;
+        git(&repo, &["commit", "-q", "-m", "Hop"])?;
+        let head = git(&repo, &["rev-parse", "HEAD"])?;
+        let unit = UnitBranch {
+            repo: repo.clone(),
+            name: card.to_owned(),
+            base,
+            worktree: None,
+            folder_id: "fld".to_owned(),
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+        for (kind, clean) in [
+            (
+                serde_json::json!({"SubFlow": {"flow_id": "flw_game", "output_kind": "Code"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"Agent": {"agent_id": "agt_x", "output_globs": []}}),
+                false,
+            ),
+        ] {
+            let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+                "id": "g", "name": "g", "description": "", "edges": [],
+                "nodes": [{"id": "game", "label": "Game", "position": {"x": 0.0, "y": 0.0},
+                    "kind": kind, "inputs": [], "outputs": []}],
+            }))?;
+            let ws = serde_json::json!({"Workspace": {"repo_root": repo, "commit_sha": head,
+                "hidden_ref": "", "diff_asset": null}});
+            let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded", "started_at_ms": 0,
+                    "finished_at_ms": null, "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [{"node_id": "game", "status": "Succeeded", "iteration": 1,
+                    "token_usage": {"input_tokens": 0, "output_tokens": 0}, "quota_status": "Healthy",
+                    "break_reason": null, "outputs": {"workspace": ws}, "log_asset": null, "error": null}],
+            }))?;
+            let got = unit_git(&driver, &unit, &details, (&graph, |_: &_| true)).await?;
+            assert_eq!(
+                (got.commits_after_start, got.tree_clean),
+                (1, clean),
+                "{graph:?}"
+            );
         }
         Ok(())
     }

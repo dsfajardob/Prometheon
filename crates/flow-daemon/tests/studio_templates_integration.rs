@@ -581,7 +581,6 @@ async fn tool_assets_makes_a_model_and_a_sprite_through_the_library_tools() -> T
 /// (5) Game dev hands its `template` and `code` art cards each to a child Image assets session on
 /// the card's branch; QA sends the template card back once, and both of its children stay.
 #[tokio::test]
-#[ignore = "STUDIO-05B: an Image assets child in Game dev's Code slot fails its handover ('The agent made no commit'): asset workers' kept files are never committed, so the art never reaches the card branch"]
 async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_send_back()
 -> TestResult {
     let b = bench().await?;
@@ -644,7 +643,7 @@ async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_s
 /// (3) Game studio makes the art, builds the game in the `game` folder and writes its launch copy
 /// in the `site` folder: each folder's session branch holds its part, neither checkout is touched.
 #[tokio::test]
-#[ignore = "STUDIO-05B: Game studio's Code flow step fails ('Uncommitted changes are left in the working folder'): unit_git (session_driver.rs:11586) reads the step's workspace output, the child's branch head, as a checkpoint commit (left_uncommitted: its tree differs from its parent's)"]
+#[ignore = "fix/studio-handover (C): a run has a worktree of the primary folder only; its prompt names the writable `site` folder at the person's checkout, so the Copywriter writes launch.md there and its Code step makes no commit. Needs a decision: where a run's worktree of another folder lives, how its work reaches that folder's branch, how a flow step hands back more than one head"]
 async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> TestResult {
     let b = bench().await?;
     let folders: Vec<Value> = (b.project["linked_folders"].as_array().into_iter().flatten())
@@ -689,7 +688,7 @@ async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> 
 /// (4) Game studio loop runs Game studio again while it leaves points open: pass 1 leaves a card
 /// for later open and loops back, pass 2 leaves none and the loop ends (at most two passes).
 #[tokio::test]
-#[ignore = "STUDIO-05B: each pass is a Game studio, whose Code flow step fails as in (3)"]
+#[ignore = "fix/studio-handover (C): each pass is a Game studio, whose Launch step writes into the person's `site` checkout as in (3). Also seen: pass 1 builds its `later` card G-2, whose src/hop.js (the fake writes its pid) conflicts with G-1's, so Game dev waits for the person"]
 async fn game_studio_loop_runs_again_for_its_open_points_and_ends_on_pass_two() -> TestResult {
     let b = bench().await?;
     let folders = b.project["linked_folders"].as_array().into_iter().flatten();
@@ -724,31 +723,70 @@ async fn game_studio_loop_runs_again_for_its_open_points_and_ends_on_pass_two() 
     Ok(())
 }
 
-/// Game studio's Art step alone: an Asset flow step takes as its output the file its Image
-/// assets child's asset worker kept, though no output glob caught one.
-#[tokio::test]
-async fn an_asset_flow_step_takes_the_file_its_childs_asset_worker_kept() -> TestResult {
+/// Saves Game studio's first `steps` steps (their flow steps and the `edges` first connections)
+/// as the flow `id`, with no returns.
+async fn game_studio_part(b: &Bench, id: &str, steps: usize, edges: usize) -> TestResult {
     use flow_contracts::FlowEngineBackend;
-    let b = bench().await?;
     let shipped =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/flows/tpl_game_studio.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(shipped)?)?;
-    for key in ["turns", "subflow_nodes", "connections"] {
-        config[key] = json!([config[key][0].clone()]);
+    for (key, keep) in [
+        ("turns", steps),
+        ("subflow_nodes", steps),
+        ("connections", edges),
+    ] {
+        let all = config[key].as_array().cloned().unwrap_or_default();
+        config[key] = json!(all.into_iter().take(keep).collect::<Vec<_>>());
     }
-    config["flow_id"] = json!("flw_art_step");
+    config["flow_id"] = json!(id);
     config["is_template"] = json!(false);
     config["interface"]["returns"] = json!([]);
     let config: flow_contracts::FlowConfigFile = serde_json::from_value(config)?;
     let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
-    let (status, body) = send(
-        &b.d,
-        Method::POST,
-        "/api/flows",
-        serde_json::to_value(graph)?,
-    )
-    .await?;
+    let graph = serde_json::to_value(graph)?;
+    let (status, body) = send(&b.d, Method::POST, "/api/flows", graph).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok(())
+}
+
+/// Game studio's Art and Game steps: the Code flow step's output is the head of its Game dev
+/// child's branch, the work it delivered, never read as changes left uncommitted (B). The game's
+/// session branch holds it and the person's checkout is untouched.
+#[tokio::test]
+async fn a_code_flow_step_delivers_its_childs_branch_head_as_its_work() -> TestResult {
+    let b = bench().await?;
+    let folders = b.project["linked_folders"].as_array().into_iter().flatten();
+    let game = (folders.into_iter().find(|f| f["is_primary_output"] == true)).ok_or("no game")?;
+    let card = json!({"code": "G-1", "title": "Hop", "brief": "One hop.", "tags": ["game"], "size": "S", "folder_id": game["id"]});
+    b.plan(json!({"cards": [card]}))?;
+    game_studio_part(&b, "flw_art_game", 2, 3).await?;
+    let s = b
+        .run(b.start("flw_art_game", json!({"way": "template"})))
+        .await?;
+    assert_eq!(s["status"], "Completed", "{}", said(&s));
+    let bindings = s["folder_bindings"].as_array().into_iter().flatten();
+    let bound = (bindings.into_iter().find(|f| f["folder_id"] == game["id"])).ok_or("not bound")?;
+    let branch = bound["session_branch"]
+        .as_str()
+        .ok_or("no session branch")?;
+    for file in ["src/hop.js", "assets/template/badge.svg"] {
+        git(&b.game, &["cat-file", "-e", &format!("{branch}:{file}")])?;
+    }
+    assert_eq!(git(&b.game, &["status", "--porcelain"])?, "");
+    assert_eq!(
+        git(&b.game, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        "main"
+    );
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// Game studio's Art step alone: an Asset flow step takes as its output the file its Image
+/// assets child's asset worker kept, though no output glob caught one.
+#[tokio::test]
+async fn an_asset_flow_step_takes_the_file_its_childs_asset_worker_kept() -> TestResult {
+    let b = bench().await?;
+    game_studio_part(&b, "flw_art_step", 1, 1).await?;
     let s = b
         .run(b.start("flw_art_step", json!({"way": "template"})))
         .await?;

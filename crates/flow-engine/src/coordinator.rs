@@ -3065,8 +3065,10 @@ impl SchedulerState {
 // ---------------------------------------------------------------------------
 
 /// Pure computation of the terminal published branches for a succeeded Git run: selects the last
-/// snapshot of every agent/harness node, code node that writes code and flow step (the head of
-/// its child session's branch) whose `workspace` output no other executed node consumes,
+/// snapshot of every agent/harness node, code node that writes into its folder (whatever it
+/// outputs: its checkpoint holds the work it was handed, so the work of an asset worker before
+/// it travels on) and flow step (the head of its child session's branch) whose `workspace`
+/// output no other executed node consumes,
 /// naming the branch `prometheon/run-<first8>` when there is one such node and
 /// `prometheon/run-<first8>/<node_id>` when there are several.
 #[must_use]
@@ -3086,7 +3088,6 @@ pub fn compute_result_branches(
                     | NodeKind::SubFlow { .. }
                     | NodeKind::Code {
                         writes_code: true,
-                        output_kind: flow_contracts::OutputKind::Code,
                         ..
                     }
             )
@@ -7181,6 +7182,70 @@ mod tests {
             };
             self.0.execute(req.with_run_key(Some(key))).await
         }
+    }
+
+    /// An asset worker's checkpoint that a code node writing into the folder takes in (with a
+    /// text output, as the SVG-to-PNG step) travels on in the code node's: it is never lost.
+    #[test]
+    fn a_writing_code_node_of_any_output_carries_the_work_it_was_handed() {
+        let render = NodeKind::Code {
+            language: flow_contracts::CodeLanguage::Shell,
+            script: "true".to_owned(),
+            output_kind: flow_contracts::OutputKind::Text,
+            writes_code: true,
+            timeout_secs: 60,
+            env_names: Vec::new(),
+            reviewed: true,
+            data_fields: None,
+        };
+        let ws = ports::HARNESS_OUT_WORKSPACE;
+        let graph = FlowGraph {
+            id: FlowId::from("assets"),
+            name: "Assets".to_owned(),
+            description: String::new(),
+            nodes: vec![make_harness("maker"), make_node("render", render)],
+            edges: vec![make_edge(
+                "e_ws",
+                "maker",
+                ws,
+                "render",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            )],
+            ui_meta: None,
+        };
+        let snap = |id: &str, commit: &str| {
+            let outputs = BTreeMap::from([(
+                PortId::from(ws),
+                FlowValue::Workspace(GitSnapshot {
+                    repo_root: PathBuf::from("/ws"),
+                    commit_sha: commit.to_owned(),
+                    hidden_ref: format!("refs/flows/run/{id}/iter_1"),
+                    diff_asset: None,
+                }),
+            )]);
+            let snapshot = NodeExecutionSnapshot {
+                node_id: NodeId::from(id),
+                status: NodeRunStatus::Succeeded,
+                iteration: 1,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Healthy,
+                break_reason: None,
+                outputs,
+                log_asset: None,
+                error: None,
+                composed_prompt: None,
+            };
+            (NodeId::from(id), snapshot)
+        };
+        let nodes = BTreeMap::from([snap("maker", "maker_1"), snap("render", "render_1")]);
+        let got = compute_result_branches(&RunId::from("run-assets-01"), &graph, &nodes);
+        let want = RunResultBranch {
+            node_id: NodeId::from("render"),
+            branch: "prometheon/run-run-asse".to_owned(),
+            commit: "render_1".to_owned(),
+        };
+        assert_eq!(got, [want]);
     }
 
     /// A flow step is one more executor: its child's head is published like an agent's work,
