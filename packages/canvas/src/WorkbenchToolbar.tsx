@@ -23,6 +23,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FoldVertical,
   History,
   Layers,
   Maximize2,
@@ -35,6 +36,7 @@ import {
   Repeat,
   Save,
   Square,
+  UnfoldVertical,
   Undo2,
 } from 'lucide-react';
 
@@ -70,6 +72,9 @@ export interface WorkbenchToolbarProps {
   readonly canGroupAsLoop?: boolean | undefined;
   readonly onGroupAsLoop?: (() => void) | undefined;
   readonly onFitView?: (() => void) | undefined;
+  /** Open and fold every flow drawn inside a flow step; left out when the flow has none. */
+  readonly onOpenAllFrames?: (() => void) | undefined;
+  readonly onFoldAllFrames?: (() => void) | undefined;
   readonly hideTalkLines?: boolean | undefined;
   readonly onToggleHideTalkLines?: (() => void) | undefined;
   readonly runFolderAction?: ReactNode | undefined;
@@ -204,6 +209,8 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     canGroupAsLoop = false,
     onGroupAsLoop,
     onFitView,
+    onOpenAllFrames,
+    onFoldAllFrames,
     hideTalkLines = false,
     onToggleHideTalkLines,
     runFolderAction,
@@ -328,6 +335,18 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               <Maximize2 aria-hidden="true" />
               <span>Fit</span>
             </Button>
+            {onOpenAllFrames !== undefined && onFoldAllFrames !== undefined ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={onOpenAllFrames} title="Open every flow inside this one" testId="toolbar-open-all-frames">
+                  <UnfoldVertical aria-hidden="true" />
+                  <span>Open all</span>
+                </Button>
+                <Button variant="ghost" size="sm" onClick={onFoldAllFrames} title="Fold every flow inside this one" testId="toolbar-fold-all-frames">
+                  <FoldVertical aria-hidden="true" />
+                  <span>Fold all</span>
+                </Button>
+              </>
+            ) : null}
             <Button variant={hideTalkLines ? 'ghost' : 'secondary'} size="sm" ariaPressed={hideTalkLines} disabled={onToggleHideTalkLines === undefined} onClick={onToggleHideTalkLines} title={hideTalkLines ? 'Show talk lines' : 'Hide talk lines'} testId="toolbar-toggle-talk-lines">
               {hideTalkLines ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
               <span>Talk lines</span>

@@ -30,13 +30,14 @@ import type {
 import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, useAppSettingsStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
+  ExpandedPipeline,
   FlowStepOutputSpec,
   LoopExecutionGroup,
   NodePositionUpdate,
   TurnContainerLayout,
 } from '@prometheon/domain';
-import { LoopPackageContainer, TurnGroupContainer, resolveZoomDetailTier } from '@prometheon/nodes';
-import type { ZoomDetailTier } from '@prometheon/nodes';
+import { LoopPackageContainer, SubFlowFrameFlowNodeView, SubFlowInnerFlowNodeView, TurnGroupContainer, resolveZoomDetailTier } from '@prometheon/nodes';
+import type { SubFlowFrameFlowNode, SubFlowInnerFlowNode, ZoomDetailTier } from '@prometheon/nodes';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -122,6 +123,8 @@ import {
   parseFlowPaletteDropPayload,
 } from './flows/paletteHelpers';
 import { useStepHoverStore } from './flows/stepHoverStore';
+import { useExpandedCanvasLayer } from './flows/useExpandedPipeline';
+import type { OpenSubflow } from './flows/useExpandedPipeline';
 import { motionDuration } from './settings/applySettings';
 
 export type FlowCanvasHeatMode = 'none' | 'tokens' | 'iterations';
@@ -288,7 +291,9 @@ export type PrometheonFlowNode =
   | PrometheonLoopPackageFlowNode
   | PrometheonTurnGroupFlowNode
   | PrometheonInputsGroupFlowNode
-  | PrometheonVisualLoopRouterFlowNode;
+  | PrometheonVisualLoopRouterFlowNode
+  | SubFlowFrameFlowNode
+  | SubFlowInnerFlowNode;
 
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
@@ -316,6 +321,9 @@ export interface FlowCanvasProps {
   readonly onSelectedNodeIdsChange?:
     | ((nodeIds: readonly NodeId[]) => void)
     | undefined;
+  /** The flows its flow steps run, drawn open inside them (`useExpandedPipeline`). */
+  readonly expandedPipeline?: ExpandedPipeline | null | undefined;
+  readonly onOpenSubflow?: OpenSubflow | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
@@ -1870,6 +1878,8 @@ const NODE_TYPES: NodeTypes = {
   'prometheon-turn-group': PrometheonTurnGroupNode,
   'prometheon-inputs-group': PrometheonInputsGroupNode,
   'prometheon-visual-loop-router': PrometheonVisualLoopRouterNode,
+  'prometheon-subflow-frame': SubFlowFrameFlowNodeView,
+  'prometheon-subflow-inner': SubFlowInnerFlowNodeView,
 };
 
 function allocateLoopStepNodeId(existingNodes: readonly FlowNode[]): NodeId {
@@ -4587,6 +4597,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onToggleHideTalkLines,
     fitViewSignal,
     onSelectedNodeIdsChange,
+    expandedPipeline = null,
+    onOpenSubflow,
   } = props;
   const isLiveMode = mode === 'live';
 
@@ -5412,20 +5424,21 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ReadonlyMap<string, { readonly width: number; readonly height: number }>
   >(() => new Map());
 
+  const expandedLayer = useExpandedCanvasLayer(expandedPipeline, registry, zoomTier, onOpenSubflow);
   const rfNodes = useMemo<PrometheonFlowNode[]>(
     () =>
-      topology.rfNodes.map((node) => {
+      expandedLayer.nodes(topology.rfNodes).map((node) => {
         const size = measuredNodeSizes.get(node.id);
         return size === undefined
           ? node
           : { ...node, measured: { width: size.width, height: size.height } };
       }),
-    [topology, measuredNodeSizes],
+    [expandedLayer, topology, measuredNodeSizes],
   );
 
   const rfEdges = useMemo<Edge[]>(
-    () => [...topology.rfEdges],
-    [topology],
+    () => expandedLayer.edges(topology.rfEdges),
+    [expandedLayer, topology],
   );
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
@@ -7302,6 +7315,8 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         onToggleHideTalkLines={props.onToggleHideTalkLines}
         fitViewSignal={props.fitViewSignal}
         onSelectedNodeIdsChange={props.onSelectedNodeIdsChange}
+        expandedPipeline={props.expandedPipeline}
+        onOpenSubflow={props.onOpenSubflow}
       />
     </ReactFlowProvider>
   );
