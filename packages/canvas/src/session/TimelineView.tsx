@@ -1,10 +1,11 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   RunOverrideAudit,
   RunOverrideKind,
   Session,
   SessionEvent,
+  SessionId,
   SessionTimelineResponse,
   SessionViewProps,
   TimelineMark,
@@ -170,6 +171,74 @@ function getSpanPresentation(kind: TimelineSpanKind): {
   }
 }
 
+/** The least time between two reads of the timeline while the session keeps changing. */
+const TIMELINE_REREAD_GAP_MS = 1_000;
+
+/**
+ * The server's timeline of a session, read again whenever `version` changes. The session is
+ * saved often, so the reads are coalesced: one at a time, at most one more waiting behind it,
+ * and no more than one a second.
+ */
+function useServerTimeline(
+  load: ((sessionId: SessionId) => Promise<SessionTimelineResponse>) | undefined,
+  sessionId: SessionId,
+  version: number,
+): SessionTimelineResponse | null {
+  const [server, setServer] = useState<{ readonly sessionId: SessionId; readonly timeline: SessionTimelineResponse } | null>(null);
+  const ask = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    let inFlight = false;
+    let waiting = false;
+    let lastReadAt = Number.NEGATIVE_INFINITY;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const read = (): void => {
+      inFlight = true;
+      lastReadAt = Date.now();
+      load(sessionId)
+        .then(
+          (timeline) => { if (live) setServer({ sessionId, timeline }); },
+          () => { /* The stored spans stay on screen. */ },
+        )
+        .finally(() => {
+          inFlight = false;
+          if (live && waiting) {
+            waiting = false;
+            request();
+          }
+        });
+    };
+    const request = (): void => {
+      if (inFlight) {
+        waiting = true;
+        return;
+      }
+      if (timer !== null) return;
+      const wait = lastReadAt + TIMELINE_REREAD_GAP_MS - Date.now();
+      if (wait <= 0) {
+        read();
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        request();
+      }, wait);
+    };
+    ask.current = request;
+    return (): void => {
+      live = false;
+      ask.current = null;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [load, sessionId]);
+  useEffect(() => {
+    ask.current?.();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again whenever the session changes
+  }, [load, sessionId, version]);
+  return server?.sessionId === sessionId ? server.timeline : null;
+}
+
 export function TimelineView(props: SessionViewProps): ReactElement {
   const { session, onSelectTurn, onOpenView } = props;
   const [zoomIndex, setZoomIndex] = useState<number>(1);
@@ -179,18 +248,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   const [hoveredSpanId, setHoveredSpanId] = useState<string | null>(null);
   const invocations = useContext(SessionInvocationContext);
   const loadTimeline = useSessionStore((s) => s.client)?.getSessionTimeline;
-  const [server, setServer] = useState<{ readonly sessionId: string; readonly timeline: SessionTimelineResponse } | null>(null);
-  useEffect(() => {
-    if (loadTimeline === undefined) return undefined;
-    let live = true;
-    loadTimeline(session.id).then(
-      (timeline) => { if (live) setServer({ sessionId: session.id, timeline }); },
-      () => { /* The stored spans stay on screen. */ },
-    );
-    return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again whenever the session changes
-  }, [loadTimeline, session.id, session.updated_at_utc_ms]);
-  const serverTimeline = server?.sessionId === session.id ? server.timeline : null;
+  const serverTimeline = useServerTimeline(loadTimeline, session.id, session.updated_at_utc_ms);
   const spans = useMemo(() => displaySpans(session, serverTimeline), [session, serverTimeline]);
   const openSpan = (span: DisplaySpan): void => {
     setSelectedSpan(span);

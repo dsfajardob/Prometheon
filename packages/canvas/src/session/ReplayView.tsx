@@ -233,8 +233,9 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {stored.roundLines.length > 0 ? (
             <ol className="col-span-3 space-y-0.5 border-t border-border pt-2 text-muted-foreground">
               {stored.roundLines.map((frame) => (
-                <li key={frame.seq} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
-                  {`Round ${String(frame.round)} · ${frame.label}${frame.round_summary != null ? ` · ${String(frame.round_summary.outputs)} outputs` : ''}`}
+                // One line per round, and every such line has no stored event of its own (seq 0).
+                <li key={frame.round} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
+                  {`Round ${String(frame.round)}${frame.label !== '' ? ` · ${frame.label}` : ''}${frame.round_summary != null ? ` · ${String(frame.round_summary.outputs)} outputs` : ''}`}
                 </li>
               ))}
             </ol>

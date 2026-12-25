@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactElement } from 'react';
 import type { ReplayFrame, SessionTimelineResponse, SessionViewProps } from '@prometheon/contracts';
 import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
@@ -120,6 +121,45 @@ describe('Timeline and Replay (1440x900)', () => {
     expect(screen.getByTestId('replay-value-4').textContent).toBe('code: 3 files');
     // Zero executions: the replay only reads; nothing was sent to the daemon besides reads.
     expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
+  });
+
+  it('coalesces re-reads of the timeline while the session keeps saving, and stays live', async () => {
+    vi.useFakeTimers();
+    const answers: Array<(timeline: SessionTimelineResponse) => void> = [];
+    const timeline = vi.fn(() => new Promise<SessionTimelineResponse>((resolve) => { answers.push(resolve); }));
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionTimeline: timeline } });
+    const view = (savedAt: number): ReactElement => <TimelineView {...viewProps} session={{ ...session, updated_at_utc_ms: savedAt }} />;
+    const { rerender } = render(view(T0 + 10_000));
+    for (let save = 1; save <= 6; save += 1) rerender(view(T0 + 10_000 + save));
+    expect(timeline).toHaveBeenCalledTimes(1);
+
+    // The first read answers; the saves made meanwhile wait for one second and then read once.
+    await act(async () => { answers[0]?.(TIMELINE); await vi.advanceTimersByTimeAsync(0); });
+    expect(timeline).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(timeline).toHaveBeenCalledTimes(2);
+    await act(async () => { answers[1]?.(TIMELINE); await vi.advanceTimersByTimeAsync(5_000); });
+    expect(timeline).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('timeline-arrow-th_1')).toBeTruthy();
+
+    // A later save reads again at once.
+    rerender(view(T0 + 20_000));
+    expect(timeline).toHaveBeenCalledTimes(3);
+  });
+
+  it('plays two summarized rounds as two lines that each name their round once', async () => {
+    const lines = [
+      frame(0, 0, { kind: 'RoundLine', round: 1, label: '', round_summary: { outputs: 2, output_bytes: 1 } }),
+      frame(0, 1, { kind: 'RoundLine', round: 2, label: '', round_summary: { outputs: 3, output_bytes: 1 } }),
+    ];
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionReplay: vi.fn(() => Promise.resolve({ frames: lines })) } });
+    const errors = vi.spyOn(console, 'error').mockImplementation(noop);
+    render(<ReplayView {...viewProps} />);
+    await screen.findByTestId('replay-stored');
+    fireEvent.change(screen.getByTestId('replay-scrubber'), { target: { value: '100' } });
+    expect(['1', '2'].map((round) => screen.getByTestId(`replay-round-line-${round}`).textContent)).toEqual(['Round 1 · 2 outputs', 'Round 2 · 3 outputs']);
+    expect(errors.mock.calls.filter((call) => call.some((part) => String(part).includes('same key')))).toEqual([]);
+    errors.mockRestore();
   });
 
   it('keeps every node, card and value of the frames up to a moment', () => {

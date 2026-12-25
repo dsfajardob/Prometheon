@@ -273,18 +273,18 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 }
             }
             EventPayload::Run(_) => {}
-            EventPayload::Session(session) => match Some(session) {
-                Some(SessionEvent::InvocationStarted { .. }) => started.push((event, session)),
-                Some(SessionEvent::InvocationFinished { invocation_id, .. }) => {
+            EventPayload::Session(session) => match session {
+                SessionEvent::InvocationStarted { .. } => started.push((event, session)),
+                SessionEvent::InvocationFinished { invocation_id, .. } => {
                     finished.insert(invocation_id.as_str(), at);
                 }
-                Some(SessionEvent::ConsultAsked {
+                SessionEvent::ConsultAsked {
                     thread_id,
                     from_node,
                     to_node,
                     preview,
                     ..
-                }) => {
+                } => {
                     arrows.push(TimelineArrow {
                         thread_id: thread_id.clone(),
                         from_lane: src.lane_of(from_node, None),
@@ -294,24 +294,24 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                         preview: preview.clone(),
                     });
                 }
-                Some(SessionEvent::ConsultAnswered { thread_id, .. }) => {
+                SessionEvent::ConsultAnswered { thread_id, .. } => {
                     let open = (arrows.iter_mut().rev())
                         .find(|a| &a.thread_id == thread_id && a.answered_at_utc_ms.is_none());
                     if let Some(arrow) = open {
                         arrow.answered_at_utc_ms = Some(at);
                     }
                 }
-                Some(SessionEvent::GateOpened {
+                SessionEvent::GateOpened {
                     gate_id,
                     turn_id,
                     card_id,
                     prompt,
                     ..
-                }) => {
+                } => {
                     let value = (at, turn_id.clone(), card_id.clone(), prompt.clone());
                     gates.insert(gate_id.to_string(), value);
                 }
-                Some(SessionEvent::GateResolved { gate_id, .. }) => {
+                SessionEvent::GateResolved { gate_id, .. } => {
                     if let Some(gate) = gates.remove(&gate_id.to_string()) {
                         lanes
                             .entry(PERSON_LANE.to_owned())
@@ -319,33 +319,102 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                             .push(gate_span(gate, at, false));
                     }
                 }
-                Some(SessionEvent::DeliveryFinished { outcome, .. }) => marks.push(TimelineMark {
+                SessionEvent::DeliveryFinished { outcome, .. } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Delivery,
                     at_utc_ms: at,
                     label: wire_name(outcome),
                     succeeded: Some(matches!(outcome, DeliveryOutcome::Delivered { .. })),
                 }),
-                Some(SessionEvent::LimitHit {
+                SessionEvent::LimitHit {
                     harness_id, detail, ..
-                }) => marks.push(TimelineMark {
+                } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Limit,
                     at_utc_ms: at,
                     label: detail.clone().unwrap_or_else(|| harness_id.to_string()),
                     succeeded: None,
                 }),
-                Some(SessionEvent::LimitReached { detail, .. }) => marks.push(TimelineMark {
+                SessionEvent::LimitReached { detail, .. } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Limit,
                     at_utc_ms: at,
                     label: detail.clone(),
                     succeeded: None,
                 }),
-                Some(SessionEvent::RoundStarted { round, .. }) => marks.push(TimelineMark {
+                SessionEvent::RoundStarted { round, .. } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Round,
                     at_utc_ms: at,
                     label: format!("Round {round}"),
                     succeeded: None,
                 }),
-                _ => {}
+                // Not drawn on the timeline. Named one by one so a new event has to be placed.
+                SessionEvent::SessionStarted { .. }
+                | SessionEvent::SettingsChanged { .. }
+                | SessionEvent::SessionPausing { .. }
+                | SessionEvent::SessionPaused { .. }
+                | SessionEvent::SessionResumed { .. }
+                | SessionEvent::SessionFinished { .. }
+                | SessionEvent::SessionReopened { .. }
+                | SessionEvent::RoundEnded { .. }
+                | SessionEvent::StopAsked { .. }
+                | SessionEvent::TurnStarted { .. }
+                | SessionEvent::TurnFinished { .. }
+                | SessionEvent::TurnHeld { .. }
+                | SessionEvent::StepRunStarted { .. }
+                | SessionEvent::StepRunFinished { .. }
+                | SessionEvent::RunCut { .. }
+                | SessionEvent::OutputSubmitted { .. }
+                | SessionEvent::OutputChecked { .. }
+                | SessionEvent::SpecChecked { .. }
+                | SessionEvent::CardCreated { .. }
+                | SessionEvent::CardMoved { .. }
+                | SessionEvent::CardRunStarted { .. }
+                | SessionEvent::CardRunFinished { .. }
+                | SessionEvent::CardMerged { .. }
+                | SessionEvent::QuestionAsked { .. }
+                | SessionEvent::QuestionRouted { .. }
+                | SessionEvent::QuestionAnswered { .. }
+                | SessionEvent::DeliveryStarted { .. }
+                | SessionEvent::DeliveryTakeBackStarted { .. }
+                | SessionEvent::DeliveryTakenBack { .. }
+                | SessionEvent::TargetBroughtIn { .. }
+                | SessionEvent::ConflictFixCardAdded { .. }
+                | SessionEvent::IntegrationCardAdded { .. }
+                | SessionEvent::FollowUpCardAdded { .. }
+                | SessionEvent::CardBecameRegression { .. }
+                | SessionEvent::BranchesTidied { .. }
+                | SessionEvent::CardGitUpdated { .. }
+                | SessionEvent::FirstVersionDelivered { .. }
+                | SessionEvent::PlanEstimated { .. }
+                | SessionEvent::AppetiteExceeded { .. }
+                | SessionEvent::GitIdentityChanged { .. }
+                | SessionEvent::DocumentsSynced { .. }
+                | SessionEvent::UsageRecorded { .. }
+                | SessionEvent::ConversationRecorded { .. }
+                | SessionEvent::AgentOverrideChanged { .. }
+                | SessionEvent::NodeQueueUpdated { .. }
+                | SessionEvent::NodeQueueAdmitted { .. }
+                | SessionEvent::BreakpointReached { .. }
+                | SessionEvent::BreakpointResolved { .. }
+                | SessionEvent::OrphanProcessTerminated { .. }
+                | SessionEvent::TurnSkipped { .. }
+                | SessionEvent::TurnProgress { .. }
+                | SessionEvent::CardUpdated { .. }
+                | SessionEvent::CardDeleted { .. }
+                | SessionEvent::LoopIteration { .. }
+                | SessionEvent::ToolCalled { .. }
+                | SessionEvent::ToolReturned { .. }
+                | SessionEvent::HandoffSent { .. }
+                | SessionEvent::IntegrationResult { .. }
+                | SessionEvent::ArtifactCreated { .. }
+                | SessionEvent::AssetSaved { .. }
+                | SessionEvent::LimitCleared { .. }
+                | SessionEvent::SubagentStarted { .. }
+                | SessionEvent::SubagentEnded { .. }
+                | SessionEvent::ProcessLeftRunning { .. }
+                | SessionEvent::ErrorOccurred { .. }
+                | SessionEvent::ProposalMade { .. }
+                | SessionEvent::ProposalSettled { .. }
+                | SessionEvent::ChatMessage { .. }
+                | SessionEvent::OldTextsCleaned { .. } => {}
             },
         }
     }
