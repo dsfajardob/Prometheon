@@ -11,6 +11,9 @@ import type {
   SessionCard,
   SessionStatus,
   SessionTurn,
+  SummaryAgentUsage,
+  SummaryChanges,
+  SummaryFallback,
   TurnOutputSpec,
   TurnStatus,
   UserQuestion,
@@ -629,4 +632,22 @@ export function buildSessionSummaryText(
   }
 
   return lines.join('\n');
+}
+
+/** "3 files, +12 −4" for the summary's change totals. */
+export function formatSummaryChanges(changes: SummaryChanges): string {
+  const files = changes.files.length;
+  return `${String(files)} ${files === 1 ? 'file' : 'files'}, +${String(changes.insertions)} −${String(changes.deletions)}`;
+}
+
+/** "Dev: meant claude · m1, ran codex · m2 (rate limit)". */
+export function formatSummaryFallback(f: SummaryFallback): string {
+  return `${f.agent_name}: meant ${f.meant_harness_id} · ${f.meant_model}, ran ${f.harness_id} · ${f.model} (${f.reason.replaceAll('_', ' ')})`;
+}
+
+/** "Dev: 3 runs, 1.2k tokens, 4m 2s", plus the cost when the CLI reported one. */
+export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
+  const runs = `${String(a.runs)} ${a.runs === 1 ? 'run' : 'runs'}`;
+  const cost = a.reported_cost_usd != null ? `, ${formatUsd(a.reported_cost_usd)}` : '';
+  return `${a.agent_name}: ${runs}, ${formatTokensCompact(a.tokens)} tokens, ${formatDurationCompact(a.duration_ms)}${cost}`;
 }
