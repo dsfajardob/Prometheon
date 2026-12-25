@@ -1,20 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent, ReactElement } from 'react';
+import { assetFolderProblem, effectiveAssetPaths, outputPathProblem } from '@prometheon/contracts';
 import type {
-  AgentId, AgentOverride, AgentProfile, ContextMode, EffortId, FieldProvenance,
-  HarnessId, HarnessOverview, LibraryItemId, LibraryScannedItem, OverrideLayer,
+  AgentId, AgentOverride, AgentProfile, AssetFolder, ContextMode, EffortId, FieldProvenance,
+  HarnessId, HarnessOverview, LibraryItemId, LibraryScannedItem, LinkedFolder, OverrideLayer,
   PluginListEntry, ProjectAgentOverrideRow, ProjectFlowView, ProjectId, ResolvedAgentSettings,
 } from '@prometheon/contracts';
 import {
-  OverridesConflictError, createOverridesApiClient, useLibraryStore, useOverridesStore, usePluginsStore,
+  OverridesConflictError, createOverridesApiClient, createSpec002ApiClient, useLibraryStore, useOverridesStore,
+  usePluginsStore, useProjectStore,
 } from '@prometheon/domain';
-import type { LibraryApiClient, OverridesApiClient } from '@prometheon/domain';
-import { ModelControl, formatOverrideLayerLabel } from '@prometheon/nodes';
+import type { LibraryApiClient, OverridesApiClient, Spec002ApiClient } from '@prometheon/domain';
+import { ModelControl, OutputPathField, formatOverrideLayerLabel } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
 import { Badge, Button, ErrorBanner, Input, PageContainer, PageHeader, cn } from '@prometheon/ui';
 import { ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { resolveApiBaseUrl } from '../origin';
+import { linkedFolderToInput } from './shared';
 
 export interface ProjectAgentsOverridesViewProps {
   readonly projectId: ProjectId;
@@ -161,6 +164,89 @@ function ProvenanceMeta(props: {
           <span>Reset</span>
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/** `ov` with its output path set to `next`, or left out when `next` is null; null when nothing is left. */
+export function withOutputPath(ov: AgentOverride | null | undefined, next: AssetFolder | null): AgentOverride | null {
+  const out: AgentOverride = { ...ov };
+  if (next === null) delete out.asset_output_path;
+  else out.asset_output_path = next;
+  return Object.values(out).some((v) => v !== undefined && v !== null) ? out : null;
+}
+
+export interface AssetOutputPathOverrideProps {
+  /** The field's id; the block's test ids start with it. */
+  readonly id: string;
+  /** Nothing shows unless this agent is an asset worker. */
+  readonly agent: AgentProfile | undefined;
+  /** The layer this place writes. */
+  readonly boundLayer: OverrideLayer;
+  readonly flowNode?: AgentOverride | null | undefined;
+  /** The project's two layers come from the overrides store when it holds them. */
+  readonly projectId?: ProjectId | undefined;
+  readonly session?: AgentOverride | null | undefined;
+  /** The folders the files may go to (the project's when left out): the primary output one, else the only one, gives the asset paths. */
+  readonly folders?: readonly LinkedFolder[] | undefined;
+  readonly folderClient?: Spec002ApiClient | undefined;
+  readonly className?: string | undefined;
+  /** The new path of `boundLayer`, or null to go back to the one below. */
+  readonly onChange: (next: AssetFolder | null) => void;
+}
+
+/** An asset worker's output path in one place: the path a run would use, the layer it comes from, a field to replace it and a way back. */
+export function AssetOutputPathOverride(props: AssetOutputPathOverrideProps): ReactElement | null {
+  const { id, agent, boundLayer, flowNode, projectId, session, folders, folderClient, className, onChange } = props;
+  const project = useOverridesStore((s) => (projectId !== undefined ? s.byProjectId[projectId] : undefined));
+  const projectFolders = useProjectStore((s) => s.projects.find((p) => p.id === projectId)?.linked_folders);
+  const worker = agent?.runtime.runtime_kind === 'cli_harness' ? agent.runtime.asset_worker : null;
+  // The highest layer that sets a path wins, as the daemon's `resolve_output_path` decides.
+  const layers: readonly (readonly [OverrideLayer, AssetFolder | null | undefined])[] = [
+    ['flow_node', flowNode?.asset_output_path],
+    ['project_all_agents', project?.all_agents?.override_patch.asset_output_path],
+    ['project', project?.agent_overrides.find((row) => row.agent_id === agent?.id)?.override_patch.asset_output_path],
+    ['session', session?.asset_output_path],
+  ];
+  let used: { readonly layer: OverrideLayer; readonly path: AssetFolder } = { layer: 'agent', path: worker?.output_path ?? '' };
+  for (const [layer, path] of layers) if (path != null) used = { layer, path };
+  const [seen, setSeen] = useState<AssetFolder>(used.path);
+  const [draft, setDraft] = useState<AssetFolder>(used.path);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  if (seen !== used.path) {
+    setSeen(used.path);
+    setDraft(used.path);
+  }
+  if (worker == null) return null;
+
+  const pool = folders ?? projectFolders ?? [];
+  const folder = pool.find((f) => f.is_primary_output) ?? (pool.length === 1 ? pool[0] : undefined);
+  const assetPaths = folder !== undefined ? effectiveAssetPaths(folder.asset_rules) : undefined;
+  const commit = (next: AssetFolder): void => {
+    if (next !== used.path && assetFolderProblem(next) === null && outputPathProblem(next) === null) onChange(next);
+  };
+  const addAssetPath = folder !== undefined && assetPaths !== undefined && projectId !== undefined
+    ? (pattern: string): void => {
+        void useProjectStore.getState().updateLinkedFolder(folderClient ?? createSpec002ApiClient(resolveApiBaseUrl()), projectId, folder.id, {
+          ...linkedFolderToInput(folder), asset_rules: { ...folder.asset_rules, asset_paths: [...assetPaths, pattern] },
+        });
+      }
+    : undefined;
+
+  // A typed path is kept when the field is left or Enter is pressed; a name put in while it is not focused, at once.
+  return (
+    <div
+      ref={wrapRef} data-testid={`${id}-block`} className={cn('relative', className)}
+      onBlur={(e): void => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) commit(draft); }}
+      onKeyDown={(e): void => { if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); commit(draft); } }}
+    >
+      <div className="absolute right-0 top-0">
+        <ProvenanceMeta layer={used.layer} boundLayer={boundLayer} badgeTestId={`${id}-layer`} resetTestId={`${id}-reset`} onReset={(): void => { onChange(null); }} />
+      </div>
+      <OutputPathField
+        id={id} label="Save files in" value={draft} assetPaths={assetPaths} onAddAssetPath={addAssetPath} exampleWay={worker.ways[0]}
+        onChange={(next): void => { setDraft(next); if (wrapRef.current?.contains(document.activeElement) !== true) commit(next); }}
+      />
     </div>
   );
 }
@@ -580,6 +666,11 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           knowledgeEnabled={effectiveKnowledgeEnabled} knowledgeProvenance={knowledgeProv}
           onChangeKnowledgeEnabled={(next): void => { void savePatch(agent.id, { knowledge_enabled: next }); }}
           onResetKnowledgeEnabled={(): void => { void resetFields(agent.id, row, ['knowledge_enabled']); }}
+        />
+
+        <AssetOutputPathOverride
+          id={`override-output-path-${agent.id}`} agent={agent} boundLayer="project" projectId={projectId}
+          onChange={(next): void => { void (next !== null ? savePatch(agent.id, { asset_output_path: next }) : resetFields(agent.id, row, ['asset_output_path'])); }}
         />
       </article>
     );
