@@ -6,6 +6,7 @@ import type {
 import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 import type { CardDiffViewerProps } from './diff/CardDiffViewer';
 import type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
+import type { HandoverDrawerProps } from './HandoverDrawer';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
@@ -116,3 +117,10 @@ export type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer
 export const loadInvocationInspectorDrawer = (): Promise<{
   readonly default: ComponentType<InvocationInspectorDrawerProps>;
 }> => import('./InvocationInspectorDrawer');
+
+export type { HandoverDrawerProps } from './HandoverDrawer';
+
+/** The handover drawer, loaded only when a flow step's handover opens. */
+export const loadHandoverDrawer = (): Promise<{
+  readonly default: ComponentType<HandoverDrawerProps>;
+}> => import('./HandoverDrawer');
