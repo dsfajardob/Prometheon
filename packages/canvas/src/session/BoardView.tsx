@@ -11,9 +11,11 @@ import type {
   OpenGate,
   Session,
   SessionCard,
+  SessionId,
   SessionStatus,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
@@ -33,6 +35,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, ArrowRight, Folder, Link2, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import {
   ActionMenu,
@@ -57,6 +60,7 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { AnswerContext } from './AnswerGatePanel';
@@ -357,11 +361,35 @@ function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: Boa
 }
 
 export function BoardView(props: SessionViewProps): ReactElement {
+  const openDetail = useContext(CardDetailContext);
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
   const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
+  const client = useSessionStore((state) => state.client);
   const moves = useSessionStore((state) => state.cardMoves[session.id]);
+  const hasRunCards = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0);
+  const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: SessionId; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (!hasRunCards || getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, hasRunCards, session.id, session.updated_at_utc_ms]);
+  const testRunsByCardId = useMemo(() => {
+    const map = new Map<CardId, TestRunReport[]>();
+    if (testRunsState.sessionId !== session.id) return map;
+    for (const run of testRunsState.runs) {
+      if (run.card_id == null) continue;
+      const list = map.get(run.card_id);
+      if (list !== undefined) list.push(run);
+      else map.set(run.card_id, [run]);
+    }
+    return map;
+  }, [testRunsState, session.id]);
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
@@ -787,6 +815,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   const kindLabel = cardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
+                  const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
                   const showMenu = card.column === 'Backlog'
                     ? !isChosen
                     : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
@@ -801,6 +830,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
+                      onClick={(e) => {
+                        // A click on one of the card's own controls stays with that control.
+                        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
+                        if (control === null || control === e.currentTarget) openDetail?.(card.id);
+                      }}
                       className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >
                       <div className="flex items-center justify-between">
@@ -823,7 +857,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       </div>
 
                       <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
-                        {card.title}
+                        {openDetail === null ? card.title : (
+                          <button type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                            {card.title}
+                          </button>
+                        )}
                       </h4>
 
                       {card.acceptance_criteria !== null &&
@@ -935,6 +973,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
                           </span>
+                        </div>
+                      ) : null}
+
+                      {cardTestRuns.length > 0 ? (
+                        <div className="mt-2 border-t border-border pt-2">
+                          <TestResultsPanel runs={cardTestRuns} compact testIdPrefix={`board-card-tests-${card.code}`} />
                         </div>
                       ) : null}
 

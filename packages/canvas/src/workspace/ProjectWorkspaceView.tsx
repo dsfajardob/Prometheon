@@ -14,6 +14,7 @@ import type {
   UpdateProjectRequest,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
+import { ProjectDashboardTab } from './ProjectDashboardTab';
 import type {
   EstimateApiClient,
   GitDeliveryApiClient,
@@ -21,6 +22,7 @@ import type {
   LibraryApiClient,
   OverridesApiClient,
   ProjectWorkspaceTab,
+  Spec002ApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
@@ -32,6 +34,7 @@ import {
   FolderGit2,
   GitBranch,
   HardDrive,
+  LayoutDashboard,
   MessageSquare,
   Settings,
   Sparkles,
@@ -106,6 +109,8 @@ export interface ProjectWorkspaceViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly apiClient?: FlowsTabProps['apiClient'];
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** The daemon client the Dashboard tab reads and writes through. */
+  readonly dashboardClient?: Spec002ApiClient | undefined;
   /** Reads who Git commits as in each folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   /** Reads the pre-run estimate in the Sessions tab's new-session dialog. */
@@ -128,6 +133,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
         icon: (
           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
+      };
+    case 'dashboard':
+      return {
+        label: 'Dashboard',
+        icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'triggers':
       return {
@@ -221,6 +231,7 @@ export function ProjectWorkspaceView(
     onOpenLibrary,
     apiClient,
     spec003Client,
+    dashboardClient,
     identityClient,
     estimateClient,
     harnessClient,
@@ -260,6 +271,8 @@ export function ProjectWorkspaceView(
             onStartSession={onOpenNewSessionModal}
           />
         );
+      case 'dashboard':
+        return <ProjectDashboardTab project={project} client={dashboardClient ?? null} />;
       case 'triggers':
         return (
           <TriggersTab

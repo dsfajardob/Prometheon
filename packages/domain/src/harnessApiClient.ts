@@ -121,6 +121,8 @@ export type {
 export interface ImportFlowResult {
   readonly flow: FlowGraph;
   readonly quarantine?: ImportQuarantineReport | undefined;
+  /** The file's flow name when another flow had it: the daemon saved it as `Name 2` instead. */
+  readonly renamed_from?: string | undefined;
 }
 
 export type FlowConfigFileDocumentWithWarnings = FlowConfigFileDocument;
@@ -1298,7 +1300,12 @@ function parseImportFlowResult(value: unknown, config: FlowConfigFile): ImportFl
     const quarantine = rawQ !== undefined && rawQ !== null
       ? parseImportQuarantineReport(rawQ, 'ImportFlowResult.quarantine')
       : deriveQuarantineReportFromFlowConfig(config, flow);
-    return { flow, quarantine };
+    const renamedFrom = value['renamed_from'];
+    return {
+      flow,
+      quarantine,
+      ...(typeof renamedFrom === 'string' && renamedFrom !== '' ? { renamed_from: renamedFrom } : {}),
+    };
   }
   const flow = parseFlowGraph(value, 'FlowGraph');
   return { flow, quarantine: deriveQuarantineReportFromFlowConfig(config, flow) };

@@ -1,0 +1,300 @@
+import { createContext, useEffect, useRef, useState } from 'react';
+import type { Context, FormEvent, ReactElement } from 'react';
+import { gateCanSendBack } from '@prometheon/contracts';
+import type {
+  ArtifactRecord,
+  CardAdvice,
+  CardDiffResponse,
+  CardTimelineEntry,
+  CardTimelineEntryKind,
+  CardTimelineResponse,
+  InvocationRecord,
+  Session,
+  SessionCard,
+  TestRunReport,
+} from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
+import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@prometheon/ui';
+import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
+import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { ScreenshotGallery } from './SummaryView';
+
+/** One remembered width for every card's detail drawer. */
+export const CARD_DETAIL_DRAWER_KEY = 'prometheon.card-detail.drawer-width.v1';
+
+/** Opens a card's detail drawer; `null` where no session screen holds one (the Board alone in tests). */
+export const CardDetailContext: Context<((cardId: string) => void) | null> = createContext<((cardId: string) => void) | null>(null);
+
+export type CardDetailTab = 'timeline' | 'review' | 'artifacts' | 'conversation' | 'invocations';
+const TABS: readonly { readonly id: CardDetailTab; readonly label: string }[] = [
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'review', label: 'Review' },
+  { id: 'artifacts', label: 'Artifacts' },
+  { id: 'conversation', label: 'Conversation' },
+  { id: 'invocations', label: 'Runs' },
+];
+
+export interface CardDetailDrawerProps {
+  readonly session: Session;
+  readonly card: SessionCard;
+  readonly client: Spec003ApiClient | null;
+  /** Lists and previews the card's files; the store's client when left out. */
+  readonly artifactsClient?: ArtifactsApiClient | null | undefined;
+  /** The session's agent runs; the card's are listed under Runs. */
+  readonly invocations: readonly InvocationRecord[];
+  /** Opens one run in the run inspector. */
+  readonly onInspectInvocation: (invocationId: string) => void;
+  readonly onClose: () => void;
+  /** Opens the full diff with its comments; the store's card diff when left out. */
+  readonly onOpenChanges?: (() => void) | undefined;
+  readonly initialTab?: CardDetailTab | undefined;
+}
+
+/** The dot of a timeline line, by what happened. */
+function kindDot(kind: CardTimelineEntryKind, succeeded: boolean | undefined): string {
+  if (succeeded === false) return 'bg-status-error';
+  switch (kind) {
+    case 'Moved': return 'bg-status-accent';
+    case 'Invocation': return 'bg-status-running';
+    case 'Consult': return 'bg-status-accent';
+    case 'Brief': return 'bg-status-idle';
+    case 'OutputCheck': return succeeded === true ? 'bg-status-success' : 'bg-status-idle';
+    case 'Artifact': return 'bg-status-idle';
+    case 'HumanAction': return 'bg-status-warning';
+    case 'Integration': return succeeded === true ? 'bg-status-success' : 'bg-status-idle';
+    case 'Error': return 'bg-status-error';
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+/** Reads one thing for the open card, keyed by card, so another card's answer never shows. */
+function useCardRead<T>(cardId: string, read: (() => Promise<T>) | null): T | null {
+  const [answer, setAnswer] = useState<{ readonly cardId: string; readonly value: T } | null>(null);
+  // The latest loader; the read runs once per card while one is given.
+  const latest = useRef(read);
+  useEffect(() => { latest.current = read; });
+  const canRead = read !== null;
+  useEffect(() => {
+    const load = latest.current;
+    if (!canRead || load === null) return undefined;
+    let live = true;
+    load().then(
+      (value) => { if (live) setAnswer({ cardId, value }); },
+      () => { /* A failed read leaves the tab empty. */ },
+    );
+    return (): void => { live = false; };
+  }, [cardId, canRead]);
+  return answer?.cardId === cardId ? answer.value : null;
+}
+
+function TimelineLine(props: { readonly entry: CardTimelineEntry; readonly onInspect: (id: string) => void }): ReactElement {
+  const { entry, onInspect } = props;
+  const figures = [
+    ...(entry.duration_ms !== undefined && entry.duration_ms !== null && entry.duration_ms > 0 ? [formatDurationCompact(entry.duration_ms)] : []),
+    ...(entry.tokens !== undefined && entry.tokens !== null && entry.tokens > 0 ? [`${formatTokensCompact(entry.tokens)} tokens`] : []),
+  ];
+  const text = (
+    <>
+      <span aria-hidden="true" className={`mt-1 size-2 shrink-0 rounded-full ${kindDot(entry.kind, entry.succeeded ?? undefined)}`} />
+      <span className="min-w-0 flex-1">
+        <span className="block text-foreground">{entry.label}</span>
+        {entry.agent_name !== undefined && entry.agent_name !== null ? <span className="block text-muted-foreground">{entry.agent_name}</span> : null}
+      </span>
+      <span className="shrink-0 text-right tabular-nums text-muted-foreground">
+        {formatClockTime(entry.at_utc_ms, false)}
+        {figures.length > 0 ? <span className="block">{figures.join(' · ')}</span> : null}
+      </span>
+    </>
+  );
+  const invocationId = entry.invocation_id ?? null;
+  return (
+    <li data-testid={`card-timeline-entry-${String(entry.seq)}`} data-kind={entry.kind}>
+      {invocationId !== null ? (
+        <button type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
+          {text}
+        </button>
+      ) : (
+        <div className="flex items-start gap-2 px-2 py-1.5">{text}</div>
+      )}
+    </li>
+  );
+}
+
+function TimelineTab(props: { readonly timeline: CardTimelineResponse | null; readonly onInspect: (id: string) => void }): ReactElement {
+  const { timeline, onInspect } = props;
+  if (timeline === null) return <p className="text-xs text-muted-foreground">Loading the card's history…</p>;
+  if (timeline.iterations.length === 0) return <p className="text-xs text-muted-foreground">Nothing has happened on this card yet.</p>;
+  return (
+    <div className="space-y-3">
+      {timeline.iterations.map((group) => (
+        <section key={group.iteration} data-testid={`card-timeline-iteration-${String(group.iteration)}`} className="space-y-1">
+          <h3 className="text-[11px] font-medium tabular-nums text-muted-foreground">{`Iteration ${String(group.iteration)}`}</h3>
+          <ol className="space-y-0.5 text-xs">
+            {group.entries.map((entry) => <TimelineLine key={entry.seq} entry={entry} onInspect={onInspect} />)}
+          </ol>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ReviewTab(props: { readonly session: Session; readonly card: SessionCard; readonly client: Spec003ApiClient | null; readonly onOpenChanges: () => void }): ReactElement {
+  const { session, card, client, onOpenChanges } = props;
+  const gate = useSessionStore((s) =>
+    s.gates?.find((g) => g.session_id === session.id && g.kind === 'approve_card' && g.card_id === card.id && (g.closed_note ?? null) === null) ?? null,
+  );
+  const getDiff = client?.getCardDiff;
+  const getTests = client?.getCardTestResults;
+  const getAdvice = client?.getCardAdvice;
+  const diff = useCardRead<CardDiffResponse>(card.id, getDiff === undefined ? null : () => getDiff(session.id, card.id, { folder: card.folder_id ?? null, sinceLastReview: false }));
+  const tests = useCardRead<readonly TestRunReport[]>(card.id, getTests === undefined ? null : () => getTests(session.id, card.id).then((r) => r.runs));
+  const advice = useCardRead<readonly CardAdvice[]>(card.id, getAdvice === undefined ? null : () => getAdvice(session.id, card.id));
+  const [sendBack, setSendBack] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  useEffect(() => {
+    if (useSessionStore.getState().gates === null) void useSessionStore.getState().loadGates(client ?? undefined);
+  }, [client]);
+  // Deciding belongs to a card in human review whose review gate is open.
+  const canDecide = card.column === 'HumanReview' && gate !== null;
+  const decide = (decision: { readonly decision: 'approve' } | { readonly decision: 'send_back'; readonly note: string }): void => {
+    if (gate === null || busy) return;
+    setBusy(true);
+    setRefusal(null);
+    void useSessionStore.getState().decideGate(gate, decision, client ?? undefined).then((ok) => {
+      setBusy(false);
+      if (ok) setSendBack(null);
+      else setRefusal(useSessionStore.getState().lastGateError ?? 'The decision was not taken. Open the changes to see why.');
+    });
+  };
+  return (
+    <div className="space-y-3 text-xs">
+      <section aria-label="Changes" className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-medium text-foreground">Changes</h3>
+          <Button variant="ghost" size="xs" testId="card-detail-open-changes" onClick={onOpenChanges}>Open the changes</Button>
+        </div>
+        {diff === null ? <p className="text-muted-foreground">No changes read yet.</p> : (
+          <ul data-testid="card-detail-diff-files" className="space-y-0.5">
+            {diff.files.map((file) => (
+              <li key={file.path} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">{file.path}</span>
+                <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>
+                <span className="shrink-0 tabular-nums text-status-error">{`−${String(file.deletions)}`}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {(tests ?? []).length > 0 ? <TestResultsPanel runs={tests ?? []} testIdPrefix="card-detail-tests" /> : null}
+      <ReviewAdvicePanel advice={advice ?? []} />
+      <section aria-label="Decision" className="space-y-2 border-t border-border pt-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" testId="card-detail-approve" disabled={!canDecide || busy} onClick={() => { decide({ decision: 'approve' }); }}>Approve</Button>
+          <Button variant="secondary" size="sm" testId="card-detail-send-back" disabled={!canDecide || busy || (gate !== null && !gateCanSendBack(gate))} onClick={() => { setSendBack(''); }}>Send back</Button>
+          {canDecide ? null : <span data-testid="card-detail-review-closed" className="text-muted-foreground">You decide here once the card waits in human review.</span>}
+        </div>
+        {sendBack !== null && canDecide ? (
+          <form onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); if (sendBack.trim().length > 0) decide({ decision: 'send_back', note: sendBack.trim() }); }} className="space-y-2">
+            <Textarea ariaLabel="What should change" testId="card-detail-send-back-note" rows={2} required disabled={busy} value={sendBack} onChange={(e) => { setSendBack(e.target.value); }} placeholder="What should change?" />
+            <Button type="submit" variant="secondary" size="sm" testId="card-detail-send-back-submit" disabled={busy || sendBack.trim().length === 0}>Send back</Button>
+          </form>
+        ) : null}
+        {refusal !== null ? <p role="alert" className="text-status-error">{refusal}</p> : null}
+      </section>
+    </div>
+  );
+}
+
+function ConversationTab(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
+  const { session, card } = props;
+  const listing = useConversations({ sessionId: session.id, cardId: card.id }, session.status === 'Running');
+  if (listing === null || listing.conversations.length === 0) return <p className="text-xs text-muted-foreground">No agent talked about this card.</p>;
+  const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
+  return (
+    <ol data-testid="card-detail-conversation" className="space-y-2.5 text-xs">
+      {groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => {
+        const name = labelFor(conversation, message.sender);
+        return (
+          <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
+            <IdenticonAvatar seed={message.sender} name={name} size={20} />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] text-muted-foreground">
+                <span className="font-medium text-secondary-foreground">{name}</span>
+                {message.kind === 'question' ? ' asked ' : ' answered '}
+                {labelFor(conversation, message.recipient)}
+              </span>
+              <span className="block whitespace-pre-line text-foreground">{message.content}</span>
+            </span>
+          </li>
+        );
+      })))}
+    </ol>
+  );
+}
+
+function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; readonly onInspect: (id: string) => void }): ReactElement {
+  const { runs, onInspect } = props;
+  if (runs.length === 0) return <p className="text-xs text-muted-foreground">No agent has worked on this card yet.</p>;
+  return (
+    <ul className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
+      {runs.map((run) => (
+        <li key={run.id}>
+          <button type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
+            className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/50">
+            <span aria-hidden="true" className={`size-2 rounded-full ${run.succeeded ? 'bg-status-success' : 'bg-status-error'}`} />
+            <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · iteration ${String(run.iteration)}`}</span>
+            <span className="tabular-nums text-muted-foreground">
+              {`${formatClockTime(run.started_at_utc_ms, false)} · ${formatDurationCompact(run.duration_ms)} · ${formatTokensCompact(run.input_tokens + run.output_tokens)} tokens`}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A card's whole story in one drawer: its timeline, review, files, conversation and runs. */
+export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
+  const { session, card, client, invocations, onInspectInvocation, onClose } = props;
+  const [tab, setTab] = useState<CardDetailTab>(props.initialTab ?? 'timeline');
+  const storeArtifacts = useSessionStore((s) => s.artifactsClient);
+  const artifactsClient = props.artifactsClient !== undefined ? props.artifactsClient : storeArtifacts;
+  const getTimeline = client?.getCardTimeline;
+  const timeline = useCardRead<CardTimelineResponse>(card.id, getTimeline === undefined ? null : () => getTimeline(card.id));
+  const artifacts = useCardRead<readonly ArtifactRecord[]>(card.id, artifactsClient === null ? null : () => artifactsClient.listArtifacts({ session_id: session.id, card_id: card.id }));
+  const shots = (artifacts ?? []).filter((a) => a.type === 'image').map((a) => ({ artifact_id: a.id, name: a.name, mime: a.mime }));
+  const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
+  return (
+    <div className="fixed inset-y-0 right-0 z-40 flex">
+      <DrawerShell title={card.title} subtitle={card.code} onClose={onClose} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
+        <Tabs value={tab} onValueChange={(next) => { const found = TABS.find((t) => t.id === next); if (found !== undefined) setTab(found.id); }} className="flex min-h-0 flex-1 flex-col gap-3">
+          <TabsList ariaLabel={`About ${card.code}`}>
+            {TABS.map((t) => <TabsTrigger key={t.id} value={t.id} testId={`card-detail-tab-${t.id}`}>{t.label}</TabsTrigger>)}
+          </TabsList>
+          <TabsContent value="timeline" testId="card-detail-panel-timeline"><TimelineTab timeline={timeline} onInspect={onInspectInvocation} /></TabsContent>
+          <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((): void => { useSessionStore.getState().openCardDiff(session.id, card.id); })} />
+            {artifactsClient !== null && shots.length > 0 ? (
+              <section data-testid="card-detail-gallery" className="mt-4 space-y-2">
+                <h3 className="text-xs font-medium text-foreground">What it looks like</h3>
+                <ScreenshotGallery images={shots} contentUrl={artifactsClient.contentUrl} testIdPrefix="card-detail-shot" />
+              </section>
+            ) : null}
+          </TabsContent>
+          <TabsContent value="artifacts" testId="card-detail-panel-artifacts">
+            {artifactsClient === null || (artifacts ?? []).length === 0 ? <p className="text-xs text-muted-foreground">No files were made for this card.</p> : (
+              <ArtifactPreviewDrawer artifacts={artifacts ?? []} contentUrl={artifactsClient.contentUrl} loadText={artifactsClient.loadText} />
+            )}
+          </TabsContent>
+          <TabsContent value="conversation" testId="card-detail-panel-conversation"><ConversationTab session={session} card={card} /></TabsContent>
+          <TabsContent value="invocations" testId="card-detail-panel-invocations"><InvocationsTab runs={runs} onInspect={onInspectInvocation} /></TabsContent>
+        </Tabs>
+      </DrawerShell>
+    </div>
+  );
+}

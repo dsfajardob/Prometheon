@@ -4,6 +4,7 @@ import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowSubFlowBindingDef,
+  LinkedFolder,
   InvocationRecord,
   OpenGate,
   OutputKind,
@@ -14,6 +15,7 @@ import type {
   SessionTreeRow,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
   TurnActivityItem,
   TurnId,
   TurnOutputRecord,
@@ -25,10 +27,12 @@ import {
   runningInvocationOf,
   selectSessionQuestions,
   useAppSettingsStore,
+  useProjectStore,
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -39,6 +43,7 @@ import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
+import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
@@ -51,6 +56,8 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+
+const NO_FOLDERS: readonly LinkedFolder[] = [];
 
 /** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
 function recordedName(): string {
@@ -320,6 +327,33 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
   const allGates = useSessionStore((state) => state.gates);
+  const client = useSessionStore((state) => state.client);
+  const projectFolders = useProjectStore((state) =>
+    session.project_id == null
+      ? NO_FOLDERS
+      : (state.projects.find((p) => p.id === session.project_id)?.linked_folders ?? NO_FOLDERS),
+  );
+  const showPreview = projectFolders.length > 0 && client?.startPreview !== undefined && turn.status !== 'Pending';
+  const [sessionTestRunsState, setSessionTestRunsState] = useState<{ readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setSessionTestRunsState({ updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, session.id, session.updated_at_utc_ms]);
+  const turnTestRuns = useMemo(() => {
+    const linkedIntegrationCardIds = new Set(
+      session.cards
+        .filter((c) => c.kind === 'integration' && turn.outputs.some((o) => o.card_code === c.code))
+        .map((c) => c.id),
+    );
+    return sessionTestRunsState.runs.filter(
+      (run) => run.turn_id === turn.id || (run.card_id != null && linkedIntegrationCardIds.has(run.card_id)),
+    );
+  }, [sessionTestRunsState.runs, turn.id, turn.outputs, session.cards]);
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
@@ -924,6 +958,29 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </ul>
         )}
       </section>
+
+      {/* Test results */}
+      {turnTestRuns.length > 0 ? (
+        <section data-testid="turn-test-results" className="space-y-2">
+          <SectionHeading title="Test results" count={turnTestRuns.length} />
+          <TestResultsPanel runs={turnTestRuns} testIdPrefix="turn-tests" />
+        </section>
+      ) : null}
+
+      {showPreview ? (
+        <section data-testid="turn-preview-section" className="space-y-2">
+          <SectionHeading title="Preview" />
+          <PreviewControlsPanel
+            folders={projectFolders} sessionId={session.id} client={client} testIdPrefix="turn-preview"
+            onSubmitComment={async (body) => {
+              await onUpdateTurn(turn.id, {
+                add_conversation: { id: `conv_${String(Date.now())}`, speaker: recordedName(), role: 'Reviewer', text: body, timestamp_utc_ms: Date.now() },
+                add_activity: `Reviewer posted preview note in ${turn.title}`,
+              });
+            }}
+          />
+        </section>
+      ) : null}
 
       {/* Agents, or for a per-card turn how far its selected cards got */}
       {turn.card_progress != null ? (

@@ -8,6 +8,7 @@
 //! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
 //! cyclic execution engine.
 
+pub mod activity_calendar;
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
@@ -57,6 +58,8 @@ pub mod overrides;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
+pub mod preview_policy;
+pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
@@ -65,14 +68,19 @@ pub mod question_rules;
 pub mod replay_keys;
 pub mod review_comments;
 pub mod run_processes;
+pub mod sanitize;
 pub mod secret_mask;
 pub mod secret_mask_json;
 pub mod session_engine;
+pub mod session_summary;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod sub_runs;
 pub mod subflow_validation;
 pub mod template_instantiate;
+pub mod test_results;
+pub mod timeline;
+pub mod timeline_replay;
 pub mod trial_flow;
 pub mod triggers;
 pub mod validator;
@@ -209,6 +217,14 @@ pub use plugin_manifest::{
     check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
 };
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
+pub use preview_policy::{
+    MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
+    PreviewStartDecision, accept_proposed_preview_command, build_loopback_preview_url,
+    expired_preview_ids, is_preview_active, validate_preview_start,
+};
+pub use project_dashboard::{
+    MeasureSources, bucket_starts, dashboard_csv, session_measures, split_series, tile_view,
+};
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
     DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation, ResolvedFallbacks,
@@ -239,6 +255,10 @@ pub use replay_keys::{
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
+pub use sanitize::{
+    ENV_VALUE_MARK, HOME_MARK, MIN_ENV_VALUE_LEN, RedactionContext, redact_json, redact_text,
+    resolve_import_collision_name,
+};
 pub use secret_mask::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
 pub use secret_mask_json::{mask_json_text, mask_json_value, mend_masked_json};
 pub use session_engine::gates::{
@@ -249,6 +269,7 @@ pub use session_engine::launch::{
     effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
 pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
+pub use session_summary::{SummarySources, render_summary_markdown, summarize_session};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
@@ -267,6 +288,14 @@ pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
     TemplateInstantiationInput, plan_template_instantiation,
 };
+pub use test_results::{
+    ParsedTestOutput, compute_test_delta, format_test_delta, parse_test_output,
+};
+pub use timeline::{
+    PERSON_LANE, TimelineSources, progress_of, project_session_timeline, project_turn_line,
+    turn_facts,
+};
+pub use timeline_replay::{project_card_timeline, project_replay};
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{
     DayZones, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError,

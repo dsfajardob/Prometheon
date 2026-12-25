@@ -16,6 +16,55 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**
+ *  `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+ *  covering the first day of the month `N - 1` months back up to today.
+ */
+export type ActivityCalendarResponse = {
+	months: number,
+	offset_minutes: number,
+	from_day_iso: string,
+	to_day_iso: string,
+	days: ActivityDay[],
+};
+
+/**
+ *  One calendar day (local to the offset asked for). Days before the window's first day or
+ *  after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+ */
+export type ActivityDay = {
+	/**  `YYYY-MM-DD`. */
+	day_iso: string,
+	in_range: boolean,
+	/**  Sessions started that day. */
+	sessions: number,
+	/**  Cards delivered that day (taken-back deliveries count too: they were delivered). */
+	delivered_cards: number,
+	/**  Tokens of the runs started that day. */
+	tokens: number,
+	/**  The share of a plan's window the CLIs reported using; none when no CLI reported one. */
+	plan_share_used?: number | null,
+	levels: ActivityLevels,
+};
+
+/**  `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from. */
+export type ActivityDayDetail = {
+	day: ActivityDay,
+	sessions: ActivityDaySession[],
+};
+
+/**  One session behind a calendar day's numbers. */
+export type ActivityDaySession = {
+	session_id: SessionId,
+	title: string,
+	project_name: string,
+	status: SessionStatus,
+	/**  Whether the session started that day (it counts in `sessions`). */
+	started: boolean,
+	delivered_cards: number,
+	tokens: number,
+};
+
 /**  One row of "What happened". Derived from one stored event and never stored itself. */
 export type ActivityFeedItem = {
 	/**  Stable for the event it comes from, and unique across every workspace. */
@@ -49,6 +98,17 @@ export type ActivityKind =
  *  or a question answered by an agent or by its default.
  */
 "decided_for_you";
+
+/**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
+export type ActivityLevels = {
+	sessions: number,
+	delivered_cards: number,
+	tokens: number,
+	plan_share: number,
+};
+
+/**  What the Home activity calendar shades its days by. */
+export type ActivityMetric = "sessions" | "delivered_cards" | "tokens" | "plan_share";
 
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
@@ -1428,6 +1488,36 @@ export type CardReviewEntry = {
 
 export type CardSize = "S" | "M" | "L";
 
+/**  One thing that happened to a card. */
+export type CardTimelineEntry = {
+	seq: number,
+	at_utc_ms: number,
+	kind: CardTimelineEntryKind,
+	label: string,
+	agent_name?: string | null,
+	invocation_id?: string | null,
+	artifact_id?: string | null,
+	/**  The column a move went to. */
+	column?: BoardColumn | null,
+	succeeded?: boolean | null,
+	duration_ms?: number | null,
+	tokens?: number | null,
+};
+
+export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error";
+
+/**  The entries of one iteration of a card, oldest first. */
+export type CardTimelineIteration = {
+	iteration: number,
+	entries: CardTimelineEntry[],
+};
+
+/**  The answer to `GET /api/cards/{id}/timeline`. */
+export type CardTimelineResponse = {
+	card_id: CardId,
+	iterations: CardTimelineIteration[],
+};
+
 /**
  *  The isolated checkout where one card is implemented, on the branch [`card_branch_name`]
  *  names, at `WorkspacePaths::card_worktree`.
@@ -2406,6 +2496,15 @@ export type DailyBackupSchedule = {
 	last_backup_at_utc_ms?: number | null,
 };
 
+/**  How long one time bucket of the Dashboard is. */
+export type DashboardBucket = "day" | "week";
+
+/**  A flow or trigger the filters can choose. */
+export type DashboardFilterOption = {
+	id: string,
+	label: string,
+};
+
 /**  Where a declarative flow pin reads its value each round. */
 export type DashboardPinSource = 
 /**  A KPI reported by an agent via the `report_kpi` tool. */
@@ -2425,6 +2524,26 @@ export type DashboardPointRecord = {
 	unit?: string | null,
 	flow_version_id?: string | null,
 	recorded_at_utc_ms: number,
+};
+
+/**
+ *  One line of a tile. Points with the same name are split into separate series when their
+ *  value kind, unit or flow version differ.
+ */
+export type DashboardSeries = {
+	name: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	/**  One point per bucket of the response, in the same order. */
+	points: DashboardSeriesPoint[],
+};
+
+/**  One bucket of a series; `value: null` is a gap (no session in that bucket), never a zero. */
+export type DashboardSeriesPoint = {
+	bucket_start_utc_ms: number,
+	value?: number | null,
+	sessions: number,
 };
 
 /**  Kind of value stored in a round dashboard point. */
@@ -4499,6 +4618,31 @@ export type HeldBreakpointState = {
 	held_at_utc_ms: number,
 };
 
+/**  One day of the Home strip. */
+export type HomeStripDay = {
+	day_start_utc_ms: number,
+	sessions: number,
+	tokens: number,
+};
+
+/**
+ *  `GET /api/dashboard/home-strip`: the last 30 days across the known workspaces, from the
+ *  stored session measures.
+ */
+export type HomeStripResponse = {
+	from_utc_ms: number,
+	to_utc_ms: number,
+	sessions: number,
+	succeeded: number,
+	failed: number,
+	cards_done: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The sum of reported costs; none when no CLI reported one. */
+	reported_cost_usd?: number | null,
+	days: HomeStripDay[],
+};
+
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
 
@@ -4547,6 +4691,11 @@ export type ImportCustomAgentRequest = {
 export type ImportFlowResponse = {
 	flow: FlowGraph,
 	quarantine: ImportQuarantineReport,
+	/**
+	 *  The flow's name in the imported file when another flow already had it: the flow was
+	 *  saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+	 */
+	renamed_from?: string | null,
 };
 
 export type ImportProjectSpecRequest = {
@@ -5501,6 +5650,12 @@ export type LinkedFolder = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -5517,6 +5672,12 @@ export type LinkedFolderInput = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -6612,9 +6773,38 @@ export type PrepareCustomAgentResponse = {
 	duration_ms: number,
 };
 
+/**  A live or recently stopped preview instance for a linked folder worktree. */
+export type PreviewInstance = {
+	id: string,
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	worktree_key: string,
+	url: string,
+	port?: number | null,
+	mode: PreviewMode,
+	started_at_utc_ms: number,
+	last_active_utc_ms: number,
+	status: PreviewStatus,
+	exit_code?: number | null,
+	error?: string | null,
+};
+
 export type PreviewLibrarySourceRequest = {
 	location: string,
 };
+
+/**  Preview instance metadata paired with its buffered stdout/stderr logs. */
+export type PreviewLogResponse = {
+	preview: PreviewInstance,
+	logs: string,
+};
+
+/**  How a linked folder's preview is served. */
+export type PreviewMode = "command" | "static_files";
+
+/**  Lifecycle state of a running or recently ended preview instance. */
+export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
 
 /**
  *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
@@ -6713,6 +6903,29 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**
+ *  The Dashboard's filters (query of `GET /api/projects/{id}/dashboard` and `/dashboard/csv`);
+ *  none set means every session of the last 30 days, by day.
+ */
+export type ProjectDashboardFilter = {
+	flow_id?: FlowId | null,
+	trigger_id?: TriggerId | null,
+	from_utc_ms?: number | null,
+	to_utc_ms?: number | null,
+	bucket?: DashboardBucket | null,
+};
+
+/**  `GET /api/projects/{id}/dashboard`. */
+export type ProjectDashboardResponse = {
+	project_id: ProjectId,
+	filter: ProjectDashboardFilter,
+	bucket: DashboardBucket,
+	bucket_starts_utc_ms: number[],
+	tiles: ProjectTileView[],
+	flows: DashboardFilterOption[],
+	triggers: DashboardFilterOption[],
+};
+
 /**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
 export type ProjectDocumentsSettings = {
 	/**
@@ -6795,6 +7008,20 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  A number the daemon keeps for every finished session of a project, read from the output
+ *  contracts and the event log (never from an agent's or a flow's name).
+ */
+export type ProjectMeasure = 
+/**  1 when the session completed, 0 when it failed or stopped; a bucket shows the share. */
+"succeeded" | "duration_ms" | "tokens" | 
+/**  Only what the CLIs reported; a session with no report has no point. */
+"reported_cost_usd" | "fallback_moves" | "stuck_runs" | 
+/**  The card measures exist only for sessions whose flow has a `Cards` output contract. */
+"cards_done" | "cards_sent_back" | "first_try_qa_passes" | 
+/**  The code measures exist only for sessions whose flow has a `Code` output contract. */
+"commits" | "lines_changed";
 
 /**
  *  What a project changes of the user's preferences (`ProjectSettings::preferences`), kept in
@@ -6923,6 +7150,53 @@ export type ProjectSpecVersion = {
 	author_label: string,
 	created_at_utc_ms: number,
 	documents?: SpecDocument[] | null,
+};
+
+/**  One tile the person placed on a project's Dashboard (workspace store `project_tiles`). */
+export type ProjectTileDef = {
+	id: ProjectTileId,
+	project_id: ProjectId,
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	/**  Order on the Dashboard, smallest first. */
+	position: number,
+};
+
+export type ProjectTileId = string;
+
+/**  `POST /api/projects/{id}/dashboard/tiles`. */
+export type ProjectTileInput = {
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	position?: number | null,
+};
+
+/**  How a tile draws its series. */
+export type ProjectTileMode = 
+/**  The latest bucket's value with its change from the bucket before. */
+"big_number" | "line" | "bars" | "table";
+
+/**  `PATCH /api/projects/{id}/dashboard/tiles/{tile_id}`: only the fields given change. */
+export type ProjectTilePatch = {
+	title?: string | null,
+	mode?: ProjectTileMode | null,
+	position?: number | null,
+};
+
+/**  What a tile shows: one built-in measure, or a pin by name (kept even after it is unpinned). */
+export type ProjectTileSource = { kind: "measure"; measure: ProjectMeasure } | { kind: "pin"; pin_name: string };
+
+/**
+ *  A tile with its series. Every series shares `unit` (one scale per tile); series in other
+ *  units are not drawn and are named in `other_units`.
+ */
+export type ProjectTileView = {
+	tile: ProjectTileDef,
+	unit?: string | null,
+	series: DashboardSeries[],
+	other_units?: string[],
 };
 
 export type PrometheonPluginManifest = {
@@ -7286,6 +7560,25 @@ export type RepeatedToolCall = {
 	summary: string,
 	count: number,
 };
+
+/**  One step of a replay, in the order it happened. */
+export type ReplayFrame = {
+	seq: number,
+	at_utc_ms: number,
+	kind: ReplayFrameKind,
+	round: number,
+	label: string,
+	node_id?: NodeId | null,
+	node_status?: NodeRunStatus | null,
+	card_id?: CardId | null,
+	column?: BoardColumn | null,
+	turn_id?: TurnId | null,
+	round_summary?: RoundSummary | null,
+};
+
+export type ReplayFrameKind = "NodeState" | "CardMoved" | "ValueEmitted" | "TurnStarted" | "TurnFinished" | 
+/**  The one line left of a round whose details were removed. */
+"RoundLine";
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
@@ -8639,6 +8932,24 @@ export type SessionLaunchSnapshot = {
 	launched_at_utc_ms: number,
 };
 
+/**
+ *  One number kept for a finished session: a built-in measure (its wire name) or a pin's
+ *  session aggregate (workspace store `session_measures`).
+ */
+export type SessionMeasureRecord = {
+	session_id: SessionId,
+	name: string,
+	/**  A pin's value rather than a built-in measure: the two never share a name's numbers. */
+	from_pin?: boolean,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_id?: FlowId | null,
+	flow_version_id?: string | null,
+	trigger_id?: TriggerId | null,
+	value: number | null,
+	ended_at_utc_ms: number,
+};
+
 /**  A change to one node's agent for this session only. */
 export type SessionNodeOverride = {
 	node_id: NodeId,
@@ -8772,6 +9083,11 @@ export type SessionRepeatState = {
 	stop_after_round?: number | null,
 };
 
+/**  The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing. */
+export type SessionReplayResponse = {
+	frames: ReplayFrame[],
+};
+
 /**  One round of a session, as the workspace store keeps it (`session_rounds`). */
 export type SessionRoundRecord = {
 	number: number,
@@ -8825,6 +9141,33 @@ export type SessionStop = {
 	at_utc_ms: number,
 };
 
+/**
+ *  What a session did, computed the same way from the same records every time
+ *  (`GET /api/sessions/{id}/summary`).
+ */
+export type SessionSummaryReport = {
+	session_id: SessionId,
+	title: string,
+	brief: string,
+	status: SessionStatus,
+	completed_cards: SummaryCardLine[],
+	outputs: SummaryOutputLine[],
+	changes: SummaryChanges,
+	disagreements: SummaryDisagreement[],
+	send_backs: SummarySendBack[],
+	fallbacks: SummaryFallback[],
+	agents: SummaryAgentUsage[],
+	unfinished: SummaryCardLine[],
+	deliveries: SummaryDelivery[],
+	images: SummaryImage[],
+};
+
+/**  The summary with its Markdown, both sanitized. */
+export type SessionSummaryResponse = {
+	report: SessionSummaryReport,
+	markdown: string,
+};
+
 export type SessionTemplateConfigFile = {
 	schema_version: number,
 	template_id: string,
@@ -8859,6 +9202,13 @@ export type SessionTemplateTurnDef = {
 	human_gate: boolean,
 	loop_label?: string | null,
 	agent_ids?: AgentId[],
+};
+
+/**  The answer to `GET /api/sessions/{id}/timeline`. */
+export type SessionTimelineResponse = {
+	lanes: TimelineLane[],
+	arrows: TimelineArrow[],
+	marks: TimelineMark[],
 };
 
 export type SessionTimelineSpan = {
@@ -9022,6 +9372,26 @@ export type SettingsStorageInfo = {
 	known_workspace_count: number,
 };
 
+/**  A part of the shareable report that the person may leave out. */
+export type ShareableReportPart = "summary" | "documents" | "diffs" | "timeline" | "replay" | "screenshots";
+
+/**  `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold. */
+export type ShareableReportPreview = {
+	sections: ShareableReportSection[],
+};
+
+/**  `POST /api/sessions/{id}/shareable-report`: the parts to leave out. */
+export type ShareableReportRequest = {
+	exclude?: ShareableReportPart[],
+};
+
+/**  One part of the shareable report with how much it holds. */
+export type ShareableReportSection = {
+	part: ShareableReportPart,
+	items: number,
+	bytes: number,
+};
+
 /**  What one piece of work of a size takes before the workspace has history of its own. */
 export type SizeEstimateDefault = {
 	/**  Active work, in seconds. */
@@ -9114,6 +9484,15 @@ export type SpecVersionDiff = {
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
+
+/**  Request body to start a preview for a linked folder. */
+export type StartPreviewRequest = {
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	acknowledge_first_start_warning?: boolean | null,
+	open_on_start?: boolean | null,
+};
 
 export type StartRunRequest = {
 	workspace_root?: string | null,
@@ -9550,6 +9929,86 @@ export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; 
 /**  Files the agent made, relative to its working folder. */
 { kind: "asset"; paths: string[] };
 
+/**  One agent's share of the work. */
+export type SummaryAgentUsage = {
+	agent_name: string,
+	runs: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The cost the CLI reported, `None` when no run of the agent reported one. */
+	reported_cost_usd?: number | null,
+};
+
+/**  A card as the summary names it. */
+export type SummaryCardLine = {
+	card_id: CardId,
+	code: string,
+	title: string,
+	column: BoardColumn,
+};
+
+/**  The files the session's work changed, from the git diff stats. */
+export type SummaryChanges = {
+	files: DiffFileStat[],
+	insertions: number,
+	deletions: number,
+};
+
+/**  Where the work was delivered. */
+export type SummaryDelivery = {
+	target_branch: string,
+	folder_id?: string | null,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
+	taken_back: boolean,
+};
+
+/**  A card whose review advisers did not agree. */
+export type SummaryDisagreement = {
+	card_code: string,
+	approved_by: string[],
+	/**  Each adviser that did not approve, with its finding when it gave one. */
+	objections: SummaryObjection[],
+};
+
+/**  A run that moved to another harness or model after its own failed. */
+export type SummaryFallback = {
+	agent_name: string,
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	harness_id: HarnessId,
+	model: string,
+	reason: AdapterErrorClass,
+};
+
+/**  A picture the last integration made ("What it looks like"). */
+export type SummaryImage = {
+	artifact_id: string,
+	name: string,
+	card_id?: CardId | null,
+	mime: string,
+};
+
+export type SummaryObjection = {
+	agent_label: string,
+	finding?: string | null,
+};
+
+/**  One output a turn handed on. */
+export type SummaryOutputLine = {
+	turn_title: string,
+	label: string,
+	kind: OutputKind,
+	summary: string,
+};
+
+/**  A card sent back at its gate, with the reason given. */
+export type SummarySendBack = {
+	card_code: string,
+	round: number,
+	note: string,
+};
+
 export type SyncTurnCardsRequest = {
 	author_name: string,
 	cards: StructuredCardDraft[],
@@ -9681,6 +10140,50 @@ export type TelemetryReportingState =
  */
 "incomplete";
 
+export type TestCaseEntry = {
+	name: string,
+	state: TestCaseState,
+	duration_ms?: number | null,
+	message?: string | null,
+};
+
+export type TestCaseState = "failed" | "passed" | "skipped";
+
+export type TestIterationDelta = {
+	fixed: number,
+	broken: number,
+};
+
+export type TestResultsResponse = {
+	runs: TestRunReport[],
+};
+
+export type TestRunReport = {
+	id: string,
+	session_id: SessionId,
+	run_id: RunId,
+	card_id?: CardId | null,
+	turn_id: TurnId,
+	folder_id: string,
+	iteration: number,
+	command: string,
+	runner_format?: TestRunnerFormat | null,
+	exit_code?: number | null,
+	passed: boolean,
+	parsed: boolean,
+	total_count: number,
+	passed_count: number,
+	failed_count: number,
+	skipped_count: number,
+	delta?: TestIterationDelta | null,
+	raw_output_hash?: Blake3Hash | null,
+	raw_output?: string | null,
+	entries: TestCaseEntry[],
+	recorded_at_utc_ms: number,
+};
+
+export type TestRunnerFormat = "junit_xml" | "pytest" | "vitest" | "jest" | "go_test" | "cargo_test";
+
 export type ThemePreference = "light" | "dark" | "system";
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
@@ -9691,6 +10194,48 @@ export type TightestPlanHealth = {
 	remaining_percent?: number | null,
 	resets_at_label?: string | null,
 };
+
+/**  A question one agent asked another: an arrow between two lanes. */
+export type TimelineArrow = {
+	thread_id: string,
+	from_lane: string,
+	to_lane: string,
+	asked_at_utc_ms: number,
+	answered_at_utc_ms?: number | null,
+	preview: string,
+};
+
+/**  One agent's lane, or the person's lane for gates. */
+export type TimelineLane = {
+	name: string,
+	spans: TimelineLaneSpan[],
+};
+
+/**  One bar on a lane of the session timeline. */
+export type TimelineLaneSpan = {
+	kind: TimelineSpanKind,
+	label: string,
+	start_utc_ms: number,
+	end_utc_ms: number,
+	/**  Still going when the timeline was read: `end_utc_ms` is the time of the read. */
+	open: boolean,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	card_code?: string | null,
+	/**  The run a click opens (`GET /api/invocations/{id}`). */
+	invocation_id?: string | null,
+};
+
+/**  A moment on the timeline: a delivery, a limit, the start of a round. */
+export type TimelineMark = {
+	kind: TimelineMarkKind,
+	at_utc_ms: number,
+	label: string,
+	/**  Whether the moment succeeded, where that applies (a delivery). */
+	succeeded?: boolean | null,
+};
+
+export type TimelineMarkKind = "Delivery" | "Limit" | "Round";
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
@@ -9995,6 +10540,39 @@ export type TurnConversationItem = {
 
 export type TurnId = string;
 
+/**  One circle of the turn line. */
+export type TurnLineEntry = {
+	turn_id: TurnId,
+	order_index: number,
+	round: number,
+	title: string,
+	status: TurnStatus,
+	human_gate: boolean,
+	/**  The session waits at this turn's gate now (the diamond shows amber). */
+	gate_waiting: boolean,
+	progress: TurnProgressFigure,
+	/**
+	 *  Short facts made by the server ("3 cards", "1 failed"). Duration and tokens are the
+	 *  numbers below, formatted by the web app.
+	 */
+	facts: string[],
+	started_at_utc_ms?: number | null,
+	ended_at_utc_ms?: number | null,
+	duration_ms: number,
+	tokens: number,
+};
+
+/**  The answer to `GET /api/sessions/{id}/turn-line`. */
+export type TurnLineResponse = {
+	turns: TurnLineEntry[],
+	/**  The turn that is live now; "Back to live" returns to it. */
+	live_turn_id?: TurnId | null,
+	/**  The last event the line was computed from. */
+	last_seq: number,
+	/**  Node id to agent name. */
+	agent_names: { [key in NodeId]: string },
+};
+
 export type TurnOutputRecord = {
 	id: string,
 	label: string,
@@ -10017,6 +10595,12 @@ export type TurnOutputSpec = {
 	requirement: TurnOutputRequirement,
 	expected_kind?: OutputKind | null,
 	description: string,
+};
+
+/**  A turn's progress: `done` of `total` (`flow_engine::progress_of`, the one definition). */
+export type TurnProgressFigure = {
+	done: number,
+	total: number,
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";

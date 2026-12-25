@@ -115,14 +115,19 @@ const MIGRATION_EPC006_SESSION_ROUNDS: &str =
     include_str!("../migrations/epc006_session_rounds.sql");
 const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
     include_str!("../migrations/epc018_old_text_scrub.sql");
+const MIGRATION_EPC008_TEST_RESULTS: &str = include_str!("../migrations/epc008_test_results.sql");
+const MIGRATION_EPC008_FOLDER_PREVIEW: &str =
+    include_str!("../migrations/epc008_folder_preview.sql");
+const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
+    include_str!("../migrations/epc012_project_dashboard.sql");
+const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
 const MIGRATION_EPC006_HANDOVERS: &str = include_str!("../migrations/epc006_handovers.sql");
-const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 49;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 52;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1464,13 +1469,23 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // Where the cleaning of the texts stored before masking stands (EPC-018 FTR-MASKING, step 46;
     // written as 44 on its own branch).
     apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
-    // A child session's link to its parent and its tree (EPC-006 FTR-NESTED, step 47).
-    apply_additive_migration(pool, MIGRATION_EPC006_CHILD_SESSIONS).await?;
-    // What each child session handed its parent's flow step (EPC-006 FTR-HANDOVER, step 48).
-    apply_additive_migration(pool, MIGRATION_EPC006_HANDOVERS).await?;
+    // Per-folder JUnit path plus test_runs and test_results tables (EPC-008 FTR-RESULTS, step 47;
+    // written as 36 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC008_TEST_RESULTS).await?;
+    // Per-folder preview settings and approval timestamps (EPC-008 FTR-PREVIEW, step 48; written
+    // as 37 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC008_FOLDER_PREVIEW).await?;
+    // Project dashboard tiles and per-session measures (EPC-012 FTR-PROJECTDASH, step 49).
+    apply_additive_migration(pool, MIGRATION_EPC012_PROJECT_DASHBOARD).await?;
     // Change sets of steps without a card, and step comments' turn and round (EPC-006
-    // FTR-CHANGES, step 49; written as 40 on the feature branch and 47 after the first dev sync).
+    // FTR-CHANGES, step 50; written as 40 on the feature branch, then 47 and 49 at the syncs).
     apply_additive_migration(pool, MIGRATION_EPC006_CHANGE_SETS).await?;
+    // A child session's link to its parent and its tree (EPC-006 FTR-NESTED, step 51; written as
+    // 47 on the epic branch while `dev` took 47 to 49).
+    apply_additive_migration(pool, MIGRATION_EPC006_CHILD_SESSIONS).await?;
+    // What each child session handed its parent's flow step (EPC-006 FTR-HANDOVER, step 52;
+    // written as 48 on the epic branch).
+    apply_additive_migration(pool, MIGRATION_EPC006_HANDOVERS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -3035,6 +3050,147 @@ mod tests {
                 "idx_trigger_runs_outcome_fired",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_35_upgrades_with_test_results() -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE test_results; DROP TABLE test_runs; PRAGMA user_version = 35")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: test_runs and test_results belong only in WorkspaceDb"
+        );
+        let junit_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = 'junit_report_path'",
+        )
+        .fetch_optional(upgraded.pool())
+        .await?;
+        assert_eq!(junit_col, Some(1));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%' ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_test_results_run",
+                "idx_test_runs_session_card_iter",
+                "idx_test_runs_session_recorded",
+                "sqlite_autoindex_test_results_1",
+                "sqlite_autoindex_test_runs_1",
+                "test_results",
+                "test_runs",
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_36_upgrades_with_folder_preview() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "ALTER TABLE project_linked_folders DROP COLUMN preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_path;
+             ALTER TABLE project_linked_folders DROP COLUMN proposed_preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_command_read_at_utc_ms;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_first_start_warned_at_utc_ms;
+             INSERT INTO project_linked_folders
+                 (id, path, label, is_primary_output, access, git_branch, description)
+                 VALUES ('fld_legacy', '/tmp/ws', 'Root', 1, 'ReadWrite', 'main', '');
+             PRAGMA user_version = 36",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: project_linked_folders preview columns belong only in WorkspaceDb"
+        );
+
+        let expected_cols = [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ];
+        for col in expected_cols {
+            let present: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_optional(upgraded.pool())
+            .await?;
+            assert_eq!(
+                present,
+                Some(1),
+                "missing project_linked_folders.{col} in store.db"
+            );
+            let in_daemon_cols: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_one(daemon_db.pool())
+            .await?;
+            assert_eq!(in_daemon_cols, 0, "unexpected {col} in state.db");
+        }
+
+        type PreviewCols = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        );
+        let legacy_vals: PreviewCols = sqlx::query_as(
+            "SELECT preview_command, preview_path, proposed_preview_command,
+                    preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms
+             FROM project_linked_folders WHERE id = 'fld_legacy'",
+        )
+        .fetch_one(upgraded.pool())
+        .await?;
+        assert_eq!(legacy_vals, (None, None, None, None, None));
         Ok(())
     }
 

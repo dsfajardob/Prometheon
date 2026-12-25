@@ -327,6 +327,27 @@ async fn a_flow_step_runs_one_child_that_folds_onto_the_parent_branch_across_a_r
             Some(&[top_id.clone(), kid.clone()][..])
         );
     }
+    // The project dashboard keeps the child's numbers under the child and its own flow, beside
+    // its parent's (PROJECTDASH records every session that finishes).
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    for (sid, flow) in [(&kid, "flw_child"), (&top_id, "flw_top")] {
+        wait_for("the session's measures", async || {
+            let kept: Vec<(Option<String>, f64)> = sqlx::query_as(
+                "SELECT flow_id, value FROM session_measures
+                 WHERE session_id = ?1 AND name = 'succeeded' AND from_pin = 0",
+            )
+            .bind(sid.as_str())
+            .fetch_all(store.db().pool())
+            .await?;
+            if let Some(found) = kept.first() {
+                assert_eq!(kept, [(Some(flow.to_owned()), 1.0)], "{sid}: {found:?}");
+            }
+            Ok(!kept.is_empty())
+        })
+        .await?;
+    }
     d.shutdown().await;
 
     // The child's work is on the parent's branch; the user's branch and checkout are untouched.

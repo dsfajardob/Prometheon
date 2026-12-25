@@ -719,6 +719,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/dashboard",
+            format!("/api/projects/{}/dashboard", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/csv",
+            format!("/api/projects/{}/dashboard/csv", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/tiles",
+            format!("/api/projects/{}/dashboard/tiles", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/folders",
             format!("/api/projects/{}/folders", project.id),
             StatusCode::OK,
@@ -977,6 +992,24 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/cards/{id}/test-results",
+            format!("/api/cards/{card_id}/test-results"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/test-results",
+            format!(
+                "/api/sessions/{}/cards/{}/test-results",
+                session.id, card_id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/test-results",
+            format!("/api/sessions/{}/test-results", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/breakpoints/held",
             format!("/api/sessions/{}/breakpoints/held", session.id),
             StatusCode::OK,
@@ -989,6 +1022,51 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/rounds",
             format!("/api/sessions/{}/rounds", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/dashboard/home-strip",
+            "/api/dashboard/home-strip".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar",
+            "/api/activity/calendar?months=3".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar/{day_iso}",
+            format!(
+                "/api/activity/calendar/{}",
+                flow_engine::activity_calendar::day_iso(
+                    flow_contracts::now_utc_ms().div_euclid(86_400_000)
+                )
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/summary",
+            format!("/api/sessions/{}/summary", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/turn-line",
+            format!("/api/sessions/{}/turn-line", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/timeline",
+            format!("/api/sessions/{}/timeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/replay",
+            format!("/api/sessions/{}/replay", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/cards/{id}/timeline",
+            format!("/api/cards/{card_id}/timeline"),
             StatusCode::OK,
         ),
         (
@@ -1249,6 +1327,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/builder/drafts/{id}/save-preview",
             format!("/api/builder/drafts/{bdraft_id}/save-preview"),
             StatusCode::OK,
+        ),
+        ("/api/previews", "/api/previews".to_owned(), StatusCode::OK),
+        (
+            "/api/previews/{id}/logs",
+            "/api/previews/prv_missing/logs".to_owned(),
+            StatusCode::NOT_FOUND,
         ),
     ];
 
