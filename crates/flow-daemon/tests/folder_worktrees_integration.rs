@@ -285,6 +285,11 @@ async fn start_session(d: &RunningDaemon, project: &Value, flow_id: &str) -> Tes
     Ok(SessionId::new(s["id"].as_str().ok_or("no id")?))
 }
 
+async fn status_of(d: &RunningDaemon, sid: &SessionId) -> TestResult<Value> {
+    let (_, s) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+    Ok(s["status"].clone())
+}
+
 async fn completed(d: &RunningDaemon, sid: &SessionId) -> TestResult {
     wait_for("the session to complete", async || {
         let (_, s) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
@@ -485,6 +490,46 @@ async fn a_writable_folder_without_git_runs_in_place_one_run_at_a_time() -> Test
     }
     assert_eq!(checkout(&site)?, before);
     assert!(!site.join("launch.md").exists());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_and_delete_remove_the_worktrees_of_the_other_folders() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let before = checkout(&site)?;
+    std::fs::write(root.join("hold"), "")?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    for verb in ["cancel", "delete"] {
+        let sid = start_session(&d, &project, "flw_one").await?;
+        wait_for("the site worktree", async || {
+            Ok(!folder_worktrees(&game).is_empty())
+        })
+        .await?;
+        assert_ne!(
+            checkout(&site)?,
+            before,
+            "the run's worktree is listed in site"
+        );
+        if verb == "cancel" {
+            let uri = format!("/api/sessions/{sid}/cancel");
+            let (status, body) = send(&d, Method::POST, &uri, json!({})).await?;
+            assert!(status.is_success(), "{body}");
+            assert_eq!(status_of(&d, &sid).await?, "Cancelled");
+        } else {
+            let uri = format!("/api/sessions/{sid}");
+            let (status, body) = send(&d, Method::DELETE, &uri, Value::Null).await?;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        }
+        wait_for("the worktrees to go", async || {
+            Ok(folder_worktrees(&game).is_empty() && checkout(&site)? == before)
+        })
+        .await?;
+    }
     d.shutdown().await;
     Ok(())
 }
