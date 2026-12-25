@@ -652,6 +652,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
         session_flow: None,
+        round_report: None,
     };
     let started = (daemon.state().run_manager)
         .start_run(RunLaunch::Graph {
