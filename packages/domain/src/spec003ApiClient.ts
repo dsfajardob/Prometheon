@@ -2091,6 +2091,7 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
 
 const ATTENTION_OPTIONAL_TEXT = [
   'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+  'top_session_id',
 ] as const satisfies readonly (keyof AttentionItem)[];
 
 /** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
@@ -2119,6 +2120,9 @@ export function parseAttentionItem(
     if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
   }
   if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  // The titles above a session inside, the top first (its path in "Needs you").
+  const path = rec['session_path_titles'];
+  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
   return item;
 }
 
