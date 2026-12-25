@@ -84,6 +84,8 @@ import {
 export interface HomeOverviewPageProps {
   /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
   readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
+  /** Opens the compare page; without it Home offers no comparison. */
+  readonly onOpenCompare?: (() => void) | undefined;
   /** The daemon client of the activity calendar; without one no calendar is shown. */
   readonly activityClient?: ActivityCalendarClient | undefined;
   readonly sessions: readonly Session[];
@@ -245,6 +247,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
     dashboardClient,
     activityClient,
+    onOpenCompare,
     sessions,
     agents,
     projects,
@@ -550,6 +553,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           title="Home"
           actions={
             <>
+              {onOpenCompare !== undefined ? (
+                <ActionMenu ariaLabel="More on Home" testId="home-menu">
+                  <DropdownMenuItem testId="home-open-compare" onSelect={(): void => { onOpenCompare(); }}>
+                    Compare sessions
+                  </DropdownMenuItem>
+                </ActionMenu>
+              ) : null}
               <CommitIdentityChip
                 global={identity.global}
                 anyFolderDiffers={Object.values(identity.byProject).some((o) => differingFolders(o, 1).shown.length > 0)}

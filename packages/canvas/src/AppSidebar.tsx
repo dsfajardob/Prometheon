@@ -37,6 +37,7 @@ import {
   GitBranch,
   HardDrive,
   Home,
+  GitCompare,
   LayoutDashboard,
   OctagonX,
   PanelLeftClose,
@@ -139,6 +140,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         label: 'Settings',
         testId: 'nav-item-settings',
         icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'compare':
+      return {
+        label: 'Compare sessions',
+        testId: 'nav-item-compare',
+        icon: <GitCompare className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     default:
       return page satisfies never;
