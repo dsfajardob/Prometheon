@@ -104,3 +104,7 @@ of the test's process group has exited: for example a gate started with `&` from
 then returns. It passed in every gate started from a shell that stayed alive. Line A now starts
 its gates that way (`RULES.md`). When you next touch that test, let it make its own process
 group, or skip the check when the leader is gone, so it does not depend on the caller.
+
+## 2026-12-24 — Line A review of lane-b before it merges into dev
+- **EXPORT: BLOCK** until a fix round of findings 1-3 in `docs/plan/lane-b/reviews/EXPORT.md` (redaction gated on mime; `bundle --all` when the session "created" the repo; the cut excludes only local branch tips). Findings 4-8 are follow-ups. Fix on lane-b, then tell Line A; only the fix is reviewed again.
+- RESULTS and PREVIEW (B4): review pending; if they pass, Line A merges lane-b up to `19a61b69` (B4 closed, before EXPORT) into dev.
