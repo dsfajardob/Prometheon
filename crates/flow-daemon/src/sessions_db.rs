@@ -1389,6 +1389,30 @@ impl WorkspaceDb {
             .await
     }
 
+    /// Stores where each of `comments` now stands (its lines and anchor status), in one
+    /// transaction; nothing else of a comment changes (CHANGES-04E).
+    pub async fn store_review_comment_anchors(
+        &self,
+        comments: &[ReviewComment],
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        for c in comments {
+            sqlx::query(
+                "UPDATE review_comments SET start_line = ?1, end_line = ?2, anchor_status = ?3
+                 WHERE id = ?4 AND session_id = ?5",
+            )
+            .bind(i64::from(c.start_line))
+            .bind(i64::from(c.end_line))
+            .bind(review_comment_anchor_status_to_str(c.anchor_status))
+            .bind(c.id.as_str())
+            .bind(c.session_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Records a gate the driver opened; recording it again changes nothing.
     pub async fn open_gate(&self, gate: &OpenGate) -> Result<(), DaemonError> {
         let mut conn = self.pool().acquire().await?;
@@ -1504,6 +1528,17 @@ impl WorkspaceDb {
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
+        self.decide_gate_with(record, pending, None).await
+    }
+
+    /// As [`Self::decide_gate`]; on a gate with no card a person's send back promotes the drafts
+    /// of `step` instead (CHANGES-04E).
+    pub async fn decide_gate_with(
+        &self,
+        record: &GateDecisionRecord,
+        pending: &[SessionCheckpoint],
+        step: Option<CommentSubject<'_>>,
+    ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
         let version = record.version.saturating_add(1);
         let mut tx = self.pool().begin().await?;
         // Only the version changes in the stored gate: a run that took the gate over meanwhile
@@ -1548,14 +1583,16 @@ impl WorkspaceDb {
             save_checkpoint_on(&mut tx, cp).await?;
         }
         // Only a person's send back releases the person's drafts; the system's own leaves them.
+        let card_id = card_id.filter(|id| !id.is_empty()).map(CardId::new);
+        let drafts = card_id.as_ref().map(CommentSubject::Card).or(step);
         if matches!(record.decision, GateDecision::SendBack { .. })
             && record.by == Actor::User
-            && let Some(card_id) = card_id.filter(|id| !id.is_empty()).map(CardId::new)
+            && let Some(subject) = drafts
         {
             promote_draft_review_comments_on(
                 &mut tx,
                 record.session_id.as_str(),
-                CommentSubject::Card(&card_id),
+                subject,
                 record.decided_at_utc_ms,
             )
             .await?;
