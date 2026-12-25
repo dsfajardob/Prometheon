@@ -966,6 +966,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/compare",
+            format!("/api/sessions/compare?left={0}&right={0}", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
             "/api/sessions/{id}/turn-line",
             format!("/api/sessions/{}/turn-line", session.id),
             StatusCode::OK,
