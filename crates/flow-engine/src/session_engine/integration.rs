@@ -117,7 +117,7 @@ fn is_settled(state: &SessionState, card: &EngineCard) -> bool {
     }
 }
 
-fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
+pub(super) fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
     state.units.iter().any(|((_, cid), unit)| {
         cid.as_ref() == Some(card_id)
             && unit.round == state.round

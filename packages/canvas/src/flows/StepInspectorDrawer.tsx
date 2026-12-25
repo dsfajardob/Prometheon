@@ -130,6 +130,9 @@ const SEGMENT_OPTIONS: readonly { readonly value: StepSegment; readonly label: s
   { value: 'after', label: 'After rounds' },
 ];
 
+/** When a step set to run once at the end runs, as the session driver runs it (MIXED-04). */
+const SESSION_END_RUNS = "It does not run if the session is stopped or reaches its round limit, and runs again when Finish session picks up requeued cards or the session is reopened.";
+
 const CADENCE_OPTIONS: readonly { readonly value: AfterCadence; readonly label: string }[] = [
   { value: 'each_round', label: 'After each round' },
   { value: 'session_end', label: 'At session end' },
@@ -188,7 +191,9 @@ function StepSegmentControl(props: { readonly step: FlowTurnDef }): ReactElement
             </ToggleGroup>
           </div>
           <p data-testid="step-inspector-cadence-note" className="text-[11px] text-muted-foreground">
-            {`Its brief receives the ${cadence === 'session_end' ? "session's" : "round's"} finished cards and deliveries.`}
+            {cadence === 'session_end'
+              ? `Its brief receives the session's finished cards and deliveries. ${SESSION_END_RUNS}`
+              : "Its brief receives the round's finished cards and deliveries."}
           </p>
         </>
       ) : null}

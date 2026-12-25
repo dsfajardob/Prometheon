@@ -3417,9 +3417,59 @@ pub(crate) fn stop_inside<'a>(
     })
 }
 
+/// Why the sessions inside a session whose pass failed are paused.
+pub(crate) const PARENT_FAILED: &str = "the session it belongs to failed";
+
+/// The pause of the sessions inside `root`, whose pass failed (its driver's own runs are cut):
+/// they keep their work, a retry of their step resumes them and a stop of `root` stops them.
+pub(crate) fn pause_inside<'a>(
+    state: &'a AppState,
+    store: &'a Arc<WorkspaceStore>,
+    root: &'a SessionId,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let reason = PauseReason::Failure {
+            message: PARENT_FAILED.to_owned(),
+        };
+        let control = SessionControl::Pause;
+        Box::pin(control_inside(state, store, root, control, &reason)).await;
+    })
+}
+
+/// The resume of `child`, held with its parent, by the parent's step that waits for it again (a
+/// retry after the parent's pass failed): as a parent's resume, it goes on with what it held.
+pub(crate) async fn resume_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+) {
+    let (control, reason) = (SessionControl::Resume, PauseReason::User);
+    let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+    match Box::pin(one).await {
+        Ok((true, _)) => Box::pin(control_inside(state, store, child, control, &reason)).await,
+        Ok(_) => {}
+        Err(err) => tracing::warn!(session = %child, error = %err.0.detail, "not resumed"),
+    }
+}
+
+/// The stop of `child` and the sessions inside it, whose step's run was cancelled on its own.
+pub(crate) async fn stop_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+) {
+    let (control, reason) = (SessionControl::Stop, PauseReason::User);
+    let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+    if let Err(err) = Box::pin(one).await {
+        tracing::warn!(session = %child, error = %err.0.detail, "not stopped");
+    }
+    Box::pin(control_inside(state, store, child, control, &reason)).await;
+}
+
 /// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
-/// from the top, each under its own control lock (never two at once). A resume goes down only
-/// through the sessions it resumed: what waits under a session paused alone stays as it is.
+/// from the top, each under its own control lock (never two at once). It goes on below a session
+/// that has ended, which may still hold one that has not. A resume goes down only through the
+/// sessions it resumed: what waits under a session paused alone stays as it is.
 async fn control_inside(
     state: &AppState,
     store: &Arc<WorkspaceStore>,
@@ -3431,12 +3481,19 @@ async fn control_inside(
     for _ in 0..flow_contracts::MAX_CHILD_DEPTH {
         let mut below = Vec::new();
         for parent in &level {
-            let children = store.db().child_session_ids(parent, true).await;
-            let children = children.unwrap_or_else(|err| {
-                tracing::warn!(session = %parent, error = %err, "sessions inside not read");
-                Vec::new()
-            });
-            for child in children {
+            let read = |live| async move {
+                let found = store.db().child_session_ids(parent, live).await;
+                found.unwrap_or_else(|err| {
+                    tracing::warn!(session = %parent, error = %err, "sessions inside not read");
+                    Vec::new()
+                })
+            };
+            let (all, live) = (read(false).await, read(true).await);
+            let (live, ended): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| live.contains(c));
+            if control != SessionControl::Resume {
+                below.extend(ended);
+            }
+            for child in live {
                 let one = control_one(state, store, child.clone(), control, reason.clone(), true);
                 match Box::pin(one).await {
                     Ok((moved, _)) if moved || control != SessionControl::Resume => {

@@ -1168,7 +1168,9 @@ fn plain_config_disabled_ids(
 /// other flow.
 fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
     const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
-    let (steps, has_human_review, runs_flow) = match launch {
+    const ROUNDS_MSG: &str =
+        "This flow hands work on to its next round or talks back. Start it as a session.";
+    let (steps, has_human_review, runs_flow, waits_forever) = match launch {
         RunLaunch::Graph {
             flow,
             session: None,
@@ -1186,7 +1188,22 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
             });
             let runs_flow = (flow.nodes.iter())
                 .any(|n| !off.contains(&n.id) && matches!(n.kind, NodeKind::SubFlow { .. }));
-            (steps, review, runs_flow)
+            let on = |e: &&flow_contracts::FlowEdge| {
+                e.kind == flow_contracts::EdgeKind::Forward
+                    && !off.contains(&e.source_node)
+                    && !off.contains(&e.target_node)
+            };
+            let links: Vec<_> = (flow.edges.iter().filter(on))
+                .map(|e| {
+                    (
+                        &e.source_node,
+                        &e.target_node,
+                        e.interaction.unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let waits = flow_engine::plain_run_waits_forever(&links);
+            (steps, review, runs_flow, waits)
         }
         RunLaunch::Config { config, .. } => {
             let off = plain_config_disabled_ids(config, disabled_nodes);
@@ -1196,16 +1213,30 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
             });
             let runs_flow = (config.subflow_nodes.iter().flatten())
                 .any(|s| s.enabled != Some(false) && !off.contains(&s.node_id));
-            (config.turns.as_slice(), review, runs_flow)
+            let on = |c: &&flow_contracts::FlowConnectionDef| {
+                c.kind == flow_contracts::EdgeKind::Forward
+                    && !off.contains(&c.from_node)
+                    && !off.contains(&c.to_node)
+            };
+            let links: Vec<_> = (config.connections.iter().filter(on))
+                .map(|c| (&c.from_node, &c.to_node, c.interaction))
+                .collect();
+            let waits = flow_engine::plain_run_waits_forever(&links);
+            (config.turns.as_slice(), review, runs_flow, waits)
         }
         RunLaunch::Graph {
             session: Some(_), ..
         }
-        | RunLaunch::Trial { .. } => (&[][..], false, false),
+        | RunLaunch::Trial { .. } => (&[][..], false, false, false),
     };
     // A flow step's child needs a session to be its parent.
     if runs_flow {
         return Some(SUBFLOW_NEEDS_SESSION.to_owned());
+    }
+    // Only a session's rounds and conversations take what a next-round link or a talk back
+    // hands on: a plain run would wait for it for good.
+    if waits_forever {
+        return Some(ROUNDS_MSG.to_owned());
     }
     if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
         return Some(WAITS_MSG.to_owned());
@@ -2240,7 +2271,8 @@ impl RunManager {
                 let root = workspace.workspace_root.clone();
                 let runner =
                     crate::subflow_driver::RunSubFlows(driver, root, workspace_git_head.clone());
-                Some((Arc::new(runner), context))
+                let report = ctx.round_report.as_ref().map(|part| part.content.clone());
+                Some((Arc::new(runner), context, report))
             }
             (Some(_) | None, _) => None,
         };
@@ -2521,8 +2553,10 @@ impl RunManager {
         };
         let code_waits = Arc::clone(&queue_waits);
         // A flow step takes no place in a folder's one-at-a-time line: its child's nodes do.
-        let subflow = subflows.map(|(runner, context)| {
-            let step = SubFlowExecutor::new(runner).with_queue_waits(Arc::clone(&queue_waits));
+        let subflow = subflows.map(|(runner, context, report)| {
+            let step = SubFlowExecutor::new(runner)
+                .with_queue_waits(Arc::clone(&queue_waits))
+                .with_round_report(report);
             let step = context
                 .into_iter()
                 .fold(step, SubFlowExecutor::with_context);
@@ -4252,6 +4286,57 @@ async fn apply_workspace_library_injection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_run_of_a_flow_that_hands_on_to_the_next_round_or_talks_back_is_refused() {
+        let launch = |connections: serde_json::Value| -> RunLaunch {
+            let config = serde_json::json!({
+                "schema_version": 1, "flow_id": "flw_r", "name": "R", "description": "",
+                "is_template": false, "engine_class": "TurnRoundFlowEngine",
+                "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+                "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+                "turns": [{"id": "s", "order_index": 1, "title": "S", "description": ""}],
+                "inputs": [], "loops": [],
+                "agents": [
+                    {"node_id": "a", "label": "a", "agent_id": "agt_a", "turn_id": "s", "position": {"x": 1, "y": 0}},
+                    {"node_id": "b", "label": "b", "agent_id": "agt_b", "turn_id": "s", "position": {"x": 2, "y": 0}}
+                ],
+                "connections": connections,
+            });
+            let config = serde_json::from_value(config).unwrap_or_else(|e| panic!("config: {e}"));
+            RunLaunch::Config {
+                config,
+                workspace_root: PathBuf::from("/w"),
+                brief: String::new(),
+            }
+        };
+        let link = |from: &str, to: &str, interaction: &str| {
+            serde_json::json!({"id": format!("{from}>{to}"), "from_node": from, "from_port": "text",
+                "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": interaction})
+        };
+        let off = BTreeSet::new();
+        let handoff = link("a", "b", "OutputHandoff");
+        let alone = launch(serde_json::json!([handoff.clone()]));
+        assert_eq!(plain_run_refusal(&alone, &off), None);
+        let one_way_talk = link("a", "b", "Conversation");
+        assert_eq!(
+            plain_run_refusal(&launch(serde_json::json!([one_way_talk])), &off),
+            None
+        );
+        for back in [
+            link("b", "a", "NextRound"),
+            link("b", "b", "NextRound"),
+            link("b", "a", "Conversation"),
+        ] {
+            let both = launch(serde_json::json!([handoff.clone(), back.clone()]));
+            let refused = plain_run_refusal(&both, &off);
+            let refused = refused.unwrap_or_default();
+            assert!(
+                refused.ends_with("Start it as a session."),
+                "{back}: {refused}"
+            );
+        }
+    }
 
     #[test]
     fn an_off_plugin_leaves_the_composed_system_prompt_byte_identical() {
