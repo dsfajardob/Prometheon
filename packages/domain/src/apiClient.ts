@@ -472,6 +472,7 @@ const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
   CardContext: true,
   PeerQuestion: true,
   RuntimeFooter: true,
+  ArtDirection: true,
 };
 
 function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {

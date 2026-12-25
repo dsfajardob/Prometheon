@@ -700,6 +700,45 @@ export type AppearancePreferences = {
  */
 export type AppetiteChoice = "auto" | "small" | "medium" | "large";
 
+/**  A project's art direction. Every part may be empty; an empty one is told to nobody. */
+export type ArtDirection = {
+	style?: string,
+	palette?: PaletteColor[],
+	avoid?: string[],
+	sizes?: UsualSize[],
+	references?: ArtReference[],
+};
+
+/**  `GET /api/projects/{id}/art-direction`. */
+export type ArtDirectionResponse = {
+	art_direction: ArtDirection,
+	/**  0: never saved. */
+	revision: number,
+	updated_at_utc_ms?: number | null,
+	/**  Collected assets made before the art direction's last change. */
+	assets_made_before?: number | null,
+};
+
+/**
+ *  One reference picture: a blob of the workspace's store of files, with the person's line
+ *  about it for a model that cannot read pictures. Its file name is a label only and never
+ *  enters a prompt.
+ */
+export type ArtReference = {
+	id: ArtReferenceId,
+	file: AssetHandle,
+	note?: string | null,
+	added_at_utc_ms: number,
+};
+
+export type ArtReferenceEdit = {
+	id: ArtReferenceId,
+	note?: string | null,
+};
+
+/**  `arf_<ulid>`. */
+export type ArtReferenceId = string;
+
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
 	session_id?: SessionId | null,
@@ -4347,6 +4386,12 @@ export type HeldBreakpointState = {
 	held_at_utc_ms: number,
 };
 
+/**
+ *  `#RGB`, `#RRGGBB` or `#RRGGBBAA`, kept in upper case. Refused when it is read, so a palette
+ *  value can carry nothing but a colour into a template or a prompt.
+ */
+export type HexColor = string;
+
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
 
@@ -5865,6 +5910,12 @@ export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "proj
  */
 export type Paint = "none" | ({ hex: string }) & { param?: never } | ({ param: string }) & { hex?: never };
 
+/**  One colour of the palette. The order of the palette is the order templates take it in. */
+export type PaletteColor = {
+	hex: HexColor,
+	name?: string | null,
+};
+
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
@@ -6858,7 +6909,12 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  Text a plugin's context provider returned for this invocation; its part's `source` is
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
-"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter";
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
+/**
+ *  The project's art direction told to an asset agent: data about how its files should
+ *  look, only ever in the main prompt.
+ */
+"ArtDirection";
 
 /**  One persisted, origin-labeled prompt part for invocation inspection. */
 export type PromptPartRecord = {
@@ -7660,6 +7716,20 @@ export type RunTriggerRequest = {
 export type SampledMetric = {
 	value: number,
 	sample_count: number,
+};
+
+/**
+ *  `PUT /api/projects/{id}/art-direction`. References are added and removed by their own
+ *  routes; here only the order and the notes of those that are kept.
+ */
+export type SaveArtDirectionRequest = {
+	style: string,
+	palette: PaletteColor[],
+	avoid: string[],
+	sizes: UsualSize[],
+	references: ArtReferenceEdit[],
+	/**  Set: refused when another save came first. */
+	base_revision?: number | null,
 };
 
 /**  Arguments of the `save_artifact` tool: the agent names the file it writes and its text. */
@@ -8533,6 +8603,11 @@ export type SessionLaunchSnapshot = {
 	 *  later with none logged uses these. Absent on sessions launched before it was stored.
 	 */
 	resolved_yolo?: YoloConfig | null,
+	/**
+	 *  The project's art direction as it was at launch; a later edit never reaches this
+	 *  session. Absent on sessions launched before it was kept.
+	 */
+	art_direction?: ArtDirection | null,
 	launched_at_utc_ms: number,
 };
 
@@ -10006,6 +10081,16 @@ export type UsdRange = {
 	max: number,
 };
 
+/**
+ *  `POST /api/projects/{id}/art-direction/references/from-asset`: a blob already in the
+ *  workspace's store of files becomes a reference; no bytes are copied.
+ */
+export type UseAsReferenceRequest = {
+	hash: Blake3Hash,
+	name?: string | null,
+	note?: string | null,
+};
+
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {
 	display_name?: string | null,
@@ -10090,6 +10175,12 @@ export type UserQuestion = {
 	 *  card's node may ask up to [`QUESTION_ROUNDS_MAX`] times without it).
 	 */
 	ask_more?: boolean | null,
+};
+
+/**  A size the project often asks for, with its name ("Icon", "Banner"). */
+export type UsualSize = {
+	label: string,
+	size: PictureSize,
 };
 
 export type ValidateFlowRequest = {

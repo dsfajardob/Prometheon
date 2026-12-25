@@ -1815,6 +1815,7 @@ pub(crate) async fn create_session_as(
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
+        art_direction: None,
         launched_at_utc_ms: now,
     });
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the

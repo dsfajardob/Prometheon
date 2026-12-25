@@ -6,6 +6,7 @@
 )]
 
 pub mod agent_cards;
+pub mod art_direction;
 pub mod asset_catalog;
 pub mod assets;
 pub mod attention;
@@ -50,6 +51,7 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use art_direction::*;
 pub use asset_catalog::*;
 pub use assets::*;
 pub use attention::{
