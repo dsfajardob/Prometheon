@@ -427,6 +427,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     const loops = Array.isArray(data.loops) ? data.loops : [];
     const routers = Array.isArray(data.routers) ? data.routers : [];
     const codeNodes = Array.isArray(data.code_nodes) ? data.code_nodes : [];
+    const subflowNodes = Array.isArray(data.subflow_nodes) ? data.subflow_nodes : [];
     const connections = Array.isArray(data.connections) ? data.connections : [];
 
     if (!Array.isArray(data.rounds)) errors.push(`${fileName}: rounds must be an array`);
@@ -522,7 +523,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       allNodeIds.add(endNode.node_id);
     }
 
-    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes]) {
+    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes, ...subflowNodes]) {
       if (isNonNullObject(groupNode) && typeof groupNode.node_id === 'string') {
         if (allNodeIds.has(groupNode.node_id)) {
           errors.push(`${fileName}: duplicate node_id '${groupNode.node_id}'`);
@@ -641,6 +642,8 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       ...agents.filter(hasValidPosition).map((node) => ({ node, role: 'agent' })),
       ...routers.filter(hasValidPosition).map((node) => ({ node, role: 'router' })),
       ...codeNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
+      // A flow step's card is as large as a code node's.
+      ...subflowNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
     ];
     for (let i = 0; i < nonLoopNodes.length; i += 1) {
       const entryA = nonLoopNodes[i];
