@@ -16,7 +16,8 @@ use flow_contracts::{
     LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
     RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
-    TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
+    TokenUsage, TrialRunSummary, TrialRunView, TurnId, WorkspacePaths, generate_prefixed_ulid,
+    now_utc_ms,
 };
 use flow_engine::{mask_json_text, mask_secrets};
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
@@ -116,10 +117,11 @@ const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
     include_str!("../migrations/epc018_old_text_scrub.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
+const MIGRATION_EPC006_HANDOVERS: &str = include_str!("../migrations/epc006_handovers.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 47;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 48;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -469,6 +471,8 @@ impl DaemonDb {
 pub struct WorkspaceDb {
     pool: SqlitePool,
     event_store: Arc<WorkspaceEventStore>,
+    /// The `store.db` file this store was opened from.
+    store_db_path: PathBuf,
     /// Set on a store written by a newer Prometheon (opened read-only): the upgrade guidance.
     newer_store: Option<String>,
 }
@@ -518,6 +522,7 @@ impl WorkspaceDb {
         Ok(Self {
             pool,
             event_store,
+            store_db_path: store_db_path.to_path_buf(),
             newer_store: None,
         })
     }
@@ -567,6 +572,7 @@ impl WorkspaceDb {
         Ok(Some(Self {
             pool,
             event_store,
+            store_db_path: store_db_path.to_path_buf(),
             newer_store,
         }))
     }
@@ -640,6 +646,13 @@ impl WorkspaceDb {
     #[must_use]
     pub fn event_store(&self) -> &Arc<WorkspaceEventStore> {
         &self.event_store
+    }
+
+    /// The paths of this store's workspace, when the store sits where [`WorkspacePaths`] puts
+    /// it (`None` for a store opened from anywhere else).
+    pub(crate) fn workspace_paths(&self) -> Option<WorkspacePaths> {
+        let paths = WorkspacePaths::of(self.store_db_path.parent()?.parent()?);
+        (paths.store_db == self.store_db_path).then_some(paths)
     }
 
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
@@ -1440,6 +1453,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
     // A child session's link to its parent and its tree (EPC-006 FTR-NESTED, step 47).
     apply_additive_migration(pool, MIGRATION_EPC006_CHILD_SESSIONS).await?;
+    // What each child session handed its parent's flow step (EPC-006 FTR-HANDOVER, step 48).
+    apply_additive_migration(pool, MIGRATION_EPC006_HANDOVERS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2865,7 +2880,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2935,7 +2950,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2982,7 +2997,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3338,7 +3353,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (47, 47));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3385,6 +3400,71 @@ mod tests {
         assert_eq!(
             in_state_db, 0,
             "HC8: child sessions live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_47_gains_the_handovers_table_keyed_by_child()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let commented = MIGRATION_EPC006_HANDOVERS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE handovers; PRAGMA user_version = 47")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Twice: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (48, 48));
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(key, ["child_session_id"]);
+        let step: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_index_info('idx_handovers_parent_step') ORDER BY seqno",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(
+            step,
+            [
+                "parent_session_id",
+                "parent_round",
+                "parent_node_id",
+                "parent_iteration"
+            ]
+        );
+        let unique: i64 = sqlx::query_scalar(
+            "SELECT \"unique\" FROM pragma_index_list('handovers')
+             WHERE name = 'idx_handovers_parent_step'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(unique, 0, "each loop pass of a step keeps its own handover");
+        let in_state_db: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%handovers%'")
+                .fetch_one(daemon_db.pool())
+                .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: handovers live only in the workspace store"
         );
         Ok(())
     }

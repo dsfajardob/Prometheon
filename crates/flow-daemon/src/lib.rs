@@ -65,6 +65,7 @@ pub mod gates_routes;
 pub mod git_identity_cache;
 pub mod git_identity_routes;
 pub mod git_init_routes;
+pub mod handovers_db;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
