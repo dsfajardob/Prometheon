@@ -92,6 +92,8 @@ pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod preview_manager;
+pub mod preview_routes;
 pub mod process_command_routes;
 pub mod processes_db;
 pub mod projects_db;
@@ -109,6 +111,7 @@ pub mod secret_scan;
 pub mod security;
 pub mod session_driver;
 pub mod session_estimates;
+pub mod session_export;
 pub mod session_storage;
 pub mod session_ws_routes;
 pub mod sessions_db;
@@ -118,6 +121,7 @@ pub mod settings_portable;
 pub mod settings_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
+pub mod test_results_db;
 pub mod tool_service;
 pub mod trial_runs;
 pub mod triggers_routes;
@@ -157,6 +161,9 @@ pub use lock::{
 };
 pub use orphan_reaper::{
     ORPHAN_REAP_INTERVAL, OrphanReaper, OrphanSweepReport, WorkspaceProcessRegistry,
+};
+pub use preview_manager::{
+    HostPreviewOpener, PreviewManager, PreviewOpener, RecordingPreviewOpener,
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
@@ -222,6 +229,8 @@ pub struct RunningDaemon {
     /// Opt-in daily workspace backup scheduler task and its cancellation token.
     daily_backup_task: JoinHandle<()>,
     daily_backup_stop: CancellationToken,
+    preview_reaper_task: JoinHandle<()>,
+    preview_reaper_stop: CancellationToken,
     /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
     attention_task: JoinHandle<()>,
     db_lock: StateDbLock,
@@ -284,6 +293,9 @@ impl RunningDaemon {
         if let Err(err) = self.daily_backup_task.await {
             tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
+        self.preview_reaper_stop.cancel();
+        let _ = self.preview_reaper_task.await;
+        self.state.previews.stop_all().await;
         self.state.run_manager.cancel_all_active().await;
         // The chat replies in flight are cut and awaited, notes stored, before the stores close.
         self.state.run_manager.coordinator_runs().shutdown().await;
@@ -532,6 +544,13 @@ async fn start_daemon_inner(
 
     let trigger_clock =
         trigger_clock.unwrap_or_else(|| Arc::new(triggers_service::SystemClock::new(db.clone())));
+    let no_open =
+        config.git_config_global.is_some() || std::env::var_os("FLOW_DISABLE_OS_OPEN").is_some();
+    let previews = Arc::new(PreviewManager::new(if no_open {
+        Arc::new(RecordingPreviewOpener::default()) as Arc<dyn PreviewOpener>
+    } else {
+        Arc::new(HostPreviewOpener)
+    }));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -554,6 +573,7 @@ async fn start_daemon_inner(
         triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
+        previews,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
         environment,
         attention,
@@ -651,6 +671,10 @@ async fn start_daemon_inner(
     let daily_backup_stop = CancellationToken::new();
     let daily_backup_task =
         backup_routes::spawn_daily_backup_scheduler(state.clone(), daily_backup_stop.clone());
+    let preview_reaper_stop = CancellationToken::new();
+    let preview_reaper_task = state
+        .previews
+        .spawn_idle_reaper(preview_reaper_stop.clone());
 
     tracing::info!(
         origin = %format!("http://{addr}"),
@@ -675,6 +699,8 @@ async fn start_daemon_inner(
         orphan_reaper_stop,
         daily_backup_task,
         daily_backup_stop,
+        preview_reaper_task,
+        preview_reaper_stop,
         attention_task,
         db_lock,
     })

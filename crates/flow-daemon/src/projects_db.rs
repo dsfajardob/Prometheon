@@ -163,8 +163,9 @@ fn row_to_workspace_entry(row: &SqliteRow) -> Result<WorkspaceListEntry, Project
 }
 
 const LINKED_FOLDER_COLS: &str = "id, path, label, is_primary_output, access, git_branch, description, \
-     default_target_branch, check_command, hooks_enabled, allow_submodule_commits, \
-     ignored_files_to_copy_json";
+     default_target_branch, check_command, junit_report_path, preview_command, preview_path, \
+     proposed_preview_command, preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms, \
+     hooks_enabled, allow_submodule_commits, ignored_files_to_copy_json";
 
 fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError> {
     let id: String = row.try_get("id")?;
@@ -176,6 +177,7 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
     let description: String = row.try_get("description")?;
     let default_target_branch: Option<String> = row.try_get("default_target_branch")?;
     let check_command: Option<String> = row.try_get("check_command")?;
+    let junit_report_path: Option<String> = row.try_get("junit_report_path")?;
     let hooks_enabled_int: Option<i64> = row.try_get("hooks_enabled")?;
     let allow_submodule_commits_int: Option<i64> = row.try_get("allow_submodule_commits")?;
     let ignored_files_raw: Option<String> = row.try_get("ignored_files_to_copy_json")?;
@@ -195,6 +197,13 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
         description,
         default_target_branch,
         check_command,
+        junit_report_path,
+        preview_command: row.try_get("preview_command")?,
+        preview_path: row.try_get("preview_path")?,
+        proposed_preview_command: row.try_get("proposed_preview_command")?,
+        preview_command_read_at_utc_ms: row.try_get("preview_command_read_at_utc_ms")?,
+        preview_first_start_warned_at_utc_ms: row
+            .try_get("preview_first_start_warned_at_utc_ms")?,
         hooks_enabled: hooks_enabled_int.map(|v| v != 0),
         allow_submodule_commits: allow_submodule_commits_int.map(|v| v != 0),
         ignored_files_to_copy,
@@ -217,8 +226,9 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
         "INSERT INTO project_linked_folders (
             id, path, label, is_primary_output, access, git_branch, description,
             default_target_branch, check_command, hooks_enabled, allow_submodule_commits,
-            ignored_files_to_copy_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ignored_files_to_copy_json, junit_report_path, preview_command, preview_path,
+            proposed_preview_command, preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(id) DO UPDATE SET
             path = excluded.path,
             label = excluded.label,
@@ -230,7 +240,12 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
             check_command = excluded.check_command,
             hooks_enabled = excluded.hooks_enabled,
             allow_submodule_commits = excluded.allow_submodule_commits,
-            ignored_files_to_copy_json = excluded.ignored_files_to_copy_json",
+            ignored_files_to_copy_json = excluded.ignored_files_to_copy_json,
+            junit_report_path = excluded.junit_report_path,
+            preview_command = excluded.preview_command, preview_path = excluded.preview_path,
+            proposed_preview_command = excluded.proposed_preview_command,
+            preview_command_read_at_utc_ms = excluded.preview_command_read_at_utc_ms,
+            preview_first_start_warned_at_utc_ms = excluded.preview_first_start_warned_at_utc_ms",
     )
     .bind(&folder.id)
     .bind(&folder_path)
@@ -244,6 +259,12 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
     .bind(folder.hooks_enabled.map(i64::from))
     .bind(folder.allow_submodule_commits.map(i64::from))
     .bind(ignored_json.as_deref())
+    .bind(folder.junit_report_path.as_deref())
+    .bind(folder.preview_command.as_deref())
+    .bind(folder.preview_path.as_deref())
+    .bind(folder.proposed_preview_command.as_deref())
+    .bind(folder.preview_command_read_at_utc_ms)
+    .bind(folder.preview_first_start_warned_at_utc_ms)
     .execute(exec)
     .await?;
     Ok(())
@@ -1541,6 +1562,12 @@ mod tests {
                 description: String::new(),
                 default_target_branch: None,
                 check_command: None,
+                junit_report_path: Some("target/junit.xml".to_owned()),
+                preview_command: Some("vite --port $PORT".to_owned()),
+                preview_path: Some("/app".to_owned()),
+                proposed_preview_command: Some("npm run dev".to_owned()),
+                preview_command_read_at_utc_ms: Some(1_100),
+                preview_first_start_warned_at_utc_ms: Some(1_200),
                 hooks_enabled: None,
                 allow_submodule_commits: None,
                 ignored_files_to_copy: None,

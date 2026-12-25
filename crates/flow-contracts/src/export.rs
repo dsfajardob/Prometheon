@@ -51,27 +51,28 @@ use crate::{
     NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
     OutputKind, OverrideLayer, PauseReason, PinDashboardMetricRequest, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, PromptPartRecord, PromptSection,
-    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent,
-    ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentPatch, ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
-    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
-    SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, PreviewInstance,
+    PreviewLogResponse, PreviewMode, PreviewStatus, Project, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    PromptPartRecord, PromptSection, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter,
+    ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentId, ReviewCommentPatch, ReviewCommentSide, ReviewCommentState,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
     SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
     SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
-    TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartPreviewRequest,
+    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
+    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
+    TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
@@ -241,6 +242,12 @@ pub fn collect_types() -> Types {
         .register::<ReviewComment>()
         .register::<NewReviewComment>()
         .register::<ReviewCommentPatch>()
+        .register::<TestRunnerFormat>()
+        .register::<TestCaseState>()
+        .register::<TestCaseEntry>()
+        .register::<TestIterationDelta>()
+        .register::<TestRunReport>()
+        .register::<TestResultsResponse>()
         .register::<SessionStatus>()
         .register::<DeliveryPolicy>()
         .register::<CommitAuthorMode>()
@@ -488,6 +495,11 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<crate::session_runtime::ConversationsResponse>()
+        .register::<PreviewMode>()
+        .register::<PreviewStatus>()
+        .register::<PreviewInstance>()
+        .register::<StartPreviewRequest>()
+        .register::<PreviewLogResponse>()
         .register::<InspectableBlobRef>()
         .register::<InspectedToolCall>()
         .register::<AgentDefinitionSnapshot>()

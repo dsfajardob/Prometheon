@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AgentDecisionRecord, Session, SessionCard, SessionViewProps, UserQuestion } from '@prometheon/contracts';
+import type { AgentDecisionRecord, Session, SessionCard, SessionViewProps, TestRunReport, UserQuestion } from '@prometheon/contracts';
 import {
   Spec002ApiError,
   cardDeletable,
@@ -11,7 +11,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
+import { TestResultsPanel } from '@prometheon/inspectors';
+import { AlertTriangle, Archive, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -214,6 +215,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const { session, questionClient } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showPlainText, setShowPlainText] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [loadedDecisions, setLoadedDecisions] = useState<{
     readonly sessionId: string;
     readonly updatedAt: number;
@@ -224,6 +226,19 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     readonly updatedAt: number;
     readonly items: readonly UserQuestion[];
   } | null>(null);
+  const client = useSessionStore((state) => state.client);
+  const hasRunWork = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0) || session.turns.some((t) => t.status !== 'Pending');
+  const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: string; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (!hasRunWork || getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, hasRunWork, session.id, session.updated_at_utc_ms]);
+  const testRuns = testRunsState.sessionId === session.id ? testRunsState.runs : [];
   const actuals = useSessionActuals(session);
   const answerContext = useContext(AnswerContext);
   const storeQuestionSession = useQuestionStore(selectQuestionSession(session.id));
@@ -323,6 +338,28 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback(`Saved summary file (${session.id}-summary.md).`);
   };
 
+  const exportSession = client?.exportSession;
+  const handleExportSession = (): void => {
+    if (exportSession === undefined) return;
+    const filename = `session-${session.id}.zip`;
+    setExportError(null);
+    void exportSession(session.id)
+      .then((blob) => {
+        if (typeof URL.createObjectURL === 'function') {
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = filename;
+          anchor.click();
+          URL.revokeObjectURL(url);
+        }
+        setFeedback(`Exported ${filename}: home folders, environment values and keys removed.`);
+      })
+      .catch((err: unknown) => {
+        setExportError(err instanceof Error ? err.message : 'The session could not be exported.');
+      });
+  };
+
   const handleWriteAsText = (): void => {
     setShowPlainText((prev) => !prev);
     setFeedback('Generated deterministic plain-text summary.');
@@ -391,6 +428,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                 Save as a file
               </span>
             </DropdownMenuItem>
+            {exportSession !== undefined ? (
+              <DropdownMenuItem testId="summary-export-session" onSelect={handleExportSession}>
+                <span className="inline-flex items-center gap-2">
+                  <Archive />
+                  Export session (.zip)
+                </span>
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               testId="summary-write-text"
               onSelect={handleWriteAsText}
@@ -413,6 +458,12 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         </div>
       </div>
 
+      {exportError !== null ? (
+        <p data-testid="summary-export-error" role="alert" className="flex items-center gap-1.5 text-xs text-status-error">
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          {exportError}
+        </p>
+      ) : null}
       {feedback !== null ? (
         <div
           data-testid="summary-feedback-banner"
@@ -455,6 +506,13 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
         <RoundDashboardView sessionId={session.id} />
+      ) : null}
+
+      {testRuns.length > 0 ? (
+        <section data-testid="summary-test-results" className="space-y-2">
+          <SectionHeading title="Test results" count={testRuns.length} />
+          <TestResultsPanel runs={testRuns} testIdPrefix="summary-tests" />
+        </section>
       ) : null}
 
       <section data-testid="summary-built" className="space-y-2">

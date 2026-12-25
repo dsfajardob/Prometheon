@@ -179,9 +179,10 @@ pub use session_runtime::{
     GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence,
     InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
-    QuestionId, QuestionTarget, ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole,
-    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
+    PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, QuestionId, QuestionTarget,
+    ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse,
+    StartPreviewRequest, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
     WsClientCommand,
 };
 pub use sessions_turns::{
@@ -198,7 +199,8 @@ pub use sessions_turns::{
     SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
     SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
     SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
+    SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TestCaseEntry, TestCaseState,
+    TestIterationDelta, TestResultsResponse, TestRunReport, TestRunnerFormat, TimelineSpanKind,
     TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
     UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
@@ -1457,6 +1459,10 @@ pub struct ImportQuarantineReport {
 pub struct ImportFlowResponse {
     pub flow: FlowGraph,
     pub quarantine: ImportQuarantineReport,
+    /// The flow's name in the imported file when another flow already had it: the flow was
+    /// saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

@@ -152,6 +152,12 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
         description: String::new(),
         default_target_branch: None,
         check_command: None,
+        junit_report_path: None,
+        preview_command: None,
+        preview_path: None,
+        proposed_preview_command: None,
+        preview_command_read_at_utc_ms: None,
+        preview_first_start_warned_at_utc_ms: None,
         hooks_enabled: None,
         allow_submodule_commits: None,
         ignored_files_to_copy: None,
@@ -485,6 +491,12 @@ async fn create_project(
                     description: String::new(),
                     default_target_branch: None,
                     check_command: None,
+                    junit_report_path: None,
+                    preview_command: None,
+                    preview_path: None,
+                    proposed_preview_command: None,
+                    preview_command_read_at_utc_ms: None,
+                    preview_first_start_warned_at_utc_ms: None,
                     hooks_enabled: None,
                     allow_submodule_commits: None,
                     ignored_files_to_copy: None,
@@ -675,6 +687,7 @@ async fn update_project(
                     .unwrap_or_else(generate_linked_folder_id),
                 input,
                 &[],
+                &project.linked_folders,
                 Some(&prefix),
                 &mut errors,
             )
@@ -886,6 +899,7 @@ async fn validate_folder_input(
     folder_id: String,
     input: LinkedFolderInput,
     existing: &[LinkedFolder],
+    prev_folders: &[LinkedFolder],
     prefix: Option<&str>,
     errors: &mut Vec<FieldValidationError>,
 ) -> Option<LinkedFolder> {
@@ -944,6 +958,68 @@ async fn validate_folder_input(
             }
         }
     });
+    let junit_report_path = opt_trimmed(input.junit_report_path);
+    if let Some(ref p) = junit_report_path {
+        let forbidden_segment = p
+            .split(['/', '\\'])
+            .any(|seg| seg.eq_ignore_ascii_case(".git") || seg.eq_ignore_ascii_case(".prometheon"));
+        if p.chars().count() > 1024
+            || p.chars().any(char::is_control)
+            || forbidden_segment
+            || !flow_contracts::is_safe_relative_path(p)
+        {
+            errors.push(f_err(
+                prefix,
+                "junit_report_path",
+                "invalid_junit_report_path",
+                "JUnit report path must be a safe relative path inside the folder.",
+            ));
+        }
+        if let Err(err) = crate::definitions::ensure_no_secret(p) {
+            errors.push(f_err(
+                prefix,
+                "junit_report_path",
+                "secret_detected",
+                err.message,
+            ));
+        }
+    }
+    let pc = opt_trimmed(input.preview_command);
+    let pp = opt_trimmed(input.preview_path);
+    let ppc = opt_trimmed(input.proposed_preview_command);
+    let mut p_err = |f, c: &str, m| errors.push(f_err(prefix, f, c, m));
+    for (f, v) in [
+        ("preview_command", &pc),
+        ("preview_path", &pp),
+        ("proposed_preview_command", &ppc),
+    ] {
+        if let Some(s) = v {
+            if s.chars().count() > 2048 || s.chars().any(char::is_control) {
+                p_err(f, &format!("invalid_{f}"), format!("{f} invalid."));
+            }
+            if let Err(e) = ensure_no_secret(s) {
+                p_err(f, "secret_detected", e.message);
+            }
+        }
+    }
+    if let Some(ref p) = pp {
+        let part = p.split(['?', '#']).next().unwrap_or(p);
+        let bad = part.split(['/', '\\']).any(|s| {
+            s == ".." || s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon")
+        });
+        if p.contains('\\') || p.contains("://") || p.contains("//") || bad {
+            let m = "Unsafe preview path.".into();
+            p_err("preview_path", "invalid_preview_path", m);
+        }
+    }
+    let same = prev_folders
+        .iter()
+        .find(|f| f.id == folder_id && pc.is_some() && pc == f.preview_command);
+    let in_r = input.preview_command_read_at_utc_ms;
+    let read_at = pc
+        .as_ref()
+        .and_then(|_| in_r.or_else(|| same.and_then(|f| f.preview_command_read_at_utc_ms)));
+    let warned_at = same.and_then(|f| f.preview_first_start_warned_at_utc_ms);
     let path_field = prefix.map_or_else(|| "path".to_owned(), |p| format!("{p}.path"));
     let inspected = match inspect_folder_for_field(&input.path, &path_field).await {
         Ok(ok) => ok,
@@ -991,6 +1067,12 @@ async fn validate_folder_input(
         description: input.description,
         default_target_branch: opt_trimmed(input.default_target_branch),
         check_command: opt_trimmed(input.check_command),
+        junit_report_path,
+        preview_command: pc,
+        preview_path: pp,
+        proposed_preview_command: ppc,
+        preview_command_read_at_utc_ms: read_at,
+        preview_first_start_warned_at_utc_ms: warned_at,
         hooks_enabled: input.hooks_enabled,
         allow_submodule_commits: input.allow_submodule_commits,
         ignored_files_to_copy,
@@ -1077,7 +1159,8 @@ async fn save_folder_in_store(
 ) -> Result<Response, Spec002ApiError> {
     let confirm = input.confirm_git_init;
     let mut errors = Vec::new();
-    let folder_opt = validate_folder_input(folder_id, input, existing, None, &mut errors).await;
+    let folder_opt =
+        validate_folder_input(folder_id, input, existing, existing, None, &mut errors).await;
     if !errors.is_empty() {
         return Err(Spec002ApiError::unprocessable(
             "Folder validation failed",

@@ -3,34 +3,32 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **READY FOR B4 (`PREVIEW`, `RESULTS`):** Checkpoint M1 is on `dev` (`a1bccaea`), EPC-008 / H2 is on `dev` (`ff6bede5`, schema 35) and synced into `lane-b` (`2992e924`), and both `LANE-ANSWERS.md` follow-ups are merged (`935192cb`, `gate.sh --rust` exit 0, vitest 1253/1253).
-- Sub-agent: none active.
+- **2026-12-24 (single Opus agent, no sub-agents, user directive):** `dev` synced into `lane-b` (`666266de`; RESULTS/PREVIEW migrations renumbered to workspace steps **47, 48** above dev's 46; test-results check command now inherits only the check-scope env via `workspace_hook_env`).
+- **B5: `FTR-EXPORT` done** (4/4), merged into `lane-b` (`ad7071ad`); per RULES.md review levels (2026-12-24) the full gate and review run once at the H5 epic gate (EXPORT + SUMMARY), not per feature.
+- **Next: `FTR-TIMELINE`** (TIMELINE-01 first; SUMMARY-01 depends on it), then SUMMARY, in `.worktrees/B5`.
+- **Rulings taken (for Line A review):** export is `POST /api/sessions/{id}/export` (writing the bundle runs `git`; a GET never starts a process); no new crate: a stored-zip writer with CRC32 in `session_export.rs`; env values redacted = the daemon's own environment values (>= 6 chars), held in memory per request.
+- **Resumed 2026-12-24 21:05:** no 5-hour Claude limit applies (user, 2026-12-24); pace on CPU load only. One agent, no sub-agents.
 
 ## Done on lane-b
-- `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
-- `B1 EPC-010` (16/16): `GRAPHSEARCH` (`83e35047`), `EMBED` (`1593ad48`), `STATE` (`52a5d0cc`), `NOTES` (`ea501b59`), `KNOWUI` (`1beae42a`); `reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI}.md`.
-- `ORPHANS` (`759970da` + `M1 FIX-1` `1382f1ba`, schema `32`): process registry, `Interrupted`, `OrphanReaper` (`reviews/ORPHANS.md`).
-- `BACKUP` (`b0dfd0d8`): BLAKE3 archive, safe restore, 5 storage routes + scheduler, `DataStorageSection.tsx` (`reviews/BACKUP.md`).
-- `PINS` (`78bf065a`, schema `33`): `default_pins`, pure KPI/backfill, `report_kpi`, `RoundDashboardView`, `FlowDefaultPinsDialog` (`reviews/PINS.md`).
+- `B0` (9/9) + `B1 EPC-010` (16/16) + `B2 EPC-018` (`ORPHANS`, `BACKUP`, 7/7) + `B3 EPC-012` (`PINS`, 4/4): merged on `dev` (`M1` `a1bccaea` + `910e0dce`); reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.
+- `RESULTS` (`761c32d2`, schema `36`): `junit_report_path`, pure 6-runner parsers & delta engine, `test_results_db` + CAS raw offload + read-only routes, `TestResultsPanel` across Board/Review/Turn/Summary (`reviews/RESULTS.md`).
+- `PREVIEW` (`79e0a8c7`, schema `37`): `preview_*` folder settings & approval timestamps, pure `preview_policy`, `PreviewManager` (ephemeral `$PORT`, process-group/Job teardown, 30-min idle reaper, direct `open_path` static mode, E00 Origin 403 isolation) + `preview_routes`, `previewApiClient`, `FoldersTab` proposal acceptance, zero-iframe `PreviewControlsPanel` + first-start `AlertDialog` (`reviews/PREVIEW.md`).
 
 ## Ready for Line A review
-- `B0-01`: `antigravity.rs`, `Antigravity.json` (`checked_versions: "1.6.1"`). `B0-04`: `flow-tauri`, `DataStorageSection.tsx`.
-- `B0-03A`: `PluginRefusal::PluginUninstalling` (`plugins.rs`, `bindings.ts`), `{agent_configs,projects_routes,flow_configs,plugin_host_routes}.rs`.
-- `STATE-03`: `FlowGraphUiMeta.requested_brain_write_node_ids`, `PluginHostApi`/`PluginSurfaceScope`, `{plugin_enablement,library_inject,flow_portability,flow_configs,run_manager,plugin_context,agent_executor,session_driver}.rs`.
-- `KNOWUI` (`387e6704`): optional `runId` on `PluginSurfaceScope` (`pluginSurfaces.ts`, `LazyInspectorHost.tsx`).
-- `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
-- `BACKUP` (`b0dfd0d8`, zero new deps): `storage.rs` (`daily_backup`, 16 types), `backup_rules.rs`, `{backup,backup_routes,db,error,lib,routes,settings,storage_compat}.rs`, `storageApiClient.ts`, `DataStorageSection.tsx` + `SettingsClientsContext` wiring.
-- `PINS` (`78bf065a`, schema `33`): `default_pins` / `DashboardPointRecord` / `ReportKpi` (`{lib,sessions_turns,tools,export}.rs`, `bindings.ts`), `dashboard_pins.rs`, `epc012_dashboard_points.sql`, `{dashboard_db,dashboard_routes,db,flow_configs,mcp_routes,routes,sessions_db,sessions_routes,session_driver,tool_service}.rs`, `spec003ApiClient.ts`, `flowGraphStore.ts`, `RoundDashboardView.tsx` (in `SummaryView`), `FlowDefaultPinsDialog.tsx`.
-- **M1 on `dev` (`a1bccaea`):** includes `M1 FIX-1` (`1382f1ba`), JOB 2 `ORPHANS` (`b8113de9`), `PINS` (`4d0aee28`+`e8f7d51d`).
-- **H2 synced (`2992e924`):** EPC-008 on `dev` (`ff6bede5`, schema 35).
-- **Follow-up cleanup (`935192cb`):** `library_db.rs::resolve_plugins_dir` (manifest dir first; worktree tests pass without `FLOW_PLUGINS_DIR`) & `orphan_cleanup_integration.rs` (exited caller-leader guard); `gate.sh --rust` exit 0.
+- *(M1 merged on `dev` at `a1bccaea` + `910e0dce`.)*
+- **B4 (`EPC-008` closure on `lane-b`, workspace schema `35 -> 37`):**
+  - **`RESULTS`** (`761c32d2`, now step 47): contracts, `test_results{,_db}.rs`, hooks in `session_driver.rs`/`output_probe.rs`, `TestResultsPanel` (`reviews/RESULTS.md`).
+  - **`PREVIEW`** (`79e0a8c7`, now step 48): contracts, `preview_{policy,manager,routes}.rs`, `PreviewControlsPanel` (`reviews/PREVIEW.md`).
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
+- `coordinator_chat_integration`: 4-7 of 27 fail on `lane-b` right after the dev sync (`666266de`), same in EXPORT-03's gate; check on `dev`.
 - `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
 - `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
+- `{CardReviewPanel,TurnView}.tsx` & `test_results_db.rs`: live iteration dep, pending-turn skip, pre-run JUnit mtime snapshot (`reviews/RESULTS.md`).
+- `{CardReviewPanel,TurnView}.tsx` & `preview_manager.rs`: wire `uploadAttachment` on `FTR-MEDIA`, conditional `embedded` top border, cap retained terminal preview entries (`reviews/PREVIEW.md`).
 
 ## Line B features (`PROGRESS.md` §4)
 
@@ -40,8 +38,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | ready (H2 on `dev` `ff6bede5`) | H2 | 2026-12-20 |
-| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
+| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 4 | 16% | EXPORT on `lane-b`; TIMELINE next | H3 | 2026-12-24 |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
 | B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
@@ -57,8 +55,11 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| LANE-B cleanup | B | merged (`935192cb`) | PASS (`--rust`) | — | lane-b | 2026-12-20 |
+| EXPORT-01 | B | merged into feature (`54584dae`) | PASS (`--fast`) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
+| EXPORT-02 | B | merged into feature (`edfe5de7`) | PASS (`--fast`) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
+| EXPORT-03 | B | merged into feature (`7432b452`) | FAIL only on pre-existing `coordinator_chat_integration` | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
+| EXPORT-04 | B | merged into feature (`0000276d`) | PASS (`--fast`, vitest 1218) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
 
 ## Ledger
-- 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 5.
+- Quota 2026-12-24 15:00: Claude 5h 17% left, weekly 55% left (one Opus agent, ~80 points of 5h for dev sync + EXPORT-01..04).
+- Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).

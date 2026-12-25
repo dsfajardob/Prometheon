@@ -56,13 +56,13 @@ export interface FoldersTabProps {
 interface FolderDraft {
   readonly editingId: string | null; readonly isPrimary: boolean; readonly path: string; readonly label: string;
   readonly access: FolderAccessMode; readonly description: string; readonly defaultTargetBranch: string;
-  readonly checkCommand: string; readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean;
-  readonly ignoredFilesToCopy: readonly string[];
+  readonly checkCommand: string; readonly junitReportPath: string; readonly previewCommand: string; readonly previewPath: string;
+  readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean; readonly ignoredFilesToCopy: readonly string[];
 }
 function makeEmptyDraft(f?: LinkedFolder): FolderDraft {
   return f === undefined
-    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
-    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
+    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', junitReportPath: '', previewCommand: '', previewPath: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
+    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', junitReportPath: f.junit_report_path ?? '', previewCommand: f.preview_command ?? '', previewPath: f.preview_path ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
 }
 
 const FOLDER_ACCESS_OPTIONS: readonly NativeSelectOption[] = [
@@ -150,6 +150,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [newDescription, setNewDescription] = useState<string>('');
   const [addingFolder, setAddingFolder] = useState<boolean>(false);
   const [removingFolderId, setRemovingFolderId] = useState<string | null>(null);
+  const [acceptingPreviewId, setAcceptingPreviewId] = useState<string | null>(null);
   const [pickerTarget, setPickerTarget] = useState<'inline' | 'dialog' | null>(null);
 
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
@@ -200,7 +201,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     primaryGitBranch !== null && primaryGitBranch.trim().length > 0;
 
   const isBusy =
-    saving || savingSubdir || addingFolder || dialogSaving || removingFolderId !== null;
+    saving || savingSubdir || addingFolder || dialogSaving || removingFolderId !== null || acceptingPreviewId !== null;
   const isSubdirDirty = subdirDraft.trim() !== project.asset_output_subdir;
 
   const mergedFieldErrors = useMemo<Record<string, string>>(
@@ -230,6 +231,9 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     mergedFieldErrors,
     'description',
   );
+  const linkJunitPathError = findLinkedFolderFieldError(mergedFieldErrors, 'junit_report_path');
+  const linkPreviewCommandError = findLinkedFolderFieldError(mergedFieldErrors, 'preview_command');
+  const linkPreviewPathError = findLinkedFolderFieldError(mergedFieldErrors, 'preview_path');
   const linkGeneralError = findLinkedFolderGeneralError(mergedFieldErrors);
 
   function setLocalFolders(updater: (prev: readonly LinkedFolder[]) => readonly LinkedFolder[]): void {
@@ -457,12 +461,17 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     if (dialogDraft.label.trim().length === 0) errs['label'] = 'Folder label is required.';
     if (Object.keys(errs).length > 0) { setLocalFieldErrors(errs); return; }
     handleDismissError(); setDialogSaving(true);
+    const trimmedPreviewCmd = dialogDraft.previewCommand.trim();
+    const samePreviewCmd = trimmedPreviewCmd.length > 0 && editedFolder?.preview_command === trimmedPreviewCmd;
     const req: LinkedFolderInput = {
-          id: dialogDraft.editingId, path: dialogDraft.path.trim(), label: dialogDraft.label.trim(), is_primary_output: dialogDraft.isPrimary,
-          access: dialogDraft.access, description: dialogDraft.description.trim(), default_target_branch: dialogDraft.defaultTargetBranch.trim() || null,
-          check_command: dialogDraft.checkCommand.trim() || null, hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits,
-          ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
-        };
+      id: dialogDraft.editingId, path: dialogDraft.path.trim(), label: dialogDraft.label.trim(), is_primary_output: dialogDraft.isPrimary,
+      access: dialogDraft.access, description: dialogDraft.description.trim(), default_target_branch: dialogDraft.defaultTargetBranch.trim() || null,
+      check_command: dialogDraft.checkCommand.trim() || null, junit_report_path: dialogDraft.junitReportPath.trim() || null,
+      preview_command: trimmedPreviewCmd || null, preview_path: dialogDraft.previewPath.trim() || null, proposed_preview_command: editedFolder?.proposed_preview_command ?? null,
+      preview_command_read_at_utc_ms: trimmedPreviewCmd.length > 0 ? (samePreviewCmd && editedFolder?.preview_command_read_at_utc_ms != null ? editedFolder.preview_command_read_at_utc_ms : Date.now()) : null,
+      preview_first_start_warned_at_utc_ms: samePreviewCmd ? (editedFolder?.preview_first_start_warned_at_utc_ms ?? null) : null,
+      hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits, ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
+    };
     try {
       if (dialogDraft.editingId !== null) {
         if (apiClient?.updateFolder !== undefined) {
@@ -478,6 +487,27 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     } catch (err: unknown) {
       const extracted = extractSubmissionError(err); setLocalErrorMessage(extracted.errorMessage); setLocalFieldErrors(extracted.fieldErrors);
     } finally { setDialogSaving(false); }
+  }
+  async function acceptPreviewCommand(folder: LinkedFolder): Promise<void> {
+    const proposed = folder.proposed_preview_command?.trim() ?? '';
+    const current = folder.preview_command?.trim() ?? '';
+    const acceptedCmd = proposed || current;
+    if (acceptedCmd.length === 0) return;
+    handleDismissError(); setAcceptingPreviewId(folder.id);
+    try {
+      if (apiClient?.acceptFolderPreview !== undefined) {
+        const updated = await apiClient.acceptFolderPreview(folder.id);
+        setLocalFolders((prev) => prev.map((f) => (f.id === folder.id ? updated : f)));
+      } else {
+        const nextFolder: LinkedFolder = {
+          ...folder, preview_command: acceptedCmd, proposed_preview_command: null, preview_command_read_at_utc_ms: Date.now(),
+          preview_first_start_warned_at_utc_ms: current === acceptedCmd ? (folder.preview_first_start_warned_at_utc_ms ?? null) : null,
+        };
+        await onUpdateFolders({ linked_folders: displayedFolders.map((f) => linkedFolderToInput(f.id === folder.id ? nextFolder : f)) });
+        setLocalFolders((prev) => prev.map((f) => (f.id === folder.id ? nextFolder : f)));
+      }
+    } catch (err: unknown) { const e = extractSubmissionError(err); setLocalErrorMessage(e.errorMessage); setLocalFieldErrors(e.fieldErrors); }
+    finally { setAcceptingPreviewId((cur) => (cur === folder.id ? null : cur)); }
   }
   async function runPreflight(folderId: string): Promise<void> {
     setOpenPreflightId(folderId); setPreflightError(null);
@@ -822,6 +852,12 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   folderGitBranch !== null && folderGitBranch.trim().length > 0;
                 const targetBranch = folder.default_target_branch ?? null;
                 const checkCmd = folder.check_command ?? null;
+                const junitPath = folder.junit_report_path ?? null;
+                const previewCmd = folder.preview_command?.trim() ?? '';
+                const previewPath = folder.preview_path?.trim() ?? '';
+                const proposedPreviewCmd = folder.proposed_preview_command?.trim() ?? '';
+                const needsPreviewAccept = proposedPreviewCmd.length > 0 || (previewCmd.length > 0 && folder.preview_command_read_at_utc_ms == null);
+                const pendingPreviewCmd = proposedPreviewCmd.length > 0 ? proposedPreviewCmd : previewCmd;
                 const isRemoving = removingFolderId === folder.id;
 
                 return (
@@ -894,6 +930,31 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
                           <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Check:</span><code className="font-mono text-foreground">{checkCmd}</code>
                         </p>
+                      ) : null}
+
+                      {junitPath !== null && junitPath.trim().length > 0 ? (
+                        <p data-testid={`linked-folder-junit-path-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>JUnit:</span><code className="font-mono text-foreground">{junitPath}</code>
+                        </p>
+                      ) : null}
+
+                      {previewCmd.length > 0 || previewPath.length > 0 ? (
+                        <p data-testid={`linked-folder-preview-cmd-${folder.id}`} className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Preview:</span>
+                          {previewCmd.length > 0 ? <code className="font-mono text-foreground">{previewCmd}</code> : null}
+                          {previewPath.length > 0 ? <code className="font-mono text-foreground">{previewPath}</code> : null}
+                        </p>
+                      ) : null}
+                      {needsPreviewAccept ? (
+                        <div data-testid={`linked-folder-proposed-preview-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <span className="font-medium text-status-warning">{proposedPreviewCmd.length > 0 ? 'Proposed preview command' : 'Accept preview command before running'}</span>
+                            <code className="block font-mono text-foreground break-all">{pendingPreviewCmd}</code>
+                          </div>
+                          <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId={`accept-folder-preview-${folder.id}`} onClick={(): void => { void acceptPreviewCommand(folder); }}>
+                            {acceptingPreviewId === folder.id ? 'Accepting...' : 'Accept preview command'}
+                          </Button>
+                        </div>
                       ) : null}
 
                       {folder.description.trim().length > 0 ? (
@@ -1178,6 +1239,21 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label htmlFor="dialog-folder-check-command" className="text-xs font-medium text-foreground">Check command</label>
                   <input id="dialog-folder-check-command" data-testid="dialog-folder-check-command" type="text" value={dialogDraft.checkCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, checkCommand: v })); }} placeholder="e.g., cargo test" className={buildInputClassName(false, 'font-mono text-xs')} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="dialog-folder-junit-report-path" className="text-xs font-medium text-foreground">JUnit XML report path</label>
+                  <input id="dialog-folder-junit-report-path" data-testid="dialog-folder-junit-report-path" type="text" value={dialogDraft.junitReportPath} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, junitReportPath: v })); clearLocalFieldError('junit_report_path'); }} placeholder="e.g., target/junit.xml" className={buildInputClassName(linkJunitPathError !== undefined, 'font-mono text-xs')} />
+                  <FieldErrorText message={linkJunitPathError} testId="dialog-folder-junit-report-path-error" />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="dialog-folder-preview-command" className="text-xs font-medium text-foreground">Preview command</label>
+                  <input id="dialog-folder-preview-command" data-testid="dialog-folder-preview-command" type="text" value={dialogDraft.previewCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, previewCommand: v })); clearLocalFieldError('preview_command'); }} placeholder="e.g., pnpm dev --port $PORT" className={buildInputClassName(linkPreviewCommandError !== undefined, 'font-mono text-xs')} />
+                  <FieldErrorText message={linkPreviewCommandError} testId="dialog-folder-preview-command-error" />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="dialog-folder-preview-path" className="text-xs font-medium text-foreground">Preview URL or file path</label>
+                  <input id="dialog-folder-preview-path" data-testid="dialog-folder-preview-path" type="text" value={dialogDraft.previewPath} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, previewPath: v })); clearLocalFieldError('preview_path'); }} placeholder="e.g., / or index.html" className={buildInputClassName(linkPreviewPathError !== undefined, 'font-mono text-xs')} />
+                  <FieldErrorText message={linkPreviewPathError} testId="dialog-folder-preview-path-error" />
                 </div>
               </div>
               <div className="flex flex-col gap-1">

@@ -4121,6 +4121,11 @@ export type ImportCustomAgentRequest = {
 export type ImportFlowResponse = {
 	flow: FlowGraph,
 	quarantine: ImportQuarantineReport,
+	/**
+	 *  The flow's name in the imported file when another flow already had it: the flow was
+	 *  saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+	 */
+	renamed_from?: string | null,
 };
 
 export type ImportProjectSpecRequest = {
@@ -5075,6 +5080,12 @@ export type LinkedFolder = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -5091,6 +5102,12 @@ export type LinkedFolderInput = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -6163,9 +6180,38 @@ export type PrepareCustomAgentResponse = {
 	duration_ms: number,
 };
 
+/**  A live or recently stopped preview instance for a linked folder worktree. */
+export type PreviewInstance = {
+	id: string,
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	worktree_key: string,
+	url: string,
+	port?: number | null,
+	mode: PreviewMode,
+	started_at_utc_ms: number,
+	last_active_utc_ms: number,
+	status: PreviewStatus,
+	exit_code?: number | null,
+	error?: string | null,
+};
+
 export type PreviewLibrarySourceRequest = {
 	location: string,
 };
+
+/**  Preview instance metadata paired with its buffered stdout/stderr logs. */
+export type PreviewLogResponse = {
+	preview: PreviewInstance,
+	logs: string,
+};
+
+/**  How a linked folder's preview is served. */
+export type PreviewMode = "command" | "static_files";
+
+/**  Lifecycle state of a running or recently ended preview instance. */
+export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
 
 /**
  *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
@@ -8555,6 +8601,15 @@ export type SpecVersionDiff = {
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
 
+/**  Request body to start a preview for a linked folder. */
+export type StartPreviewRequest = {
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	acknowledge_first_start_warning?: boolean | null,
+	open_on_start?: boolean | null,
+};
+
 export type StartRunRequest = {
 	workspace_root?: string | null,
 	project_id?: ProjectId | null,
@@ -9085,6 +9140,50 @@ export type TelemetryReportingState =
  *  then, a lower bound.
  */
 "incomplete";
+
+export type TestCaseEntry = {
+	name: string,
+	state: TestCaseState,
+	duration_ms?: number | null,
+	message?: string | null,
+};
+
+export type TestCaseState = "failed" | "passed" | "skipped";
+
+export type TestIterationDelta = {
+	fixed: number,
+	broken: number,
+};
+
+export type TestResultsResponse = {
+	runs: TestRunReport[],
+};
+
+export type TestRunReport = {
+	id: string,
+	session_id: SessionId,
+	run_id: RunId,
+	card_id?: CardId | null,
+	turn_id: TurnId,
+	folder_id: string,
+	iteration: number,
+	command: string,
+	runner_format?: TestRunnerFormat | null,
+	exit_code?: number | null,
+	passed: boolean,
+	parsed: boolean,
+	total_count: number,
+	passed_count: number,
+	failed_count: number,
+	skipped_count: number,
+	delta?: TestIterationDelta | null,
+	raw_output_hash?: Blake3Hash | null,
+	raw_output?: string | null,
+	entries: TestCaseEntry[],
+	recorded_at_utc_ms: number,
+};
+
+export type TestRunnerFormat = "junit_xml" | "pytest" | "vitest" | "jest" | "go_test" | "cargo_test";
 
 export type ThemePreference = "light" | "dark" | "system";
 

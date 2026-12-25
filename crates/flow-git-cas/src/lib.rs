@@ -11,6 +11,7 @@ pub mod cas;
 pub mod delivery;
 pub mod diff;
 pub mod documents;
+pub mod export_bundle;
 mod identity;
 pub mod leases;
 pub mod repo_inspect;
@@ -25,6 +26,10 @@ pub use diff::{
     MAX_RAW_FILE_BYTES, MAX_WINDOW_LINES, card_diff, file_lines, file_raw,
 };
 pub use documents::{extract_changed_documents, probe_documents};
+pub use export_bundle::{
+    BundleOmitReason, ExportBundleOutcome, ExportBundleRequest, create_export_bundle,
+    is_session_created_repo, is_session_scoped_ref,
+};
 pub use identity::IdentityEnv;
 pub use leases::{
     WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
