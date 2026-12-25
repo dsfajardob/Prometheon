@@ -112,6 +112,7 @@ pub mod round_compaction;
 pub mod round_outputs;
 pub mod rounds_db;
 pub mod routes;
+pub mod run_art;
 pub mod run_manager;
 pub mod scene_routes;
 pub mod secret_scan;
@@ -172,6 +173,7 @@ pub use routes::{
     AppState, HarnessDetectionCache, NormalizedOrigin, OriginDecision, OriginPolicy,
     TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
+pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};

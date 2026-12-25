@@ -50,15 +50,18 @@ struct FakeHermes(PathBuf);
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        vec![HarnessDetection {
-            harness_id: HarnessId::new("Hermes"),
-            installed: true,
-            version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
-            login: LoginState::SignedIn,
-            checked_versions: None,
-            checked_version_notice: None,
-        }]
+        [("Hermes", "1.0.0-fake"), ("ClaudeCode", "2.1.352")]
+            .into_iter()
+            .map(|(id, ver)| HarnessDetection {
+                harness_id: HarnessId::new(id),
+                installed: true,
+                version: Some(ver.to_owned()),
+                resolved_path: Some(self.0.clone()),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            })
+            .collect()
     }
 }
 
@@ -68,6 +71,16 @@ struct CliRecord {
     node: Option<String>,
     sys: String,
     main: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    art_exists: bool,
+    #[serde(default)]
+    dir_readonly: bool,
+    #[serde(default)]
+    art_files: Vec<(String, String, bool, bool)>,
+    #[serde(default)]
+    worktree_files: Vec<String>,
 }
 
 fn init_git_repo(dir: &Path) -> TestResult {
@@ -92,8 +105,8 @@ fn init_git_repo(dir: &Path) -> TestResult {
     Ok(())
 }
 
-fn write_fake_hermes(cli_path: &Path, rec_dir: &Path) -> TestResult {
-    let rec = rec_dir.display();
+fn write_fake_hermes(cli_path: &Path, rec_dir: &Path, ws_dir: &Path) -> TestResult {
+    let (rec, ws) = (rec_dir.display(), ws_dir.display());
     let script = format!(
         r#"#!/usr/bin/env node
 const fs = require('node:fs');
@@ -104,12 +117,34 @@ for (let i = 0; i < args.length; i++) {{
   if (args[i] === '--system-prompt') sys = args[++i] ?? '';
   else if (args[i].startsWith('--query=')) main = args[i].slice(8);
 }}
+if (!main) main = fs.readFileSync(0, 'utf8');
+const runId = process.env.FLOW_RUN_ID ?? '';
+const artDir = path.join('{ws}', '.prometheon', 'runs', runId, 'art');
+const art_exists = Boolean(runId) && fs.existsSync(artDir);
+let dir_readonly = false;
+const art_files = [];
+if (art_exists) {{
+  try {{ fs.writeFileSync(path.join(artDir, 'intruder.txt'), 'x'); }} catch {{ dir_readonly = true; }}
+  for (const name of fs.readdirSync(artDir).sort()) {{
+    const p = path.join(artDir, name);
+    let denied = false;
+    try {{ fs.writeFileSync(p, 'x'); }} catch {{ denied = true; }}
+    art_files.push([name, fs.readFileSync(p).toString('hex'), (fs.lstatSync(p).mode & 0o222) === 0, denied]);
+  }}
+}}
+const walk = (d, p = '') => fs.readdirSync(d, {{ withFileTypes: true }}).flatMap((e) => e.name === '.git' ? [] : e.isDirectory() ? walk(path.join(d, e.name), `${{p}}${{e.name}}/`) : [`${{p}}${{e.name}}`]);
+const worktree_files = walk('.').sort();
 const seq = `${{Date.now()}}-${{process.pid}}-${{Math.random().toString(16).slice(2, 8)}}`;
 fs.writeFileSync(path.join('{rec}', `${{seq}}.json`), JSON.stringify({{
-  run_id: process.env.FLOW_RUN_ID ?? null,
+  run_id: runId || null,
   node: process.env.FLOW_NODE_ID ?? null,
   sys,
   main,
+  args,
+  art_exists,
+  dir_readonly,
+  art_files,
+  worktree_files,
 }}));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 (async () => {{
@@ -390,7 +425,7 @@ async fn session_snapshots_art_direction_and_delivers_it_only_to_work_asset_node
     }
     init_git_repo(&ws)?;
     let cli_path = bin_dir.join("hermes");
-    write_fake_hermes(&cli_path, &rec_dir)?;
+    write_fake_hermes(&cli_path, &rec_dir, &ws)?;
     let d = start_daemon_with_detector(
         support::accepted(DaemonConfig {
             data_dir: data.clone(),
@@ -749,6 +784,265 @@ async fn session_snapshots_art_direction_and_delivers_it_only_to_work_asset_node
         None,
     )
     .await?;
+
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_art_materializes_readonly_references_isolates_worktree_refuses_links_and_cleans_up()
+-> TestResult {
+    use flow_contracts::{
+        ART_REFERENCE_PRODUCER, ArtReference, ArtReferenceId, AssetKind, AssetStore as _, NodeId,
+        WorkspacePaths,
+    };
+    let tmp = tempfile::TempDir::new()?;
+    let r0 = std::fs::canonicalize(tmp.path())?;
+    let [data, ws, rec_dir, bin, out_dir] = ["data", "ws", "rec", "bin", "out"].map(|p| r0.join(p));
+    for dir in [&data, &ws, &rec_dir, &bin, &out_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+    init_git_repo(&ws)?;
+    let cli = bin.join("claude");
+    write_fake_hermes(&cli, &rec_dir, &ws)?;
+    let cfg = DaemonConfig {
+        data_dir: data.clone(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(cfg), Arc::new(FakeHermes(cli))).await?;
+    let reg = d.state().harness_registry.as_ref();
+    let specs = [
+        (
+            "agt_cw",
+            "WORK_ASSET",
+            r#"{"kind":"asset","accepted_mimes":[]}"#,
+            r#"{"ways":["code"],"output_path":"assets"}"#,
+            "flw_ca",
+            r#"["assets/*.png"]"#,
+        ),
+        (
+            "agt_cc",
+            "WRITE_CODE",
+            r#"{"kind":"code","check_command":null}"#,
+            "null",
+            "flw_cc",
+            "[]",
+        ),
+    ];
+    for (id, main, contract, worker, fid, globs) in specs {
+        let p: AgentProfile = serde_json::from_str(&format!(
+            r#"{{"id":"{id}","project_id":null,"name":"{id}","role":"worker","avatar_cas_hash":null,"runtime":{{"runtime_kind":"cli_harness","provider":"ClaudeCode","model":"claude-opus-4-6","system_prompt":"SYS","main_prompt":"{main}","asset_worker":{worker},"tools":{{"read":true,"edit":true,"shell":false,"web":false,"library_item_ids":[]}}}},"output_contract":{contract},"budgets":{{"timeout_secs":60,"max_turns":null,"max_consults":null}},"created_at_utc_ms":1,"updated_at_utc_ms":1}}"#
+        ))?;
+        persist_global_agent_profile_file_first(&d.state().db, &data, &p, reg, false, None)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let fc: FlowConfigFile = serde_json::from_str(&format!(
+            r#"{{"schema_version":1,"flow_id":"{fid}","name":"{fid}","description":"","is_template":false,"engine_class":"TurnRoundFlowEngine","start_node":{{"node_id":"start","label":"S","position":{{"x":0.0,"y":0.0}}}},"end_node":{{"node_id":"end","label":"E","position":{{"x":300.0,"y":0.0}}}},"turns":[{{"id":"stp_1","order_index":1,"title":"T","description":"","output_kind":"Any"}}],"agents":[{{"node_id":"n_1","label":"N","agent_id":"{id}","turn_id":"stp_1","output_globs":{globs},"position":{{"x":150.0,"y":0.0}}}}],"connections":[{{"id":"e1","from_node":"start","from_port":"out","to_node":"n_1","to_port":"prompt","kind":"Forward","interaction":"OutputHandoff"}}],"inputs":[],"loops":[]}}"#
+        ))?;
+        let g = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&fc)?)?;
+        api(&d, Method::POST, "/api/flows", Some(g)).await?;
+    }
+    api(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({"name":"Art","description":"","root_path":ws})),
+    )
+    .await?;
+
+    let paths = WorkspacePaths::of(&ws);
+    let ws_store = d.state().workspaces.open(&ws).await?;
+    let assets = ws_store.asset_store().as_ref();
+    let (png_b, jpg_b) = (
+        b"\x89PNG\r\n\x1a\nref1".as_slice(),
+        b"\xff\xd8\xff\xe0ref2".as_slice(),
+    );
+    let prod = NodeId::new(ART_REFERENCE_PRODUCER);
+    let mut art_refs = art_of("Crisp pixel art", "#224466")?;
+    for (id, bytes, name, mime, note) in [
+        (
+            "arf_1",
+            png_b,
+            "../../upload-1.png",
+            "image/png",
+            Some("thick outline"),
+        ),
+        (
+            "arf_2",
+            jpg_b,
+            r"C:\secret\upload-2.jpg",
+            "image/jpeg",
+            None,
+        ),
+    ] {
+        let file = assets
+            .put_bytes(bytes, name, AssetKind::Image, mime, &prod)
+            .await?;
+        art_refs.references.push(ArtReference {
+            id: ArtReferenceId::new(id),
+            file,
+            note: note.map(str::to_owned),
+            added_at_utc_ms: 1,
+        });
+    }
+    ws_store.db().save_art_direction(&art_refs, None).await?;
+
+    let mut run_ids = Vec::new();
+    for (fid, clear) in [("flw_ca", false), ("flw_cc", false), ("flw_ca", true)] {
+        if clear {
+            ws_store
+                .db()
+                .save_art_direction(&art_of("Flat vector", "#654321")?, None)
+                .await?;
+        }
+        let s = api(
+            &d,
+            Method::POST,
+            &format!("/api/flows/{fid}/runs"),
+            Some(json!({"workspace_root":ws})),
+        )
+        .await?;
+        let rid = RunId::new(s["run_id"].as_str().ok_or("run_id")?);
+        wait_run(&d, &rid).await?;
+        run_ids.push(rid);
+    }
+    let [r_asset, r_code, r_noref]: [RunId; 3] = run_ids.try_into().map_err(|_| "runs")?;
+    let mut recs = Vec::new();
+    for e in std::fs::read_dir(&rec_dir)? {
+        recs.push(serde_json::from_str::<CliRecord>(
+            &std::fs::read_to_string(e?.path())?,
+        )?);
+    }
+    let rec_of = |id: &RunId| {
+        recs.iter()
+            .find(|r| r.run_id.as_deref() == Some(id.as_str()))
+            .ok_or("rec")
+    };
+    let get = |u: String| {
+        let d = &d;
+        async move { api(d, Method::GET, &u, None).await }
+    };
+
+    // 1 & 2. Materialized read-only files, read_only_dirs, app-made paths only, clean worktree/repo/branch, removed on end.
+    let art_dir = paths.run_art_dir(&r_asset).ok_or("art_dir")?;
+    assert!(!art_dir.exists());
+    let rec = rec_of(&r_asset)?;
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    assert!(rec.art_exists && rec.dir_readonly);
+    assert_eq!(
+        rec.art_files,
+        vec![
+            ("reference-1.png".into(), hex(png_b), true, true),
+            ("reference-2.jpg".into(), hex(jpg_b), true, true)
+        ]
+    );
+    assert!(
+        rec.args
+            .contains(&format!("--add-dir={}", art_dir.display()))
+    );
+    for tool in ["Edit(", "Write("] {
+        assert!(
+            rec.args
+                .iter()
+                .any(|a| a.contains(tool) && a.contains("/art/**"))
+        );
+    }
+    let invs: Vec<InvocationRecord> =
+        serde_json::from_value(get(format!("/api/runs/{r_asset}/invocations")).await?)?;
+    let detail: InvocationDetailResponse =
+        serde_json::from_value(get(format!("/api/invocations/{}", invs[0].id)).await?)?;
+    let part = detail
+        .prompt_parts
+        .iter()
+        .find(|p| p.origin == PromptPartOrigin::ArtDirection)
+        .ok_or("part")?;
+    let (p1, p2) = (
+        format!("{}/reference-1.png — thick outline", art_dir.display()),
+        format!("{}/reference-2.jpg", art_dir.display()),
+    );
+    for text in [&part.content, &rec.main] {
+        assert!(
+            text.contains(&p1)
+                && text.contains(&p2)
+                && !text.contains("upload-1")
+                && !text.contains("upload-2")
+        );
+    }
+    assert_eq!(rec.worktree_files, vec!["README.md".to_owned()]);
+    let git = |a: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(a)
+            .stdin(Stdio::null())
+            .output()
+    };
+    assert!(git(&["status", "--porcelain"])?.stdout.is_empty());
+    let details: RunDetailsResponse =
+        serde_json::from_value(get(format!("/api/runs/{r_asset}")).await?)?;
+    let branches = details.result_branches.as_deref().unwrap_or_default();
+    assert!(!branches.is_empty());
+    for rb in branches {
+        let out =
+            String::from_utf8_lossy(&git(&["ls-tree", "-r", "--name-only", &rb.branch])?.stdout)
+                .into_owned();
+        assert!(
+            out.contains("assets/worker-") && !out.contains("reference-") && !out.contains("art/"),
+            "{out}"
+        );
+    }
+
+    // 5. No asset node or no references creates no `art` directory.
+    for rid in [&r_code, &r_noref] {
+        let r = rec_of(rid)?;
+        assert!(
+            !r.art_exists
+                && !r.args.iter().any(|a| a.contains("/art"))
+                && !paths.run_art_dir(rid).ok_or("d")?.exists()
+        );
+    }
+
+    // 3. Symlink at `runs/<run_id>/art` is refused without following it.
+    std::fs::write(out_dir.join("keep.txt"), b"ok")?;
+    let sym_run = RunId::new("run_sym");
+    std::fs::create_dir_all(paths.run_dir(&sym_run).ok_or("dir")?)?;
+    let sym_art = paths.run_art_dir(&sym_run).ok_or("art")?;
+    std::os::unix::fs::symlink(&out_dir, &sym_art)?;
+    assert!(
+        flow_daemon::materialize_run_art(&paths, assets, &sym_run, &art_refs)
+            .await
+            .is_err()
+    );
+    flow_daemon::remove_run_art(&paths, &sym_run).await;
+    assert!(out_dir.join("keep.txt").is_file() && !out_dir.join("reference-1.png").exists());
+    std::fs::remove_file(&sym_art)?;
+
+    // 4. `remove_run_art` cleans leftover `runs/<run_id>/art` on orphan reap and workspace write-open.
+    let g1 = flow_daemon::materialize_run_art(&paths, assets, &RunId::new("run_reap"), &art_refs)
+        .await?
+        .ok_or("g1")?;
+    let (reap_dir, drv, pid, none) = (
+        g1.dir.clone(),
+        ws_store.worktree_driver().as_ref(),
+        std::process::id(),
+        std::collections::BTreeSet::new(),
+    );
+    std::mem::forget(g1);
+    flow_daemon::orphan_reaper::sweep_workspace_db(&paths, ws_store.db(), drv, pid, &none, 100)
+        .await?;
+    assert!(!reap_dir.exists());
+
+    let g2 = flow_daemon::materialize_run_art(&paths, assets, &RunId::new("run_open"), &art_refs)
+        .await?
+        .ok_or("g2")?;
+    let open_dir = g2.dir.clone();
+    std::mem::forget(g2);
+    drop(ws_store);
+    d.state().workspaces.evict(&ws).await;
+    let _reopened = d.state().workspaces.open(&ws).await?;
+    assert!(!open_dir.exists());
 
     d.shutdown().await;
     Ok(())
