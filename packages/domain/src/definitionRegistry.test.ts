@@ -505,6 +505,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     env_names: ['HOME', 'OPENAI_API_KEY'],
     sort_index: 4,
     brain_write: true,
+    knowledge_enabled: false,
     loop_guard: loopGuardOff,
     plugins: { plg_notes: pluginOverride },
     coordinator_commands: ['session_state', 'create_card'],

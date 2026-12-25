@@ -1196,7 +1196,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     main_prompt: 'Write it.', output_contract: { kind: 'text', expected_files: ['docs/a.md'] },
     tools: { read: true, edit: true, shell: false, web: false, library_item_ids: ['lib_a'] }, fallback_models: ['sonnet'],
     fallback_when_judging: true, fallbacks: [fallback], capabilities: ['mcp'], budgets, icon_glyph: 'WR', icon_color: 'amber',
-    context_mode: 'resume', env_names: ['HOME'], sort_index: 4, brain_write: true, runtime_kind: 'custom_program',
+    context_mode: 'resume', env_names: ['HOME'], sort_index: 4, brain_write: true, knowledge_enabled: false, runtime_kind: 'custom_program',
     source_path: 'agents/writer', approved_hash: 'abc123', recognized_framework: 'plain', custom_program_enabled: false,
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
@@ -1209,7 +1209,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(fullAgent).sort());
     expect(parsed).toEqual(fullAgent);
     for (const [key, bad] of [
-      ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
+      ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'], ['knowledge_enabled', 'no'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
       ['coordinator_commands', ['approve']],
     ] as const) {

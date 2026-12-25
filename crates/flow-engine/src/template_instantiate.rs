@@ -187,6 +187,7 @@ fn build_cloned_agent(
             icon_glyph: config.icon_glyph.clone(),
             icon_color: config.icon_color.clone(),
             brain_write: config.brain_write.unwrap_or(false),
+            knowledge_enabled: config.knowledge_enabled,
             stop_on_repeat: true,
             fallback_models: Vec::new(),
             fallback_when_judging: false,
@@ -414,6 +415,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,

@@ -1040,6 +1040,22 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/search",
+            "/api/search?q=login".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/context-files",
+            format!("/api/projects/{}/context-files", project.id),
+            StatusCode::OK,
+        ),
+        ("/api/runs", "/api/runs?limit=5".to_owned(), StatusCode::OK),
+        (
+            "/api/events",
+            format!("/api/events?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/activity/calendar/{day_iso}",
             format!(
                 "/api/activity/calendar/{}",

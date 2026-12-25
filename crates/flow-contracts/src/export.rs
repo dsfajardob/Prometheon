@@ -20,7 +20,8 @@ use crate::{
     CardDiffResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
     CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
-    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
+    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextFileId, ContextFileListResponse,
+    ContextFileRecord, ContextFileSource, ContextFileType, ContextMode, ConversationMode,
     CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
@@ -48,8 +49,8 @@ use crate::{
     InstantiateTemplateResponse, InvocationBudgets, InvocationDetailResponse, InvocationPreview,
     InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
     LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate,
-    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenContextToolArgs,
+    OpenGate, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
     OutputKind, OverrideLayer, PauseReason, PinDashboardMetricRequest, PlanQuotaWindow,
     PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, PreviewInstance,
     PreviewLogResponse, PreviewMode, PreviewStatus, Project, ProjectAgentOverride,
@@ -75,13 +76,13 @@ use crate::{
     TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest,
-    UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths,
-    WsClientCommand,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateContextFileRequest,
+    UpdateFlowBindingRequest, UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest,
+    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
+    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile,
+    WorkspacePaths, WsClientCommand,
 };
 
 use crate::AppSettings;
@@ -159,6 +160,14 @@ pub fn collect_types() -> Types {
         .register::<FlowTemplateId>()
         .register::<AgentId>()
         .register::<SpecId>()
+        // EPC-010 FTR-FILES: context files
+        .register::<ContextFileId>()
+        .register::<ContextFileType>()
+        .register::<ContextFileSource>()
+        .register::<ContextFileRecord>()
+        .register::<ContextFileListResponse>()
+        .register::<UpdateContextFileRequest>()
+        .register::<OpenContextToolArgs>()
         .register::<FolderAccessMode>()
         .register::<FolderLinkStatus>()
         .register::<FolderPreflightCategory>()
@@ -890,6 +899,16 @@ pub fn collect_types() -> Types {
         .register::<crate::chat::ChatId>()
         .register::<crate::chat::ChatMessageId>()
         .register::<crate::chat::ChatThread>()
+        .register::<crate::search::SearchEntityKind>()
+        .register::<crate::search::SearchTarget>()
+        .register::<crate::search::SnippetMatch>()
+        .register::<crate::search::SearchHit>()
+        .register::<crate::search::SearchIndexStatus>()
+        .register::<crate::search::SearchQuery>()
+        .register::<crate::search::SearchResponse>()
+        .register::<crate::search::PageParams>()
+        .register::<crate::search::PageMonth>()
+        .register::<crate::search::PagedResponse<crate::search::SearchHit>>()
         .register::<crate::chat::ChatRole>()
         .register::<crate::chat::ChatMessage>()
         .register::<crate::chat::ChatMentionTarget>()

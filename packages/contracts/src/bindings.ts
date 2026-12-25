@@ -240,6 +240,11 @@ export type AgentConfigFile = {
 	sort_index?: number | null,
 	/**  Whether the agent may write notes to the project brain. Defaults to false when omitted. */
 	brain_write?: boolean | null,
+	/**
+	 *  Lets the agent use the project's knowledge: pinned context files open its main prompt
+	 *  (on when missing).
+	 */
+	knowledge_enabled?: boolean | null,
 	runtime_kind?: string | null,
 	source_path?: string | null,
 	approved_hash?: string | null,
@@ -582,6 +587,11 @@ export type AgentUiMetadata = {
 	icon_glyph?: string | null,
 	icon_color?: string | null,
 	brain_write: boolean,
+	/**
+	 *  The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
+	 *  of this agent's prompts. On when missing.
+	 */
+	knowledge_enabled?: boolean | null,
 	stop_on_repeat: boolean,
 	fallback_models: string[],
 	fallback_when_judging: boolean,
@@ -2069,6 +2079,44 @@ export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes
 export type ConfirmationPreferences = {
 	skip?: ConfirmableAction[] | null,
 };
+
+export type ContextFileId = string;
+
+/**  `GET /api/projects/{id}/context-files`. */
+export type ContextFileListResponse = {
+	files: ContextFileRecord[],
+	/**  The text bytes of the pinned files, against `pinned_text_cap_bytes`. */
+	pinned_text_bytes: number,
+	pinned_text_cap_bytes: number,
+	include_specs_as_context: boolean,
+};
+
+/**
+ *  A file attached to a project as context for its agents. A pinned file's text opens every
+ *  worker's main prompt; any file can be opened with `open_context`.
+ */
+export type ContextFileRecord = {
+	id: ContextFileId,
+	project_id: ProjectId,
+	/**  One safe path segment, unique in the project. */
+	filename: string,
+	file_type: ContextFileType,
+	source: ContextFileSource,
+	size_bytes: number,
+	/**  The length of the text read from the file, in UTF-8 bytes; what a pin counts. */
+	text_bytes: number,
+	pinned: boolean,
+	/**  Why no text could be read from the file; its text is then empty. */
+	extraction_error?: string | null,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+/**  Where a context file came from: the person's upload, or a file a session kept. */
+export type ContextFileSource = { kind: "upload" } | { kind: "session"; session_id: SessionId };
+
+/**  What a context file holds; it decides how its text is read. */
+export type ContextFileType = "markdown" | "text" | "pdf" | "code" | "csv" | "json";
 
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
@@ -6105,6 +6153,15 @@ export type OnFailedStep =
 "go_on";
 
 /**
+ *  The `open_context` tool, as the agent calls it: with no name it lists the project's context
+ *  files and the specifications offered as context; with a name it answers that file's text or
+ *  that specification (by its title or id).
+ */
+export type OpenContextToolArgs = {
+	name?: string | null,
+};
+
+/**
  *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
  *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
  *  older version is refused.
@@ -6246,6 +6303,35 @@ export type OutputValidationRecord = {
  *  wins.
  */
 export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "project" | "session";
+
+/**
+ *  The rows of one calendar month on a page, for a list that shows month dividers: the month
+ *  as `YYYY-MM` (the daemon's UTC), the first row of the page in it, and how many of its rows.
+ */
+export type PageMonth = {
+	month: string,
+	first_index: number,
+	count: number,
+};
+
+/**
+ *  The page a list asks for: where to go on from and how many rows (at most
+ *  [`PAGE_LIMIT_MAX`]). A request that names neither gets the first page of
+ *  [`PAGE_LIMIT_DEFAULT`] rows.
+ */
+export type PageParams = {
+	cursor?: string | null,
+	limit?: number | null,
+};
+
+/**  One page of a long list. */
+export type PagedResponse<T> = {
+	items: T[],
+	/**  The cursor of the next page; `None`: this is the last. */
+	next_cursor?: string | null,
+	/**  The page's rows by month, for a list grouped by month; `None` where a list is not. */
+	months?: PageMonth[] | null,
+};
 
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
@@ -7149,6 +7235,11 @@ export type ProjectSettings = {
 	disabled_node_ids?: NodeId[] | null,
 	/**  What this project changes of the user's preferences. */
 	preferences?: ProjectPreferenceOverrides | null,
+	/**
+	 *  Offer the project's specifications that are not archived through `open_context` (on when
+	 *  missing; FTR-FILES).
+	 */
+	include_specs_as_context?: boolean | null,
 };
 
 /**
@@ -8183,6 +8274,80 @@ export type ScratchFile = {
 	/**  Path relative to the run's scratch folder. */
 	relative_path: string,
 	contents: string,
+};
+
+/**  What a search hit is. Lessons and notes of the old knowledge screens are not searched. */
+export type SearchEntityKind = "project" | "session" | "flow" | "agent" | "turn" | "card" | 
+/**  A document of a session or a project's specification. */
+"document" | "chat" | 
+/**  A session's summary. */
+"summary" | 
+/**  A section of Settings, found by its words. */
+"setting";
+
+/**  One thing a search found. */
+export type SearchHit = {
+	kind: SearchEntityKind,
+	/**  The thing's own name: a card's title, a session's title, an agent's name. */
+	title: string,
+	/**  The words around the match, at most a line, with the matches in `matches`. */
+	snippet: string,
+	matches: SnippetMatch[],
+	/**  Where it lives, for people: `Project › Session › Card C-7`. */
+	location_label: string,
+	target: SearchTarget,
+	/**  When the thing last changed, in Unix milliseconds. */
+	updated_at_utc_ms: number,
+};
+
+/**  How fresh the search index is. */
+export type SearchIndexStatus = {
+	/**  Some change is not in the index yet: hits may be missing or out of date. */
+	stale: boolean,
+	/**  How many stored events the index has not taken in. */
+	behind_count: number,
+	/**  A rebuild runs now. */
+	rebuilding: boolean,
+	/**  When the index was last rebuilt whole; `None`: never. */
+	last_rebuilt_utc_ms?: number | null,
+};
+
+/**  The query of `GET /api/search`. */
+export type SearchQuery = {
+	/**  The words to find. Quotes, operators and other FTS syntax are read as plain words. */
+	q: string,
+	project_id?: ProjectId | null,
+	kind?: SearchEntityKind | null,
+	/**  Only things changed at or after this time, in Unix milliseconds. */
+	from_utc_ms?: number | null,
+	/**  Only things changed before this time, in Unix milliseconds. */
+	to_utc_ms?: number | null,
+	cursor?: string | null,
+	limit?: number | null,
+};
+
+/**  `GET /api/search`: one page of hits, the best first. */
+export type SearchResponse = {
+	hits: SearchHit[],
+	/**  The cursor of the next page; `None`: this is the last. */
+	next_cursor?: string | null,
+	index: SearchIndexStatus,
+};
+
+/**  Where a hit leads: the ids a screen needs to open it. Only the ids that apply are set. */
+export type SearchTarget = {
+	project_id?: ProjectId | null,
+	session_id?: SessionId | null,
+	flow_id?: FlowId | null,
+	agent_id?: AgentId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	spec_id?: SpecId | null,
+	/**  A session document, relative to the session's documents folder. */
+	document_path?: string | null,
+	chat_id?: ChatId | null,
+	/**  The Settings section a setting hit opens. */
+	setting_section?: string | null,
 };
 
 /**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
@@ -9569,6 +9734,15 @@ export type SlotReadiness = {
 	issues: FieldValidationError[],
 };
 
+/**
+ *  A run of the snippet that matched the query, in UTF-16 code units (what a screen's string
+ *  indexes count), `start` included and `end` not.
+ */
+export type SnippetMatch = {
+	start: number,
+	end: number,
+};
+
 export type SpecCardColumnCounts = {
 	backlog: number,
 	in_progress: number,
@@ -10818,6 +10992,12 @@ export type UpdateAgentProfileRequest = {
 	 *  answered 422 naming `origin` (only their own routes record them).
 	 */
 	origin?: VersionOrigin | null,
+};
+
+/**  `PATCH /api/context-files/{id}`: only the fields that are set change. */
+export type UpdateContextFileRequest = {
+	pinned?: boolean | null,
+	filename?: string | null,
 };
 
 export type UpdateFlowBindingRequest = {

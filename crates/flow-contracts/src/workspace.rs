@@ -229,6 +229,12 @@ impl WorkspacePaths {
         )
     }
 
+    /// `documents/context`: the bytes of the project's context files (FTR-FILES).
+    #[must_use]
+    pub fn context_files_dir(&self) -> PathBuf {
+        self.documents.join("context")
+    }
+
     /// `sessions`: one folder per session.
     #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {

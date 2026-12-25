@@ -126,6 +126,7 @@ async fn mcp_tool_call(
 
 fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
+        knowledge_enabled: None,
         definition_version: None,
         extra: Default::default(),
         plugins: None,

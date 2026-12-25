@@ -12,3 +12,8 @@ export * from './repeatRules';
 export * from './mixedFlowRules';
 export * from './secretMark';
 export * from './subflowRules';
+
+/** Rows a list page holds when the caller names no limit (`flow_contracts::PAGE_LIMIT_DEFAULT`). */
+export const PAGE_LIMIT_DEFAULT: number = 50;
+/** The most rows one list page holds (`flow_contracts::PAGE_LIMIT_MAX`). */
+export const PAGE_LIMIT_MAX: number = 50;

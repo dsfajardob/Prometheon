@@ -24,6 +24,7 @@ pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
 pub mod consultations;
+pub mod context_files;
 pub mod coordinator;
 pub mod custom_program;
 pub mod custom_turns;
