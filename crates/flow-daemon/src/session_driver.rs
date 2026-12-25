@@ -9207,7 +9207,14 @@ pub(crate) async fn commit_session_event(
     ) {
         runs.coordinator_runs().cut_auto_answers(sid);
     }
-    if let EventPayload::Session(SessionEvent::SessionFinished { .. }) = &stored.payload {
+    if let EventPayload::Session(SessionEvent::SessionFinished { status }) = &stored.payload {
+        // The project dashboard keeps this session's numbers (again, if it finished before).
+        let ended = stored.ts_utc_ms;
+        if let Err(err) =
+            crate::dashboard_db::record_session_measures(store.db(), sid, *status, ended).await
+        {
+            tracing::warn!(session = %sid, error = %err, "session measures not kept");
+        }
         let earlier: Result<i64, _> = sqlx::query_scalar(
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind = ?2 AND seq < ?3",
         )
