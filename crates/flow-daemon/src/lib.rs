@@ -113,6 +113,7 @@ pub mod session_driver;
 pub mod session_estimates;
 pub mod session_export;
 pub mod session_storage;
+pub mod session_summary_routes;
 pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;

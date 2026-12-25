@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AgentDecisionRecord, Session, SessionCard, SessionViewProps, TestRunReport, UserQuestion } from '@prometheon/contracts';
+import type { AgentDecisionRecord, Session, SessionCard, SessionSummaryReport, SessionSummaryResponse, SessionViewProps, SummaryImage, TestRunReport, UserQuestion } from '@prometheon/contracts';
 import {
   Spec002ApiError,
   cardDeletable,
@@ -12,7 +12,7 @@ import {
 } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, Archive, Copy, Download, FileText, Share2 } from 'lucide-react';
+import { AlertTriangle, Archive, Copy, Download, FileText, Share2, X } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -34,6 +34,8 @@ import {
   formatDecidedByLabel,
   formatFirstVersionMilestone,
   formatQuestionAnswerText,
+  formatSummaryAgentUsage,
+  formatSummaryFallback,
   isDecidedForYouQuestion,
   isSessionEnded,
   sessionRepeat,
@@ -43,6 +45,7 @@ import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
+import { ShareableReportModal } from './ShareableReportModal';
 
 const STRINGS = {
   decidedForYou: 'Decided for you',
@@ -211,6 +214,88 @@ export interface SummaryViewProps extends SessionViewProps {
   readonly questionClient?: QuestionApiClient | undefined;
 }
 
+
+/** Product screenshots as thumbnails; one opens larger under the grid until closed. */
+export function ScreenshotGallery(props: { readonly images: readonly SummaryImage[]; readonly contentUrl: (id: string) => string; readonly testIdPrefix: string }): ReactElement {
+  const { images, contentUrl, testIdPrefix } = props;
+  const [open, setOpen] = useState<string | null>(null);
+  const shown = images.find((i) => i.artifact_id === open);
+  return (
+    <div className="space-y-2">
+      <ul className="grid grid-cols-3 gap-2">
+        {images.map((image) => (
+          <li key={image.artifact_id}>
+            <button type="button" data-testid={`${testIdPrefix}-${image.artifact_id}`} aria-pressed={open === image.artifact_id} onClick={() => { setOpen(open === image.artifact_id ? null : image.artifact_id); }} className="block w-full overflow-hidden rounded-md border border-border bg-muted text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <img src={contentUrl(image.artifact_id)} alt={image.name} loading="lazy" className="aspect-video w-full object-cover" />
+              <span className="block truncate px-2 py-1 text-[11px] text-muted-foreground">{image.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {shown !== undefined ? (
+        <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
+          <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
+          <figcaption className="pt-1 text-[11px] text-muted-foreground">{shown.name}</figcaption>
+          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} aria-label="Close the screenshot" className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
+        </figure>
+      ) : null}
+    </div>
+  );
+}
+
+/** The server's summary of `session`, read again when the session changes; `null` until in. */
+function useServerSummary(session: Session): SessionSummaryResponse | null {
+  const load = useSessionStore((s) => s.client)?.getSessionSummary;
+  const [answer, setAnswer] = useState<{ readonly key: string; readonly summary: SessionSummaryResponse } | null>(null);
+  const key = `${session.id}:${String(session.updated_at_utc_ms)}`;
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load(session.id).then(
+      (summary) => { if (live) setAnswer({ key, summary }); },
+      () => { /* The view keeps the facts it computes itself. */ },
+    );
+    return (): void => { live = false; };
+  }, [load, session.id, key]);
+  return answer?.summary.report.session_id === session.id ? answer.summary : null;
+}
+
+function FactList(props: { readonly title: string; readonly testId: string; readonly lines: readonly { readonly key: string; readonly text: string }[] }): ReactElement | null {
+  if (props.lines.length === 0) return null;
+  return (
+    <section data-testid={props.testId} className="space-y-2">
+      <SectionHeading title={props.title} count={props.lines.length} />
+      <ul className="space-y-1 text-xs text-secondary-foreground">
+        {props.lines.map((line) => <li key={line.key} className="tabular-nums">{line.text}</li>)}
+      </ul>
+    </section>
+  );
+}
+
+/** The facts the daemon computed from the stored records, in its fixed order. */
+function ServerFacts(props: { readonly report: SessionSummaryReport; readonly contentUrl: ((id: string) => string) | null }): ReactElement {
+  const { report, contentUrl } = props;
+  return (
+    <>
+      <FactList title="What each turn returned" testId="summary-outputs" lines={report.outputs.filter((o) => o.summary.length > 0).map((o, i) => ({ key: String(i), text: `${o.turn_title} · ${o.label}: ${o.summary}` }))} />
+      <FactList title="Where agents disagreed" testId="summary-disagreements" lines={report.disagreements.map((d) => ({
+        key: d.card_code,
+        text: `${d.card_code}: approved by ${d.approved_by.join(', ')}; not by ${d.objections.map((o) => (o.finding != null ? `${o.agent_label} (${o.finding})` : o.agent_label)).join(', ')}`,
+      }))} />
+      <FactList title="Sent back" testId="summary-send-backs" lines={report.send_backs.map((s, i) => ({ key: `${s.card_code}-${String(i)}`, text: `${s.card_code} in round ${String(s.round)}: ${s.note}` }))} />
+      <FactList title="Moved to another model" testId="summary-fallbacks" lines={report.fallbacks.map((f, i) => ({ key: String(i), text: formatSummaryFallback(f) }))} />
+      <FactList title="Who did what" testId="summary-agents" lines={report.agents.map((a) => ({ key: a.agent_name, text: formatSummaryAgentUsage(a) }))} />
+      <FactList title="Where it was delivered" testId="summary-deliveries" lines={report.deliveries.map((d, i) => ({ key: String(i), text: `${d.target_branch} at ${d.delivered_head}${d.taken_back ? ' (taken back)' : ''} · ${formatDateTimeStamp(d.delivered_at_utc_ms)}` }))} />
+      {report.images.length > 0 && contentUrl !== null ? (
+        <section data-testid="summary-gallery" className="space-y-2">
+          <SectionHeading title="What it looks like" count={report.images.length} />
+          <ScreenshotGallery images={report.images} contentUrl={contentUrl} testIdPrefix="summary-shot" />
+        </section>
+      ) : null}
+    </>
+  );
+}
+
 export function SummaryView(props: SummaryViewProps): ReactElement {
   const { session, questionClient } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -227,6 +312,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     readonly items: readonly UserQuestion[];
   } | null>(null);
   const client = useSessionStore((state) => state.client);
+  const contentUrl = useSessionStore((state) => state.artifactsClient)?.contentUrl ?? null;
+  const server = useServerSummary(session);
   const hasRunWork = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0) || session.turns.some((t) => t.status !== 'Pending');
   const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: string; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
   useEffect(() => {
@@ -320,8 +407,11 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback(notice);
   };
 
+  // The daemon's Markdown is sanitized; the local one is only for a view with no daemon.
+  const summaryMarkdown = (): string => server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra);
+
   const handleSaveAsFile = (): void => {
-    const markdown = buildSessionSummaryMarkdown(session, summaryExtra);
+    const markdown = summaryMarkdown();
     try {
       if (typeof URL.createObjectURL === 'function') {
         const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -365,13 +455,9 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback('Generated deterministic plain-text summary.');
   };
 
-  const handleShareableReport = (): void => {
-    const markdown = buildSessionSummaryMarkdown(session, summaryExtra);
-    void copyTextSafe(
-      markdown,
-      'Shareable report snapshot prepared and copied to clipboard.',
-    );
-  };
+  const [reportOpen, setReportOpen] = useState<boolean>(false);
+  const previewReport = client?.previewShareableReport;
+  const writeReport = client?.writeShareableReport;
 
   const uncheckedTurns = session.turns.filter((t) => t.spec_unchecked === true).map((t) => t.title);
   return (
@@ -407,7 +493,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             testId="summary-copy-markdown"
             onClick={() => {
               void copyTextSafe(
-                buildSessionSummaryMarkdown(session, summaryExtra),
+                summaryMarkdown(),
                 'Copied Markdown summary to clipboard.',
               );
             }}
@@ -445,19 +531,28 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                 Write it as text
               </span>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              testId="summary-shareable-report"
-              onSelect={handleShareableReport}
-            >
-              <span className="inline-flex items-center gap-2">
-                <Share2 />
-                Shareable report
-              </span>
-            </DropdownMenuItem>
+            {previewReport !== undefined && writeReport !== undefined ? (
+              <DropdownMenuItem testId="summary-shareable-report" onSelect={() => { setReportOpen(true); }}>
+                <span className="inline-flex items-center gap-2">
+                  <Share2 />
+                  Shareable report
+                </span>
+              </DropdownMenuItem>
+            ) : null}
           </ActionMenu>
         </div>
       </div>
 
+      {previewReport !== undefined && writeReport !== undefined ? (
+        <ShareableReportModal
+          open={reportOpen}
+          sessionId={session.id}
+          preview={previewReport}
+          write={writeReport}
+          onClose={() => { setReportOpen(false); }}
+          onSaved={(filename) => { setReportOpen(false); setFeedback(`Saved ${filename}: one file that opens offline, also kept in the project.`); }}
+        />
+      ) : null}
       {exportError !== null ? (
         <p data-testid="summary-export-error" role="alert" className="flex items-center gap-1.5 text-xs text-status-error">
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -566,6 +661,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           </ul>
         )}
       </section>
+
+      {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
 
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">

@@ -11,6 +11,8 @@ import type {
   SessionCard,
   SessionStatus,
   SessionTurn,
+  SummaryAgentUsage,
+  SummaryFallback,
   TurnOutputSpec,
   TurnStatus,
   UserQuestion,
@@ -629,4 +631,16 @@ export function buildSessionSummaryText(
   }
 
   return lines.join('\n');
+}
+
+/** "Dev: meant claude · m1, ran codex · m2 (rate limit)". */
+export function formatSummaryFallback(f: SummaryFallback): string {
+  return `${f.agent_name}: meant ${f.meant_harness_id} · ${f.meant_model}, ran ${f.harness_id} · ${f.model} (${f.reason.replaceAll('_', ' ')})`;
+}
+
+/** "Dev: 3 runs, 1.2k tokens, 4m 2s", plus the cost when the CLI reported one. */
+export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
+  const runs = `${String(a.runs)} ${a.runs === 1 ? 'run' : 'runs'}`;
+  const cost = a.reported_cost_usd != null ? `, ${formatUsd(a.reported_cost_usd)}` : '';
+  return `${a.agent_name}: ${runs}, ${formatTokensCompact(a.tokens)} tokens, ${formatDurationCompact(a.duration_ms)}${cost}`;
 }
