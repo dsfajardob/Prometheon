@@ -4094,8 +4094,14 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            // The node's layers as its agent was resolved with: the project's switch counts.
             sub_agents: flow_engine::invocation_sub_agents(
-                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                (scope
+                    .changes
+                    .layers(&node.id, Some(&profile.id), node_overrides.get(&node.id)))
+                .iter()
+                .rev()
+                .find_map(|(_, ov)| ov.sub_agents),
                 caps.sub_agents,
             ),
         };
