@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { checkInterfaceBreakage } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
@@ -7,17 +8,24 @@ import type {
   BuilderDraftId,
   BuilderDraftSnapshot,
   CheckDirectoryResponse,
+  ContextNodeValue,
+  DataFieldDef,
   EdgeInteraction,
   EdgeKind,
   EntityVersionDetail,
+  FlowContextSnapshot,
   FlowGraph,
   FlowId,
+  FlowInterfaceBreakage,
   FlowNode,
   FlowSummary,
+  FlowUsageRef,
   FlowTurnDef,
   NodeId,
+  NodeRuntimeState,
   PluginRegistry,
   ProjectId,
+  SubflowRulesFlow,
   ValidationDiagnostic,
   ValidationSeverity,
 } from '@prometheon/contracts';
@@ -25,6 +33,7 @@ import {
   FlowApiError,
   createBuilderApiClient,
   createFlowApiClient,
+  createHandoversApiClient,
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
@@ -34,10 +43,12 @@ import {
   useAgentRosterStore,
   useBuilderStore,
   useFlowGraphStore,
+  useRunTelemetryStore,
 } from '@prometheon/domain';
 import type {
   BuilderApiClient,
   FlowApiClient,
+  HandoversApiClient,
   InvocationsApiClient,
   VersionsApiClient,
 } from '@prometheon/domain';
@@ -48,6 +59,8 @@ import {
   FolderPickerModal,
   isEditableElementFocused,
 } from '@prometheon/ui';
+import { SubflowCardContext } from '@prometheon/nodes';
+import type { SubflowCardInfo } from '@prometheon/nodes';
 import { ArrowLeft, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { BuilderModalSheet } from '../builder';
 import { FlowCanvas } from '../FlowCanvas';
@@ -57,6 +70,7 @@ import { FlowConfigModal } from './FlowConfigModal';
 import { FlowDefaultPinsDialog } from './FlowDefaultPinsDialog';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
+import { FlowInterfaceEditorDrawer, InterfaceBreakageDialog } from './FlowInterfaceEditorDrawer';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { FlowValidationPanel } from './FlowValidationPanel';
@@ -120,6 +134,31 @@ export interface DedicatedFlowGraphViewProps {
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** The folder the latest run started here works in; null when not known. */
   readonly runWorkspace?: string | null | undefined;
+  /** Reads the flows that run this one ("Used by"); a client of `apiBaseUrl` when left out. */
+  readonly handoversClient?: Pick<HandoversApiClient, 'listFlowUsages'> | undefined;
+}
+
+/** What the flows that run `flowId` were read as, when it was opened. */
+interface UsedBy {
+  readonly flowId: FlowId;
+  readonly usages: readonly FlowUsageRef[];
+  readonly parents: readonly SubflowRulesFlow[];
+}
+
+const NO_RUN_NODES: Readonly<Record<string, NodeRuntimeState>> = {};
+
+/** What the nodes returned in the last run, as the flow context names them; null while nothing ran. */
+function lastRunSnapshot(runNodes: Readonly<Record<string, NodeRuntimeState>>): FlowContextSnapshot | null {
+  const nodes: Record<NodeId, ContextNodeValue> = {};
+  for (const [id, state] of Object.entries(runNodes)) {
+    for (const value of Object.values(state.outputs)) {
+      if (value === 'Skip') continue;
+      const json = value.Json;
+      if (value.Text !== undefined) nodes[id] = { kind: 'text', text: value.Text };
+      else if (typeof json === 'object' && json !== null && !Array.isArray(json)) nodes[id] = { kind: 'data', fields: json };
+    }
+  }
+  return Object.keys(nodes).length > 0 ? { input: '', round: 1, nodes, previous: {} } : null;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -173,6 +212,7 @@ export function DedicatedFlowGraphView(
     onBackToBuilder,
     invocationsClient,
     runWorkspace,
+    handoversClient,
   } = props;
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
@@ -185,6 +225,10 @@ export function DedicatedFlowGraphView(
   const [isBuilderSheetOpen, setIsBuilderSheetOpen] = useState<boolean>(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
     useState<boolean>(false);
+  const [isInterfaceOpen, setIsInterfaceOpen] = useState<boolean>(false);
+  const [usedBy, setUsedBy] = useState<UsedBy | null>(null);
+  const [breakages, setBreakages] = useState<readonly FlowInterfaceBreakage[]>([]);
+  const [targetTakes, setTargetTakes] = useState<ReadonlyMap<FlowId, readonly DataFieldDef[]>>(() => new Map());
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
     'run' | 'change' | null
   >(null);
@@ -215,6 +259,14 @@ export function DedicatedFlowGraphView(
   const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const undoGraphMutation = useFlowGraphStore((state) => state.undoGraphMutation);
   const redoGraphMutation = useFlowGraphStore((state) => state.redoGraphMutation);
+  const targetsKey = useMemo(
+    () => [...new Set(nodes.flatMap((node) => ('SubFlow' in node.kind && node.kind.SubFlow.flow_id !== '' ? [node.kind.SubFlow.flow_id] : [])))].sort().join('\n'),
+    [nodes],
+  );
+  // Only a flow with flow steps follows the run, so a live run never re-renders the others.
+  const runNodes = useRunTelemetryStore((state) => (targetsKey === '' ? NO_RUN_NODES : state.nodesById));
+  const flowApi = useMemo(() => flowClient ?? createFlowApiClient(apiBaseUrl), [apiBaseUrl, flowClient]);
+  const usagesApi = useMemo(() => handoversClient ?? createHandoversApiClient(apiBaseUrl), [apiBaseUrl, handoversClient]);
 
   const [rememberedPref, setRememberedPref] = useState<{
     readonly flowId: FlowId;
@@ -389,6 +441,39 @@ export function DedicatedFlowGraphView(
     edges: [...edges],
     ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
   }), [flowId, flowName, flowDescription, nodes, edges, flowUiMeta]);
+
+  // Reads once per flow which flows run it, and those flows, so a save can say what it breaks there.
+  useEffect(() => {
+    if (isDraftMode || flowId === '') return undefined;
+    let live = true;
+    const load = async (): Promise<void> => {
+      const usages = await usagesApi.listFlowUsages(flowId);
+      const ids = [...new Set(usages.filter((usage) => usage.pinned_version == null).map((usage) => usage.flow_id))];
+      const read = await Promise.all(ids.map(async (id) => {
+        try { return turnRoundFlowEngine.extractConfigFile(await flowApi.getFlow(id)); } catch { return null; }
+      }));
+      if (live) setUsedBy({ flowId, usages, parents: read.filter((flow): flow is NonNullable<typeof flow> => flow !== null) });
+    };
+    load().catch(() => undefined);
+    return (): void => { live = false; };
+  }, [flowApi, flowId, isDraftMode, usagesApi]);
+
+  // What each flow a step runs takes, for the steps' cards.
+  useEffect(() => {
+    if (targetsKey === '') return undefined;
+    let live = true;
+    void Promise.all(targetsKey.split('\n').map(async (id) => {
+      try { return [id, (await flowApi.getFlow(id)).ui_meta?.interface?.takes ?? []] as const; } catch { return null; }
+    })).then((read) => {
+      if (live) setTargetTakes(new Map(read.filter((pair): pair is NonNullable<typeof pair> => pair !== null)));
+    });
+    return (): void => { live = false; };
+  }, [flowApi, targetsKey]);
+
+  const subflowCard = useMemo<SubflowCardInfo>(
+    () => ({ graph: { nodes: [...nodes], ui_meta: flowUiMeta }, snapshot: lastRunSnapshot(runNodes), takes: targetTakes }),
+    [flowUiMeta, nodes, runNodes, targetTakes],
+  );
 
   const handleAddPaletteNodeKind = useCallback(
     (kind: FlowPaletteNodeKind): void => {
@@ -643,8 +728,12 @@ export function DedicatedFlowGraphView(
 
   const handleEffectiveSave = useCallback((): void => {
     if (isDraftMode) { void syncDraftNow(); return; }
+    const parents = usedBy?.flowId === flowId ? usedBy.parents : [];
+    let found: FlowInterfaceBreakage[] = [];
+    try { found = parents.length > 0 ? checkInterfaceBreakage(turnRoundFlowEngine.extractConfigFile(currentGraph), parents) : []; } catch { found = []; }
+    if (found.length > 0) { setBreakages(found); return; }
     onSave();
-  }, [isDraftMode, onSave, syncDraftNow]);
+  }, [currentGraph, flowId, isDraftMode, onSave, syncDraftNow, usedBy]);
 
   const handleBackToBuilder = useCallback((): void => {
     if (useFlowGraphStore.getState().isDirty) void syncDraftNow();
@@ -678,7 +767,8 @@ export function DedicatedFlowGraphView(
         onBackToFlows={isDraftMode ? undefined : onBackToFlows}
         onOpenConfigModal={isDraftMode ? undefined : (): void => { setIsConfigModalOpen(true); }}
         onOpenDefaultPins={(): void => { setIsDefaultPinsOpen(true); }}
-        onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(true); }}
+        onOpenInterface={(): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(false); setIsInterfaceOpen(true); }}
+        onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsInterfaceOpen(false); setIsVersionHistoryOpen(true); }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
         onRefreshSavedFlows={onRefreshSavedFlows}
@@ -787,6 +877,7 @@ export function DedicatedFlowGraphView(
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }
               `}</style>
+              <SubflowCardContext.Provider value={subflowCard}>
               <FlowCanvas
                 registry={registry}
                 edgeMode={edgeMode}
@@ -807,6 +898,7 @@ export function DedicatedFlowGraphView(
                 fitViewSignal={fitViewSignal}
                 onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
               />
+              </SubflowCardContext.Provider>
             </div>
           ) : (
             <div className="absolute inset-0 overflow-auto">
@@ -842,7 +934,16 @@ export function DedicatedFlowGraphView(
           ) : null}
         </div>
 
-        {!isDraftMode && isVersionHistoryOpen ? (
+        {isInterfaceOpen ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+            <FlowInterfaceEditorDrawer
+              key={flowId}
+              agents={rosterAgents}
+              usages={isDraftMode ? [] : usedBy?.flowId === flowId ? usedBy.usages : null}
+              onClose={(): void => { setIsInterfaceOpen(false); }}
+            />
+          </div>
+        ) : !isDraftMode && isVersionHistoryOpen ? (
           <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <VersionHistoryDrawer
               kind="flow"
@@ -901,6 +1002,12 @@ export function DedicatedFlowGraphView(
           }}
         />
       ) : null}
+
+      <InterfaceBreakageDialog
+        breakages={breakages}
+        onCancel={(): void => { setBreakages([]); }}
+        onConfirm={(): void => { setBreakages([]); onSave(); }}
+      />
 
       <FlowDefaultPinsDialog
         isOpen={isDefaultPinsOpen}

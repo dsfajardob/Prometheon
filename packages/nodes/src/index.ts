@@ -34,7 +34,8 @@ export type { FlowStepsProviderProps } from './agentNodePlugin';
 export { codeNodePlugin } from './codeNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
 export { routerNodePlugin } from './routerNodePlugin';
-export { subflowNodePlugin } from './subflowNodePlugin';
+export { SubflowCardContext, subflowNodePlugin } from './subflowNodePlugin';
+export type { SubflowCardInfo } from './subflowNodePlugin';
 
 export {
   extractQuotaUiProps,
