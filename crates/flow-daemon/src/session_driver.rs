@@ -691,6 +691,9 @@ struct Driver {
     rules: Vec<BreakRule>,
     /// Why a rule or a limit ends the session: written with its end.
     stop: Option<SessionStop>,
+    /// This pass ended the session as its flow decided (or failed): the sessions inside it
+    /// stop with it once the pass is over ([`Driver::stop_inside`]).
+    ends_tree: bool,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -799,6 +802,10 @@ async fn drive(
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
+    }
+    // Every end the driver makes passes here, once its own runs are cut and recorded.
+    if d.ends_tree || passed.is_err() {
+        Box::pin(d.stop_inside()).await;
     }
     passed.map(|()| (d.limit_held, d.wake_at))
 }
@@ -1906,6 +1913,16 @@ impl Driver {
 }
 
 impl Driver {
+    /// Stops the sessions inside this one, a level at a time, as the control route's stop
+    /// does: each stops, and its runs are cut and waited for, so no CLI of the tree goes on.
+    /// Nothing when no flow step can start a session inside (no sub-flow driver).
+    async fn stop_inside(&self) {
+        let Some(subflows) = self.runs.subflows.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        crate::sessions_routes::stop_inside(&subflows.state, &self.store, &self.sid).await;
+    }
+
     /// The engine state as the store has it: turn statuses, cards, the rounds of the event log
     /// and the latest checkpoint of each unit. A checkpoint left `running` by a stopped daemon
     /// counts as failed; a `pending` one is a retry asked for.
@@ -2351,6 +2368,7 @@ impl Driver {
             wake_at: None,
             rules,
             stop: None,
+            ends_tree: false,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -2942,7 +2960,7 @@ impl Driver {
             }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
-                    self.ended = Some(status);
+                    (self.ended, self.ends_tree) = (Some(status), true);
                     Box::pin(self.end_round(self.state.round)).await?;
                     let stop = (self.stop.take())
                         .or_else(|| session_stop(&self.state, status, now_utc_ms()));
@@ -2991,7 +3009,7 @@ impl Driver {
                     // finds the last round's dashboard points.
                     self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
-                    self.ended = Some(status);
+                    (self.ended, self.ends_tree) = (Some(status), true);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
                     self.edit(|s| {
                         let now = now_utc_ms();
@@ -10022,29 +10040,24 @@ pub(crate) async fn last_outcomes(
 
 /// Deletes the session's app branches of the folder that are proven merged into its target
 /// and that the session no longer works on (until it has ended, completed, stopped or
-/// otherwise: its session branch and open cards), logs `BranchesTidied` and returns them.
+/// otherwise: its session branch and open cards), and those of every session inside it, each
+/// attempt's (a session inside is tidied with its top, never alone); logs `BranchesTidied` and
+/// returns them.
 async fn tidy_folder(
     db: &WorkspaceDb,
     delivery: &GitDeliveryDriver,
     session: &Session,
     folder: &DeliveryFolder,
 ) -> Result<Vec<String>, DaemonError> {
-    let open: Vec<&str> = (session.cards.iter())
-        .filter(|c| c.column != BoardColumn::Done)
-        .map(|c| c.code.as_str())
-        .collect();
-    let in_use = if is_ended(session.status) {
-        BTreeSet::new()
-    } else {
-        branches_in_use(&session.id, &open)
-    };
-    // An unfinished card the user keeps keeps its branch.
-    let kept =
-        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
-    let cards = session.cards.iter().filter(|c| !kept(c));
-    let names = std::iter::once(folder.session_branch.clone())
-        .chain(cards.filter_map(|c| c.branch_name.clone()));
-    let names: Vec<String> = names.filter(|n| !in_use.contains(n)).collect();
+    let mut names = tidy_names(session, folder.session_branch.clone());
+    for inside in db.session_tree(&session.id, None).await?.iter().skip(1) {
+        let binding = (inside.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
+        let own = binding.and_then(|b| b.session_branch.clone());
+        names.extend(tidy_names(
+            inside,
+            own.unwrap_or_else(|| session_branch_name(&inside.id)),
+        ));
+    }
     let deleted = delivery
         .tidy_branches(&folder.repo, &folder.target, &names)
         .await?;
@@ -10057,6 +10070,26 @@ async fn tidy_folder(
         db.event_store().append(new).await?;
     }
     Ok(deleted)
+}
+
+/// The app branches of `session` a tidy-up may delete in a folder: `own` (its session branch
+/// there) and its cards' branches, except those it still works on (until it has ended) and those
+/// of an unfinished card the user keeps.
+fn tidy_names(session: &Session, own: String) -> Vec<String> {
+    let open: Vec<&str> = (session.cards.iter())
+        .filter(|c| c.column != BoardColumn::Done)
+        .map(|c| c.code.as_str())
+        .collect();
+    let in_use = if is_ended(session.status) {
+        BTreeSet::new()
+    } else {
+        branches_in_use(&session.id, &open)
+    };
+    let kept =
+        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
+    let cards = session.cards.iter().filter(|c| !kept(c));
+    let names = std::iter::once(own).chain(cards.filter_map(|c| c.branch_name.clone()));
+    names.filter(|n| !in_use.contains(n)).collect()
 }
 
 /// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its

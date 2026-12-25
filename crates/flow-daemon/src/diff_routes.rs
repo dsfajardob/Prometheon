@@ -39,7 +39,9 @@ use flow_contracts::{
 };
 use flow_engine::{
     mask_secrets,
-    session_engine::change_sets::{change_summary, fit_change_files, mask_change_files},
+    session_engine::change_sets::{
+        change_summary, fit_change_files, mask_change_files, mask_lines,
+    },
 };
 use flow_git_cas::{
     CardDiffFiles, DiffFrom, MAX_WINDOW_LINES,
@@ -580,11 +582,19 @@ async fn post_diff(
     if commit != diff.head_sha {
         return Err(diff_changed());
     }
-    let summary = change_summary(&diff.files);
-    let Some(file) = one_file(diff.files, path).map_err(git_err)? else {
+    // Found by the path Git gave, then every path and line masked as a stored diff's are, the
+    // summary's too (masking keeps the files in their order).
+    let Some(at) = diff.files.iter().position(|f| f.path == path) else {
         return Err(not_in_diff(path));
     };
-    let files = mask_change_files(vec![file], &mask_secrets).files;
+    let files = mask_change_files(diff.files, &mask_secrets).files;
+    let summary = change_summary(&files);
+    let file = files.into_iter().nth(at).ok_or_else(|| not_in_diff(path))?;
+    let shown = file.path.clone();
+    let Some(file) = one_file(vec![file], &shown).map_err(git_err)? else {
+        return Err(not_in_diff(path));
+    };
+    let files = vec![file];
     let diff = CardDiffResponse {
         base_sha: diff.base_sha,
         head_sha: diff.head_sha,
@@ -654,7 +664,7 @@ async fn checked_file(
 }
 
 /// `POST …/diff/lines`: a window of a file's lines at a commit of the diff on screen, read from
-/// Git and masked.
+/// Git and masked as one text, as a stored diff's hunk is (a key block's body included).
 async fn post_lines(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
@@ -669,9 +679,7 @@ async fn post_lines(
     let count = query.count.unwrap_or(MAX_WINDOW_LINES);
     let lines = file_lines(&repo, &query.commit, &query.path, start, count).await;
     let mut lines = lines.map_err(git_err)?;
-    for line in &mut lines.lines {
-        line.text = mask_secrets(&line.text).into_owned();
-    }
+    mask_lines(&mut lines.lines, &mask_secrets);
     Ok(Json(lines))
 }
 

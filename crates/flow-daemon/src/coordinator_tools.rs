@@ -31,19 +31,19 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    AgentInvocation, AgentRuntimeConfig, AgentToolName, AgentToolResult, ArtifactFilter,
-    ArtifactRecord, AssetStore, BoardColumn, ChatId, ChatMessageId, ChatRole, ComposedPromptPart,
-    ConversationMode, CoordinatorCommand, CoordinatorCommandKind as Kind,
+    AgentId, AgentInvocation, AgentOverride, AgentRuntimeConfig, AgentToolName, AgentToolResult,
+    ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn, ChatId, ChatMessageId, ChatRole,
+    ComposedPromptPart, ConversationMode, CoordinatorCommand, CoordinatorCommandKind as Kind,
     CoordinatorForbiddenAction, CreateSessionCardRequest, FlowConfigFile, OutputContract,
-    OverrideLayer, ProjectId, PromptPartOrigin, RunId, Session, SessionId, SessionNodeOverride,
+    ProjectId, PromptPartOrigin, RunId, Session, SessionId, SessionNodeOverride,
     SessionPipelineResponse, StructuredCardDraft, ToolGrantSet, TurnStatus, generate_prefixed_ulid,
     harness::AdapterErrorClass as Class,
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
-    InvocationPromptInput, chat_rules::scrub_agent_chat_text, compose_invocation_prompt,
-    coordinator_rules::forbidden_action_direction, find_cards_producing_step,
-    resolve_agent_fallbacks, resolve_agent_settings,
+    InvocationPromptInput, ProjectAgentChanges, chat_rules::scrub_agent_chat_text,
+    compose_invocation_prompt, coordinator_rules::forbidden_action_direction,
+    find_cards_producing_step, node_agent_layers, resolve_agent_fallbacks, resolve_agent_settings,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -810,16 +810,25 @@ async fn start_cards_step(
             inst.insert(d.harness_id);
         }
     }
-    let mut layers = Vec::new();
-    if let Some(o) = node.overrides.as_ref().or(node.override_patch.as_ref()) {
-        layers.push((OverrideLayer::FlowNode, o));
-    }
-    for o in &session_ov {
-        if o.node_id == node.node_id {
-            layers.push((OverrideLayer::Session, &o.changes));
-            break;
-        }
-    }
+    // The layers a run of this node takes ([`node_agent_layers`]): the node's own changes, the
+    // project's, then the session's last change for the node.
+    let (proj_all, proj_rows) =
+        (store.db().list_project_agent_overrides().await).unwrap_or_default();
+    let by_agent: Vec<(AgentId, AgentOverride)> = (proj_rows.into_iter())
+        .filter_map(|r| r.agent_id.map(|id| (id, r.override_patch)))
+        .collect();
+    let project = ProjectAgentChanges {
+        all_agents: proj_all.as_ref().map(|r| &r.override_patch),
+        by_agent: &by_agent,
+    };
+    let own: Vec<&AgentOverride> = [node.overrides.as_ref(), node.override_patch.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let session_change = (session_ov.iter())
+        .rfind(|o| o.node_id == node.node_id)
+        .map(|o| &o.changes);
+    let layers = node_agent_layers(Some(agent_id), &own, project, session_change);
     // What the layers explicitly set for the CLI's own sub-agents, the later layer winning.
     let sub_agents = layers.iter().rev().find_map(|(_, o)| o.sub_agents);
     let resolved = resolve_agent_settings(profile, &layers, &hs, &inst);

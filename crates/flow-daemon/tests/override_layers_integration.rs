@@ -34,16 +34,17 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct FakeHermes(PathBuf);
+/// One CLI found installed: its harness and the fake that stands for it.
+struct FakeCli(&'static str, PathBuf);
 
 #[async_trait]
-impl CliProviderDetector for FakeHermes {
+impl CliProviderDetector for FakeCli {
     async fn detect(&self) -> Vec<HarnessDetection> {
         vec![HarnessDetection {
-            harness_id: HarnessId::new("Hermes"),
+            harness_id: HarnessId::new(self.0),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
+            resolved_path: Some(self.1.clone()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
@@ -109,8 +110,8 @@ async fn a_run_lays_the_project_between_the_flow_node_and_the_session() -> TestR
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d =
-        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeCli("Hermes", cli)))
+        .await?;
 
     let agent = serde_json::from_value(json!({
         "id": "agt_a", "project_id": null, "name": "agt_a", "role": "worker", "avatar_cas_hash": null,
@@ -174,6 +175,89 @@ async fn a_run_lays_the_project_between_the_flow_node_and_the_session() -> TestR
     assert!(
         args.contains("--effort low"),
         "the session's change lies over the project's: {args}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runs_sub_agents_follow_the_projects_switch() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("claude");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
+    // One line per call: the tools it is given.
+    let script = format!(
+        "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = --tools ]; then echo \"$a\" >> '{}/calls'; fi\n  prev=\"$a\"\ndone\nexec node '{}' --provider claude \"$@\"\n",
+        bin.path().display(),
+        fixture.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeCli("ClaudeCode", cli));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let agent = serde_json::from_value(json!({
+        "id": "agt_c", "project_id": null, "name": "agt_c", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": null,
+            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    let saved = persist_global_agent_profile_file_first(
+        &d.state().db,
+        data.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    );
+    saved.await.map_err(|e| format!("{e:?}"))?;
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_subs", "name": "subs", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": "Text"}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "a", "label": "a", "agent_id": "agt_c", "turn_id": "one", "position": {"x": 1, "y": 0}}],
+        "connections": [{"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "a", "to_port": "prompt",
+            "kind": "Forward", "interaction": "OutputHandoff"}],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    let (status, body) = call(&d, Method::POST, "/api/flows", graph).await?;
+    assert!(status.is_success(), "{status} {body}");
+    // The project turns the CLI's own sub-agents off for every agent.
+    let body = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = call(&d, Method::POST, "/api/projects", body).await?.1;
+    let pid = project["id"].as_str().unwrap_or_default();
+    let updates = json!({"updates": [{"agent_id": null, "override_patch": {"sub_agents": false},
+        "expected_revision": 0, "replace": false}]});
+    let uri = format!("/api/projects/{pid}/agent-overrides");
+    let (status, body) = call(&d, Method::PUT, &uri, updates).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let launch = json!({"project_id": pid, "flow_id": "flw_subs", "title": "subs", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let (status, session) = call(&d, Method::POST, "/api/sessions", launch).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let calls = bin.path().join("calls");
+    let mut tools = String::new();
+    for _ in 0..300 {
+        tools = std::fs::read_to_string(&calls).unwrap_or_default();
+        if !tools.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        tools.contains("Read") && !tools.contains("Task"),
+        "{tools:?}"
     );
     d.shutdown().await;
     Ok(())

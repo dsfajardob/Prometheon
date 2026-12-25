@@ -579,7 +579,10 @@ async fn a_retry_fails_at_once_on_a_cancelled_child_and_start_it_again_runs_atte
     }
     let second = SessionId::new(again["id"].as_str().ok_or("no id")?);
     wait_status(&d, &top, "Completed").await?;
-    assert_eq!(started(&log(&d, &ws, &top).await?), [kid, second.clone()]);
+    assert_eq!(
+        started(&log(&d, &ws, &top).await?),
+        [kid.clone(), second.clone()]
+    );
     let branch = flow_contracts::session_branch_name(&top);
     assert_eq!(git(&ws, &["show", &format!("{branch}:kid.txt")])?, "kid");
 
@@ -598,6 +601,29 @@ async fn a_retry_fails_at_once_on_a_cancelled_child_and_start_it_again_runs_atte
         let (status, body) = send(&d, Method::POST, &uri, json!({})).await?;
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
         assert!(body.to_string().contains(DELIVERED_BY_ITS_STEP), "{body}");
+    }
+
+    // Delivered, the top's tidy-up takes its children's branches with its own, each attempt's.
+    let mut names = Vec::new();
+    for sid in [&kid, &second] {
+        let child = session(&d, sid.as_str()).await?;
+        let name = child["folder_bindings"][0]["session_branch"].as_str();
+        let name = name.ok_or("no session branch")?.to_owned();
+        assert!(
+            !git(&ws, &["branch", "--list", &name])?.is_empty(),
+            "{name}"
+        );
+        names.push(name);
+    }
+    let uri = format!("/api/sessions/{top}");
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tidy = format!("{uri}/folders/{folder}/tidy");
+    let (status, tidied) = send(&d, Method::POST, &tidy, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{tidied}");
+    for name in names {
+        let left = git(&ws, &["branch", "--list", &name])?;
+        assert!(left.is_empty(), "{name} is left: {tidied}");
     }
     d.shutdown().await;
     Ok(())
@@ -718,6 +744,275 @@ async fn a_flow_step_per_card_runs_a_child_per_card_on_its_branch_without_the_sp
             .any(|e| e.contains("cannot be kept from writing in '")),
         "{said:?}"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The fake CLI as `setup` writes it, but only the first child's agent to start holds (while
+/// `hold` is there, its pid in `slow/pid` and in `slow.pid` where it works); every other one
+/// finishes at once. MID_WORK counts in `mids`: the first one to start outlives a cut by its
+/// grace (its pid in `trapper/pid`) and, cut, lets the others go on (they wait for `midhold`).
+fn hold_first_child(root: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let cards = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"},{"code":"K-2","title":"B","brief":"y","size":"S"}]"#;
+    let r = root.display();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}';;\n*CHILD*)\n  echo x >> '{r}/calls'\n  if mkdir '{r}/slow' 2>/dev/null; then\n    echo $$ > slow.pid\n    echo $$ > '{r}/slow/pid.tmp'\n    mv '{r}/slow/pid.tmp' '{r}/slow/pid'\n    i=0\n    while [ -f '{r}/hold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  echo kid > kid-$$.txt\n  echo done;;\n*MID_WORK*)\n  echo x >> '{r}/mids'\n  if mkdir '{r}/trapper' 2>/dev/null; then\n    echo $$ > '{r}/trapper/pid'\n    trap \"rm -f '{r}/midhold'\" TERM\n    i=0\n    while [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  i=0\n  while [ -f '{r}/midhold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  echo mid;;\n*) echo top;;\nesac\n"
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// The pid of the held child's agent, once it started.
+async fn held_pid(root: &Path) -> TestResult<String> {
+    let file = root.join("slow").join("pid");
+    wait_for("the held agent", async || Ok(file.exists())).await?;
+    Ok(std::fs::read_to_string(file)?.trim().to_owned())
+}
+
+/// Whether a process of the group `pid` leads is still there.
+fn group_alive(pid: &str) -> TestResult<bool> {
+    let status = std::process::Command::new("sh")
+        .args(["-c", "kill -0 -- -\"$1\" 2>/dev/null", "sh", pid])
+        .stdin(Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
+/// The worktree leases the live runs of `sid` hold now.
+async fn leases(
+    d: &RunningDaemon,
+    ws: &Path,
+    sid: &SessionId,
+) -> TestResult<Vec<flow_git_cas::WorktreeLease>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut all = Vec::new();
+    for run in d.state().run_manager.session_runs(sid).await {
+        all.extend(flow_git_cas::list_leases_for_run(store.db().pool(), &run).await?);
+    }
+    Ok(all)
+}
+
+/// The process group, the leases and the worktrees of a session inside are gone.
+async fn released(
+    pid: &str,
+    held: &[flow_git_cas::WorktreeLease],
+    d: &RunningDaemon,
+    ws: &Path,
+) -> TestResult {
+    wait_for("the held agent's process group to go", async || {
+        Ok(!group_alive(pid)?)
+    })
+    .await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    for lease in held {
+        wait_for("the checkout to be released", async || {
+            let left = flow_git_cas::list_leases_for_run(store.db().pool(), &lease.run_id).await?;
+            Ok(left.is_empty() && !lease.worktree_path.exists())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_decided_at_another_cards_gate_stops_the_session_inside_with_no_cli_left()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    hold_first_child(&root)?;
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let steps = json!([
+        {"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any",
+            "step_mode": "per_card_loop", "max_parallel_cards": 2}
+    ]);
+    let agents = json!([
+        {"node_id": "pl", "label": "pl", "agent_id": planner, "turn_id": "plan", "position": {"x": 1, "y": 0}},
+        {"node_id": "rv", "label": "rv", "agent_id": planner, "turn_id": "build", "gate_role": "HumanReview", "position": {"x": 3, "y": 0}}
+    ]);
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_child", "output_kind": "Any", "turn_id": "build", "position": {"x": 2, "y": 0}}]);
+    let config = flow(
+        "flw_gate_stop",
+        steps,
+        agents,
+        sub,
+        &[
+            ("start", "out", "pl"),
+            ("pl", "text", "sub"),
+            ("sub", "text", "rv"),
+        ],
+    );
+    assert_eq!(save_flow(&d, config).await?.0, StatusCode::CREATED);
+    let top = start_session(&d, &project, "flw_gate_stop").await?;
+
+    // One card's child holds its agent; the other's finishes and its run waits at its review.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut gate = None;
+    wait_for("a card's gate", async || {
+        let open = store.db().list_gates(Some(&top)).await?;
+        gate = (open.into_iter()).find_map(|(g, open)| (open && g.node_id.is_some()).then_some(g));
+        Ok(gate.is_some())
+    })
+    .await?;
+    let gate = gate.ok_or("no gate")?;
+    let pid = held_pid(&root).await?;
+    let mut held = None;
+    for kid in started(&log(&d, &ws, &top).await?) {
+        let checkouts = leases(&d, &ws, &kid).await?;
+        if checkouts
+            .iter()
+            .any(|l| l.worktree_path.join("slow.pid").exists())
+        {
+            held = Some((kid, checkouts));
+        }
+    }
+    let (held, checkouts) = held.ok_or("no child at work")?;
+    assert!(!checkouts.is_empty());
+
+    // Stop at the review: the session ends, and the child still working ends with it.
+    let uri = format!("/api/sessions/{top}/gates/{}/decide", gate.gate_id);
+    let stop = json!({"expected_version": gate.version, "decision": {"decision": "stop"}});
+    let (status, body) = send(&d, Method::POST, &uri, stop).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_status(&d, &top, "Stopped").await?;
+    wait_status(&d, &held, "Stopped").await?;
+    released(&pid, &checkouts, &d, &ws).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_top_session_stops_its_whole_tree_first_and_leaves_no_cli() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    hold_first_child(&root)?;
+    std::fs::write(root.join("midhold"), "")?;
+    // A card's session inside works, then runs the held child: the first one's agent outlives
+    // its cut a while and lets the second's go on meanwhile, so the second starts its child
+    // while the tree goes away.
+    let worker = agent(&d, "mid", "MID_WORK").await?;
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let step = |id: &str, order: u32| json!({"id": id, "order_index": order, "title": id, "description": "", "output_kind": "Any"});
+    let runs = |node: &str, id: &str, turn: &str| json!({"node_id": node, "label": node, "flow_id": id, "output_kind": "Any", "turn_id": turn, "position": {"x": 2, "y": 0}});
+    let at = |node: &str, agent: &Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let mid = flow(
+        "flw_mid",
+        json!([step("work", 1), step("then", 2)]),
+        json!([at("w", &worker, "work")]),
+        json!([runs("sub", "flw_child", "then")]),
+        &[("start", "out", "w"), ("w", "text", "sub")],
+    );
+    let mut build = step("build", 2);
+    build["step_mode"] = json!("per_card_loop");
+    build["max_parallel_cards"] = json!(2);
+    let top = flow(
+        "flw_cards_mid",
+        json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"}, build]),
+        json!([at("pl", &planner, "plan")]),
+        json!([runs("sub", "flw_mid", "build")]),
+        &[("start", "out", "pl"), ("pl", "text", "sub")],
+    );
+    for config in [mid, top] {
+        assert_eq!(save_flow(&d, config).await?.0, StatusCode::CREATED);
+    }
+    let top = start_session(&d, &project, "flw_cards_mid").await?;
+    let mids = root.join("mids");
+    let both = async || {
+        Ok(std::fs::read_to_string(&mids)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            == 2)
+    };
+    wait_for("both agents inside", both).await?;
+    let trapper = std::fs::read_to_string(root.join("trapper").join("pid"))?;
+
+    let uri = format!("/api/sessions/{top}");
+    let (status, body) = send(&d, Method::DELETE, &uri, json!({})).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(
+        send(&d, Method::GET, &uri, Value::Null).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    // Nothing of the tree runs on: a child started meanwhile was stopped with it.
+    let pid = root.join("slow").join("pid");
+    wait_for("the tree's agents to go", async || {
+        let kid = std::fs::read_to_string(&pid).ok();
+        let kid_alive = kid.is_some_and(|p| group_alive(p.trim()).unwrap_or(true));
+        Ok(!kid_alive && !group_alive(trapper.trim())?)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.db().pool())
+        .await?;
+    assert_eq!(left, 0);
+    let kid = std::fs::read_to_string(&pid).ok();
+    assert!(!kid.is_some_and(|p| group_alive(p.trim()).unwrap_or(true)));
+    std::fs::remove_file(root.join("hold"))?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pause_that_comes_while_the_child_is_started_holds_the_child() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let store = d.state().workspaces.open(&ws).await?;
+    let mut events = store.db().event_store().subscribe();
+    let top = start_session(&d, &project, "flw_top").await?;
+    // The pause comes as soon as the flow step starts, before its child is written.
+    loop {
+        let event = match tokio::time::timeout(Duration::from_secs(60), events.recv()).await? {
+            Ok(event) => event,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if let EventPayload::Run(flow_contracts::RunEvent::NodeStateChanged {
+            node_id,
+            status: flow_contracts::NodeRunStatus::Running,
+            ..
+        }) = &event.payload
+            && node_id.as_str() == "sub"
+        {
+            break;
+        }
+    }
+    assert_eq!(ask(&d, &top, "pause").await?, StatusCode::ACCEPTED);
+    let mut kids = Vec::new();
+    wait_for("the child", async || {
+        kids = started(&log(&d, &ws, &top).await?);
+        Ok(!kids.is_empty())
+    })
+    .await?;
+    let kid = kids.first().ok_or("no child")?.clone();
+    wait_for("the child held with its parent", async || {
+        let child = session(&d, kid.as_str()).await?;
+        let held = matches!(child["status"].as_str(), Some("Pausing" | "Paused"));
+        Ok(held && child["child_of"]["paused_with_parent"] == true)
+    })
+    .await?;
+    // Its agent finishes, the tree pauses, and the parent's resume lifts it.
+    std::fs::remove_file(root.join("hold"))?;
+    wait_status(&d, &top, "Paused").await?;
+    assert_eq!(session(&d, kid.as_str()).await?["status"], "Paused");
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Completed").await?;
     d.shutdown().await;
     Ok(())
 }

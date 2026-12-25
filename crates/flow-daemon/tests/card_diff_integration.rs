@@ -620,6 +620,79 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
 }
 
 #[tokio::test]
+async fn a_key_block_in_a_window_of_lines_and_a_key_in_a_path_are_masked() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let repo = ws.path();
+    git(repo, &["init", "-q", "-b", "main"])?;
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "start"])?;
+    let config = DaemonConfig {
+        data_dir: data.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let project = json!({"name": "P", "description": "", "root_path": repo});
+    let (_, project) = call(&d, Method::POST, "/api/projects", project).await?;
+    let new_session = json!({"project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false, "turns": []});
+    let (_, session) = call(&d, Method::POST, "/api/sessions", new_session).await?;
+    let sid = SessionId::new(session["id"].as_str().ok_or("no session")?);
+    let card = json!({"code": "K-1", "title": "K", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
+    let uri = format!("/api/sessions/{sid}/cards");
+    let (_, with_card) = call(&d, Method::POST, &uri, card).await?;
+    let card_id = with_card["cards"][0]["id"].as_str().ok_or("no card")?;
+    git(repo, &["branch", &session_branch_name(&sid)])?;
+    // A key block (its body lines hold no marker of their own) and a file named by a key.
+    let body = [
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
+    ];
+    let (begin, end) = (
+        ["-----BEGIN ", "PRIVATE KEY-----"],
+        ["-----END ", "PRIVATE KEY-----"],
+    );
+    let block = format!(
+        "{}\n{}\n{}\n{}\n",
+        begin.concat(),
+        body[0],
+        body[1],
+        end.concat()
+    );
+    let key = format!("{}-test-12345-{}", "sk", "a".repeat(24));
+    let named = format!("{key}.txt");
+    let files: [(&str, &[u8]); 2] = [("id.pem", block.as_bytes()), (&named, b"x\n")];
+    let branch = card_branch_name(&sid, "K-1").ok_or("no branch")?;
+    let head = commit_on(repo, &branch, &files)?;
+    let base = format!("/api/sessions/{sid}/cards/{card_id}/diff");
+    let window = format!("{base}/lines?path=id.pem&commit={head}&start=1&count=10");
+    let (st, lines) = call(&d, Method::POST, &window, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{lines}");
+    assert_eq!(lines["lines"].as_array().map(Vec::len), Some(4), "{lines}");
+    for part in body {
+        assert!(!lines.to_string().contains(part), "{lines}");
+    }
+    // One file of the diff: its summary lists every path, masked as the files are.
+    let (st, one) = call(
+        &d,
+        Method::POST,
+        &format!("{base}?path=id.pem&commit={head}"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{one}");
+    assert_eq!(
+        one["summary"]["files"].as_array().map(Vec::len),
+        Some(2),
+        "{one}"
+    );
+    assert!(!one.to_string().contains(&key), "{one}");
+    for part in body {
+        assert!(!one.to_string().contains(part), "{one}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clean() -> TestResult {
     let (data, ws, plain) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let repo = ws.path();

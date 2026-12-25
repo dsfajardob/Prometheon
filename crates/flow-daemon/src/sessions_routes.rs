@@ -2423,9 +2423,12 @@ async fn delete_session(
         let why = format!("A session inside is deleted with its top session '{title}', not alone.");
         return Err(Spec002ApiError::conflict(why, Vec::new()));
     }
-    // What runs anywhere in the tree is cut first, the top before what it starts, so nothing
-    // writes into a session going away.
+    // The whole tree stops first, the top, then a level at a time, each session cut under its
+    // control lock before the sessions inside it are read: one that has ended starts none, so
+    // the tree read after is whole and nothing writes into a session going away.
     Box::pin(cut_before_delete(&state, &store, &session)).await;
+    let (cancel, reason) = (SessionControl::Cancel, PauseReason::User);
+    Box::pin(control_inside(&state, &store, &session_id, cancel, &reason)).await;
     let project = (session.project_id.as_ref()).map(|p| (p, session.project_name.as_str()));
     let tree = db.session_tree(&session_id, project).await?;
     for inside in tree.iter().skip(1) {
@@ -3100,6 +3103,42 @@ async fn control_session_moved(
     let moved = Box::pin(one).await?;
     Box::pin(control_inside(state, &store, &sid, control, &reason)).await;
     Ok(moved)
+}
+
+/// The pause of a session's parent reaching `child`, started inside it after the pause spread
+/// (the spread read the sessions inside before `child` was written): held with its parent, so
+/// the parent's resume lifts it.
+pub(crate) async fn pause_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+    reason: PauseReason,
+) {
+    let one = control_one(
+        state,
+        store,
+        child.clone(),
+        SessionControl::Pause,
+        reason,
+        true,
+    );
+    if let Err(err) = Box::pin(one).await {
+        tracing::warn!(session = %child, error = %err.0.detail, "not paused with its parent");
+    }
+}
+
+/// The stop of a session its own driver ended (its flow stopped it, at a gate or a limit, it
+/// completed, or its pass failed), spread as the control route's stop is. Its future is named
+/// `Send` here: the driver that awaits it is started by the wakes this spread makes.
+pub(crate) fn stop_inside<'a>(
+    state: &'a AppState,
+    store: &'a Arc<WorkspaceStore>,
+    root: &'a SessionId,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let (control, reason) = (SessionControl::Stop, PauseReason::User);
+        Box::pin(control_inside(state, store, root, control, &reason)).await;
+    })
 }
 
 /// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
