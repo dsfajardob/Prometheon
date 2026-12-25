@@ -450,6 +450,8 @@ pub enum DataFieldType {
     List,
     Object,
     DateTime,
+    /// A list of assets ([`crate::HandoverAssetEntry`]), as a child session hands them over.
+    Assets,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

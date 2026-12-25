@@ -1233,6 +1233,21 @@ export type AttentionSnapshot = {
 };
 
 /**
+ *  A node a start turned off because it cannot work here. The session runs without it, as if
+ *  the person had turned it off.
+ */
+export type AutoDisabledNode = {
+	node_id: NodeId,
+	step_id?: StepId | null,
+	/**  Never empty, each once, in the order of [`StartNodeDisableReason`]. */
+	reasons: StartNodeDisableReason[],
+	/**  What the person reads. It names no flow and no agent. */
+	summary: string,
+	/**  What would let it run. */
+	remediation?: string | null,
+};
+
+/**
  *  The owners a card in one folder of a session may get, computed from the flow's router edges
  *  on each read and never stored. `folder_id: None` is a card in no linked folder.
  */
@@ -2845,7 +2860,9 @@ export type DataFieldDef = {
 	description?: string | null,
 };
 
-export type DataFieldType = "number" | "text" | "yes_no" | "list" | "object" | "date_time";
+export type DataFieldType = "number" | "text" | "yes_no" | "list" | "object" | "date_time" | 
+/**  A list of assets ([`crate::HandoverAssetEntry`]), as a child session hands them over. */
+"assets";
 
 export type DataPredicate = ({ Equals: {
 	port: PortId,
@@ -3778,6 +3795,11 @@ export type FlowGraphUiMeta = {
 	interface?: FlowInterfaceDef | null,
 	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
 	archived_at_utc_ms?: number | null,
+	/**
+	 *  The values the session running this graph was given (`given.<name>`); never saved with
+	 *  a flow.
+	 */
+	given?: { [key in string]: string } | null,
 };
 
 export type FlowId = string;
@@ -4482,6 +4504,18 @@ export type GuardWarningEvent = {
  */
 export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
 
+/**  One asset of a child session's tree, as it was handed over. */
+export type HandoverAssetEntry = {
+	/**  The catalog row, as the session of the tree that made the asset collected it. */
+	record: AssetCatalogRecord,
+	/**
+	 *  Where the copy was put, relative to the workspace folder: inside
+	 *  `WorkspacePaths::session_handover_assets_dir`. `None`: the file is in a Git folder and
+	 *  travels on the child's session branch (`HandoverBranchDelivery`).
+	 */
+	staged_path?: string | null,
+};
+
 /**  One asset a child session made outside its branches, put beside the code for its parent. */
 export type HandoverAssetItem = {
 	asset: AssetHandle,
@@ -4490,6 +4524,19 @@ export type HandoverAssetItem = {
 	 *  `WorkspacePaths::session_handover_assets_dir`.
 	 */
 	path: string,
+};
+
+/**
+ *  The assets a child session's tree handed over: the file [`HANDOVER_MANIFEST_FILE`] of its
+ *  handover folder. Its `entries` are the `assets` value of the handover (a field of type
+ *  `assets`) unless the child's flow returns an `assets` value of its own.
+ */
+export type HandoverAssetManifest = {
+	top_session_id: SessionId,
+	child_session_id: SessionId,
+	/**  At most `HANDOVER_ASSETS_MAX`, sorted by folder and relative path. */
+	entries: HandoverAssetEntry[],
+	created_at_utc_ms: number,
 };
 
 /**
@@ -9528,6 +9575,8 @@ export type SessionPreflightReport = {
 	can_launch: boolean,
 	skipped_step_ids: StepId[],
 	checks: SessionPreflightCheck[],
+	/**  The nodes the start turns off because they cannot work on this computer. */
+	auto_disabled_nodes?: AutoDisabledNode[] | null,
 };
 
 /**
@@ -9995,6 +10044,13 @@ export type SpecVersionDiff = {
 	total_added_lines: number,
 	total_removed_lines: number,
 };
+
+/**  Why a start turned a node off: one per way of its asset worker that cannot work here. */
+export type StartNodeDisableReason = 
+/**  Its CLI cannot make pictures itself (`HarnessCapabilities::asset_generation`). */
+"no_picture_maker" | 
+/**  No tool from the Library it may use is on, set up and found on this computer. */
+"no_library_tool";
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";

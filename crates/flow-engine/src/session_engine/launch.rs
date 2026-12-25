@@ -508,6 +508,7 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
         can_launch: !checks.iter().any(|c| c.status == Fail),
         skipped_step_ids: f.skipped_step_ids.to_vec(),
         checks,
+        auto_disabled_nodes: None,
     }
 }
 

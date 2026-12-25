@@ -322,6 +322,7 @@ pub(crate) fn field_type_words(field_type: DataFieldType) -> &'static str {
         DataFieldType::List => "a list",
         DataFieldType::Object => "an object",
         DataFieldType::DateTime => "a date and time like 2026-01-31T09:30:00Z",
+        DataFieldType::Assets => "a list of assets",
     }
 }
 
@@ -333,6 +334,7 @@ fn has_field_type(value: &Value, field_type: DataFieldType) -> bool {
         DataFieldType::List => value.is_array(),
         DataFieldType::Object => value.is_object(),
         DataFieldType::DateTime => value.as_str().is_some_and(is_rfc3339),
+        DataFieldType::Assets => value.is_array(),
     }
 }
 

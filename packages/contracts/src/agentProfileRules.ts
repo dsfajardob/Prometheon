@@ -14,7 +14,7 @@ export const RESERVED_DATA_FIELD_NAMES: readonly string[] = [
 ];
 
 export const ALL_DATA_FIELD_TYPES: readonly DataFieldType[] = [
-  'number', 'text', 'yes_no', 'list', 'object', 'date_time',
+  'number', 'text', 'yes_no', 'list', 'object', 'date_time', 'assets',
 ];
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;

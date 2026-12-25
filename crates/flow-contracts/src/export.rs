@@ -1031,6 +1031,11 @@ pub fn collect_types() -> Types {
         .register::<crate::ChangeSetRecord>()
         .register::<crate::ChangeSetEntry>()
         .register::<crate::ChangeSetsResponse>()
+        // STUDIO-01: nodes a start turns off, and the assets a child's tree hands over.
+        .register::<crate::StartNodeDisableReason>()
+        .register::<crate::AutoDisabledNode>()
+        .register::<crate::HandoverAssetEntry>()
+        .register::<crate::HandoverAssetManifest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

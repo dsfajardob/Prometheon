@@ -42,6 +42,7 @@ pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
 pub mod storage;
+pub mod studio;
 pub mod tools;
 pub mod traits;
 pub mod trials;
@@ -243,6 +244,7 @@ pub use storage::{
     StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UnknownKeys,
     UpdateStorageSettingsRequest,
 };
+pub use studio::*;
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, AskForPictureToolArgs,
     FillTemplateToolArgs, GetArtifactToolArgs, MakePictureToolArgs, ReportKpiToolArgs, RunTicket,
@@ -1125,6 +1127,10 @@ pub struct FlowGraphUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub archived_at_utc_ms: Option<i64>,
+    /// The values the session running this graph was given (`given.<name>`); never saved with
+    /// a flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<BTreeMap<String, String>>,
 }
 
 /// Where a declarative flow pin reads its value each round.

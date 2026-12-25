@@ -1341,6 +1341,9 @@ pub struct SessionPreflightReport {
     pub can_launch: bool,
     pub skipped_step_ids: Vec<StepId>,
     pub checks: Vec<SessionPreflightCheck>,
+    /// The nodes the start turns off because they cannot work on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_disabled_nodes: Option<Vec<crate::AutoDisabledNode>>,
 }
 
 /// The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
