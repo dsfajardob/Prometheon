@@ -35,6 +35,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { ChildHandoversSection } from './ChildHandoversSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
@@ -322,6 +323,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
+  // The step's draft comments, counted by its change panel, go with the gate's Send back.
+  const [stepDrafts, setStepDrafts] = useState<number>(0);
   const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null && (g.closed_note ?? null) === null) ?? null;
   const reviewQueue = useMemo(() => {
     const items: { readonly gate: OpenGate; readonly card: SessionCard }[] = [];
@@ -626,10 +629,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </Button>
           </p>
         ) : null}
-        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} /> : null}
+        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} drafts={stepDrafts} /> : null}
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+        <ChangeSetReviewPanel session={session} turn={turn} onDraftsChange={setStepDrafts} />
         <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">

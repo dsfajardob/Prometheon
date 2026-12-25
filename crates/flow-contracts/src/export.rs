@@ -926,6 +926,13 @@ pub fn collect_types() -> Types {
         .register::<crate::FlowOverviewSubFlowSummary>()
         .register::<crate::SessionPipelineNodeSummary>()
         .register::<crate::SessionPipelineResponse>()
+        // CHANGES-01: what a step without a card put on the session branch.
+        .register::<crate::ChangeSetId>()
+        .register::<crate::ChangeSetDiffState>()
+        .register::<crate::ChangeSetCommit>()
+        .register::<crate::ChangeSetRecord>()
+        .register::<crate::ChangeSetEntry>()
+        .register::<crate::ChangeSetsResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

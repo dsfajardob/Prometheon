@@ -545,6 +545,10 @@ pub struct SessionCheckpoint {
     /// The session round the attempt ran in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
+    /// While its run goes on a branch: the commit id that branch stood at when the run started,
+    /// so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -1297,13 +1301,20 @@ pub enum ReviewCommentAnchorStatus {
     LineChanged,
 }
 
-/// A line-anchored comment left on a card's diff during review, stored per workspace in
-/// `review_comments`.
+/// A line-anchored comment left during review on a card's diff, or on the change a step made
+/// in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+/// (`card_id`), or a step in a round (`turn_id` and `round`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ReviewComment {
     pub id: ReviewCommentId,
     pub session_id: SessionId,
-    pub card_id: CardId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The step whose change in `round` the comment is on, for a comment without a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
     pub folder_id: String,
     pub commit_sha: String,
     pub path: String,
@@ -1701,8 +1712,11 @@ mod tests {
         )?;
         assert_eq!(whole_step.card_id, None);
         assert_eq!(whole_step.state, CardExecutionState::Running);
+        // A checkpoint written before the start commit was kept reads without one.
+        assert_eq!(whole_step.base_sha, None);
         let per_card = SessionCheckpoint {
             card_id: Some(CardId::new("crd_1")),
+            base_sha: Some("a".repeat(40)),
             attempt: NonZeroU32::MIN.saturating_add(1),
             state: CardExecutionState::Failed,
             run_id: Some(RunId::from("run_1")),
@@ -1940,7 +1954,9 @@ mod tests {
         let comment = ReviewComment {
             id,
             session_id: SessionId::new("ses_1"),
-            card_id: CardId::new("crd_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "abc1234".to_owned(),
             path: "src/lib.rs".to_owned(),
@@ -1957,7 +1973,17 @@ mod tests {
         };
         let wire = serde_json::to_string(&comment)?;
         assert!(!wire.contains("developer_answer"));
+        assert!(!wire.contains("turn_id") && !wire.contains("\"round\""));
         assert_eq!(serde_json::from_str::<ReviewComment>(&wire)?, comment);
+        let on_step = ReviewComment {
+            card_id: None,
+            turn_id: Some(TurnId::new("trn_1")),
+            round: Some(2),
+            ..comment.clone()
+        };
+        let step_wire = serde_json::to_string(&on_step)?;
+        assert!(!step_wire.contains("card_id"));
+        assert_eq!(serde_json::from_str::<ReviewComment>(&step_wire)?, on_step);
 
         let answered = ReviewComment {
             state: ReviewCommentState::Open,

@@ -1006,18 +1006,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/documents", session.id),
             StatusCode::OK,
         ),
-        // An unknown card is answered before Git is read.
+        (
+            "/api/sessions/{id}/change-sets",
+            format!("/api/sessions/{}/change-sets", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/change-sets/{change_set_id}/diff",
+            format!("/api/sessions/{}/change-sets/chs_none/diff", session.id),
+            StatusCode::NOT_FOUND,
+        ),
+        // An unknown card is answered before anything else is read; more lines of a file are a
+        // POST (CHANGES-06).
         (
             "/api/sessions/{id}/cards/{card_id}/diff",
             format!("/api/sessions/{}/cards/crd_none/diff", session.id),
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "/api/sessions/{id}/cards/{card_id}/diff/lines",
-            format!(
-                "/api/sessions/{}/cards/crd_none/diff/lines?path=a&commit=b&start=1",
-                session.id
-            ),
             StatusCode::NOT_FOUND,
         ),
         (
@@ -1047,6 +1050,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/sessions/{id}/turns/{turn_id}/comments",
+            format!("/api/sessions/{}/turns/trn_x/comments?round=1", session.id),
+            StatusCode::OK,
         ),
         (
             "/api/sessions/{id}/ws",

@@ -18,7 +18,7 @@ use std::{
 use serde::Serialize;
 use specta::Type;
 
-use crate::{AgentId, CardId, LibrarySourceId, NodeId, RunId, SessionId};
+use crate::{AgentId, CardId, ChangeSetId, LibrarySourceId, NodeId, RunId, SessionId};
 
 /// Name of the folder Prometheon owns inside a workspace.
 pub const WORKSPACE_DIR_NAME: &str = ".prometheon";
@@ -248,6 +248,23 @@ impl WorkspacePaths {
         Some(self.session_docs_dir(session_id)?.with_file_name("staging"))
     }
 
+    /// `sessions/<session_id>/changes`: the stored diffs of a session's change sets.
+    #[must_use]
+    pub fn session_changes_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("changes"))
+    }
+
+    /// `sessions/<session_id>/changes/<change_set_id>.json`: one change set's stored diff.
+    #[must_use]
+    pub fn session_change_file(
+        &self,
+        session_id: &SessionId,
+        change_set_id: &ChangeSetId,
+    ) -> Option<PathBuf> {
+        let file_name = format!("{}.json", segment(change_set_id.as_str())?);
+        Some(self.session_changes_dir(session_id)?.join(file_name))
+    }
+
     /// `sessions/<session_id>/rounds`: the folder of a session's [`Self::session_round_dir`]s.
     #[must_use]
     pub fn session_rounds_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
@@ -422,6 +439,36 @@ mod tests {
                 "{bad}"
             );
             assert_eq!(paths.session_handover_assets_dir(&top, &bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn change_files_stay_inside_the_session_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        let (session, change) = (SessionId::new("ses_1"), ChangeSetId::new("chs_1"));
+        let dir = "/work/shop/.prometheon/sessions/ses_1/changes";
+        assert_eq!(
+            paths.session_changes_dir(&session),
+            Some(PathBuf::from(dir))
+        );
+        assert_eq!(
+            paths.session_change_file(&session, &change),
+            Some(Path::new(dir).join("chs_1.json"))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", "."] {
+            let bad_session = SessionId::new(bad);
+            assert_eq!(paths.session_changes_dir(&bad_session), None, "{bad:?}");
+            assert_eq!(
+                paths.session_change_file(&bad_session, &change),
+                None,
+                "{bad:?}"
+            );
+            let bad_change = ChangeSetId::new(bad);
+            assert_eq!(
+                paths.session_change_file(&session, &bad_change),
+                None,
+                "{bad:?}"
+            );
         }
     }
 

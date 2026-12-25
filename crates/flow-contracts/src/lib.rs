@@ -9,6 +9,7 @@ pub mod agent_cards;
 pub mod attention;
 pub mod builder;
 pub mod catalog;
+pub mod change_sets;
 pub mod chat;
 pub mod child_sessions;
 pub mod coordinator;
@@ -60,6 +61,7 @@ pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice, SubAgentTokenAccounting,
 };
+pub use change_sets::*;
 pub use chat::{
     CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
     ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,

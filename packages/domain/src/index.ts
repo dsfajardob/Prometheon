@@ -52,6 +52,7 @@ export * from './defaultCliRules';
 export * from './desktopNotifications';
 export * from './confirmationRules';
 export * from './gitDeliveryApiClient';
+export * from './changeSetsApiClient';
 export * from './modelPrices';
 export * from './estimateApiClient';
 export * from './labApiClient';

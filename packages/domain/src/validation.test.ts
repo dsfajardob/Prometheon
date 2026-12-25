@@ -754,8 +754,8 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
       makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' }),
       makeAgentProfile('agt_bad', 'Bad', 'ClaudeCode', { kind: 'data', fields: [] }),
     ];
-    const code = (id: string, kind: OutputKind, data_fields: DataFieldDef[]): FlowNode => ({
-      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, data_fields } }), ui_meta: { turn_id: 'one' },
+    const code = (id: string, kind: OutputKind, data_fields?: DataFieldDef[]): FlowNode => ({
+      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, ...(data_fields !== undefined ? { data_fields } : {}) } }), ui_meta: { turn_id: 'one' },
     });
     const pin = (name: string, source: DashboardPinSource): FlowDefaultPinDef => ({ name, source });
     const res = validateFlowDiagnostics({
@@ -764,7 +764,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
         makeNode('start', 'Start', { Start: {} }),
         makeAgentNode('pricer', 'agt_pricer', 'one'), makeAgentNode('scout', 'agt_scout', 'one'), makeAgentNode('qa', 'agt_qa', 'one'),
         makeAgentNode('input', 'agt_bad', 'one'), makeAgentNode('reader', 'agt_pricer', 'two'), makeAgentNode('off', 'agt_bad', 'two'),
-        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]),
+        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]), code('built', 'Code'), code('built2', 'Code'),
       ],
       edges: [],
       ui_meta: {
@@ -774,6 +774,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
           inputs: [
             { mode: 'selected_fields', source: 'pricer', fields: ['total_eur', 'vat'] }, { mode: 'selected_fields', source: 'scout', fields: ['x'] },
             { mode: 'selected_fields', source: 'qa', fields: ['verdict'] }, { mode: 'selected_fields', source: 'input', fields: ['x'] },
+            { mode: 'selected_fields', source: 'built', fields: ['files', 'commit'] }, { mode: 'selected_fields', source: 'built2', fields: ['files', 'diff'] },
           ],
         })],
         default_pins: [
@@ -792,6 +793,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
       warnings: [
         ['step_input_field_unchecked', 'two', '', "Step 'Two' takes some fields of 'scout', which declares no fields: their names are not checked"],
         ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'qa', which returns a verdict: nothing will be handed"],
+        ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'built2', which returns code: only its summary, files, lines and commit are handed"],
         ['pin_field_unknown', '', 'pricer', "The pin 'vat' reads the field 'vat', which no node it reads from declares"],
         ['pin_field_unknown', 'two', '', "The pin 'tax' reads the field 'tax', which no node it reads from declares"],
         ['agent_fields_invalid', '', 'input', "Agent 'Bad': Data output contract must declare at least one field."],

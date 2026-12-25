@@ -1486,6 +1486,85 @@ export type CatalogRefreshDiff = {
 	removed: CatalogDiffModelEntry[],
 };
 
+/**  One commit of a change set. */
+export type ChangeSetCommit = {
+	sha: string,
+	/**  One line, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	subject: string,
+	/**  The author's name only, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	author: string,
+	committed_at_utc_ms: number,
+};
+
+/**  Whether the change set's diff was stored. */
+export type ChangeSetDiffState = 
+/**  Stored whole. */
+"stored" | 
+/**  Stored, but too large to keep whole: some files are listed without their lines. */
+"cut" | 
+/**  Not stored: Git failed or took too long. The work is on the branch all the same. */
+"unavailable";
+
+/**  A change set as a session's list shows it, with what became of it. */
+export type ChangeSetEntry = {
+	record: ChangeSetRecord,
+	/**  The delivery that brought it to the target branch. */
+	delivery_id?: DeliveryId | null,
+	/**  That delivery was taken back. */
+	taken_back?: boolean | null,
+};
+
+/**  `chs_<ulid>`. Also the name of the change set's stored diff file. */
+export type ChangeSetId = string;
+
+/**  What one run of a step without a card put on the session branch in one folder. */
+export type ChangeSetRecord = {
+	id: ChangeSetId,
+	session_id: SessionId,
+	turn_id: TurnId,
+	round: number,
+	attempt: number,
+	/**  The text of the unit's `RunKeyScope`. */
+	run_scope?: string | null,
+	run_id: RunId,
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	/**  The session branch, `prometheon/session-<8hex>`. */
+	branch: string,
+	/**  The branch before this run's work. */
+	base_sha: string,
+	/**  The branch after it. */
+	head_sha: string,
+	/**
+	 *  Where the stored diff starts: the branch before the step's first work of this round, as
+	 *  long as nothing else moved the branch between the step's runs.
+	 */
+	review_base_sha: string,
+	/**  The nodes whose work was combined, in run order. */
+	node_ids: NodeId[],
+	/**  The node that gives the step's value. */
+	last_node_id?: NodeId | null,
+	/**  `review_base_sha..head_sha`, newest first, at most [`CHANGE_SET_MAX_COMMITS`]. */
+	commits: ChangeSetCommit[],
+	/**  Every commit of `review_base_sha..head_sha`, listed or not. */
+	commit_count: number,
+	/**  Files cut at [`CHANGE_SET_MAX_FILES`]; the totals are whole. */
+	summary: DiffSummary,
+	/**  Files changed but not listed in `summary`. */
+	files_left_out?: number | null,
+	diff: ChangeSetDiffState,
+	/**  One sentence when `diff` is not `stored`. */
+	diff_note?: string | null,
+	/**  How many secrets were masked in the stored diff and the commits. */
+	secrets_removed?: number | null,
+	recorded_at_utc_ms: number,
+};
+
+/**  A session's change sets, oldest first. */
+export type ChangeSetsResponse = {
+	change_sets: ChangeSetEntry[],
+};
+
 /**
  *  One chat thread of a session: `cht_` and a ULID, or [`DEFAULT_CHAT_ID_PREFIX`] and the
  *  session's id for the default thread. Attached files name it in `ArtifactRecord::chat_id`.
@@ -1849,14 +1928,23 @@ export type ContextNodeValue =
 /**  `verdict` reads as `pass` or `fail`; `findings` as the reasons, one per line. */
 { kind: "verdict"; passed: boolean; findings: string[] } | 
 /**  Any other kind: what the node said. */
-{ kind: "text"; text: string };
+{ kind: "text"; text: string } | 
+/**
+ *  Code: what the node's newest change set put on the session branch. `summary` is the
+ *  subject of its newest commit, `files` the paths it lists (at most
+ *  `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
+ *  ended at. A node that changed nothing has no value. `text` is what the node said, so
+ *  `<node>.text` still reads it; `None` when it said nothing.
+ */
+{ kind: "changes"; summary: string; files: string[]; lines: number; commit: string; text?: string | null };
 
 /**
  *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
  *  `<node id>.<part>`, `previous.<node id>.<part>` or `given.<name>`. The part is what follows
  *  the last dot.
  *  Which parts a node has follows from the kind it returns: data has its fields, a verdict
- *  has `verdict` and `findings`, every other kind has `text`.
+ *  has `verdict` and `findings`, code has `text`, `summary`, `files`, `lines` and `commit`,
+ *  every other kind has `text`.
  */
 export type ContextRef = 
 /**  What the session was asked. */
@@ -2495,6 +2583,8 @@ export type DeliveryRecord = {
 	folder_id?: string | null,
 	/**  The Done cards whose work this delivery brought. */
 	cards?: CardId[] | null,
+	/**  The change sets of steps without a card whose work this delivery brought. */
+	change_sets?: ChangeSetId[] | null,
 	/**
 	 *  Where the identity the delivery was committed as came from, read fresh just before
 	 *  it. Never the name or address: the commit records those.
@@ -2519,7 +2609,9 @@ export type DeliveryWaitInfo =
 /**  Waits for the session's last turn. */
 { wait: "final_turn" } | 
 /**  Waits for the user to deliver. */
-{ wait: "you" };
+{ wait: "you" } | 
+/**  Waits while a step with a change in this folder and round waits for the user's review. */
+{ wait: "review"; turn_id: TurnId };
 
 export type DensityPreference = "comfortable" | "compact";
 
@@ -3696,6 +3788,8 @@ export type FolderDeliveryStatus = {
 	folder_id: string,
 	delivered: CardId[],
 	undelivered: CardId[],
+	/**  The change sets of steps without a card that have not reached the target branch. */
+	undelivered_change_sets?: ChangeSetId[] | null,
 	/**  Why the undelivered cards wait; absent when every card is delivered. */
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
@@ -7333,13 +7427,17 @@ export type ReturnCardRequest = {
 };
 
 /**
- *  A line-anchored comment left on a card's diff during review, stored per workspace in
- *  `review_comments`.
+ *  A line-anchored comment left during review on a card's diff, or on the change a step made
+ *  in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+ *  (`card_id`), or a step in a round (`turn_id` and `round`).
  */
 export type ReviewComment = {
 	id: ReviewCommentId,
 	session_id: SessionId,
-	card_id: CardId,
+	card_id?: CardId | null,
+	/**  The step whose change in `round` the comment is on, for a comment without a card. */
+	turn_id?: TurnId | null,
+	round?: number | null,
 	folder_id: string,
 	commit_sha: string,
 	path: string,
@@ -7974,6 +8072,11 @@ export type SessionCheckpoint = {
 	ended_by?: AttemptEnd | null,
 	/**  The session round the attempt ran in. */
 	round?: number | null,
+	/**
+	 *  While its run goes on a branch: the commit id that branch stood at when the run started,
+	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+	 */
+	base_sha?: string | null,
 	updated_at_utc_ms: number,
 };
 
@@ -8266,7 +8369,13 @@ question?: UserQuestion | null } |
  *  The question as stored after the answer: who answered, how and why. `None` in
  *  events written before FTR-QUESTIONS; always set since.
  */
-question?: UserQuestion | null } | { type: "delivery_started"; delivery_id: DeliveryId; 
+question?: UserQuestion | null } | 
+/**
+ *  A step without a card moved the session branch of a folder: its change set is kept in
+ *  the workspace store, its diff beside it. The counts are those of the change set's
+ *  summary.
+ */
+{ type: "change_set_recorded"; change_set_id: ChangeSetId; turn_id: TurnId; folder_id: string; files: number; insertions: number; deletions: number } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | 
 /**

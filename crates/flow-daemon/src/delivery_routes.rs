@@ -32,8 +32,8 @@ use crate::{
     folder_probe::list_branches_readonly,
     routes::AppState,
     session_driver::{
-        Answer, bring_target_refusal, delivery_view, last_outcomes, session_folders,
-        take_back_branch,
+        Answer, bring_target_refusal, delivery_view, last_outcomes, session_folders, step_work,
+        take_back_branch, undelivered_change_sets,
     },
     sessions_routes::{
         collect_session_docs, find_session_store, find_session_store_for_write,
@@ -99,7 +99,8 @@ pub(crate) fn unexpected() -> Spec002ApiError {
 }
 
 /// Delivers every folder of the session now (also "Try again"): one result per folder, a
-/// folder that cannot be delivered `Refused` with the reason.
+/// folder that cannot be delivered, or whose step waits for its review, `Refused` with the
+/// reason.
 async fn deliver(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -126,8 +127,8 @@ async fn deliver(
 }
 
 /// Merges the folder's target into the session branch; the driver then delivers again, or
-/// adds a selected card that fixes the conflict. A session that ended other than `Completed`
-/// answers 422 and nothing changes.
+/// adds a selected card that fixes the conflict when a step of the session takes cards. A
+/// session that ended other than `Completed` answers 422 and nothing changes.
 async fn bring_target(
     State(state): State<AppState>,
     AxumPath((id, folder_id)): AxumPath<(String, String)>,
@@ -333,7 +334,8 @@ async fn list_documents(
 }
 
 /// What the delivery status bar shows for each writable Git folder of the session, built from
-/// the store alone by the pure `delivery_status` (read-only: no lock, no Git, no driver).
+/// the store alone by the pure `delivery_status` (read-only: no lock, no Git, no driver), with
+/// the change sets of steps without a card that wait for a delivery.
 async fn delivery_status(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -350,17 +352,20 @@ async fn delivery_status(
                 };
                 let records = db.list_session_deliveries(&sid).await?;
                 let last = last_outcomes(db, &sid).await?;
+                let steps = step_work(db, &sid).await?;
                 let folders = session_folders(&store, &session).await?;
                 let writable = (folders.into_iter()).filter(|f| {
                     f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true)
                 });
                 let status = writable.map(|folder| {
-                    let view = delivery_view(&session, &records, &last, &folder.id, false);
+                    let view = delivery_view(&session, &records, &last, &steps, &folder.id, false);
                     let s = flow_engine::session_engine::delivery::delivery_status(&view);
+                    let changes = undelivered_change_sets(&steps.0, &records, &folder.id);
                     FolderDeliveryStatus {
                         folder_id: folder.id,
                         delivered: s.delivered,
                         undelivered: s.undelivered,
+                        undelivered_change_sets: (!changes.is_empty()).then_some(changes),
                         waiting: s.waiting.map(|w| match w {
                             DeliveryWait::Conflict { files } => {
                                 DeliveryWaitInfo::Conflict { files }
@@ -372,6 +377,9 @@ async fn delivery_status(
                             DeliveryWait::RoundIntegration => DeliveryWaitInfo::RoundIntegration,
                             DeliveryWait::FinalTurn => DeliveryWaitInfo::FinalTurn,
                             DeliveryWait::You => DeliveryWaitInfo::You,
+                            DeliveryWait::Review { turn_id } => {
+                                DeliveryWaitInfo::Review { turn_id }
+                            }
                         }),
                         unverified_by_integration: s.unverified_by_integration,
                     }

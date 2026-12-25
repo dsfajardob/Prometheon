@@ -30,7 +30,8 @@ pub const CONTEXT_ROOT_PREVIOUS: &str = "previous";
 /// `<node id>.<part>`, `previous.<node id>.<part>` or `given.<name>`. The part is what follows
 /// the last dot.
 /// Which parts a node has follows from the kind it returns: data has its fields, a verdict
-/// has `verdict` and `findings`, every other kind has `text`.
+/// has `verdict` and `findings`, code has `text`, `summary`, `files`, `lines` and `commit`,
+/// every other kind has `text`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(tag = "root", rename_all = "snake_case")]
 pub enum ContextRef {
@@ -60,6 +61,19 @@ pub enum ContextNodeValue {
     Verdict { passed: bool, findings: Vec<String> },
     /// Any other kind: what the node said.
     Text { text: String },
+    /// Code: what the node's newest change set put on the session branch. `summary` is the
+    /// subject of its newest commit, `files` the paths it lists (at most
+    /// `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
+    /// ended at. A node that changed nothing has no value. `text` is what the node said, so
+    /// `<node>.text` still reads it; `None` when it said nothing.
+    Changes {
+        summary: String,
+        files: Vec<String>,
+        lines: u32,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 /// The values of one round of a session that a name can read. Built from the session's own
@@ -123,15 +137,16 @@ mod tests {
 
         let snapshot: FlowContextSnapshot = serde_json::from_value(cases["snapshot"].clone())?;
         assert_eq!(serde_json::to_value(&snapshot)?, cases["snapshot"]);
-        let mut kinds = [false; 3];
+        let mut kinds = [false; 4];
         for value in snapshot.nodes.values().chain(snapshot.previous.values()) {
             match value {
                 ContextNodeValue::Data { .. } => kinds[0] = true,
                 ContextNodeValue::Verdict { .. } => kinds[1] = true,
                 ContextNodeValue::Text { .. } => kinds[2] = true,
+                ContextNodeValue::Changes { .. } => kinds[3] = true,
             }
         }
-        assert_eq!(kinds, [true; 3], "a value of every kind");
+        assert_eq!(kinds, [true; 4], "a value of every kind");
 
         // A value the flow takes, and the values a session was given (HANDOVER-01).
         let given = json!({ "root": "given", "name": "way" });

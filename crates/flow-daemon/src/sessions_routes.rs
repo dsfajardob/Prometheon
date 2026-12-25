@@ -2437,8 +2437,10 @@ async fn delete_session(
         )));
     }
     // Their card checkouts go with them (their branches stay); one with changes is kept.
+    // Their stored diffs go too; the session branches stay.
     for one in &tree {
         remove_session_card_worktrees(&store, &state.run_manager, one).await;
+        crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

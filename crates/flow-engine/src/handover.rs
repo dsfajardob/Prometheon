@@ -223,6 +223,20 @@ pub fn resolve_child_returns(
                 found.push(("findings".into(), findings.join("\n").into()));
             }
             Some(ContextNodeValue::Text { text }) => texts.push(text.as_str()),
+            // A code step's change set (CHANGES-02C): its parts by the names a flow reads.
+            Some(ContextNodeValue::Changes {
+                summary,
+                files,
+                lines,
+                commit,
+                text,
+            }) => {
+                found.push(("summary".into(), summary.as_str().into()));
+                found.push(("files".into(), files.clone().into()));
+                found.push(("lines".into(), (*lines).into()));
+                found.push(("commit".into(), commit.as_str().into()));
+                texts.extend(text.as_deref());
+            }
             None => {}
         }
         for (name, value) in found {
