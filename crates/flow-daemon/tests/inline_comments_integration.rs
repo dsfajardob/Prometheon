@@ -26,10 +26,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    Actor, Blake3Hash, CliProviderDetector, FlowConfigFile, FlowEngineBackend as _, GateDecision,
-    HarnessDetection, HarnessId, LoginState, ReviewComment, ReviewCommentAnchorStatus,
+    Actor, AssetCatalogId, AssetTryId, Blake3Hash, BoardColumn, CliProviderDetector,
+    FlowConfigFile, FlowEngineBackend as _, GateDecision, GateId, GateKind, HarnessDetection,
+    HarnessId, LoginState, MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus,
     ReviewCommentId, ReviewCommentSide, ReviewCommentState, Session, SessionCard, SessionId,
-    SessionStatus, ViewedFile, session_runtime::OpenGate,
+    SessionStatus, ViewedFile, card_branch_name, session_branch_name, session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, gates_routes::decide_in_store_as};
 use serde_json::{Value, json};
@@ -820,6 +821,347 @@ async fn inline_comment_limits_cross_session_and_card_delete() -> TestResult {
         assert!(store.db().card_file_views(&c1, &f1).await?.is_empty());
         assert_eq!(store.db().list_review_comments(&sid1, &c2).await?.len(), 1);
         assert_eq!(store.db().card_file_views(&c2, &f1).await?.len(), 1);
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {out:?}").into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+#[tokio::test]
+async fn media_review_comments_reanchor_and_raw_media_probing() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Media\n")?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-q", "-m", "init"])?;
+
+    let d = flow_daemon::start_daemon_with_detector(
+        support::accepted(DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        }),
+        Arc::new(FakeTeam(root.join("bin"))),
+    )
+    .await?;
+
+    let outcome = async {
+        let project = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "Media", "description": "", "root_path": ws}),
+        )
+        .await?;
+        let folder_id = project["linked_folders"][0]["id"]
+            .as_str()
+            .ok_or("no folder_id")?
+            .to_owned();
+        let sid_str = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({"project_id": project["id"], "title": "M", "brief": "B", "yolo_enabled": false, "turns": []}),
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or("no sid")?
+            .to_owned();
+        let mut sess: Session = serde_json::from_value(
+            send(
+                &d,
+                Method::POST,
+                &format!("/api/sessions/{sid_str}/cards"),
+                json!({
+                    "code": "C-1", "title": "Hero", "brief": "", "column": "Backlog",
+                    "tags": [], "depends_on_codes": [], "folder_id": folder_id
+                }),
+            )
+            .await?,
+        )?;
+        let sid = SessionId::new(sid_str.clone());
+        let card_id = sess.cards[0].id.clone();
+        let session_branch = session_branch_name(&sid);
+        let card_branch = card_branch_name(&sid, "C-1").ok_or("no card branch")?;
+
+        git(&ws, &["branch", &session_branch])?;
+        git(&ws, &["checkout", "-q", "-b", &card_branch, &session_branch])?;
+        std::fs::create_dir_all(ws.join("assets"))?;
+        let fixtures: [(&str, &[u8], &str, Option<&str>); 5] = [
+            (
+                "assets/hero.png",
+                b"\x89PNG\r\n\x1a\n\xFF\xFE\x00\x01",
+                "image/png",
+                None,
+            ),
+            (
+                "assets/sfx.wav",
+                b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0",
+                "audio/wav",
+                None,
+            ),
+            (
+                "assets/icon.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>",
+                "image/svg+xml",
+                Some("attachment; filename=\"icon.svg\""),
+            ),
+            (
+                "assets/spoof.png",
+                b"<html><script>alert(1)</script></html>",
+                "application/octet-stream",
+                Some("attachment; filename=\"spoof.png\""),
+            ),
+            (
+                "assets/prop.glb",
+                b"glTF\x02\0\0\0\x10\0\0\0",
+                "model/gltf-binary",
+                Some("attachment; filename=\"prop.glb\""),
+            ),
+        ];
+        for (rel, bytes, _, _) in fixtures {
+            std::fs::write(ws.join(rel), bytes)?;
+        }
+        git(&ws, &["add", "-A"])?;
+        git(&ws, &["commit", "-q", "-m", "add media"])?;
+        let head = git_stdout(&ws, &["rev-parse", "HEAD"])?;
+
+        // 1. diff/raw magic-byte probing & Content-Disposition on non-passive files.
+        for (rel, expected_bytes, want_ct, want_disp) in fixtures {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/api/sessions/{sid}/cards/{card_id}/diff/raw?path={rel}&commit={head}"
+                ))
+                .header(header::HOST, d.addr().to_string())
+                .header(header::ORIGIN, d.origin())
+                .body(Body::empty())?;
+            let resp = tokio::time::timeout(WAIT, d.router().oneshot(req)).await??;
+            assert_eq!(resp.status(), StatusCode::OK, "{rel}");
+            let ct = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            let disp = resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok());
+            assert_eq!((ct, disp), (Some(want_ct), want_disp), "{rel}");
+            assert_eq!(to_bytes(resp.into_body(), 1 << 20).await?.as_ref(), expected_bytes);
+        }
+
+        // 2. Reject invalid media coordinates and secrets with 422.
+        let comments_uri = format!("/api/sessions/{sid}/cards/{card_id}/comments");
+        let bad_media = [
+            (
+                "media_anchor.x_norm",
+                json!({"commit_sha": head, "path": "assets/hero.png", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "Out of range",
+                       "media_anchor": {"kind": "image_point", "x_norm": 1.2, "y_norm": 0.5}}),
+            ),
+            (
+                "media_anchor.width_norm",
+                json!({"commit_sha": head, "path": "assets/hero.png", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "Box overflow",
+                       "media_anchor": {"kind": "image_box", "x_norm": 0.7, "y_norm": 0.1,
+                                        "width_norm": 0.5, "height_norm": 0.2}}),
+            ),
+            (
+                "media_anchor.end_ms",
+                json!({"commit_sha": head, "path": "assets/sfx.wav", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "Inverted",
+                       "media_anchor": {"kind": "media_timestamp", "start_ms": 3000, "end_ms": 1000}}),
+            ),
+            (
+                "media_anchor.candidate_index",
+                json!({"commit_sha": head, "path": "assets/prop.glb", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "Bad idx",
+                       "media_anchor": {"kind": "candidate_choice", "try_id": "ast_1", "candidate_index": 4}}),
+            ),
+            (
+                "body",
+                json!({"commit_sha": head, "path": "assets/hero.png", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "",
+                       "body": "leak sk-ant-api03-neverstorethiskey",
+                       "media_anchor": {"kind": "image_point", "x_norm": 0.2, "y_norm": 0.3}}),
+            ),
+            (
+                "asset_id",
+                json!({"commit_sha": head, "path": "assets/hero.png", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "ok",
+                       "asset_id": "sk-ant-api03-neverstorethiskey",
+                       "media_anchor": {"kind": "image_point", "x_norm": 0.2, "y_norm": 0.3}}),
+            ),
+            (
+                "media_anchor.try_id",
+                json!({"commit_sha": head, "path": "assets/prop.glb", "side": "New",
+                       "start_line": 0, "end_line": 0, "line_text": "", "body": "ok",
+                       "media_anchor": {"kind": "candidate_choice",
+                                        "try_id": "sk-ant-api03-neverstorethiskey", "candidate_index": 0}}),
+            ),
+        ];
+        for (field, payload) in bad_media {
+            let (st, resp) = send_raw(&d, Method::POST, &comments_uri, payload).await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {resp}");
+            assert_eq!(resp["fields"][0]["field"], json!(field), "{resp}");
+        }
+
+        // 3. Create all 4 media anchor kinds -> stored with 0/0/"" line sentinels.
+        let valid_anchors = [
+            (
+                "assets/hero.png",
+                Some(AssetCatalogId::new("asc_hero")),
+                MediaCommentAnchor::ImagePoint {
+                    x_norm: 0.25,
+                    y_norm: 0.5,
+                },
+                "Brighten eyes",
+            ),
+            (
+                "assets/hero.png",
+                Some(AssetCatalogId::new("asc_hero")),
+                MediaCommentAnchor::ImageBox {
+                    x_norm: 0.1,
+                    y_norm: 0.2,
+                    width_norm: 0.3,
+                    height_norm: 0.4,
+                },
+                "Sharpen emblem",
+            ),
+            (
+                "assets/sfx.wav",
+                None,
+                MediaCommentAnchor::MediaTimestamp {
+                    start_ms: 1500,
+                    end_ms: Some(2750),
+                },
+                "Trim click",
+            ),
+            (
+                "assets/prop.glb",
+                Some(AssetCatalogId::new("asc_prop")),
+                MediaCommentAnchor::CandidateChoice {
+                    try_id: AssetTryId::new("ast_9"),
+                    candidate_index: 1,
+                },
+                "Take candidate 2",
+            ),
+        ];
+        let mut created = Vec::new();
+        for (path, asset_id, anchor, body) in &valid_anchors {
+            let (st, val) = send_raw(
+                &d,
+                Method::POST,
+                &comments_uri,
+                json!({
+                    "commit_sha": head, "path": path, "side": "New",
+                    "start_line": 99, "end_line": 100, "line_text": "ignored",
+                    "body": body, "asset_id": asset_id, "media_anchor": anchor
+                }),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::CREATED, "{val}");
+            let c: ReviewComment = serde_json::from_value(val)?;
+            assert_eq!((c.start_line, c.end_line, c.line_text.as_str()), (0, 0, ""));
+            assert_eq!((&c.asset_id, &c.media_anchor), (asset_id, &Some(anchor.clone())));
+            created.push(c);
+        }
+
+        // 4. SendBack with empty note promotes Draft media comments to Open.
+        let store = d.state().workspaces.open(&ws).await?;
+        let read_ts = sess.updated_at_utc_ms;
+        sess.cards[0].column = BoardColumn::HumanReview;
+        store.db().update_session(&sess, read_ts).await?;
+        let gate_id = GateId::new("gat_media_card");
+        store
+            .db()
+            .open_gate(&OpenGate {
+                gate_id: gate_id.clone(),
+                session_id: sid.clone(),
+                kind: GateKind::ApproveCard,
+                version: std::num::NonZeroU32::MIN,
+                prompt: "Review media".to_owned(),
+                turn_id: None,
+                card_id: Some(card_id.clone()),
+                node_id: None,
+                opened_at_utc_ms: 100,
+                closed_note: None,
+                run_id: None,
+                sends_back: None,
+            })
+            .await?;
+        send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{gate_id}/decide"),
+            json!({"expected_version": 1, "decision": {"decision": "send_back", "note": ""}}),
+        )
+        .await?;
+
+        let listed: Vec<ReviewComment> =
+            serde_json::from_value(send(&d, Method::GET, &comments_uri, Value::Null).await?)?;
+        assert_eq!(listed.len(), 4);
+        assert!(listed.iter().all(|c| {
+            c.state == ReviewCommentState::Open
+                && c.anchor_status == ReviewCommentAnchorStatus::Anchored
+        }));
+
+        // 5. Deleting assets/hero.png on the branch marks only its comments LineChanged.
+        git(&ws, &["rm", "-q", "assets/hero.png"])?;
+        git(&ws, &["commit", "-q", "-m", "remove hero"])?;
+        let after_rm: Vec<ReviewComment> =
+            serde_json::from_value(send(&d, Method::GET, &comments_uri, Value::Null).await?)?;
+        for c in &after_rm {
+            let want = if c.path == "assets/hero.png" {
+                ReviewCommentAnchorStatus::LineChanged
+            } else {
+                ReviewCommentAnchorStatus::Anchored
+            };
+            assert_eq!(c.anchor_status, want, "{}", c.path);
+        }
+
+        // 6. PATCH preserves asset_id & media_anchor; DELETE removes comment.
+        let one_uri = format!("{comments_uri}/{}", created[0].id);
+        let patched: ReviewComment = serde_json::from_value(
+            send(
+                &d,
+                Method::PATCH,
+                &one_uri,
+                json!({"body": "Updated note", "state": "Resolved"}),
+            )
+            .await?,
+        )?;
+        assert_eq!(
+            (patched.state, &patched.asset_id, &patched.media_anchor),
+            (
+                ReviewCommentState::Resolved,
+                &created[0].asset_id,
+                &created[0].media_anchor
+            )
+        );
+        let (st, _) = send_raw(&d, Method::DELETE, &one_uri, Value::Null).await?;
+        assert_eq!(st, StatusCode::NO_CONTENT);
         Ok(())
     }
     .await;

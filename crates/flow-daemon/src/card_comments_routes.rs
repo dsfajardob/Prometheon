@@ -17,10 +17,11 @@ use axum::{
     routing::{get, patch},
 };
 use flow_contracts::{
-    CardId, NewReviewComment, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentPatch, ReviewCommentState, Session, SessionCard, SessionId, now_utc_ms,
+    AssetCatalogId, CardId, MediaCommentAnchor, NewReviewComment, ReviewComment,
+    ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch, ReviewCommentState, Session,
+    SessionCard, SessionId, now_utc_ms,
 };
-use flow_engine::session_engine::lifecycle::is_ended;
+use flow_engine::{media_review::validate_media_anchor, session_engine::lifecycle::is_ended};
 
 use crate::{
     definitions::ensure_no_secret,
@@ -146,6 +147,47 @@ fn validate_path(path: &str) -> ApiResult<()> {
     Ok(())
 }
 
+fn validate_asset_id(asset_id: &AssetCatalogId) -> ApiResult<()> {
+    let raw = asset_id.as_str();
+    if raw.trim().is_empty() {
+        return Err(bad(
+            "asset_id",
+            "empty_asset_id",
+            "Asset ID must not be empty.",
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(bad(
+            "asset_id",
+            "asset_id_control_char",
+            "Asset ID must not contain control characters.",
+        ));
+    }
+    if let Err(mut err) = ensure_no_secret(&raw) {
+        err.field = "asset_id".to_owned();
+        return Err(Spec002ApiError::from(err));
+    }
+    Ok(())
+}
+
+fn validate_media_comment_anchor(anchor: &MediaCommentAnchor) -> ApiResult<()> {
+    if let Err(field_err) = validate_media_anchor(anchor) {
+        return Err(Spec002ApiError::unprocessable(
+            field_err.message.clone(),
+            vec![field_err],
+        ));
+    }
+    if let Err(mut err) = ensure_no_secret(anchor) {
+        if err.field.is_empty() {
+            err.field = "media_anchor".to_owned();
+        } else if !err.field.starts_with("media_anchor") {
+            err.field = format!("media_anchor.{}", err.field);
+        }
+        return Err(Spec002ApiError::from(err));
+    }
+    Ok(())
+}
+
 /// `GET /api/sessions/{id}/cards/{card_id}/comments`: lists the card's comments re-anchored
 /// against the head of the card's branch. Read-only: writes nothing.
 async fn list_comments(
@@ -179,43 +221,59 @@ async fn create_comment(
             "Commit SHA must not be empty.",
         ));
     }
-    if req.start_line == 0 {
-        return Err(bad(
-            "start_line",
-            "invalid_line",
-            "Lines are counted from 1.",
-        ));
+    if let Err(mut err) = ensure_no_secret(&req.commit_sha) {
+        err.field = "commit_sha".to_owned();
+        return Err(Spec002ApiError::from(err));
     }
-    if req.end_line < req.start_line {
-        return Err(bad(
-            "end_line",
-            "invalid_line_range",
-            "End line must be at least start line.",
-        ));
+    if let Some(ref asset_id) = req.asset_id {
+        validate_asset_id(asset_id)?;
     }
-    let expected_lines = u64::from(req.end_line) - u64::from(req.start_line) + 1;
-    if expected_lines > u64::from(MAX_COMMENT_RANGE_LINES) {
-        return Err(bad(
-            "end_line",
-            "line_range_too_large",
-            "A comment can cover at most 200 lines.",
-        ));
-    }
-    if req.line_text.trim().is_empty() {
-        return Err(bad(
-            "line_text",
-            "empty_line_text",
-            "Quoted lines must not be empty.",
-        ));
-    }
-    let quoted_lines = u64::try_from(req.line_text.split('\n').count()).unwrap_or(u64::MAX);
-    if quoted_lines != expected_lines {
-        return Err(bad(
-            "line_text",
-            "line_text_count_mismatch",
-            "Quoted lines must match the selected line range.",
-        ));
-    }
+    let (start_line, end_line, line_text) = match req.media_anchor.as_ref() {
+        Some(anchor) => {
+            validate_media_comment_anchor(anchor)?;
+            (0, 0, String::new())
+        }
+        None => {
+            if req.start_line == 0 {
+                return Err(bad(
+                    "start_line",
+                    "invalid_line",
+                    "Lines are counted from 1.",
+                ));
+            }
+            if req.end_line < req.start_line {
+                return Err(bad(
+                    "end_line",
+                    "invalid_line_range",
+                    "End line must be at least start line.",
+                ));
+            }
+            let expected_lines = u64::from(req.end_line) - u64::from(req.start_line) + 1;
+            if expected_lines > u64::from(MAX_COMMENT_RANGE_LINES) {
+                return Err(bad(
+                    "end_line",
+                    "line_range_too_large",
+                    "A comment can cover at most 200 lines.",
+                ));
+            }
+            if req.line_text.trim().is_empty() {
+                return Err(bad(
+                    "line_text",
+                    "empty_line_text",
+                    "Quoted lines must not be empty.",
+                ));
+            }
+            let quoted_lines = u64::try_from(req.line_text.split('\n').count()).unwrap_or(u64::MAX);
+            if quoted_lines != expected_lines {
+                return Err(bad(
+                    "line_text",
+                    "line_text_count_mismatch",
+                    "Quoted lines must match the selected line range.",
+                ));
+            }
+            (req.start_line, req.end_line, req.line_text)
+        }
+    };
     let folder_id = match req.folder_id {
         Some(fid) => {
             let folders = session_folders(&store, &session).await?;
@@ -237,17 +295,17 @@ async fn create_comment(
         commit_sha: req.commit_sha,
         path: req.path,
         side: req.side,
-        start_line: req.start_line,
-        end_line: req.end_line,
-        line_text: req.line_text,
+        start_line,
+        end_line,
+        line_text,
         body: req.body,
         state: ReviewCommentState::Draft,
         developer_answer: None,
         anchor_status: ReviewCommentAnchorStatus::Anchored,
         created_at_ms: now,
         updated_at_ms: now,
-        asset_id: None,
-        media_anchor: None,
+        asset_id: req.asset_id,
+        media_anchor: req.media_anchor,
     };
     if !store
         .db()
