@@ -4912,82 +4912,9 @@ impl Driver {
             }
         }
         // An after step is told what its round (at the session's end, the session) finished
-        // and delivered: each Done card's files are read from its merged commits, summary only.
+        // and delivered ([`Driver::round_report`]); boxed, as its reads are deep.
         let round_report = match (step.effective_after_cadence(), session.as_ref()) {
-            (Some(cadence), Some(s)) => {
-                let scope = match cadence {
-                    flow_contracts::AfterCadence::EachRound => Some(self.state.round),
-                    flow_contracts::AfterCadence::SessionEnd => None,
-                };
-                // A card carried into a later round is told in the round it went Done.
-                let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
-                let cards =
-                    flow_engine::session_engine::mixed::in_rounds_done(&s.cards, &checkpoints);
-                let folders = session_folders(&self.store, s).await?;
-                let summary_only = flow_git_cas::diff::DiffLimits {
-                    large_file_changed_lines: 0,
-                    large_patch_bytes: 0,
-                    max_diff_lines: 0,
-                    max_diff_bytes: 0,
-                    max_file_patch_bytes: 0,
-                };
-                let done = (cards.iter())
-                    .filter(|c| {
-                        c.column == BoardColumn::Done && c.kind != Some(CardKind::Integration)
-                    })
-                    .filter(|c| scope.is_none_or(|round| c.round == round))
-                    .take(flow_contracts::ROUND_REPORT_MAX_CARDS);
-                let mut files = BTreeMap::new();
-                for card in done {
-                    let mut paths = Vec::new();
-                    for commits in card.folder_commits.iter().flatten() {
-                        let git = |f: &&LinkedFolder| {
-                            f.id == commits.folder_id && f.is_git_repo == Some(true)
-                        };
-                        let merged = (commits.merged_base_sha.as_deref())
-                            .zip(commits.merged_head_sha.as_deref());
-                        let (Some(folder), Some((base, head))) = (folders.iter().find(git), merged)
-                        else {
-                            continue;
-                        };
-                        let from = flow_git_cas::DiffFrom::Commit(base);
-                        let diff = flow_git_cas::diff::card_diff_within(
-                            &folder.path,
-                            from,
-                            head,
-                            summary_only,
-                            None,
-                        );
-                        match diff.await {
-                            Ok(diff) => paths.extend(diff.files.into_iter().map(|f| f.path)),
-                            Err(err) => {
-                                let (sid, code) = (&self.sid, &card.code);
-                                tracing::warn!(session = %sid, card = %code, error = %err, "no files of the card in the round report");
-                            }
-                        }
-                    }
-                    files.insert(card.id.clone(), paths);
-                }
-                let deliveries = self.store.db().list_session_deliveries(&self.sid).await?;
-                let outputs = s.turns.iter().flat_map(|t| &t.outputs);
-                let report = flow_engine::session_engine::mixed::build_round_report(
-                    scope,
-                    &cards,
-                    outputs,
-                    &files,
-                    &deliveries,
-                    round_report_text,
-                );
-                // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
-                let delivery_after = scope.is_none()
-                    && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn;
-                Some(
-                    flow_engine::session_engine::mixed::format_round_report_part(
-                        &report,
-                        delivery_after,
-                    ),
-                )
-            }
+            (Some(cadence), Some(s)) => Some(Box::pin(self.round_report(cadence, s)).await?),
             (Some(_), None) | (None, _) => None,
         };
         let slot = (key.turn_id.clone(), key.card_id.clone());
@@ -5794,6 +5721,78 @@ impl Driver {
             });
             let _ = noted.await;
         }
+    }
+
+    /// What an after step is told: what its round (`EachRound`) or the session (`SessionEnd`)
+    /// finished and delivered, as one prompt part. Each Done card's files are read from its
+    /// merged commits, summary only.
+    async fn round_report(
+        &self,
+        cadence: flow_contracts::AfterCadence,
+        s: &Session,
+    ) -> Result<flow_contracts::ComposedPromptPart, DaemonError> {
+        let scope = match cadence {
+            flow_contracts::AfterCadence::EachRound => Some(self.state.round),
+            flow_contracts::AfterCadence::SessionEnd => None,
+        };
+        // A card carried into a later round is told in the round it went Done.
+        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+        let cards = flow_engine::session_engine::mixed::in_rounds_done(&s.cards, &checkpoints);
+        let folders = session_folders(&self.store, s).await?;
+        let summary_only = flow_git_cas::diff::DiffLimits {
+            large_file_changed_lines: 0,
+            large_patch_bytes: 0,
+            max_diff_lines: 0,
+            max_diff_bytes: 0,
+            max_file_patch_bytes: 0,
+        };
+        let done = (cards.iter())
+            .filter(|c| c.column == BoardColumn::Done && c.kind != Some(CardKind::Integration))
+            .filter(|c| scope.is_none_or(|round| c.round == round))
+            .take(flow_contracts::ROUND_REPORT_MAX_CARDS);
+        let mut files = BTreeMap::new();
+        for card in done {
+            let mut paths = Vec::new();
+            for commits in card.folder_commits.iter().flatten() {
+                let git =
+                    |f: &&LinkedFolder| f.id == commits.folder_id && f.is_git_repo == Some(true);
+                let merged =
+                    (commits.merged_base_sha.as_deref()).zip(commits.merged_head_sha.as_deref());
+                let (Some(folder), Some((base, head))) = (folders.iter().find(git), merged) else {
+                    continue;
+                };
+                let from = flow_git_cas::DiffFrom::Commit(base);
+                let diff = flow_git_cas::diff::card_diff_within(
+                    &folder.path,
+                    from,
+                    head,
+                    summary_only,
+                    None,
+                );
+                match diff.await {
+                    Ok(diff) => paths.extend(diff.files.into_iter().map(|f| f.path)),
+                    Err(err) => {
+                        let (sid, code) = (&self.sid, &card.code);
+                        tracing::warn!(session = %sid, card = %code, error = %err, "no files of the card in the round report");
+                    }
+                }
+            }
+            files.insert(card.id.clone(), paths);
+        }
+        let deliveries = self.store.db().list_session_deliveries(&self.sid).await?;
+        let outputs = s.turns.iter().flat_map(|t| &t.outputs);
+        let report = flow_engine::session_engine::mixed::build_round_report(
+            scope,
+            &cards,
+            outputs,
+            &files,
+            &deliveries,
+            round_report_text,
+        );
+        // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
+        let delivery_after =
+            scope.is_none() && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn;
+        Ok(flow_engine::session_engine::mixed::format_round_report_part(&report, delivery_after))
     }
 
     /// What `step` takes of the values handed on, where it takes some fields of a node that
