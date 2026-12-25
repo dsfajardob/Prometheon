@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     branch_gate::{BranchGate, BranchSlot, QueueWaits},
     executors::{
-        DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunGates,
+        DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunFolder, RunGates,
         format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
         validate_registered_executors,
     },
@@ -70,6 +70,9 @@ pub struct CoordinatorConfig {
     pub workspace_git_head: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_output_subdirs: BTreeMap<NodeId, String>,
+    /// The run's other writable Git folders: their result branches go in their repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<RunFolder>,
 }
 
 impl Default for CoordinatorConfig {
@@ -79,6 +82,7 @@ impl Default for CoordinatorConfig {
             workspace_is_git: true,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         }
     }
 }
@@ -873,25 +877,39 @@ impl FlowCoordinator {
             return Err(err);
         }
 
-        let result_branches = if self.config.workspace_is_git && controls.is_some() {
+        let mut result_branches = if self.config.workspace_is_git {
+            compute_result_branches(&run_id, &graph, &scheduler.snapshots)
+        } else {
+            Vec::new()
+        };
+        let folders = &self.config.folders;
+        result_branches.extend(compute_folder_result_branches(
+            &run_id,
+            &graph,
+            &scheduler.snapshots,
+            folders,
+        ));
+        // The repository each branch goes in: its folder's, else the workspace's.
+        let repo_of = |rb: &RunResultBranch| {
+            let folder = (folders.iter()).find(|f| rb.folder_id.as_ref() == Some(&f.id));
+            folder.map_or(workspace.workspace_root.as_path(), |f| f.repo.as_path())
+        };
+        if controls.is_some() {
             // A session's run publishes no branch: the session puts its work on its own branch
             // (and a card's), so the run's record names each snapshot's commit only.
-            let mut branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
-            branches.iter_mut().for_each(|rb| rb.branch.clear());
-            branches
-        } else if self.config.workspace_is_git {
-            let branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
-            let mut published: Vec<&RunResultBranch> = Vec::with_capacity(branches.len());
-            for rb in &branches {
+            result_branches.iter_mut().for_each(|rb| rb.branch.clear());
+        } else {
+            let mut published: Vec<&RunResultBranch> = Vec::with_capacity(result_branches.len());
+            for rb in &result_branches {
                 if let Err(err) = self
                     .lease_tracker
-                    .publish_branch(&workspace.workspace_root, &rb.branch, &rb.commit)
+                    .publish_branch(repo_of(rb), &rb.branch, &rb.commit)
                     .await
                 {
                     for prev in published.into_iter().rev() {
                         if let Err(del_err) = self
                             .lease_tracker
-                            .delete_branch(&workspace.workspace_root, &prev.branch, &prev.commit)
+                            .delete_branch(repo_of(prev), &prev.branch, &prev.commit)
                             .await
                         {
                             tracing::warn!(
@@ -915,10 +933,7 @@ impl FlowCoordinator {
                 }
                 published.push(rb);
             }
-            branches
-        } else {
-            Vec::new()
-        };
+        }
 
         self.event_sink
             .emit(RunEvent::RunStateChanged {
@@ -3021,6 +3036,65 @@ pub fn compute_result_branches(
     graph: &FlowGraph,
     nodes: &BTreeMap<NodeId, NodeExecutionSnapshot>,
 ) -> Vec<RunResultBranch> {
+    let heads = (unconsumed_workspaces(graph, nodes).into_iter())
+        .filter(|(_, snap)| !snap.commit_sha.trim().is_empty())
+        .map(|(node_id, snap)| (node_id.clone(), snap.commit_sha.clone()));
+    name_result_branches(run_id, None, heads.collect())
+}
+
+/// [`compute_result_branches`] in each of the run's other folders: the head each such node left
+/// there (its snapshot's `folder_heads`) when it moved from the folder's base, on
+/// `prometheon/run-<first8>/<folder slug>` in that folder's repository, with `/<node_id>` after
+/// it when several nodes left one there.
+#[must_use]
+pub fn compute_folder_result_branches(
+    run_id: &RunId,
+    graph: &FlowGraph,
+    nodes: &BTreeMap<NodeId, NodeExecutionSnapshot>,
+    folders: &[RunFolder],
+) -> Vec<RunResultBranch> {
+    let last = unconsumed_workspaces(graph, nodes);
+    let in_folder = |folder: &RunFolder| {
+        let heads = (last.iter()).filter_map(|(node_id, snap)| {
+            let head = snap.folder_heads.as_ref()?.get(&folder.id)?;
+            (*head != folder.base).then(|| ((*node_id).clone(), head.clone()))
+        });
+        name_result_branches(run_id, Some(folder), heads.collect())
+    };
+    folders.iter().flat_map(in_folder).collect()
+}
+
+fn name_result_branches(
+    run_id: &RunId,
+    folder: Option<&RunFolder>,
+    heads: Vec<(NodeId, String)>,
+) -> Vec<RunResultBranch> {
+    let short_run: String = run_id.as_str().chars().take(8).collect();
+    let base = match folder {
+        Some(folder) => format!("prometheon/run-{short_run}/{}", folder.slug),
+        None => format!("prometheon/run-{short_run}"),
+    };
+    let multi = heads.len() > 1;
+    (heads.into_iter())
+        .map(|(node_id, commit)| RunResultBranch {
+            branch: if multi {
+                format!("{base}/{node_id}")
+            } else {
+                base.clone()
+            },
+            node_id,
+            commit,
+            folder_id: folder.map(|f| f.id.clone()),
+        })
+        .collect()
+}
+
+/// The last snapshot of every agent/harness node, code node that writes code and flow step
+/// whose `workspace` output no other executed node consumes.
+fn unconsumed_workspaces<'a>(
+    graph: &FlowGraph,
+    nodes: &'a BTreeMap<NodeId, NodeExecutionSnapshot>,
+) -> Vec<(&'a NodeId, &'a GitSnapshot)> {
     let agent_node_ids: BTreeSet<&NodeId> = graph
         .nodes
         .iter()
@@ -3045,7 +3119,7 @@ pub fn compute_result_branches(
             .is_some_and(|snap| snap.status != NodeRunStatus::Skipped)
     };
 
-    let mut unconsumed: Vec<(NodeId, String)> = Vec::new();
+    let mut unconsumed = Vec::new();
     for (node_id, snap) in nodes {
         if !agent_node_ids.contains(node_id) {
             continue;
@@ -3062,9 +3136,6 @@ pub fn compute_result_branches(
         else {
             continue;
         };
-        if ws_snap.commit_sha.trim().is_empty() {
-            continue;
-        }
 
         let consumed_forward = graph.edges.iter().any(|e| {
             hands_on_within_round(e)
@@ -3087,27 +3158,10 @@ pub fn compute_result_branches(
         });
 
         if !consumed_forward && !consumed_via_loop_exit {
-            unconsumed.push((node_id.clone(), ws_snap.commit_sha.clone()));
+            unconsumed.push((node_id, ws_snap));
         }
     }
-
-    let short_run: String = run_id.as_str().chars().take(8).collect();
-    let multi = unconsumed.len() > 1;
     unconsumed
-        .into_iter()
-        .map(|(node_id, commit)| {
-            let branch = if multi {
-                format!("prometheon/run-{short_run}/{node_id}")
-            } else {
-                format!("prometheon/run-{short_run}")
-            };
-            RunResultBranch {
-                node_id,
-                branch,
-                commit,
-            }
-        })
-        .collect()
 }
 
 fn build_skip_outputs(node: &FlowNode) -> BTreeMap<PortId, FlowValue> {
@@ -7081,6 +7135,7 @@ mod tests {
                         node_id: art,
                         branch: String::new(),
                         commit: "child_head".to_owned(),
+                        folder_id: None,
                     };
                     assert_eq!(report.result_branches, [want]);
                     assert_eq!(report.total_tokens, TokenUsage::default());

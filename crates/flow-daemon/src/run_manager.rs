@@ -2620,6 +2620,7 @@ impl RunManager {
                 workspace_is_git: is_git_workspace,
                 workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
+                folders: run_folders,
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),

@@ -717,6 +717,7 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore(
             workspace_is_git: true,
             workspace_git_head: Some(head_sha.clone()),
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         },
         CoordinatorServices {
             worktree_driver: Arc::clone(&raw_driver),
@@ -910,6 +911,7 @@ async fn unreviewed_code_node_is_refused_before_spawning_process() -> TestResult
             workspace_is_git: false,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         },
         CoordinatorServices {
             worktree_driver: raw_driver,

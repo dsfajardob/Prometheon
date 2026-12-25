@@ -8236,6 +8236,8 @@ export type RunResultBranch = {
 	node_id: NodeId,
 	branch: string,
 	commit: string,
+	/**  The linked folder whose repository holds the branch; `None` for the primary folder. */
+	folder_id?: string | null,
 };
 
 export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled" | "Interrupted";

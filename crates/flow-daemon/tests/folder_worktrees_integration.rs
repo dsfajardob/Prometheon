@@ -1,0 +1,449 @@
+#![cfg(unix)]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! fix/folder-worktrees: every writable Git folder a run touches gets a run worktree of its own
+//! under the workspace's `.prometheon/worktrees/`, named in the prompt by that path; its work
+//! goes on that folder's session branch (a session) or result branch (a plain run), never into
+//! the user's checkout; a flow step hands back the head of each folder its child changed; a
+//! writable folder without Git runs in place, one run at a time; Stop and delete remove the
+//! extra worktrees. Real git with a sandboxed global config; only a fake CLI runs.
+
+mod support;
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    CliProviderDetector, FlowEngineBackend as _, HarnessDetection, RunDetailsResponse, RunId,
+    RunStatus, SessionId, session_branch_name,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, start_daemon_with_detector, workspace_stores::WorkspaceLookup,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Detects Hermes at the given script, a fake CLI.
+struct FakeHermes(PathBuf);
+
+#[async_trait::async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: flow_contracts::HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: flow_contracts::LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+/// The fake CLI: it keeps its arguments, waits (at most a minute) while `ROOT/hold` is there,
+/// takes a turn in the folder its prompt names `notes` (an overlap is logged), writes
+/// `launch.md` into the folder its prompt names `site` and `game.txt` where it runs.
+const SCRIPT: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> 'ROOT/args.txt'
+named() { printf '%s\n' "$*" | sed -n "s/.*\*\*$1\*\* (\`\([^\`]*\)\`).*/\1/p" | head -n 1; }
+site=$(named site "$*")
+notes=$(named notes "$*")
+i=0
+while [ -f 'ROOT/hold' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+if [ -n "$notes" ]; then
+  [ -f "$notes/busy" ] && echo overlap >> 'ROOT/log'
+  touch "$notes/busy"; sleep 1; rm -f "$notes/busy"; echo ran >> 'ROOT/log'
+  echo x >> "$notes/out.txt"
+fi
+if [ -n "$site" ]; then echo launch > "$site/launch.md"; fi
+echo game > game.txt
+echo done
+"#;
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// A repository at `dir` with one commit on `main`.
+fn repo(dir: &Path) -> TestResult {
+    std::fs::create_dir_all(dir)?;
+    git(dir, &["init", "-b", "main"])?;
+    std::fs::write(dir.join("README.md"), "# Repo\n")?;
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "-m", "init"])?;
+    Ok(())
+}
+
+/// HEAD, the open branch, the status and the worktrees of the user's checkout.
+fn checkout(dir: &Path) -> TestResult<Vec<String>> {
+    let mut state = Vec::new();
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["symbolic-ref", "HEAD"],
+        &["status", "--porcelain", "-uall"],
+        &["worktree", "list", "--porcelain"],
+    ] {
+        state.push(git(dir, args)?);
+    }
+    Ok(state)
+}
+
+async fn send(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))?;
+    let response = d.router().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 22).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> TestResult<bool>) -> TestResult {
+    for _ in 0..600 {
+        if done().await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("timed out waiting for {what}").into())
+}
+
+/// A flow of one step per `steps` entry; each link `(from, to)` hands `from`'s text on.
+fn flow(id: &str, steps: Value, agents: Value, subflows: Value, links: &[(&str, &str)]) -> Value {
+    let links: Vec<Value> = (links.iter().enumerate())
+        .map(|(i, (from, to))| {
+            json!({"id": format!("c{i}"), "from_node": from, "from_port": "out", "to_node": to,
+            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+        })
+        .collect();
+    json!({
+        "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": steps, "inputs": [], "loops": [], "agents": agents, "subflow_nodes": subflows,
+        "connections": links,
+    })
+}
+
+async fn save_flow(d: &RunningDaemon, config: Value) -> TestResult {
+    let config: flow_contracts::FlowConfigFile = serde_json::from_value(config)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let graph = serde_json::to_value(graph)?;
+    let (status, body) = send(d, Method::POST, "/api/flows", graph).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok(())
+}
+
+/// A global agent on the fake Hermes; its id.
+async fn agent(d: &RunningDaemon, name: &str) -> TestResult<Value> {
+    let agent = flow_contracts::CreateAgentProfileRequest {
+        project_id: None,
+        name: name.to_owned(),
+        role: "Writer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
+            provider: flow_contracts::HarnessId::from("Hermes"),
+            model: "hermes-default".to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: "Do the work.".to_owned(),
+            tools: flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: flow_contracts::OutputContract::Any,
+        budgets: flow_contracts::InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::MIN.saturating_add(89),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        loop_guard: None,
+    };
+    let (status, agent) =
+        send(d, Method::POST, "/api/agents", serde_json::to_value(agent)?).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    Ok(agent["id"].clone())
+}
+
+/// A daemon over `root` with the fake CLI, the flows `flw_one` (one step of one agent) and
+/// `flw_top` (one flow step running `flw_one`), and a project over the repository `root/game`
+/// that links each `(label, access)` of `links` at `root/<label>`; the project as read back.
+async fn setup(root: &Path, links: &[(&str, &str)]) -> TestResult<(RunningDaemon, Value)> {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = root.join("hermes");
+    std::fs::write(&cli, SCRIPT.replace("ROOT", &root.display().to_string()))?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
+    let worker = agent(&d, "worker").await?;
+    let step = |id: &str| json!([{"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"}]);
+    let one = json!([{"node_id": "build", "label": "build", "agent_id": worker, "turn_id": "work", "position": {"x": 1, "y": 0}}]);
+    save_flow(
+        &d,
+        flow(
+            "flw_one",
+            step("work"),
+            one,
+            json!([]),
+            &[("start", "build")],
+        ),
+    )
+    .await?;
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_one", "output_kind": "Any", "turn_id": "outer", "position": {"x": 1, "y": 0}}]);
+    save_flow(
+        &d,
+        flow(
+            "flw_top",
+            step("outer"),
+            json!([]),
+            sub,
+            &[("start", "sub")],
+        ),
+    )
+    .await?;
+    let game = root.join("game");
+    let body = json!({"name": "P", "description": "", "root_path": game});
+    let (status, project) = send(&d, Method::POST, "/api/projects", body).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let id = project["id"].as_str().ok_or("no project id")?.to_owned();
+    for (label, access) in links {
+        let body = json!({"path": root.join(label), "label": label, "is_primary_output": false,
+            "access": access, "description": ""});
+        let uri = format!("/api/projects/{id}/folders");
+        let (status, linked) = send(&d, Method::POST, &uri, body).await?;
+        assert_eq!(status, StatusCode::CREATED, "{linked}");
+    }
+    let (_, project) = send(&d, Method::GET, &format!("/api/projects/{id}"), Value::Null).await?;
+    Ok((d, project))
+}
+
+fn folder_id(project: &Value, label: &str) -> TestResult<String> {
+    let folders = project["linked_folders"].as_array().ok_or("no folders")?;
+    let found = folders.iter().find(|f| f["label"] == label);
+    let id = found
+        .and_then(|f| f["id"].as_str())
+        .ok_or("no such folder")?;
+    Ok(id.to_owned())
+}
+
+async fn start_session(d: &RunningDaemon, project: &Value, flow_id: &str) -> TestResult<SessionId> {
+    let req = json!({"project_id": project["id"], "flow_id": flow_id, "title": "s",
+        "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    let (status, s) = send(d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{s}");
+    Ok(SessionId::new(s["id"].as_str().ok_or("no id")?))
+}
+
+async fn completed(d: &RunningDaemon, sid: &SessionId) -> TestResult {
+    wait_for("the session to complete", async || {
+        let (_, s) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+        assert!(
+            !matches!(s["status"].as_str(), Some("Failed" | "Cancelled")),
+            "{s}"
+        );
+        Ok(s["status"] == "Completed")
+    })
+    .await
+}
+
+/// The runs of the session's steps, in the order they started.
+async fn session_runs(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult<Vec<RunId>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let checkpoints = store.db().list_checkpoints(sid).await?;
+    Ok(checkpoints.into_iter().filter_map(|c| c.run_id).collect())
+}
+
+async fn run(d: &RunningDaemon, run_id: &RunId) -> TestResult<RunDetailsResponse> {
+    let (_, body) = send(d, Method::GET, &format!("/api/runs/{run_id}"), Value::Null).await?;
+    Ok(serde_json::from_value(body)?)
+}
+
+/// The worktrees of the workspace's runs kept for another folder (`<node>@<folder>`).
+fn folder_worktrees(game: &Path) -> Vec<PathBuf> {
+    let runs = game.join(".prometheon/worktrees/runs");
+    let dirs = std::fs::read_dir(runs).into_iter().flatten().flatten();
+    let nodes = dirs.flat_map(|run| {
+        std::fs::read_dir(run.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+    });
+    (nodes.map(|n| n.path()))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains('@'))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_session_works_on_another_writable_folder_in_its_run_worktree_never_in_the_checkout()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site, docs) = (root.join("game"), root.join("site"), root.join("docs"));
+    repo(&game)?;
+    repo(&site)?;
+    std::fs::create_dir_all(&docs)?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite"), ("docs", "ReadOnly")]).await?;
+    let sid = start_session(&d, &project, "flw_one").await?;
+    completed(&d, &sid).await?;
+
+    // The user's checkout of `site` is as it was: no file, the same HEAD and branch, no worktree.
+    assert_eq!(checkout(&site)?, before);
+    assert!(!site.join("launch.md").exists());
+    let branch = session_branch_name(&sid);
+    assert_eq!(
+        git(&site, &["show", &format!("{branch}:launch.md")])?,
+        "launch"
+    );
+    assert_eq!(
+        git(&game, &["show", &format!("{branch}:game.txt")])?,
+        "game"
+    );
+    assert_eq!(git(&game, &["status", "--porcelain", "-uall"])?, "");
+
+    // The run lists its work in both folders.
+    let runs = session_runs(&d, &game, &sid).await?;
+    let run_id = runs.first().ok_or("no run")?;
+    let details = run(&d, run_id).await?;
+    let listed = details.result_branches.unwrap_or_default();
+    let site_id = folder_id(&project, "site")?;
+    assert!(listed.iter().any(|b| b.folder_id.is_none()), "{listed:?}");
+    assert!(
+        listed
+            .iter()
+            .any(|b| b.folder_id.as_deref() == Some(site_id.as_str())),
+        "{listed:?}"
+    );
+
+    // The prompt names `site` by the run's worktree and `docs` by its own path, read only.
+    let args = std::fs::read_to_string(root.join("args.txt"))?;
+    let tree = game.join(format!(".prometheon/worktrees/runs/{run_id}/"));
+    let shown = format!("**site** (`{}", tree.display());
+    assert!(args.contains(&shown), "{args}");
+    assert!(!args.contains(&format!("`{}`", site.display())), "{args}");
+    assert!(
+        args.contains(&format!("**docs** (`{}`) [ReadOnly]", docs.display())),
+        "{args}"
+    );
+    assert!(folder_worktrees(&game).is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_writable_folder_without_git_runs_in_place_one_run_at_a_time() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site, notes) = (root.join("game"), root.join("site"), root.join("notes"));
+    repo(&game)?;
+    repo(&site)?;
+    std::fs::create_dir_all(&notes)?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite"), ("notes", "ReadWrite")]).await?;
+    let mut started = Vec::new();
+    for _ in 0..2 {
+        let body = json!({"project_id": project["id"]});
+        let (status, run) = send(&d, Method::POST, "/api/flows/flw_one/runs", body).await?;
+        assert!(status.is_success(), "{run}");
+        started.push(RunId::new(run["run_id"].as_str().ok_or("no run id")?));
+    }
+    let mut ended = Vec::new();
+    for run_id in &started {
+        wait_for("the run to end", async || {
+            Ok(!matches!(
+                run(&d, run_id).await?.summary.status,
+                RunStatus::Queued | RunStatus::Running
+            ))
+        })
+        .await?;
+        ended.push(run(&d, run_id).await?);
+    }
+
+    // Both ran in `notes` itself, never at once, and the prompt said so.
+    assert_eq!(std::fs::read_to_string(root.join("log"))?, "ran\nran\n");
+    assert_eq!(std::fs::read_to_string(notes.join("out.txt"))?, "x\nx\n");
+    let args = std::fs::read_to_string(root.join("args.txt"))?;
+    let named = format!(
+        "**notes** (`{}`) [ReadWrite] (not a Git repository",
+        notes.display()
+    );
+    assert!(args.contains(&named), "{args}");
+
+    // Each plain run published its work in `site` on a branch of its own there, listed with
+    // the folder; the user's checkout of `site` is as it was.
+    let site_id = folder_id(&project, "site")?;
+    for details in ended {
+        assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+        let listed = details.result_branches.unwrap_or_default();
+        let in_site = (listed.iter())
+            .find(|b| b.folder_id.as_deref() == Some(site_id.as_str()))
+            .ok_or("no branch in site")?;
+        let short: String = details.summary.run_id.as_str().chars().take(8).collect();
+        assert_eq!(in_site.branch, format!("prometheon/run-{short}/site"));
+        assert_eq!(
+            git(&site, &["show", &format!("{}:launch.md", in_site.branch)])?,
+            "launch"
+        );
+        assert!(listed.iter().any(|b| b.folder_id.is_none()), "{listed:?}");
+    }
+    assert_eq!(checkout(&site)?, before);
+    assert!(!site.join("launch.md").exists());
+    d.shutdown().await;
+    Ok(())
+}

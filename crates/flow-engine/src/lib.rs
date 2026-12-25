@@ -132,7 +132,8 @@ pub use consultations::{
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
-    RunExecutionReport, compute_result_branches, loop_body_nodes_map,
+    RunExecutionReport, compute_folder_result_branches, compute_result_branches,
+    loop_body_nodes_map,
 };
 pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,

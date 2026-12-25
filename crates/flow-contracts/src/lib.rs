@@ -1871,6 +1871,9 @@ pub struct RunResultBranch {
     pub node_id: NodeId,
     pub branch: String,
     pub commit: String,
+    /// The linked folder whose repository holds the branch; `None` for the primary folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
