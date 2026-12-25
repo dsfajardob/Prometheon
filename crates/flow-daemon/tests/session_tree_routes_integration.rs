@@ -133,6 +133,7 @@ fn inside(
         start_commits: BTreeMap::new(),
         card_code: None,
         paused_with_parent: None,
+        given_values: None,
     });
     Ok(kid)
 }
