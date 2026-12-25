@@ -31,7 +31,7 @@ use flow_contracts::{
 };
 use flow_contracts::{FrozenTreeFlow, MAX_CHILD_DEPTH, MAX_TREE_FLOWS, ValidationDiagnostic};
 use flow_engine::session_engine::tree::{lookup_frozen_flow, resolve_frozen_tree};
-use flow_engine::subflow_validation::{flow_uses, validate_subflow_tree};
+use flow_engine::subflow_validation::{flow_uses, subflow_given_warnings, validate_subflow_tree};
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
@@ -569,9 +569,15 @@ pub(crate) async fn validate_flow_graph_with_state(
     if (graph.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }))
         && let Ok(config) = TurnRoundFlowEngine.extract_config_file(graph, false)
     {
-        let found = check_subflow_tree(&state.db, &state.data_dir, &config).await?;
+        let loaded = load_subflow_tree(&state.db, &state.data_dir, &config).await?;
+        let load = |id: &FlowId, at: Option<NonZeroU32>| loaded.get(&(id.clone(), at));
+        let found = validate_subflow_tree(&config, &load);
         response.valid &= found.is_empty();
         response.errors.extend(found);
+        // A value a step hands that its flow does not take is only a warning (HANDOVER-03C).
+        response
+            .warnings
+            .extend(subflow_given_warnings(&config, &load));
     }
     Ok(response)
 }
