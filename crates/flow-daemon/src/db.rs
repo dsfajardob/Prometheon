@@ -310,10 +310,14 @@ impl DaemonDb {
         &self.pool
     }
 
-    /// Lists all persisted flow summaries ordered by most recently updated first.
+    /// Lists all persisted flow summaries ordered by most recently updated first, each with
+    /// when it was archived as its indexed graph says.
     pub async fn list_flows(&self) -> Result<Vec<FlowSummary>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, node_count, edge_count, updated_at_ms
+            "SELECT id, name, description, node_count, edge_count, updated_at_ms,
+                    CASE WHEN json_valid(graph_json)
+                         THEN json_extract(graph_json, '$.ui_meta.archived_at_utc_ms') END
+                        AS archived_at_utc_ms
              FROM flows
              ORDER BY updated_at_ms DESC, id ASC",
         )
@@ -396,7 +400,7 @@ impl DaemonDb {
             current_version_id: None,
             session_count: None,
             last_run_at_utc_ms: None,
-            archived_at_utc_ms: None,
+            archived_at_utc_ms: graph.ui_meta.as_ref().and_then(|m| m.archived_at_utc_ms),
         })
     }
 
@@ -1619,6 +1623,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
     let node_count: i64 = row.try_get("node_count")?;
     let edge_count: i64 = row.try_get("edge_count")?;
     let updated_at_ms: i64 = row.try_get("updated_at_ms")?;
+    let archived_at_utc_ms: Option<i64> = row.try_get("archived_at_utc_ms")?;
 
     Ok(FlowSummary {
         id: FlowId::new(id),
@@ -1630,7 +1635,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
         current_version_id: None,
         session_count: None,
         last_run_at_utc_ms: None,
-        archived_at_utc_ms: None,
+        archived_at_utc_ms,
     })
 }
 
