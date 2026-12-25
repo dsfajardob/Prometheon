@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { SessionViewProps } from '@prometheon/contracts';
-import { computeReplaySnapshot } from '@prometheon/domain';
+import type { NodeRunStatus, ReplayFrame, SessionViewProps } from '@prometheon/contracts';
+import { REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, replayRange, replayStateAt, useSessionStore } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState } from '@prometheon/domain';
 import {
   CheckCircle2,
@@ -14,7 +14,39 @@ import {
   User,
 } from 'lucide-react';
 import { Button, SectionHeading } from '@prometheon/ui';
-import { formatClockTime } from './sessionFormatters';
+import { formatBoardColumnLabel, formatClockTime } from './sessionFormatters';
+
+/** How often the replay clock moves while it plays. */
+const REPLAY_TICK_MS = 100;
+
+function nodeLightClass(status: NodeRunStatus): string {
+  switch (status) {
+    case 'Running': return 'bg-status-running animate-pulse';
+    case 'Succeeded': return 'bg-status-success';
+    case 'Failed': return 'bg-status-error';
+    case 'Cancelled':
+    case 'RolledBack': return 'bg-status-warning';
+    case 'Pending':
+    case 'Skipped': return 'bg-status-idle';
+    default: return status satisfies never;
+  }
+}
+
+/** The session's stored frames, read once per session; `null` until read or without a client. */
+function useReplayFrames(sessionId: string): readonly ReplayFrame[] | null {
+  const load = useSessionStore((s) => s.client)?.getSessionReplay;
+  const [answer, setAnswer] = useState<{ readonly sessionId: string; readonly frames: readonly ReplayFrame[] } | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load(sessionId).then(
+      (r) => { if (live) setAnswer({ sessionId, frames: r.frames }); },
+      () => { /* The replay falls back to the session's own record. */ },
+    );
+    return (): void => { live = false; };
+  }, [load, sessionId]);
+  return answer?.sessionId === sessionId ? answer.frames : null;
+}
 
 const HUD_BUTTON_CLASS =
   'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
@@ -57,6 +89,18 @@ export function ReplayView(props: SessionViewProps): ReactElement {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
+  const [speed, setSpeed] = useState<number>(1);
+  const frames = useReplayFrames(session.id);
+
+  const snapshot = useMemo(
+    () => computeReplaySnapshot(session, progressPercent / 100),
+    [session, progressPercent],
+  );
+  // The clock runs over the stored frames when they are read, else over the session's record.
+  const range = (frames === null ? null : replayRange(frames)) ?? { startMs: snapshot.sessionStartMs, endMs: snapshot.sessionEndMs };
+  const rangeMs = Math.max(1, range.endMs - range.startMs);
+  const atMs = range.startMs + (rangeMs * progressPercent) / 100;
+  const stored = useMemo(() => (frames === null ? null : replayStateAt(frames, atMs)), [frames, atMs]);
 
   useEffect(() => {
     if (!isPlaying) {
@@ -68,18 +112,14 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           setIsPlaying(false);
           return 100;
         }
-        return Math.min(100, prev + 2);
+        const at = range.startMs + (rangeMs * prev) / 100;
+        return Math.min(100, ((advanceReplayClock(at, REPLAY_TICK_MS, speed, range.endMs) - range.startMs) / rangeMs) * 100);
       });
-    }, 150);
+    }, REPLAY_TICK_MS);
     return () => {
       window.clearInterval(timer);
     };
-  }, [isPlaying]);
-
-  const snapshot = useMemo(
-    () => computeReplaySnapshot(session, progressPercent / 100),
-    [session, progressPercent],
-  );
+  }, [isPlaying, speed, range.startMs, range.endMs, rangeMs]);
 
   const handleTogglePlay = (): void => {
     if (!isPlaying && progressPercent >= 100) {
@@ -139,9 +179,69 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           data-testid="replay-clock"
           className="shrink-0 text-xs tabular-nums text-muted-foreground"
         >
-          {formatClockTime(snapshot.currentTimestampMs)}
+          {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
+
+        <div role="group" aria-label="Replay speed" className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+          {REPLAY_SPEEDS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              data-testid={`replay-speed-${String(s)}`}
+              aria-pressed={speed === s}
+              onClick={() => { setSpeed(s); }}
+              className={`h-6 rounded px-1.5 text-[11px] font-medium tabular-nums transition-colors ${speed === s ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {`${String(s)}x`}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {stored !== null ? (
+        <section data-testid="replay-stored" aria-label="What was stored, played back" className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
+          <div>
+            <SectionHeading title="Nodes" count={stored.nodes.size} className="mb-1" />
+            <ul className="space-y-1">
+              {[...stored.nodes].map(([nodeId, status]) => (
+                <li key={nodeId} data-testid={`replay-node-${nodeId}`} data-status={status} className="flex items-center gap-2 text-secondary-foreground">
+                  <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${nodeLightClass(status)}`} />
+                  <span className="truncate">{nodeId}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <SectionHeading title="Cards" count={stored.cards.size} className="mb-1" />
+            <ul className="space-y-1">
+              {[...stored.cards].map(([cardId, column]) => (
+                <li key={cardId} data-testid={`replay-card-${cardId}`} data-column={column} className="flex items-center justify-between gap-2 text-secondary-foreground transition-colors">
+                  <span className="truncate font-mono">{session.cards.find((c) => c.id === cardId)?.code ?? cardId}</span>
+                  <span className="text-muted-foreground">{formatBoardColumnLabel(column)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <SectionHeading title="Values" count={stored.values.length} className="mb-1" />
+            <ul className="space-y-1">
+              {stored.values.slice(0, 6).map((frame) => (
+                <li key={frame.seq} data-testid={`replay-value-${String(frame.seq)}`} className="truncate text-secondary-foreground">{frame.label}</li>
+              ))}
+            </ul>
+          </div>
+          {stored.roundLines.length > 0 ? (
+            <ol className="col-span-3 space-y-0.5 border-t border-border pt-2 text-muted-foreground">
+              {stored.roundLines.map((frame) => (
+                <li key={frame.seq} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
+                  {`Round ${String(frame.round)} · ${frame.label}${frame.round_summary != null ? ` · ${String(frame.round_summary.outputs)} outputs` : ''}`}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          <p className="col-span-3 tabular-nums text-muted-foreground">{`${String(stored.shown)} of ${String(frames?.length ?? 0)} stored events · nothing runs again`}</p>
+        </section>
+      ) : null}
 
       {/* Split panel */}
       <div className="grid grid-cols-12 gap-5">

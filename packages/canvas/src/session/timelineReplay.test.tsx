@@ -1,0 +1,129 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReplayFrame, SessionTimelineResponse, SessionViewProps } from '@prometheon/contracts';
+import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
+import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { ReplayView } from './ReplayView';
+import { SessionInvocationContext } from './SessionWorkspace';
+import { TimelineView } from './TimelineView';
+
+const FORBIDDEN_TOKEN_RE = /\b(?:bg|text|border|ring)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
+const T0 = 1_760_000_000_000;
+const session = makeSession({ id: 'ses_tl', created_at_utc_ms: T0, updated_at_utc_ms: T0 + 10_000, cards: [makeCard({ id: 'crd_1', code: 'C-1', session_id: 'ses_tl' })] });
+
+const TIMELINE: SessionTimelineResponse = {
+  lanes: [
+    { name: 'Developer', spans: [{ kind: 'Work', label: 'Build the form', start_utc_ms: T0 + 1_000, end_utc_ms: T0 + 4_000, open: false, invocation_id: 'inv_dev' }] },
+    { name: 'Tester', spans: [{ kind: 'QuestionAnswer', label: 'Answer about input', start_utc_ms: T0 + 2_000, end_utc_ms: T0 + 2_500, open: false }] },
+    { name: 'You', spans: [{ kind: 'GateWait', label: 'Review C-1', start_utc_ms: T0 + 5_000, end_utc_ms: T0 + 8_000, open: false, card_code: 'C-1' }] },
+  ],
+  arrows: [{ thread_id: 'th_1', from_lane: 'Developer', to_lane: 'Tester', asked_at_utc_ms: T0 + 2_000, answered_at_utc_ms: T0 + 2_500, preview: 'Check on change?' }],
+  marks: [
+    { kind: 'Delivery', at_utc_ms: T0 + 9_000, label: 'Delivered to main', succeeded: true },
+    { kind: 'Round', at_utc_ms: T0 + 1_000, label: 'Round 1' },
+  ],
+};
+const frame = (seq: number, atS: number, over: Partial<ReplayFrame>): ReplayFrame => ({ seq, at_utc_ms: T0 + atS * 1_000, kind: 'NodeState', round: 1, label: `frame ${String(seq)}`, ...over });
+const FRAMES: readonly ReplayFrame[] = [
+  frame(1, 0, { kind: 'RoundLine', round: 1, label: '4 events kept as one line', round_summary: { outputs: 2, output_bytes: 120 } }),
+  frame(2, 1, { node_id: 'node_dev', node_status: 'Running', round: 2 }),
+  frame(3, 4, { kind: 'CardMoved', card_id: 'crd_1', column: 'ToTest', round: 2 }),
+  frame(4, 6, { kind: 'ValueEmitted', node_id: 'node_dev', label: 'code: 3 files', round: 2 }),
+  frame(5, 10, { node_id: 'node_dev', node_status: 'Succeeded', round: 2 }),
+];
+
+const fetchMock = vi.fn((_url: string, _init?: RequestInit): Promise<Response> => Promise.reject(new Error('offline')));
+function installClient(): { readonly timeline: ReturnType<typeof vi.fn>; readonly replay: ReturnType<typeof vi.fn> } {
+  const timeline = vi.fn(() => Promise.resolve(TIMELINE));
+  const replay = vi.fn(() => Promise.resolve({ frames: [...FRAMES] }));
+  useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionTimeline: timeline, getSessionReplay: replay } });
+  return { timeline, replay };
+}
+const noop = (): void => undefined;
+function scrubbed(): number {
+  const el = screen.getByTestId('replay-scrubber');
+  if (!(el instanceof HTMLInputElement)) throw new Error('the scrubber is a range input');
+  return Number(el.value);
+}
+const viewProps: SessionViewProps = { session, agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['timeline', 'replay'], onSelectTurn: noop, onOpenView: noop, onAddTurn: noop };
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  window.innerHeight = 900;
+  fetchMock.mockClear();
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+
+describe('Timeline and Replay (1440x900)', () => {
+  it('draws hatched gate waits, question arrows, delivery markers, tooltips and an accessible table, and opens a run on click', async () => {
+    const { timeline } = installClient();
+    const onInspectInvocation = vi.fn();
+    const { container } = render(
+      <div style={{ width: 1440, height: 900 }}>
+        <SessionInvocationContext value={{ onInspectInvocation, invocations: [] }}><TimelineView {...viewProps} /></SessionInvocationContext>
+      </div>,
+    );
+    const arrow = await screen.findByTestId('timeline-arrow-th_1');
+    expect(timeline).toHaveBeenCalledWith('ses_tl');
+    expect(arrow.getAttribute('data-direction')).toBe('down');
+    expect(arrow.getAttribute('data-answered')).toBe('true');
+    expect(arrow.getAttribute('aria-label')).toContain('Developer asked Tester');
+    expect(screen.getByTestId('timeline-mark-delivery-0').className).toContain('bg-status-success');
+    expect(screen.getByTestId('timeline-mark-round-1')).toBeTruthy();
+
+    const gate = screen.getByTestId('timeline-span-You:0');
+    expect(gate.getAttribute('data-span-kind')).toBe('GateWait');
+    expect(gate.className).toContain('repeating-linear-gradient');
+
+    const work = screen.getByTestId('timeline-span-Developer:0');
+    fireEvent.mouseEnter(work);
+    expect(screen.getByRole('tooltip').textContent).toContain('Build the form');
+    fireEvent.click(work);
+    expect(onInspectInvocation).toHaveBeenCalledWith('inv_dev');
+
+    const table = screen.getByTestId('timeline-table');
+    expect(table.querySelector('caption')).toBeTruthy();
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(6);
+    expect(within(table).getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Developer', 'Tester', 'You']);
+    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
+  });
+
+  it('plays stored frames at 1x to 100x with a scrubber and runs nothing', async () => {
+    const { replay } = installClient();
+    render(<div style={{ width: 1440, height: 900 }}><ReplayView {...viewProps} /></div>);
+    await screen.findByTestId('replay-stored');
+    expect(replay).toHaveBeenCalledWith('ses_tl');
+
+    const scrubber = screen.getByTestId('replay-scrubber');
+    fireEvent.change(scrubber, { target: { value: '0' } });
+    expect(screen.getByTestId('replay-round-line-1').textContent).toContain('2 outputs');
+    expect(screen.queryByTestId('replay-node-node_dev')).toBeNull();
+
+    expect(['1', '5', '20', '100'].map((s) => screen.getByTestId(`replay-speed-${s}`).getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId('replay-play-toggle'));
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(scrubbed()).toBeCloseTo(1, 5);
+    fireEvent.click(screen.getByTestId('replay-speed-20'));
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(scrubbed()).toBeCloseTo(21, 5);
+    expect(screen.getByTestId('replay-node-node_dev').getAttribute('data-status')).toBe('Running');
+    fireEvent.click(screen.getByTestId('replay-speed-100'));
+    expect(screen.getByTestId('replay-speed-100').getAttribute('aria-pressed')).toBe('true');
+    act(() => { vi.advanceTimersByTime(800); });
+    expect(String(scrubbed())).toBe('100');
+    vi.useRealTimers();
+
+    await waitFor(() => { expect(screen.getByTestId('replay-node-node_dev').getAttribute('data-status')).toBe('Succeeded'); });
+    expect(screen.getByTestId('replay-card-crd_1').getAttribute('data-column')).toBe('ToTest');
+    expect(screen.getByTestId('replay-value-4').textContent).toBe('code: 3 files');
+    // Zero executions: the replay only reads; nothing was sent to the daemon besides reads.
+    expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
+  });
+
+  it('keeps every node, card and value of the frames up to a moment', () => {
+    const at = replayStateAt(FRAMES, T0 + 5_000);
+    expect([at.shown, at.nodes.get('node_dev'), at.cards.get('crd_1'), at.values.length, at.roundLines.length]).toEqual([3, 'Running', 'ToTest', 0, 1]);
+  });
+});

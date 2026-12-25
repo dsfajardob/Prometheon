@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  RunOverrideAudit,
   RunOverrideKind,
   Session,
   SessionEvent,
-  SessionTimelineSpan,
+  SessionTimelineResponse,
   SessionViewProps,
+  TimelineMark,
   TimelineSpanKind,
 } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
 import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
@@ -16,6 +19,47 @@ import {
   formatDateTimeStamp,
   formatDurationCompact,
 } from './sessionFormatters';
+import { SessionInvocationContext } from './SessionWorkspace';
+
+/** One bar of the timeline, from the server's lanes or, before they are read, the stored spans. */
+interface DisplaySpan {
+  readonly id: string;
+  readonly agent_name: string;
+  readonly kind: TimelineSpanKind;
+  readonly label: string;
+  readonly start_utc_ms: number;
+  readonly end_utc_ms: number;
+  readonly turn_id?: string | null | undefined;
+  readonly card_code?: string | null | undefined;
+  readonly invocation_id?: string | null | undefined;
+  readonly override_audit?: RunOverrideAudit | null | undefined;
+}
+
+/** Waiting for a person is hatched: no agent works while it lasts. */
+const GATE_HATCH = 'bg-[image:repeating-linear-gradient(135deg,var(--border-strong)_0_2px,transparent_2px_6px)]';
+/** The height of one lane row, the arrows' unit. */
+const LANE_ROW_PX = 41;
+
+function markClass(mark: TimelineMark): string {
+  switch (mark.kind) {
+    case 'Delivery': return mark.succeeded === false ? 'bg-status-error' : 'bg-status-success';
+    case 'Limit': return 'bg-status-warning';
+    case 'Round': return 'bg-border-strong';
+    default: return mark.kind satisfies never;
+  }
+}
+
+/** The bars to draw: the server's lanes when read (stored overrides kept), else the session's spans. */
+function displaySpans(session: Session, server: SessionTimelineResponse | null): readonly DisplaySpan[] {
+  if (server === null) return session.timeline;
+  const stored = new Map(session.timeline.map((s) => [`${s.agent_name}|${s.kind}|${String(s.start_utc_ms)}`, s]));
+  return server.lanes.flatMap((lane) => lane.spans.map((span, i) => ({
+    ...span,
+    id: `${lane.name}:${String(i)}`,
+    agent_name: lane.name,
+    override_audit: stored.get(`${lane.name}|${span.kind}|${String(span.start_utc_ms)}`)?.override_audit ?? null,
+  })));
+}
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
@@ -115,7 +159,7 @@ function getSpanPresentation(kind: TimelineSpanKind): {
     case 'CodeNode':
       return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: `bg-muted ${GATE_HATCH}`, barClass: `bg-muted ${GATE_HATCH} ring-1 ring-inset ring-border-strong hover:bg-accent` };
     case 'InstructionUpdated':
       return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
     case 'QueueWait':
@@ -129,9 +173,29 @@ function getSpanPresentation(kind: TimelineSpanKind): {
 export function TimelineView(props: SessionViewProps): ReactElement {
   const { session, onSelectTurn, onOpenView } = props;
   const [zoomIndex, setZoomIndex] = useState<number>(1);
-  const [selectedSpan, setSelectedSpan] = useState<SessionTimelineSpan | null>(
+  const [selectedSpan, setSelectedSpan] = useState<DisplaySpan | null>(
     null,
   );
+  const [hoveredSpanId, setHoveredSpanId] = useState<string | null>(null);
+  const invocations = useContext(SessionInvocationContext);
+  const loadTimeline = useSessionStore((s) => s.client)?.getSessionTimeline;
+  const [server, setServer] = useState<{ readonly sessionId: string; readonly timeline: SessionTimelineResponse } | null>(null);
+  useEffect(() => {
+    if (loadTimeline === undefined) return undefined;
+    let live = true;
+    loadTimeline(session.id).then(
+      (timeline) => { if (live) setServer({ sessionId: session.id, timeline }); },
+      () => { /* The stored spans stay on screen. */ },
+    );
+    return (): void => { live = false; };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again whenever the session changes
+  }, [loadTimeline, session.id, session.updated_at_utc_ms]);
+  const serverTimeline = server?.sessionId === session.id ? server.timeline : null;
+  const spans = useMemo(() => displaySpans(session, serverTimeline), [session, serverTimeline]);
+  const openSpan = (span: DisplaySpan): void => {
+    setSelectedSpan(span);
+    if (span.invocation_id != null && invocations !== null) invocations.onInspectInvocation(span.invocation_id);
+  };
 
   const zoomFactor = ZOOM_LEVELS[zoomIndex] ?? 1;
 
@@ -153,10 +217,14 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       min = Math.min(min, firstVersionAt);
       max = Math.max(max, firstVersionAt);
     }
-    for (const span of session.timeline) {
+    for (const span of spans) {
       min = Math.min(min, span.start_utc_ms);
       max = Math.max(max, span.end_utc_ms);
       registerAgent(span.agent_name);
+    }
+    for (const mark of serverTimeline?.marks ?? []) {
+      min = Math.min(min, mark.at_utc_ms);
+      max = Math.max(max, mark.at_utc_ms);
     }
     for (const turn of session.turns) {
       for (const exec of turn.agents) {
@@ -177,7 +245,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       agentNames: order,
       ticks: computedTicks,
     };
-  }, [session]);
+  }, [session, spans, serverTimeline]);
 
   const totalRangeMs = Math.max(1, maxMs - minMs);
   // The milestone sits at the stored first-version date (a backfilled event carries a later stamp).
@@ -188,7 +256,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     () => new Set(session.cards.filter((c) => c.auto_approved === true).map((c) => c.code)),
     [session.cards],
   );
-  const isAutoApproved = (span: SessionTimelineSpan): boolean =>
+  const isAutoApproved = (span: DisplaySpan): boolean =>
     span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
   const activityEntries = useMemo(
     () => collectTimelineActivityEntries(session),
@@ -287,8 +355,9 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               No timeline spans recorded for this session yet.
             </p>
           ) : (
-            agentNames.map((agentName) => {
-              const agentSpans = session.timeline.filter(
+            <div className="relative">
+            {agentNames.map((agentName) => {
+              const agentSpans = spans.filter(
                 (span) => span.agent_name === agentName,
               );
               return (
@@ -329,8 +398,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ' · Auto-approved' : ''}`}
                           title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
-                            setSelectedSpan(span);
+                            openSpan(span);
                           }}
+                          onMouseEnter={() => { setHoveredSpanId(span.id); }}
+                          onMouseLeave={() => { setHoveredSpanId(null); }}
+                          onFocus={() => { setHoveredSpanId(span.id); }}
+                          onBlur={() => { setHoveredSpanId(null); }}
                           style={{
                             left: `${leftPct.toFixed(2)}%`,
                             width: `${widthPct.toFixed(2)}%`,
@@ -341,10 +414,64 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         </button>
                       );
                     })}
+                    {agentSpans.filter((span) => span.id === hoveredSpanId).map((span) => (
+                      <div
+                        key={`tip-${span.id}`}
+                        role="tooltip"
+                        data-testid="timeline-tooltip"
+                        style={{ left: `${Math.max(0, Math.min(80, ((span.start_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
+                        className="pointer-events-none absolute bottom-full z-20 mb-1 w-max max-w-64 rounded-md bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow-pop"
+                      >
+                        <span className="block font-medium">{`${span.agent_name} · ${getSpanPresentation(span.kind).label}`}</span>
+                        <span className="block">{span.label}</span>
+                        <span className="block tabular-nums text-muted-foreground">
+                          {`${formatClockTime(span.start_utc_ms, false)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}`}
+                          {span.invocation_id != null ? ' · click to open the run' : ''}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               );
-            })
+            })}
+            {/* Questions between lanes and the moments work was delivered, over the bars. */}
+            <div className="pointer-events-none absolute inset-y-0 right-1 left-[calc(0.25rem+(100%-0.5rem)*2/12)]">
+              {(serverTimeline?.marks ?? []).map((mark, i) => (
+                <span
+                  key={`mark-${String(i)}`}
+                  role="img"
+                  data-testid={`timeline-mark-${mark.kind.toLowerCase()}-${String(i)}`}
+                  aria-label={mark.label}
+                  title={`${mark.label} · ${formatClockTime(mark.at_utc_ms, false)}`}
+                  style={{ left: `${Math.max(0, Math.min(100, ((mark.at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
+                  className={`pointer-events-auto absolute inset-y-0 ${mark.kind === 'Delivery' ? 'w-0.5' : 'w-px opacity-70'} ${markClass(mark)}`}
+                />
+              ))}
+              {(serverTimeline?.arrows ?? []).map((arrow) => {
+                const from = agentNames.indexOf(arrow.from_lane);
+                const to = agentNames.indexOf(arrow.to_lane);
+                if (from < 0 || to < 0 || from === to) return null;
+                const top = Math.min(from, to) * LANE_ROW_PX + LANE_ROW_PX / 2;
+                const height = Math.abs(to - from) * LANE_ROW_PX;
+                const answered = arrow.answered_at_utc_ms != null;
+                return (
+                  <span
+                    key={arrow.thread_id}
+                    role="img"
+                    data-testid={`timeline-arrow-${arrow.thread_id}`}
+                    data-direction={to > from ? 'down' : 'up'}
+                    data-answered={answered ? 'true' : 'false'}
+                    aria-label={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
+                    title={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
+                    style={{ left: `${Math.max(0, Math.min(100, ((arrow.asked_at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%`, top: `${String(top)}px`, height: `${String(height)}px` }}
+                    className={`pointer-events-auto absolute w-0 border-l ${answered ? 'border-status-accent' : 'border-dashed border-status-accent'}`}
+                  >
+                    <span aria-hidden="true" className={`absolute -left-1 size-2 rotate-45 border-status-accent ${to > from ? 'bottom-0 border-r border-b' : 'top-0 border-t border-l'}`} />
+                  </span>
+                );
+              })}
+            </div>
+            </div>
           )}
         </div>
       </div>
@@ -422,23 +549,24 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           As a table
         </summary>
         <div className="mt-3 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-[11px]">
+          <table data-testid="timeline-table" className="w-full border-collapse text-left text-[11px]">
+            <caption className="sr-only">Every bar of the timeline: agent, kind, what it was, card, start and duration</caption>
             <thead>
               <tr className="text-muted-foreground">
-                <th className="py-2 pr-3 font-medium">Agent</th>
-                <th className="py-2 pr-3 font-medium">Kind</th>
-                <th className="py-2 pr-3 font-medium">Label</th>
-                <th className="py-2 pr-3 font-medium">Card</th>
-                <th className="py-2 pr-3 font-medium">Start</th>
-                <th className="py-2 text-right font-medium">Duration</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Agent</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Kind</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Label</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Card</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Start</th>
+                <th scope="col" className="py-2 text-right font-medium">Duration</th>
               </tr>
             </thead>
             <tbody className="text-secondary-foreground">
-              {session.timeline.map((span) => (
+              {spans.map((span) => (
                 <tr key={span.id} className="border-t border-border">
-                  <td className="py-1.5 pr-3 font-medium text-foreground">
+                  <th scope="row" className="py-1.5 pr-3 font-medium text-foreground">
                     {span.agent_name}
-                  </td>
+                  </th>
                   <td className="py-1.5 pr-3">
                     <Badge tone={getSpanPresentation(span.kind).tone} testId={`timeline-table-kind-${span.id}`}>
                       {getSpanPresentation(span.kind).label}
