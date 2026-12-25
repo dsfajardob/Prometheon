@@ -29,7 +29,7 @@ if [ "$#" -lt 1 ]; then
 fi
 
 # Shared machine (docs/plan/RULES.md): one full gate at a time across every checkout and both
-# lines of work, and at most two fast gates. The locks are kernel file locks (lockf), so a gate
+# lines of work, and at most two fast gates (three while no full gate runs). The locks are kernel file locks (lockf), so a gate
 # that dies frees its lock; they live under the main checkout whichever copy of this script
 # runs. GATE_NO_LOCK=1 skips them.
 LOCKS="$ROOT/.worktrees/_orchestration/locks"
@@ -45,12 +45,16 @@ if [ -z "${GATE_LOCK_HELD:-}" ] && [ -z "${GATE_NO_LOCK:-}" ] && command -v lock
   fi
   waited=0
   while :; do
-    for slot in 1 2; do
+    # A third fast slot (4 threads) opens only while no full gate (8 threads) runs, so the
+    # gates together never pass the 16 cores.
+    slots="1 2"
+    if lockf -k -s -t 0 "$LOCKS/full-gate.lock" true 2>/dev/null; then slots="1 2 3"; fi
+    for slot in $slots; do
       GATE_LOCK_HELD="fast-$slot" lockf -k -s -t 0 "$LOCKS/fast-gate.$slot.lock" /bin/sh "$0" "$@"
       rc=$?
       [ "$rc" -eq 75 ] || exit "$rc"
     done
-    [ "$waited" -eq 1 ] || { echo "== fast gate lock: two fast gates are running; waiting for a slot"; waited=1; }
+    [ "$waited" -eq 1 ] || { echo "== fast gate lock: every fast gate slot is taken; waiting for a slot"; waited=1; }
     sleep 10
   done
 fi
