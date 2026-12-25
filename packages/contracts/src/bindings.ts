@@ -146,6 +146,16 @@ export type AddCardDependencyRequest = {
 	prerequisite_code: string,
 };
 
+/**
+ *  When an `After` step runs (`FlowTurnDef::after_cadence`). `None` on the step means
+ *  `EachRound`.
+ */
+export type AfterCadence = 
+/**  At the end of each round in which a card went Done, once the round was delivered. */
+"each_round" | 
+/**  Once, when the session is about to finish as completed. */
+"session_end";
+
 /**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
 export type AfterRestartPolicy = 
 /**  They wait, paused, until the user continues them. */
@@ -3963,6 +3973,16 @@ export type FlowTurnDef = {
 	 *  `question_policy` ([`QuestionAskingPolicy`]).
 	 */
 	question_policy?: QuestionAskingPolicy | null,
+	/**
+	 *  Where this step stands against the card rounds. `None` means `Main`. Read it through
+	 *  [`FlowTurnDef::effective_segment`].
+	 */
+	segment?: StepSegment | null,
+	/**
+	 *  When an `After` step runs. `None` means `EachRound`. Read it through
+	 *  [`FlowTurnDef::effective_after_cadence`].
+	 */
+	after_cadence?: AfterCadence | null,
 };
 
 /**  A flow step of another flow that runs a flow: where the flow is used. */
@@ -7932,8 +7952,46 @@ export type ReviseSessionSpecResponse = {
 	replaced_card_ids: CardId[],
 };
 
+/**  One Done card of a round report. */
+export type RoundCardReport = {
+	code: string,
+	title: string,
+	/**  The round the card went Done in. */
+	round: number,
+	/**  The card's latest output summary, at most [`ROUND_REPORT_SUMMARY_MAX_CHARS`] characters. */
+	summary?: string | null,
+	/**
+	 *  The files the card changed, relative to its folder; at most
+	 *  [`ROUND_REPORT_MAX_FILES_PER_CARD`].
+	 */
+	files: string[],
+};
+
+/**  One delivery of a round report that was not taken back. */
+export type RoundDeliveryReport = {
+	/**  The linked folder delivered to (`DeliveryRecord::folder_id`). */
+	folder_id?: string | null,
+	target_branch: string,
+	/**  The commit the target branch was moved to. */
+	delivered_head: string,
+};
+
 /**  How one round ended. */
 export type RoundEnding = "completed" | "ended_by_rule" | "failed" | "stopped";
+
+/**
+ *  What an `After` step is told of the work before it: the Done cards and the deliveries.
+ *  Its texts were written by agents and people: a prompt holds them as data, never a CLI option.
+ */
+export type RoundReport = {
+	/**  The round reported on (`EachRound`); `None` means the whole session (`SessionEnd`). */
+	scope_round?: number | null,
+	/**  At most [`ROUND_REPORT_MAX_CARDS`]. */
+	cards: RoundCardReport[],
+	deliveries: RoundDeliveryReport[],
+	/**  How many Done cards the list leaves out. */
+	left_out: number,
+};
 
 /**  An agent node of a round's per-card step, whether or not it works this round. */
 export type RoundRosterNode = {
@@ -9841,6 +9899,18 @@ export type StepMode =
  *  `FlowTurnDef::max_parallel_cards` cards.
  */
 "per_card_loop";
+
+/**
+ *  Where a step stands against the card rounds (`FlowTurnDef::segment`). `None` on the step
+ *  means `Main`. Only a step of a flow with a step that works card by card may be marked.
+ */
+export type StepSegment = 
+/**  Runs once, in the first round, ahead of every step of the rounds. */
+"before" | 
+/**  Runs with the rounds, as every step does. */
+"main" | 
+/**  Runs after the rounds, when its `AfterCadence` says. */
+"after";
 
 /**
  *  When a flow step is left out at launch (`FlowTurnDef::skippable_when`). The step is

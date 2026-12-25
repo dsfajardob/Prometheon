@@ -547,7 +547,7 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
 describe('Visual layout invariants & multi-resolution anti-clipping guarantees', () => {
   it('enforces turn container, card gap, loop router-lane, and consult-footer invariants across all built-in templates, blank flow, and autoLayoutFlowGraph', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/repo');
-    expect(templates).toHaveLength(10);
+    expect(templates).toHaveLength(12);
 
     const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const scrambledSoftwareFactory: FlowGraph = {

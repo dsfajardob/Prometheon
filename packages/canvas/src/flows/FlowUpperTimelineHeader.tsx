@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { describeNodeAgent, stepNameRefusal, stepWaitsForMe } from '@prometheon/contracts';
+import { describeNodeAgent, stepAfterCadence, stepNameRefusal, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowNode,
@@ -176,11 +176,27 @@ function getStepNodeClass(input: {
   return getToneNodeClass(tone);
 }
 
+/** When a step marked before or after the card rounds runs; `null` for a step of the rounds. */
+function stepMarkLabel(turn: FlowTurnDef): string | null {
+  const segment = stepSegment(turn);
+  switch (segment) {
+    case 'before':
+      return 'Once · before';
+    case 'main':
+      return null;
+    case 'after':
+      return stepAfterCadence(turn) === 'session_end' ? 'Once · at end' : 'After each round';
+    default:
+      return segment satisfies never;
+  }
+}
+
 function describeStepRuns(
   turn: FlowTurnDef,
   members: readonly FlowNode[],
 ): readonly string[] {
-  const lines: string[] = [];
+  const mark = stepMarkLabel(turn);
+  const lines: string[] = mark !== null ? [mark] : [];
   const conversationTurns = turn.conversation_turns ?? 0;
   if (conversationTurns > 0) {
     lines.push(
@@ -643,6 +659,7 @@ export function FlowUpperTimelineHeader(
     const hasLoop = members.some((member) => 'LoopController' in member.kind);
     const isConversation = (turn.conversation_turns ?? 0) > 0;
     const turnDiag = validationByTurnId.get(turn.id);
+    const markLabel = stepMarkLabel(turn);
 
     // Same box as the step's button, so nothing on the rail moves while the name is written.
     if (renaming !== null && renaming.stepId === turn.id) {
@@ -759,6 +776,11 @@ export function FlowUpperTimelineHeader(
               <span className="sr-only">{`${stepNumber} `}</span>
               {shortName}
             </span>
+            {markLabel !== null ? (
+              <span data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                {markLabel}
+              </span>
+            ) : null}
             {hasLoop ? (
               <Repeat
                 className="h-3 w-3 shrink-0 text-status-warning"

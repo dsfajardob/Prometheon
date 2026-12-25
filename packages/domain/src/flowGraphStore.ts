@@ -4,14 +4,18 @@ import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
   getFlowNodeAgentId,
+  isCardWorkStep,
   isPortCompatible,
   nodeInStep,
   repeatSaysNothing,
+  stepAfterCadence,
   stepLastNodes,
   stepNameRefusal,
+  stepSegment,
   trimStepText,
 } from '@prometheon/contracts';
 import type {
+  AfterCadence,
   AgentId,
   AgentProfile,
   EdgeInteraction,
@@ -40,6 +44,7 @@ import type {
   StepId,
   StepInputDef,
   StepMode,
+  StepSegment,
   TalkDirection,
   TalkLineStepOverride,
   ValidateFlowResponse,
@@ -111,6 +116,10 @@ export interface FlowStepPatch {
   readonly wait_for_me?: boolean | null | undefined;
   /** How much the step takes of each value in its reach; empty or `null` means all of each. */
   readonly inputs?: readonly StepInputDef[] | null | undefined;
+  /** Before or after the card rounds; `main` or `null` stores no mark. A step marked before or after moves where its mark lets it stand. */
+  readonly segment?: StepSegment | null | undefined;
+  /** When an after step runs; `each_round` or `null` stores none, and a step that is not marked after keeps none. */
+  readonly after_cadence?: AfterCadence | null | undefined;
   /** Whether a flow step may sit in this step; only `false` is kept, `true` or `null` removes the key (yes). */
   readonly allow_subflow?: boolean | null | undefined;
 }
@@ -174,6 +183,43 @@ function withStepQuestionPolicy(step: FlowTurnDef, policy: QuestionAskingPolicy 
 /** The steps in their order (`order_index`, then as listed). */
 function orderedSteps(turns: readonly FlowTurnDef[]): FlowTurnDef[] {
   return [...turns].sort((a, b) => a.order_index - b.order_index);
+}
+
+/** Where a step stands for the before and after rules: before, the rounds (every card step), after each round, at session end. */
+function mixedRank(step: FlowTurnDef): number {
+  if (isCardWorkStep(step)) return 1;
+  const segment = stepSegment(step);
+  switch (segment) {
+    case 'before':
+      return 0;
+    case 'main':
+      return 1;
+    case 'after':
+      return stepAfterCadence(step) === 'session_end' ? 3 : 2;
+    default:
+      return segment satisfies never;
+  }
+}
+
+/**
+ * The steps renumbered 1..n with `stepId` moved to the edge of the rounds that its mark asks for:
+ * ahead of the first step it must precede (before), or behind the last step it must follow (after,
+ * and an at-session-end step behind every after-each-round one). `null` when it already stands
+ * where it may, or stands with the rounds.
+ */
+function placeMarkedStep(turns: readonly FlowTurnDef[], stepId: StepId): FlowTurnDef[] | null {
+  const ordered = orderedSteps(turns);
+  const from = ordered.findIndex((turn) => turn.id === stepId);
+  const moving = ordered[from];
+  if (moving === undefined || mixedRank(moving) === 1) return null;
+  const rank = mixedRank(moving);
+  const fits = ordered.every((turn, i) => i === from || (i < from ? mixedRank(turn) <= rank : mixedRank(turn) >= rank));
+  if (fits) return null;
+  const others = ordered.filter((turn) => turn.id !== stepId);
+  const firstLater = others.findIndex((turn) => mixedRank(turn) > rank);
+  const at = rank === 0 ? (firstLater < 0 ? others.length : firstLater) : others.findLastIndex((turn) => mixedRank(turn) < rank) + 1;
+  others.splice(at, 0, moving);
+  return others.map((turn, i) => (turn.order_index === i + 1 ? turn : { ...turn, order_index: i + 1 }));
 }
 
 function sameStepGate(
@@ -1066,9 +1112,15 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           patch.step_mode !== undefined
             ? patch.step_mode
             : (existing.step_mode ?? null);
+        const marks = patch.segment !== undefined || patch.after_cadence !== undefined;
+        const nextSegment = patch.segment !== undefined ? (patch.segment === 'main' ? null : patch.segment) : (existing.segment ?? null);
+        const askedCadence = patch.after_cadence !== undefined ? patch.after_cadence : (existing.after_cadence ?? null);
+        const nextCadence = !marks ? (existing.after_cadence ?? null) : nextSegment === 'after' && askedCadence !== 'each_round' ? askedCadence : null;
         const nextAllowSubflow = patch.allow_subflow !== undefined ? (patch.allow_subflow === false ? false : null) : (existing.allow_subflow ?? null);
 
         if (
+          nextSegment === (existing.segment ?? null) &&
+          nextCadence === (existing.after_cadence ?? null) &&
           nextWait === (existing.wait_for_me ?? null) &&
           JSON.stringify(nextInputs) === JSON.stringify(existing.inputs ?? null) &&
           nextTitle === existing.title &&
@@ -1087,7 +1139,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         }
 
         const snapshot = buildFlowGraph(state);
-        const nextMeta: FlowGraphUiMeta = {
+        const editedMeta: FlowGraphUiMeta = {
           ...state.flowUiMeta,
           turns: state.flowUiMeta.turns.map((turn) =>
             turn.id === stepId
@@ -1107,11 +1159,15 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   ...(patch.step_mode !== undefined
                     ? { step_mode: nextStepMode }
                     : {}),
+                  ...(marks ? { segment: nextSegment, after_cadence: nextCadence } : {}),
                   ...(patch.allow_subflow !== undefined ? { allow_subflow: nextAllowSubflow } : {}),
                 }, patch.question_policy)
               : turn,
           ),
         };
+        // A step marked before or after moves in the same undo entry.
+        const placed = marks && nextSegment !== null ? placeMarkedStep(editedMeta.turns, stepId) : null;
+        const nextMeta: FlowGraphUiMeta = placed === null ? editedMeta : { ...editedMeta, turns: placed };
         const candidateGraph = buildFlowGraph({
           flowId: state.flowId,
           name: state.name,

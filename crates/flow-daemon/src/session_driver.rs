@@ -2856,6 +2856,14 @@ impl Driver {
                 if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
                     Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
                 }
+                // An after step reports on the round as delivered: the round's delivery is
+                // asked for first (a later ask finds nothing left to deliver).
+                if self.step(&key.turn_id)?.effective_segment()
+                    == flow_contracts::StepSegment::After
+                {
+                    let round_end = round_integrated_trigger(&self.state);
+                    Box::pin(self.deliver_when_due(&[round_end])).await;
+                }
                 self.apply(EngineEvent::TurnStarted { key: key.clone() })?;
                 let turn_id = key.turn_id.clone();
                 let event = SessionEvent::TurnStarted {
@@ -4903,6 +4911,12 @@ impl Driver {
                 tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
             }
         }
+        // An after step is told what its round (at the session's end, the session) finished
+        // and delivered ([`Driver::round_report`]); boxed, as its reads are deep.
+        let round_report = match (step.effective_after_cadence(), session.as_ref()) {
+            (Some(cadence), Some(s)) => Some(Box::pin(self.round_report(cadence, s)).await?),
+            (Some(_), None) | (None, _) => None,
+        };
         let slot = (key.turn_id.clone(), key.card_id.clone());
         // Every try of the unit's work shares its run key; work delivered and asked again does not.
         let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
@@ -4938,6 +4952,7 @@ impl Driver {
             }),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
+            round_report,
             session_flow: None,
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
@@ -5021,10 +5036,13 @@ impl Driver {
                 let lines = missing_lines(&self.graph, asked_missing, &slice.missing_fields);
                 self.say_missing(&key.turn_id, lines).await?;
                 // The slice is checked as a flow of its own: only its step, earlier ones done,
-                // and no repeat (the session checks its rules, over every step's values).
+                // and no repeat (the session checks its rules, over every step's values). Alone,
+                // its step stands before or after no card step: it keeps no such mark.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
-                    meta.turns.iter_mut().for_each(|t| t.requires = None);
+                    meta.turns.iter_mut().for_each(|t| {
+                        (t.requires, t.segment, t.after_cadence) = (None, None, None);
+                    });
                     meta.repeat = None;
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
@@ -5703,6 +5721,78 @@ impl Driver {
             });
             let _ = noted.await;
         }
+    }
+
+    /// What an after step is told: what its round (`EachRound`) or the session (`SessionEnd`)
+    /// finished and delivered, as one prompt part. Each Done card's files are read from its
+    /// merged commits, summary only.
+    async fn round_report(
+        &self,
+        cadence: flow_contracts::AfterCadence,
+        s: &Session,
+    ) -> Result<flow_contracts::ComposedPromptPart, DaemonError> {
+        let scope = match cadence {
+            flow_contracts::AfterCadence::EachRound => Some(self.state.round),
+            flow_contracts::AfterCadence::SessionEnd => None,
+        };
+        // A card carried into a later round is told in the round it went Done.
+        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+        let cards = flow_engine::session_engine::mixed::in_rounds_done(&s.cards, &checkpoints);
+        let folders = session_folders(&self.store, s).await?;
+        let summary_only = flow_git_cas::diff::DiffLimits {
+            large_file_changed_lines: 0,
+            large_patch_bytes: 0,
+            max_diff_lines: 0,
+            max_diff_bytes: 0,
+            max_file_patch_bytes: 0,
+        };
+        let done = (cards.iter())
+            .filter(|c| c.column == BoardColumn::Done && c.kind != Some(CardKind::Integration))
+            .filter(|c| scope.is_none_or(|round| c.round == round))
+            .take(flow_contracts::ROUND_REPORT_MAX_CARDS);
+        let mut files = BTreeMap::new();
+        for card in done {
+            let mut paths = Vec::new();
+            for commits in card.folder_commits.iter().flatten() {
+                let git =
+                    |f: &&LinkedFolder| f.id == commits.folder_id && f.is_git_repo == Some(true);
+                let merged =
+                    (commits.merged_base_sha.as_deref()).zip(commits.merged_head_sha.as_deref());
+                let (Some(folder), Some((base, head))) = (folders.iter().find(git), merged) else {
+                    continue;
+                };
+                let from = flow_git_cas::DiffFrom::Commit(base);
+                let diff = flow_git_cas::diff::card_diff_within(
+                    &folder.path,
+                    from,
+                    head,
+                    summary_only,
+                    None,
+                );
+                match diff.await {
+                    Ok(diff) => paths.extend(diff.files.into_iter().map(|f| f.path)),
+                    Err(err) => {
+                        let (sid, code) = (&self.sid, &card.code);
+                        tracing::warn!(session = %sid, card = %code, error = %err, "no files of the card in the round report");
+                    }
+                }
+            }
+            files.insert(card.id.clone(), paths);
+        }
+        let deliveries = self.store.db().list_session_deliveries(&self.sid).await?;
+        let outputs = s.turns.iter().flat_map(|t| &t.outputs);
+        let report = flow_engine::session_engine::mixed::build_round_report(
+            scope,
+            &cards,
+            outputs,
+            &files,
+            &deliveries,
+            round_report_text,
+        );
+        // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
+        let delivery_after =
+            scope.is_none() && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn;
+        Ok(flow_engine::session_engine::mixed::format_round_report_part(&report, delivery_after))
     }
 
     /// What `step` takes of the values handed on, where it takes some fields of a node that
@@ -8494,6 +8584,9 @@ impl Driver {
             max_check_retries: None,
             protected_documents: None,
             forbid_protected_doc_edits: None,
+            // Alone in its run, it stands before or after no card step.
+            segment: None,
+            after_cadence: None,
             ..step.clone()
         };
         let mut graph = self.graph.clone();
@@ -8537,6 +8630,7 @@ impl Driver {
                 .collect(),
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
+            round_report: None,
             session_flow: None,
         };
         let launch = RunLaunch::Graph {
@@ -9727,6 +9821,13 @@ fn stored_reason(text: &str) -> String {
         Some(_) => SECRET_MARK.to_owned(),
         None => words,
     };
+    masked.chars().take(STOP_REASON_MAX_CHARS).collect()
+}
+
+/// A text of an after step's round report (a card's title or summary, a file name): what
+/// [`flow_engine::mask_secrets`] leaves of it, cut at [`STOP_REASON_MAX_CHARS`] characters.
+fn round_report_text(text: &str) -> String {
+    let masked = flow_engine::mask_secrets(text);
     masked.chars().take(STOP_REASON_MAX_CHARS).collect()
 }
 
@@ -13079,6 +13180,14 @@ mod rules_and_limits_tests {
         for (text, stored) in cases {
             assert_eq!(stored_reason(&text), stored);
         }
+        // A round report's text is masked as every run's text is: a token after `Bearer` goes,
+        // the words around it stay, and it is cut as a reason is.
+        let token = format!("{}{}", "a1B2", "c3D4".repeat(4));
+        let said = format!("Called the API with Bearer {token} once");
+        let want = "Called the API with Bearer [secret removed] once";
+        assert_eq!(round_report_text(&said), want);
+        let long = "y".repeat(STOP_REASON_MAX_CHARS + 5);
+        assert_eq!(round_report_text(&long), "y".repeat(STOP_REASON_MAX_CHARS));
         let rule = json!({"when": "round >= 2", "ends": "session"});
         let plans = [
             (json!({"mode": {"kind": "rounds", "count": 2}}), false),
