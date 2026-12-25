@@ -5,8 +5,11 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! Inline diff review comments under a session's card (COMMENT-02): list (re-anchored read-only),
-//! create draft, edit body or toggle Open/Resolved, and delete.
+//! Inline diff review comments under a session's card (COMMENT-02): list, create draft, edit body
+//! or toggle Open/Resolved, and delete. A comment is moved to where its lines stand when the
+//! card's work changes and its diff is made (`diff_routes`, CHANGES-06), so the list reads only
+//! the store. The checks, the edit and the delete are shared with a step's comments
+//! (`step_comments_routes`, CHANGES-04D).
 
 use std::sync::Arc;
 
@@ -25,10 +28,11 @@ use flow_engine::session_engine::lifecycle::is_ended;
 use crate::{
     definitions::ensure_no_secret,
     delivery_routes::refused,
-    diff_routes::{bad, default_comment_folder_id, reanchor_card_comments, safe_path},
+    diff_routes::{bad, default_comment_folder_id, safe_path},
     error::Spec002ApiError,
     routes::AppState,
     session_driver::session_folders,
+    sessions_db::CommentSubject,
     sessions_routes::find_session_store_for_write,
     workspace_stores::WorkspaceStore,
 };
@@ -41,7 +45,7 @@ pub(crate) const MAX_COMMENT_BODY_CHARS: usize = 4_000;
 pub(crate) const MAX_COMMENT_PATH_CHARS: usize = 1_024;
 /// Maximum inclusive number of lines one review comment may span.
 pub(crate) const MAX_COMMENT_RANGE_LINES: u32 = 200;
-/// Maximum number of review comments held on a single card.
+/// Maximum number of review comments held on a single card (or a step in a round).
 pub(crate) const MAX_COMMENTS_PER_CARD: u64 = 200;
 
 pub fn card_comments_router() -> Router<AppState> {
@@ -95,6 +99,12 @@ async fn find_card_for_write(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
     };
+    refuse_ended(&session)?;
+    Ok((store, session, card))
+}
+
+/// Comments of an ended session are read-only.
+pub(crate) fn refuse_ended(session: &Session) -> ApiResult<()> {
     if is_ended(session.status) {
         return Err(refused(
             "session",
@@ -102,7 +112,7 @@ async fn find_card_for_write(
             "The session has ended.".to_owned(),
         ));
     }
-    Ok((store, session, card))
+    Ok(())
 }
 
 fn validate_body(body: &str) -> ApiResult<()> {
@@ -146,30 +156,8 @@ fn validate_path(path: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// `GET /api/sessions/{id}/cards/{card_id}/comments`: lists the card's comments re-anchored
-/// against the head of the card's branch. Read-only: writes nothing.
-async fn list_comments(
-    State(state): State<AppState>,
-    AxumPath((id, card_id)): AxumPath<(String, String)>,
-) -> ApiResult<Json<Vec<ReviewComment>>> {
-    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
-    let (store, session, card) = find_card_readonly(&state, &session_id, &card_id).await?;
-    let comments = store
-        .db()
-        .list_review_comments(&session_id, &card_id)
-        .await?;
-    let reanchored = reanchor_card_comments(&store, &session, &card, &comments).await?;
-    Ok(Json(reanchored))
-}
-
-/// `POST /api/sessions/{id}/cards/{card_id}/comments`: stores a new Draft inline review comment.
-async fn create_comment(
-    State(state): State<AppState>,
-    AxumPath((id, card_id)): AxumPath<(String, String)>,
-    Json(req): Json<NewReviewComment>,
-) -> ApiResult<(StatusCode, Json<ReviewComment>)> {
-    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
-    let (store, session, card) = find_card_for_write(&state, &session_id, &card_id).await?;
+/// The checks of a new comment's body, path, commit and lines, for a card's and a step's.
+pub(crate) fn check_new_comment(req: &NewReviewComment) -> ApiResult<()> {
     validate_body(&req.body)?;
     validate_path(&req.path)?;
     if req.commit_sha.trim().is_empty() {
@@ -216,7 +204,31 @@ async fn create_comment(
             "Quoted lines must match the selected line range.",
         ));
     }
-    let folder_id = match req.folder_id {
+    Ok(())
+}
+
+/// `GET /api/sessions/{id}/cards/{card_id}/comments`: lists the card's comments as stored, where
+/// their lines stood when the card's diff was last made. Reads the store only.
+async fn list_comments(
+    State(state): State<AppState>,
+    AxumPath((id, card_id)): AxumPath<(String, String)>,
+) -> ApiResult<Json<Vec<ReviewComment>>> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
+    let (store, _, _) = find_card_readonly(&state, &session_id, &card_id).await?;
+    let comments = store.db().list_review_comments(&session_id, &card_id);
+    Ok(Json(comments.await?))
+}
+
+/// `POST /api/sessions/{id}/cards/{card_id}/comments`: stores a new Draft inline review comment.
+async fn create_comment(
+    State(state): State<AppState>,
+    AxumPath((id, card_id)): AxumPath<(String, String)>,
+    Json(req): Json<NewReviewComment>,
+) -> ApiResult<(StatusCode, Json<ReviewComment>)> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
+    let (store, session, card) = find_card_for_write(&state, &session_id, &card_id).await?;
+    check_new_comment(&req)?;
+    let folder_id = match req.folder_id.clone() {
         Some(fid) => {
             let folders = session_folders(&store, &session).await?;
             if !folders.iter().any(|f| f.id == fid) {
@@ -228,11 +240,28 @@ async fn create_comment(
         }
         None => default_comment_folder_id(&store, &session, &card).await?,
     };
-    let now = now_utc_ms();
     let comment = ReviewComment {
+        card_id: Some(card_id),
+        ..draft_comment(session_id, req, folder_id)
+    };
+    insert_capped(&store, &comment, "card").await?;
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+/// A new Draft of `req` in `folder_id` with no subject: the caller names its card, or its step
+/// and round.
+pub(crate) fn draft_comment(
+    session_id: SessionId,
+    req: NewReviewComment,
+    folder_id: String,
+) -> ReviewComment {
+    let now = now_utc_ms();
+    ReviewComment {
         id: ReviewCommentId::generate(),
         session_id,
-        card_id,
+        card_id: None,
+        turn_id: None,
+        round: None,
         folder_id,
         commit_sha: req.commit_sha,
         path: req.path,
@@ -246,21 +275,29 @@ async fn create_comment(
         anchor_status: ReviewCommentAnchorStatus::Anchored,
         created_at_ms: now,
         updated_at_ms: now,
-    };
-    if !store
+    }
+}
+
+/// Stores `comment` unless its `subject` (`card` or `step`) already holds
+/// [`MAX_COMMENTS_PER_CARD`] comments.
+pub(crate) async fn insert_capped(
+    store: &WorkspaceStore,
+    comment: &ReviewComment,
+    subject: &str,
+) -> ApiResult<()> {
+    let capped = store
         .db()
-        .insert_review_comment_capped(&comment, MAX_COMMENTS_PER_CARD)
-        .await?
-    {
+        .insert_review_comment_capped(comment, MAX_COMMENTS_PER_CARD);
+    if !capped.await? {
         return Err(refused(
             "comments",
             "too_many_comments",
             format!(
-                "This card already has {MAX_COMMENTS_PER_CARD} comments; delete one before adding another."
+                "This {subject} already has {MAX_COMMENTS_PER_CARD} comments; delete one before adding another."
             ),
         ));
     }
-    Ok((StatusCode::CREATED, Json(comment)))
+    Ok(())
 }
 
 /// `PATCH /api/sessions/{id}/cards/{card_id}/comments/{comment_id}`: edits body and/or toggles
@@ -276,52 +313,8 @@ async fn patch_comment(
         ReviewCommentId::new(comment_id),
     );
     let (store, _, _) = find_card_for_write(&state, &session_id, &card_id).await?;
-    let existing = store
-        .db()
-        .list_review_comments(&session_id, &card_id)
-        .await?
-        .into_iter()
-        .find(|c| c.id == comment_id);
-    let Some(existing) = existing else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Comment '{comment_id}' not found"
-        )));
-    };
-    if let Some(ref body) = patch.body {
-        validate_body(body)?;
-    }
-    if let Some(next_state) = patch.state {
-        let allowed = matches!(
-            (existing.state, next_state),
-            (
-                ReviewCommentState::Open | ReviewCommentState::Resolved,
-                ReviewCommentState::Open | ReviewCommentState::Resolved,
-            )
-        );
-        if !allowed {
-            return Err(bad(
-                "state",
-                "invalid_state_transition",
-                "Comment state can only change between Open and Resolved; drafts become Open when the card is sent back.",
-            ));
-        }
-    }
-    let updated = store
-        .db()
-        .update_review_comment(
-            &session_id,
-            &card_id,
-            &comment_id,
-            patch.body.as_deref(),
-            patch.state,
-            now_utc_ms(),
-        )
-        .await?;
-    let Some(updated) = updated else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Comment '{comment_id}' not found"
-        )));
-    };
+    let subject = CommentSubject::Card(&card_id);
+    let updated = patch_subject_comment(&store, &session_id, subject, &comment_id, patch).await?;
     Ok(Json(updated))
 }
 
@@ -336,14 +329,80 @@ async fn delete_comment(
         ReviewCommentId::new(comment_id),
     );
     let (store, _, _) = find_card_for_write(&state, &session_id, &card_id).await?;
+    delete_subject_comment(
+        &store,
+        &session_id,
+        CommentSubject::Card(&card_id),
+        &comment_id,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Edits the body and/or state of `subject`'s comment `comment_id`: the state changes only
+/// between Open and Resolved (Drafts become Open only by a send back).
+pub(crate) async fn patch_subject_comment(
+    store: &WorkspaceStore,
+    session_id: &SessionId,
+    subject: CommentSubject<'_>,
+    comment_id: &ReviewCommentId,
+    patch: ReviewCommentPatch,
+) -> ApiResult<ReviewComment> {
+    let not_found = || Spec002ApiError::not_found(format!("Comment '{comment_id}' not found"));
+    let existing = (store.db().list_review_comments(session_id, subject).await?)
+        .into_iter()
+        .find(|c| &c.id == comment_id)
+        .ok_or_else(not_found)?;
+    if let Some(ref body) = patch.body {
+        validate_body(body)?;
+    }
+    if let Some(next_state) = patch.state {
+        let allowed = matches!(
+            (existing.state, next_state),
+            (
+                ReviewCommentState::Open | ReviewCommentState::Resolved,
+                ReviewCommentState::Open | ReviewCommentState::Resolved,
+            )
+        );
+        if !allowed {
+            let sent_back = match subject {
+                CommentSubject::Card(_) => "the card",
+                CommentSubject::Step { .. } => "the step",
+            };
+            return Err(bad(
+                "state",
+                "invalid_state_transition",
+                &format!(
+                    "Comment state can only change between Open and Resolved; drafts become Open when {sent_back} is sent back."
+                ),
+            ));
+        }
+    }
+    let updated = store.db().update_review_comment(
+        session_id,
+        subject,
+        comment_id,
+        patch.body.as_deref(),
+        patch.state,
+        now_utc_ms(),
+    );
+    updated.await?.ok_or_else(not_found)
+}
+
+/// Deletes `subject`'s comment `comment_id`; 404 when it has none of that id.
+pub(crate) async fn delete_subject_comment(
+    store: &WorkspaceStore,
+    session_id: &SessionId,
+    subject: CommentSubject<'_>,
+    comment_id: &ReviewCommentId,
+) -> ApiResult<()> {
     let deleted = store
         .db()
-        .delete_review_comment(&session_id, &card_id, &comment_id)
-        .await?;
-    if !deleted {
+        .delete_review_comment(session_id, subject, comment_id);
+    if !deleted.await? {
         return Err(Spec002ApiError::not_found(format!(
             "Comment '{comment_id}' not found"
         )));
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

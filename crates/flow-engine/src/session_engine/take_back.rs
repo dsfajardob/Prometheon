@@ -140,6 +140,7 @@ mod tests {
             session_id: None,
             folder_id: None,
             cards: Some(vec![CardId::new("c1"), CardId::new("c2")]),
+            change_sets: None,
             identity_source: None,
             taken_back: None,
         }

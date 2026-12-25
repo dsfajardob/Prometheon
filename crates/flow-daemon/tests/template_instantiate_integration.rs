@@ -259,7 +259,8 @@ async fn instantiate_reuses_case_insensitive_agents_binds_to_installed_harness_a
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => None,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => None,
         })
         .collect();
     assert_eq!(bound_ids.len(), 4);

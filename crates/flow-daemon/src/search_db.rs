@@ -61,7 +61,7 @@ fn message_rows(src: &str) -> String {
         "{COLUMNS}
          SELECT 'chat', m.id, c.session_id, c.title, m.content,
                 coalesce((SELECT json_extract(x.session_json, '$.title') FROM sessions AS x
-                          WHERE x.id = c.session_id), ''),
+                          WHERE x.id = c.session_id AND json_valid(x.session_json)), ''),
                 json_object('session_id', c.session_id, 'chat_id', c.id), m.created_at_utc_ms
          FROM {src} AS m JOIN chats AS c ON c.id = m.chat_id"
     )
@@ -151,35 +151,89 @@ pub async fn install(pool: &SqlitePool) -> Result<(), DaemonError> {
     Ok(())
 }
 
-/// Builds the whole index again from the store's rows, in one transaction: the same rows the
-/// triggers write, so running it twice gives the same index.
+/// How many rows one rebuild transaction reads, so a rebuild never holds the store's write lock
+/// for long (SEARCH review 1).
+const REBUILD_BATCH: i64 = 200;
+
+/// Builds the whole index again from the store's rows, in short transactions of
+/// [`REBUILD_BATCH`] rows each: the same rows the triggers write, so running it twice gives the
+/// same index. Each batch first removes what its own rows indexed, so a write between batches
+/// (indexed by the triggers) is never indexed twice.
 pub async fn rebuild(pool: &SqlitePool) -> Result<(), DaemonError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("DELETE FROM search_docs")
+    loop {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let gone = sqlx::query(
+            "DELETE FROM search_docs WHERE rowid IN (SELECT rowid FROM search_docs LIMIT ?1)",
+        )
+        .bind(REBUILD_BATCH * 5)
         .execute(&mut *tx)
-        .await?;
-    let latest = "(SELECT v.* FROM project_spec_versions AS v JOIN project_specs AS p \
-                  ON p.id = v.spec_id AND p.current_version = v.version)";
-    for fill in [
-        session_rows("(SELECT * FROM sessions WHERE json_valid(session_json))"),
-        message_rows("chat_messages"),
-        spec_rows(latest),
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(fill))
-            .execute(&mut *tx)
-            .await?;
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if gone == 0 {
+            break;
+        }
     }
-    sqlx::query("INSERT INTO search_index (search_index) VALUES ('rebuild')")
-        .execute(&mut *tx)
+    let window = "rowid > ?1 AND rowid <= ?2";
+    let sessions = format!("(SELECT * FROM sessions WHERE json_valid(session_json) AND {window})");
+    let messages = format!("(SELECT * FROM chat_messages WHERE {window})");
+    let specs = "(SELECT v.* FROM project_spec_versions AS v JOIN project_specs AS p \
+                 ON p.id = v.spec_id AND p.current_version = v.version \
+                 WHERE v.rowid > ?1 AND v.rowid <= ?2)";
+    let sources = [
+        (
+            "sessions",
+            format!(
+                "DELETE FROM search_docs WHERE kind IN ('session', 'turn', 'card', 'summary') \
+                 AND session_id IN (SELECT id FROM sessions WHERE {window})"
+            ),
+            session_rows(&sessions),
+        ),
+        (
+            "chat_messages",
+            format!(
+                "DELETE FROM search_docs WHERE kind = 'chat' \
+                 AND entity_id IN (SELECT id FROM chat_messages WHERE {window})"
+            ),
+            message_rows(&messages),
+        ),
+        (
+            "project_spec_versions",
+            format!(
+                "DELETE FROM search_docs WHERE kind = 'document' \
+                 AND entity_id IN (SELECT spec_id FROM project_spec_versions WHERE {window})"
+            ),
+            spec_rows(specs),
+        ),
+    ];
+    for (table, clear, fill) in sources {
+        let last: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce(max(rowid), 0) FROM {table}"
+        )))
+        .fetch_one(pool)
         .await?;
+        let mut low = 0;
+        while low < last {
+            let high = low.saturating_add(REBUILD_BATCH);
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for statement in [&clear, &fill] {
+                sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                    .bind(low)
+                    .bind(high)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            low = high;
+        }
+    }
     sqlx::query(
         "UPDATE search_index_meta SET last_rebuilt_utc_ms = ?1,
              indexed_seq = (SELECT coalesce(max(seq), 0) FROM events) WHERE singleton = 1",
     )
     .bind(flow_contracts::now_utc_ms())
-    .execute(&mut *tx)
+    .execute(pool)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 

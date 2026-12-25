@@ -25,6 +25,8 @@ import type {
   FlowDefaultPinDef,
   FlowEdge,
   FlowRepeat,
+  FlowInterfaceDef,
+  FlowReturnDef,
   RepeatMode,
   FlowGateRole,
   FlowGraph,
@@ -35,6 +37,7 @@ import type {
   FlowNodeTurnTask,
   FlowNodeUiMeta,
   FlowOverviewResponse,
+  FlowOverviewSubFlowSummary,
   FlowOverviewTurnSummary,
   FlowRoundDef,
   FlowSummary,
@@ -73,6 +76,10 @@ import type {
   StepInputDef,
   StepMode,
   StepSkipCondition,
+  SessionGuardLimits,
+  SubFlowFolderAccess,
+  SubFlowGiven,
+  SubFlowYolo,
   TalkDirection,
   TalkLineStepOverride,
   FieldValidationError,
@@ -84,8 +91,10 @@ import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
   parseDataFieldDef,
+  parseDataFieldType,
   parseHarnessId,
   parseInvocationBudgets,
+  parseLoopGuard,
   parseNullableEffortId,
   parseToolPermissions,
 } from './spec002ApiClient';
@@ -859,7 +868,69 @@ export function parseNodeKind(value: unknown, field: string): NodeKind {
       },
     };
   }
+  if (Object.hasOwn(rec, 'SubFlow')) {
+    const at = `${field}.SubFlow`;
+    return { SubFlow: parseSubFlowFields(expectRecord(rec.SubFlow, at), at) };
+  }
   throw new Error(`Invalid NodeKind for ${field}`);
+}
+
+/** The fields of a flow step (`NodeKind.SubFlow`), which `FlowSubFlowBindingDef` repeats. */
+export type SubFlowFields = Extract<NodeKind, { SubFlow: unknown }>['SubFlow'];
+
+function parseSubFlowGiven(value: unknown, field: string): SubFlowGiven {
+  const rec = expectRecord(value, field);
+  const raw = expectRecord(rec.value, `${field}.value`);
+  const from = raw.from;
+  const name = expectString(rec.name, `${field}.name`);
+  if (from === 'context') return { name, value: { from, source: expectString(raw.source, `${field}.value.source`) } };
+  if (from === 'text') return { name, value: { from, text: expectString(raw.text, `${field}.value.text`) } };
+  throw new Error(`Invalid SubFlowGivenValue for ${field}.value`);
+}
+
+function parseSubFlowFolderAccess(value: unknown, field: string): SubFlowFolderAccess {
+  const rec = expectRecord(value, field);
+  const access = rec.access;
+  if (access !== 'ReadWrite' && access !== 'ReadOnly') throw new Error(`Invalid FolderAccessMode for ${field}.access`);
+  return { folder_id: expectString(rec.folder_id, `${field}.folder_id`), access };
+}
+
+function parseSubFlowYolo(value: unknown, field: string): SubFlowYolo {
+  if (value === 'AsSession' || value === 'On' || value === 'Off') return value;
+  throw new Error(`Invalid SubFlowYolo for ${field}`);
+}
+
+function parseSessionGuardLimits(value: unknown, field: string): SessionGuardLimits {
+  const rec = expectRecord(value, field);
+  const out: SessionGuardLimits = {};
+  for (const key of ['max_rounds', 'max_duration_ms', 'max_tokens', 'stall_warn_minutes', 'stall_stop_minutes'] as const) {
+    const raw = rec[key];
+    if (raw !== undefined && raw !== null) out[key] = expectNumber(raw, `${field}.${key}`);
+  }
+  if (rec.loop_guard !== undefined && rec.loop_guard !== null) out.loop_guard = parseLoopGuard(rec.loop_guard, `${field}.loop_guard`);
+  return out;
+}
+
+/** Reads the fields of a flow step from `rec`, a `SubFlow` node kind or a `subflow_nodes` entry. */
+export function parseSubFlowFields(rec: Record<string, unknown>, field: string): SubFlowFields {
+  const has = (key: string): boolean => rec[key] !== undefined && rec[key] !== null;
+  const list = <T>(key: string, parse: (item: unknown, at: string) => T): T[] =>
+    expectArray(rec[key], `${field}.${key}`).map((item, idx) => parse(item, `${field}.${key}[${String(idx)}]`));
+  const outputKind = parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`);
+  if (outputKind === null) throw new Error(`Missing OutputKind for ${field}.output_kind`);
+  return {
+    flow_id: expectString(rec.flow_id, `${field}.flow_id`),
+    ...(has('pinned_version') ? { pinned_version: expectWholeNumber(rec.pinned_version, `${field}.pinned_version`, 1) } : {}),
+    output_kind: outputKind,
+    ...(has('input_template') ? { input_template: expectString(rec.input_template, `${field}.input_template`) } : {}),
+    ...(has('given_bindings') ? { given_bindings: list('given_bindings', parseSubFlowGiven) } : {}),
+    ...(has('folder_access') ? { folder_access: list('folder_access', parseSubFlowFolderAccess) } : {}),
+    ...(has('yolo') ? { yolo: parseSubFlowYolo(rec.yolo, `${field}.yolo`) } : {}),
+    ...(has('limits') ? { limits: parseSessionGuardLimits(rec.limits, `${field}.limits`) } : {}),
+    ...(has('skip_spec_if_card_is_spec')
+      ? { skip_spec_if_card_is_spec: expectBoolean(rec.skip_spec_if_card_is_spec, `${field}.skip_spec_if_card_is_spec`) }
+      : {}),
+  };
 }
 
 export function parseRouterBranchRule(
@@ -1397,6 +1468,29 @@ export function parseFlowRepeat(value: unknown, field: string): FlowRepeat {
   };
 }
 
+function parseFlowReturnDef(value: unknown, field: string): FlowReturnDef {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec.name, `${field}.name`),
+    source: expectString(rec.source, `${field}.source`),
+    field_type: parseDataFieldType(rec.field_type, `${field}.field_type`),
+    ...(rec.description !== undefined ? { description: expectNullableString(rec.description, `${field}.description`) } : {}),
+  };
+}
+
+/** What a flow takes and returns (`FlowConfigFile.interface`, `FlowGraphUiMeta.interface`). */
+export function parseFlowInterfaceDef(value: unknown, field: string): FlowInterfaceDef {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec.takes !== undefined
+      ? { takes: expectArray(rec.takes, `${field}.takes`).map((item, idx) => parseDataFieldDef(item, `${field}.takes[${String(idx)}]`)) }
+      : {}),
+    ...(rec.returns !== undefined
+      ? { returns: expectArray(rec.returns, `${field}.returns`).map((item, idx) => parseFlowReturnDef(item, `${field}.returns[${String(idx)}]`)) }
+      : {}),
+  };
+}
+
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
   const rec = expectRecord(value, field);
   return {
@@ -1448,6 +1542,13 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
       : {}),
     ...(rec.repeat !== undefined
       ? { repeat: rec.repeat === null ? null : parseFlowRepeat(rec.repeat, `${field}.repeat`) }
+      : {}),
+    ...(rec.interface !== undefined
+      ? { interface: rec.interface === null ? null : parseFlowInterfaceDef(rec.interface, `${field}.interface`) }
+      : {}),
+    // Dropped here, saving a flow from the editor would bring an archived flow back.
+    ...(rec.archived_at_utc_ms !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec.archived_at_utc_ms, `${field}.archived_at_utc_ms`) }
       : {}),
   };
 }
@@ -1535,6 +1636,9 @@ function parseFlowSummary(value: unknown, field: string): FlowSummary {
     ...(rec.last_run_at_utc_ms !== undefined
       ? { last_run_at_utc_ms: expectNullableNumber(rec.last_run_at_utc_ms, `${field}.last_run_at_utc_ms`) }
       : {}),
+    ...(rec.archived_at_utc_ms !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec.archived_at_utc_ms, `${field}.archived_at_utc_ms`) }
+      : {}),
   };
 }
 
@@ -1548,6 +1652,23 @@ function parseFlowOverviewTurnSummary(value: unknown, field: string): FlowOvervi
     ...(rec.output_name !== undefined ? { output_name: expectNullableString(rec.output_name, `${field}.output_name`) } : {}),
     ...(rec.output_kind !== undefined ? { output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`) } : {}),
     ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+  };
+}
+
+/** A flow step in `FlowOverviewResponse.subflow_nodes`: the flow it runs and what that flow takes and returns. */
+function parseFlowOverviewSubFlowSummary(value: unknown, field: string): FlowOverviewSubFlowSummary {
+  const rec = expectRecord(value, field);
+  const { flow_id, pinned_version, output_kind } = parseSubFlowFields(rec, field);
+  return {
+    node_id: expectString(rec.node_id, `${field}.node_id`),
+    label: expectString(rec.label, `${field}.label`),
+    flow_id,
+    ...(pinned_version !== undefined ? { pinned_version } : {}),
+    ...(rec.turn_id !== undefined && rec.turn_id !== null ? { turn_id: expectString(rec.turn_id, `${field}.turn_id`) } : {}),
+    output_kind,
+    ...(rec.interface !== undefined && rec.interface !== null
+      ? { interface: parseFlowInterfaceDef(rec.interface, `${field}.interface`) }
+      : {}),
   };
 }
 
@@ -1568,6 +1689,13 @@ export function parseFlowOverviewResponse(value: unknown, field: string = 'FlowO
     talk_lines: expectArray(rec.talk_lines, `${field}.talk_lines`).map((item, idx) =>
       parseFlowTalkLineDef(item, `${field}.talk_lines[${String(idx)}]`),
     ),
+    ...(rec.subflow_nodes !== undefined && rec.subflow_nodes !== null
+      ? {
+          subflow_nodes: expectArray(rec.subflow_nodes, `${field}.subflow_nodes`).map((item, idx) =>
+            parseFlowOverviewSubFlowSummary(item, `${field}.subflow_nodes[${String(idx)}]`),
+          ),
+        }
+      : {}),
   };
 }
 

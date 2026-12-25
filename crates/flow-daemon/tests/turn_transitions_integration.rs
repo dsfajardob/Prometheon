@@ -1186,6 +1186,7 @@ async fn a_node_held_in_line_gets_a_queue_wait_span_of_its_waited_time() -> Test
             run_id: RunId::new("run-other"),
             node_id: NodeId::new("n_other"),
             session_id: None,
+            top_session_id: None,
             harness_id: HarnessId::new("Hermes"),
             local_model: false,
             lane: ExecutionLane::Normal,

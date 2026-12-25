@@ -11,13 +11,16 @@
 
 mod support;
 
-use std::path::Path;
+use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{HomeStripResponse, ProjectDashboardResponse, SessionId};
+use flow_contracts::{
+    ActivityCalendarResponse, ChildSessionLink, FlowId, HomeStripResponse, NodeId,
+    ProjectDashboardResponse, Session, SessionId,
+};
 use flow_daemon::{DaemonConfig, RunningDaemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -316,5 +319,110 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
     }
     let (status, _, _) = send(&d, Method::POST, &tiles, tile).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+/// A session inside a tree counts as no session on the Dashboard, the Home strip and the
+/// calendar, and its runs' tokens and time add into the totals, kept under its own flow.
+#[tokio::test]
+async fn a_session_inside_adds_its_work_and_counts_as_no_session() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = json_of(&d, Method::POST, "/api/projects", project).await?;
+    let pid = project["id"].as_str().ok_or("no project id")?.to_owned();
+    let top = json!({"project_id": pid, "title": "Top", "brief": "b", "yolo_enabled": false, "turns": []});
+    let top: Session =
+        serde_json::from_value(json_of(&d, Method::POST, "/api/sessions", top).await?)?;
+    let mut kid = top.clone();
+    (kid.id, kid.title) = (SessionId::new("ses_kid"), "Kid".to_owned());
+    kid.flow_id = Some(FlowId::new("flw_child"));
+    kid.child_of = Some(ChildSessionLink {
+        parent_session_id: top.id.clone(),
+        top_session_id: top.id.clone(),
+        parent_node_id: NodeId::new("sub"),
+        parent_run_key: "key-kid".to_owned(),
+        attempt: NonZeroU32::MIN,
+        depth: NonZeroU32::MIN,
+        session_path: vec![top.id.clone()],
+        start_commits: BTreeMap::new(),
+        card_code: None,
+        paused_with_parent: None,
+        given_values: None,
+    });
+    let store = d.state().workspaces.open(ws.path()).await?;
+    store.db().create_session(&kid).await?;
+    for (id, sid, tokens, ms) in [
+        ("inv_top", &top.id, 100, 1_000),
+        ("inv_kid", &kid.id, 40, 500),
+    ] {
+        sqlx::query(
+            "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, session_id,
+                input_tokens, output_tokens, duration_ms) VALUES (?1, 'run_x', 'n', 'a', ?2, ?3, ?4, 0, ?5)",
+        )
+        .bind(id).bind(top.created_at_utc_ms).bind(sid.as_str()).bind(tokens).bind(ms)
+        .execute(store.db().pool()).await?;
+    }
+    for sid in [&kid.id, &top.id] {
+        json_of(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/finish"),
+            Value::Null,
+        )
+        .await?;
+    }
+    // The child keeps its numbers under its own id and flow, marked with its top session.
+    let kept: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT top_session_id, flow_id FROM session_measures WHERE session_id = ?1 AND name = 'tokens'",
+    )
+    .bind(kid.id.as_str())
+    .fetch_all(store.db().pool())
+    .await?;
+    assert_eq!(
+        kept,
+        [(Some(top.id.to_string()), Some("flw_child".to_owned()))]
+    );
+
+    let strip: HomeStripResponse = serde_json::from_value(
+        json_of(&d, Method::GET, "/api/dashboard/home-strip", Value::Null).await?,
+    )?;
+    assert_eq!(
+        (strip.sessions, strip.tokens, strip.duration_ms),
+        (1, 140, 1_500)
+    );
+
+    let tiles = format!("/api/projects/{pid}/dashboard/tiles");
+    for measure in ["succeeded", "tokens"] {
+        let tile = json!({"title": measure, "source": {"kind": "measure", "measure": measure}, "mode": "line"});
+        json_of(&d, Method::POST, &tiles, tile).await?;
+    }
+    let uri = format!("/api/projects/{pid}/dashboard");
+    let dashboard: ProjectDashboardResponse =
+        serde_json::from_value(json_of(&d, Method::GET, &uri, Value::Null).await?)?;
+    let shown: Vec<_> = (dashboard.tiles.iter())
+        .map(|t| {
+            let points = t.series.iter().flat_map(|s| &s.points);
+            let points = points.filter(|p| p.value.is_some());
+            points.map(|p| (p.value, p.sessions)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(shown, [vec![(Some(1.0), 1)], vec![(Some(140.0), 1)]]);
+    let flows: Vec<&str> = dashboard.flows.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(flows, ["flw_child"]);
+
+    let calendar: ActivityCalendarResponse = serde_json::from_value(
+        json_of(
+            &d,
+            Method::GET,
+            "/api/activity/calendar?months=1",
+            Value::Null,
+        )
+        .await?,
+    )?;
+    let day = (calendar.days.iter())
+        .find(|x| x.tokens > 0)
+        .ok_or("no day with tokens")?;
+    assert_eq!((day.sessions, day.tokens), (1, 140));
     Ok(())
 }

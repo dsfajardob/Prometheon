@@ -1,0 +1,89 @@
+{
+  "about": "Team handovers: the cases of flow_engine::handover, which the editor's twin (packages/contracts handoverRules.ts) reads too. 'limits' are the bounds of flow_contracts::handovers. 'interface_cases' check one flow's own Takes and returns: their sources name only input, round and given values, so no flow is needed; 'codes' is every code the check finds, compared as a set. 'breakage_cases' change the interface of the flow 'target' (its entry in 'flows' holds the new interface) and look at every other flow of 'flows': 'usages' is every flow step that runs the target (collect_flow_usages), 'breakages' every use the new interface breaks (check_interface_breakage), each compared as a set. A case's flows follow tests/fixtures/subflow-validation-cases.json: each flow is defaults.flow, then flow_id and name set to its key, then its own fields; each step gets defaults.step and each flow step defaults.node for the fields it does not give. A flow step reads a value its flow returns as '<step node id>.<name>'; status, reason, handover and session are there whatever the flow returns. 'record' is one HandoverRecord in its wire shape.",
+  "limits": {
+    "flow_returns_max": 40,
+    "handover_assets_max": 100,
+    "handover_deliveries_max": 32,
+    "handover_open_items_max": 50,
+    "handover_note_max_chars": 32000,
+    "handover_note_text_max_chars": 12000,
+    "subflow_input_max_chars": 64000,
+    "handovers_page_max": 200,
+    "reserved_handover_fields": ["status", "reason", "handover", "session"]
+  },
+  "defaults": {
+    "flow": {"schema_version": 1, "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine", "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}}, "end_node": {"node_id": "end", "label": "End", "position": {"x": 0, "y": 0}}, "rounds": [], "turns": [], "inputs": [], "agents": [], "loops": [], "connections": []},
+    "step": {"order_index": 1, "title": "Step", "description": ""},
+    "node": {"label": "Flow step", "position": {"x": 0, "y": 0}, "output_kind": "Any"}
+  },
+  "interface_cases": [
+    {"about": "a flow may take and return nothing", "interface": {}, "codes": []},
+    {"about": "a flow returns what it was asked and a value it takes", "interface": {"takes": [{"name": "way", "field_type": "text", "required": true, "description": "How to draw it"}], "returns": [{"name": "brief", "source": "input", "field_type": "text"}, {"name": "way_back", "source": "given.way", "field_type": "text", "description": "The way it was drawn"}]}, "codes": []},
+    {"about": "a value it takes is named like a data field", "interface": {"takes": [{"name": "Way", "field_type": "text", "required": true}]}, "codes": ["flow_takes_invalid"]},
+    {"about": "a value it returns is named like a data field", "interface": {"returns": [{"name": "Brief", "source": "input", "field_type": "text"}]}, "codes": ["flow_return_name_invalid"]},
+    {"about": "no value it returns takes a name every flow step has", "interface": {"returns": [{"name": "status", "source": "input", "field_type": "text"}]}, "codes": ["flow_return_name_reserved"]},
+    {"about": "it returns each name once", "interface": {"returns": [{"name": "brief", "source": "input", "field_type": "text"}, {"name": "brief", "source": "round", "field_type": "number"}]}, "codes": ["flow_return_duplicate"]},
+    {"about": "what it returns is read from a name of its context", "interface": {"returns": [{"name": "brief", "source": "writer", "field_type": "text"}]}, "codes": ["flow_return_source_invalid"]}
+  ],
+  "breakage_cases": [
+    {
+      "about": "a value the flow now requires that a flow step does not hand breaks that step; an optional one does not, and a value handed that the flow no longer takes is no breakage",
+      "target": "flw_art",
+      "flows": {
+        "flw_art": {"interface": {"takes": [{"name": "way", "field_type": "text", "required": true}, {"name": "size", "field_type": "number", "required": false}]}},
+        "flw_main": {"turns": [{"id": "t1"}], "subflow_nodes": [{"node_id": "s1", "label": "Art", "flow_id": "flw_art", "turn_id": "t1", "given_bindings": [{"name": "tone", "value": {"from": "text", "text": "calm"}}]}]}
+      },
+      "usages": [{"flow_id": "flw_main", "flow_name": "flw_main", "node_id": "s1", "node_label": "Art"}],
+      "breakages": [{"usage": {"flow_id": "flw_main", "flow_name": "flw_main", "node_id": "s1", "node_label": "Art"}, "code": "subflow_missing_required_given", "name": "way"}]
+    },
+    {
+      "about": "a value the flow no longer returns breaks the names that read it; status, reason, handover and session never break",
+      "target": "flw_art",
+      "flows": {
+        "flw_art": {"interface": {"returns": [{"name": "picture", "source": "input", "field_type": "text"}]}},
+        "flw_main": {"turns": [{"id": "t1"}, {"id": "t2", "order_index": 2}], "subflow_nodes": [
+          {"node_id": "s1", "label": "Art", "flow_id": "flw_art", "turn_id": "t1"},
+          {"node_id": "s2", "label": "Print", "flow_id": "flw_print", "turn_id": "t2", "given_bindings": [
+            {"name": "palette", "value": {"from": "context", "source": "s1.colours"}},
+            {"name": "art_state", "value": {"from": "context", "source": "s1.status"}},
+            {"name": "art_reason", "value": {"from": "context", "source": "s1.reason"}},
+            {"name": "picture", "value": {"from": "context", "source": "s1.picture"}}
+          ]}
+        ]},
+        "flw_print": {}
+      },
+      "usages": [{"flow_id": "flw_main", "flow_name": "flw_main", "node_id": "s1", "node_label": "Art"}],
+      "breakages": [{"usage": {"flow_id": "flw_main", "flow_name": "flw_main", "node_id": "s1", "node_label": "Art"}, "code": "subflow_broken_return_ref", "name": "colours"}]
+    },
+    {
+      "about": "a flow step pinned to a version is a use that keeps that version: no change breaks it",
+      "target": "flw_art",
+      "flows": {
+        "flw_art": {"interface": {"takes": [{"name": "way", "field_type": "text", "required": true}]}},
+        "flw_main": {"turns": [{"id": "t1"}], "subflow_nodes": [{"node_id": "s1", "label": "Art", "flow_id": "flw_art", "pinned_version": 2, "turn_id": "t1"}]}
+      },
+      "usages": [{"flow_id": "flw_main", "flow_name": "flw_main", "node_id": "s1", "node_label": "Art", "pinned_version": 2}],
+      "breakages": []
+    }
+  ],
+  "record": {
+    "child_session_id": "ses_kid",
+    "parent_session_id": "ses_top",
+    "top_session_id": "ses_top",
+    "parent_node_id": "s1",
+    "parent_round": 1,
+    "parent_iteration": 2,
+    "attempt": 1,
+    "flow_id": "flw_art",
+    "status": "stopped",
+    "reason": "Stopped at its limit of 3 rounds",
+    "values": {"picture": "a red fox", "count": 3},
+    "deliveries": [{"folder_id": "fld_1", "branch": "prometheon/session-0a1b2c3d", "start_commit": "1111111111111111111111111111111111111111", "head_commit": "2222222222222222222222222222222222222222"}],
+    "assets": [{"asset": {"hash": "3333333333333333333333333333333333333333333333333333333333333333", "kind": "Image", "mime": "image/png", "size_bytes": 2048, "filename": "fox.png", "producer_node": "painter"}, "path": ".prometheon/sessions/ses_top/handover/ses_kid/fox.png"}],
+    "deterministic_note": "Art stopped at its limit of 3 rounds. It returned picture and count.",
+    "open_items": ["Card C-2 is not done"],
+    "note_text": "The fox is drawn; one card is left.",
+    "note_attribution": {"agent_id": "agt_writer", "agent_name": "Writer", "harness_id": "claude", "harness_display_name": "Claude Code"},
+    "created_at_utc_ms": 1766534400000
+  }
+}

@@ -270,6 +270,7 @@ mod tests {
                 (NodeId::from("execution"), data(now)),
             ]),
             previous: BTreeMap::from([(NodeId::from("execution"), data(before))]),
+            given: None,
         }
     }
 

@@ -362,7 +362,7 @@ impl WorkspaceDb {
         orchestrator_agent_id: Option<Option<&AgentId>>,
     ) -> Result<Option<BuilderChat>, DaemonError> {
         let now = now_utc_ms();
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let Some(mut chat) = fetch_chat(&mut *tx, chat_id).await? else {
             return Ok(None);
         };
@@ -563,7 +563,7 @@ impl WorkspaceDb {
             created_at_utc_ms: now,
         };
 
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut draft = fetch_draft(&mut *tx, draft_id).await?.ok_or_else(|| {
             DaemonError::NotFound(format!("builder draft '{draft_id}' not found"))
         })?;
@@ -590,7 +590,7 @@ impl WorkspaceDb {
         snapshot: BuilderDraftSnapshot,
     ) -> Result<BuilderDraft, DaemonError> {
         let now = now_utc_ms();
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut draft = fetch_draft(&mut *tx, draft_id).await?.ok_or_else(|| {
             DaemonError::NotFound(format!("builder draft '{draft_id}' not found"))
         })?;
@@ -615,7 +615,7 @@ impl WorkspaceDb {
         &self,
         draft_id: &BuilderDraftId,
     ) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut draft = fetch_draft(&mut *tx, draft_id).await?.ok_or_else(|| {
             DaemonError::NotFound(format!("builder draft '{draft_id}' not found"))
         })?;
@@ -636,7 +636,7 @@ impl WorkspaceDb {
         step_id: &BuilderStepId,
     ) -> Result<BuilderDraft, DaemonError> {
         let now = now_utc_ms();
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut draft = fetch_draft(&mut *tx, draft_id).await?.ok_or_else(|| {
             DaemonError::NotFound(format!("builder draft '{draft_id}' not found"))
         })?;
@@ -693,7 +693,7 @@ impl WorkspaceDb {
         chat_id: &BuilderChatId,
     ) -> Result<Option<BuilderDraft>, DaemonError> {
         let now = now_utc_ms();
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let Some(chat) = fetch_chat(&mut *tx, chat_id).await? else {
             return Ok(None);
         };
@@ -1137,6 +1137,29 @@ mod tests {
                 .await?;
         assert_eq!(agent_name.as_deref(), Some("Saved Agent"));
 
+        Ok(())
+    }
+
+    /// A rename while another writer holds the store waits for it, instead of failing at once
+    /// after its first read ("database is locked").
+    #[tokio::test]
+    async fn a_chat_update_waits_for_another_writer() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let store = dir.path().join("store.db");
+        let db = WorkspaceDb::connect(&store).await?;
+        let (chat, _) = db.create_chat(CreateBuilderChatParams::default()).await?;
+        let mut other = crate::db::hold_store_write_lock(&store).await?;
+        let renamed = tokio::spawn(async move {
+            let named = db.update_chat(&chat.id, Some("Later"), None, None).await;
+            named.map(|chat| chat.map(|c| c.title))
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sqlx::query("COMMIT").execute(&mut other).await?;
+        let renamed = renamed.await?;
+        assert!(
+            matches!(renamed.as_ref().map(Option::as_deref), Ok(Some("Later"))),
+            "{renamed:?}"
+        );
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { EphemeralPayload, LiveToolCall, TokenUsage, WatchActiveInvocation } from '@prometheon/contracts';
+import type { EphemeralPayload, InsideChangedEvent, LiveToolCall, TokenUsage, WatchActiveInvocation } from '@prometheon/contracts';
 import type { EventStreamClient } from './eventStreamClient';
 import { appendLiveText } from './liveProgress';
 import type { Spec003ApiClient } from './spec003ApiClient';
@@ -37,6 +37,8 @@ export interface WatchWallState {
   readonly tails: Readonly<Record<string, readonly string[]>>;
   /** What each followed tile streamed, by invocation id: what its inspector shows while it runs. */
   readonly live: Readonly<Record<string, WatchLive>>;
+  /** The sub-agents at work in each followed tile, by invocation id, from its `inside_changed` frames; goes with the tile. */
+  readonly inside: Readonly<Record<string, InsideChangedEvent>>;
   /** The invocations with an open follow stream. */
   readonly followed: readonly string[];
   readonly loading: boolean;
@@ -104,7 +106,7 @@ function withFrame(live: WatchLive, payload: EphemeralPayload): WatchLive {
   }
 }
 
-const EMPTY = { agents: [], tiles: [], overflow: [], tails: {}, live: {}, followed: [], loading: false, error: null } as const;
+const EMPTY = { agents: [], tiles: [], overflow: [], tails: {}, live: {}, inside: {}, followed: [], loading: false, error: null } as const;
 /** How many ended invocations the wall remembers, so a read already on its way cannot bring one back. */
 const ENDED_KEPT = 500;
 
@@ -142,13 +144,16 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
                 const live = withFrame(st.live[id] ?? NO_LIVE, payload);
                 return { live: { ...st.live, [id]: live }, tails: { ...st.tails, [id]: tailOf(live.text) } };
               });
+            } else if (payload.type === 'inside_changed') {
+              const seen: InsideChangedEvent = { active_subagents: payload.active_subagents, working: payload.working ?? [] };
+              set((st) => ({ inside: { ...st.inside, [id]: seen } }));
             }
           },
         }));
       }
       const keep = <T,>(rec: Readonly<Record<string, T>>): Record<string, T> =>
         Object.fromEntries(Object.entries(rec).filter(([id]) => wanted.has(id)));
-      set({ agents: ordered, tiles, overflow, tails: keep(get().tails), live: keep(get().live), followed: [...follows.keys()] });
+      set({ agents: ordered, tiles, overflow, tails: keep(get().tails), live: keep(get().live), inside: keep(get().inside), followed: [...follows.keys()] });
     };
 
     const stopAll = (): void => {

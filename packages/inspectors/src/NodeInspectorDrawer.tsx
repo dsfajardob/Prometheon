@@ -62,6 +62,8 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
   /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+  /** Where a node inside other flows sits, from the top session down to the node itself. */
+  readonly treePath?: readonly string[] | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -103,6 +105,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Loop';
     case 'Router':
       return 'Router';
+    case 'SubFlow':
+      return 'Flow';
     default:
       return tag satisfies never;
   }
@@ -359,6 +363,17 @@ function renderNodeKindMetadata(
     );
   }
 
+  if ('SubFlow' in kind) {
+    return (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        <dt className="text-muted-foreground">Flow</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.flow_id}</dd>
+        <dt className="text-muted-foreground">Output</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.output_kind}</dd>
+      </dl>
+    );
+  }
+
   return kind satisfies never;
 }
 
@@ -411,6 +426,7 @@ export function NodeInspectorDrawer(
     invocationId,
     loadInvocation,
     onInspectInvocation,
+    treePath,
   } = props;
   const loadedInvocation = useInvocationRecord(
     givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
@@ -589,6 +605,14 @@ export function NodeInspectorDrawer(
             className="space-y-3"
           >
             {renderTelemetryHeader()}
+            {(invocation?.sub_agent_count ?? 0) > 0 ? (
+              <div data-testid="inspector-sub-agents" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="tabular-nums">{`${String(invocation?.sub_agent_count ?? 0)} sub-agents worked inside this run`}</span>
+                {onInspectInvocation !== undefined && inspectableInvocationId !== null ? (
+                  <Button variant="secondary" size="xs" testId="inspector-sub-agents-open" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }}>See them</Button>
+                ) : null}
+              </div>
+            ) : null}
             {runtime !== undefined &&
             runtime.error !== null &&
             runtime.error.length > 0 ? (
@@ -807,6 +831,11 @@ export function NodeInspectorDrawer(
       testId="node-inspector-drawer"
     >
       <div className="space-y-4">
+        {treePath !== undefined && treePath.length > 0 ? (
+          <nav aria-label="Where this node is" data-testid="inspector-tree-path" className="truncate text-[11px] text-muted-foreground">
+            {treePath.join(' › ')}
+          </nav>
+        ) : null}
         {isAgentNode && resolvedAgentCard !== null ? (
           <AgentPerformanceCardPreview
             card={resolvedAgentCard}

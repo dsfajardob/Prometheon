@@ -1,23 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId } from '@prometheon/contracts';
+import { getFlowNodeAgentId, validateSubflowTree } from '@prometheon/contracts';
 import type {
   AgentCardMove,
   AgentLevelTier,
   AgentPerformanceCardPayload,
   AgentProfile,
+  FlowId,
+  FlowSummary,
+  FlowTurnDef,
   NodeKindTag,
   OutputContract,
   OutputKind,
   ProjectId,
+  SubflowRulesFlow,
 } from '@prometheon/contracts';
 import {
   createAgentCardsApiClient,
+  turnRoundFlowEngine,
   useAgentCardsStore,
   useFlowGraphStore,
   usePluginsStore,
 } from '@prometheon/domain';
-import { AgentPerformanceCardPreview } from '@prometheon/ui';
+import type { FlowApiClient } from '@prometheon/domain';
+import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@prometheon/ui';
 import {
   Bot,
   Diamond,
@@ -27,7 +33,9 @@ import {
   Plus,
   Repeat,
   Search,
+  Workflow,
 } from 'lucide-react';
+import { FlowChoiceList } from './FromFlowsWizardModal';
 import { groupPluginAgents } from './paletteHelpers';
 
 export const FLOW_PALETTE_MIME_TYPE: string =
@@ -52,7 +60,39 @@ export interface FlowGraphPaletteSidebarProps {
   readonly usedTurnCountByAgentId?: ReadonlyMap<string, number> | undefined;
   readonly apiBaseUrl?: string | undefined;
   readonly projectId?: ProjectId | undefined;
+  /** Reads the saved flows; with `onAddSubFlow`, "Flow" asks which one and greys those that cannot go here. */
+  readonly flowClient?: Pick<FlowApiClient, 'listFlows' | 'getFlow'> | undefined;
+  /** The step a flow chosen there goes into: it decides what the flow must return. */
+  readonly subflowStep?: Pick<FlowTurnDef, 'title' | 'output_kind'> | null | undefined;
+  readonly onAddSubFlow?: ((flow: { readonly id: FlowId; readonly name: string }, outputKind: OutputKind) => void) | undefined;
 }
+
+/** The problems that keep a flow out of a new step here, the first said first; the others are fixed in the step's panel. */
+const REFUSED_HERE: readonly string[] = ['subflow_self_cycle', 'subflow_cycle', 'subflow_max_depth', 'subflow_tree_too_large', 'subflow_output_mismatch'];
+
+/**
+ * Why `candidate` cannot run in a new step of `top` that needs `needs`, in the sentences of
+ * `validateSubflowTree` (itself, a flow that leads back here, one that cannot return what the step
+ * needs, too deep); `null` when it can. `flows` holds the saved flows by id.
+ */
+export function subflowPickReason(
+  top: Pick<SubflowRulesFlow, 'flow_id' | 'name'>,
+  candidate: FlowId,
+  needs: OutputKind,
+  flows: ReadonlyMap<FlowId, SubflowRulesFlow>,
+): string | null {
+  const probe: SubflowRulesFlow = { ...top, turns: [], agents: [], subflow_nodes: [{ node_id: 'picked', label: '', flow_id: candidate, output_kind: needs }] };
+  const found = validateSubflowTree(probe, (id) => flows.get(id));
+  for (const code of REFUSED_HERE) {
+    const hit = found.find((each) => each.code === code);
+    if (hit !== undefined) return hit.message;
+  }
+  return null;
+}
+
+type FlowPicker =
+  | { readonly state: 'reading' | 'failed' }
+  | { readonly state: 'ready'; readonly list: readonly FlowSummary[]; readonly flows: ReadonlyMap<FlowId, SubflowRulesFlow> };
 
 const DEFAULT_SCALE_TIERS: readonly AgentLevelTier[] = [
   { level: 1, title: 'Rookie', min_runs: 0, max_runs: 4 },
@@ -192,6 +232,13 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     ),
   },
   {
+    kind: 'SubFlow',
+    label: 'Flow',
+    subtitle: 'Run another flow as one step',
+    testId: 'palette-add-flow',
+    icon: <Workflow className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
+  },
+  {
     kind: 'AutoGate',
     label: 'Auto gate',
     subtitle: 'Route on an automatic decision',
@@ -282,7 +329,14 @@ export function FlowGraphPaletteSidebar(
     usedTurnCountByAgentId,
     apiBaseUrl,
     projectId,
+    flowClient,
+    subflowStep,
+    onAddSubFlow,
   } = props;
+  const [picker, setPicker] = useState<FlowPicker | null>(null);
+  const topFlowId = useFlowGraphStore((state) => state.flowId);
+  const topFlowName = useFlowGraphStore((state) => state.name);
+  const needs: OutputKind = subflowStep?.output_kind ?? 'Any';
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedCardAgentId, setExpandedCardAgentId] = useState<string | null>(
     null,
@@ -383,6 +437,20 @@ export function FlowGraphPaletteSidebar(
     () => ownAgents.filter((agent) => agent.ui_meta?.category !== 'Cli'),
     [ownAgents],
   );
+
+  // Each saved flow is read once per opening, to say which ones cannot run here and why.
+  const openFlowPicker = (client: Pick<FlowApiClient, 'listFlows' | 'getFlow'>): void => {
+    setPicker({ state: 'reading' });
+    const read = async (): Promise<void> => {
+      const list = (await client.listFlows()).filter((flow) => flow.archived_at_utc_ms == null);
+      const files = await Promise.all(list.map(async (flow): Promise<SubflowRulesFlow | null> => {
+        try { return turnRoundFlowEngine.extractConfigFile(await client.getFlow(flow.id)); } catch { return null; }
+      }));
+      const flows = new Map(files.flatMap((file): Array<[FlowId, SubflowRulesFlow]> => (file === null ? [] : [[file.flow_id, file]])));
+      setPicker((open) => (open === null ? null : { state: 'ready', list, flows }));
+    };
+    read().catch(() => { setPicker((open) => (open === null ? null : { state: 'failed' })); });
+  };
 
   const renderAgentRow = (agent: AgentProfile): ReactElement => {
     const outputKind = resolveOutputKind(agent.output_contract);
@@ -524,7 +592,8 @@ export function FlowGraphPaletteSidebar(
                 });
               }}
               onClick={(): void => {
-                onAddNodeKind(option.kind);
+                if (option.kind === 'SubFlow' && flowClient !== undefined && onAddSubFlow !== undefined) openFlowPicker(flowClient);
+                else onAddNodeKind(option.kind);
               }}
               className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
@@ -621,6 +690,36 @@ export function FlowGraphPaletteSidebar(
           ) : null}
         </div>
       </section>
+
+      <Dialog open={picker !== null} onOpenChange={(open): void => { if (!open) setPicker(null); }}>
+        <DialogContent testId="palette-flow-picker">
+          <DialogHeader>
+            <DialogTitle>Which flow?</DialogTitle>
+            <DialogDescription>
+              {subflowStep != null ? `It runs as one step inside ${subflowStep.title}.` : 'It runs as one step of this flow.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex min-h-0 flex-col px-5 py-4">
+            {picker?.state === 'ready' ? (
+              <FlowChoiceList
+                testId="palette-flow-choice"
+                choices={picker.list.map((flow) => ({
+                  id: flow.id,
+                  name: flow.name.trim() || flow.id,
+                  reason: subflowPickReason({ flow_id: topFlowId, name: topFlowName }, flow.id, needs, picker.flows),
+                }))}
+                onChoose={(id): void => {
+                  const flow = picker.list.find((each) => each.id === id);
+                  setPicker(null);
+                  if (flow !== undefined) onAddSubFlow?.({ id: flow.id, name: flow.name.trim() || flow.id }, needs);
+                }}
+              />
+            ) : (
+              <p className="text-xs text-muted-foreground">{picker?.state === 'failed' ? 'The flows could not be read.' : 'Reading the flows…'}</p>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

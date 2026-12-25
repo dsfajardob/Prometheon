@@ -764,6 +764,23 @@ export function StepInspectorDrawer(
             />
           </label>
 
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-xs font-medium text-foreground">May run another flow</span>
+              <span className="text-[11px] text-muted-foreground">A node of this step may run a whole flow as its work</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={step.allow_subflow !== false}
+              data-testid="step-inspector-allow-subflow"
+              onChange={(event): void => {
+                useFlowGraphStore.getState().updateFlowStep(step.id, { allow_subflow: event.currentTarget.checked });
+              }}
+              className="size-3.5 shrink-0 accent-primary"
+            />
+          </label>
+
           <div className="space-y-1">
             <label
               htmlFor="step-inspector-description-input"

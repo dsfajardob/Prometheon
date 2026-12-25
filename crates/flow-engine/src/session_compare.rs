@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CommitAuthorMode,
-    CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, NodeKind,
+    CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, NodeId, NodeKind,
     OutputKind, OverrideLayer, ProjectFlowBinding, Session, SessionCompareResponse,
     SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn, SettingDifference,
 };
 
 use crate::agent_binding::resolve_agent;
+use crate::overrides::{ProjectAgentChanges, RunAgentChanges};
 
 /// Why two sessions cannot be compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +262,8 @@ pub struct LaunchChoices<'a> {
     pub delivery: &'a DeliveryPolicy,
     pub commit_author: &'a CommitAuthorMode,
     pub bindings: &'a [ProjectFlowBinding],
+    /// What the project changes in its agents (`settings.json`), as a run of the session reads it.
+    pub project: ProjectAgentChanges<'a>,
 }
 
 fn value_text<T: serde::Serialize>(value: &T) -> Option<String> {
@@ -270,7 +273,8 @@ fn value_text<T: serde::Serialize>(value: &T) -> Option<String> {
 /// What a session's turns run with, resolved by the run path's own steps, called rather than
 /// copied: the graph the session runs (its nodes turned off and back on), the session's changes
 /// over each node's overrides as the turn slice lays them, the project's slot assignments as a
-/// run applies them, then [`resolve_agent`] with that one flow-node layer. The flow's settings
+/// run applies them, then [`resolve_agent`] with the layers a run takes
+/// ([`RunAgentChanges::layers`]: the node's, the project's, the session's). The flow's settings
 /// are the ones the session driver plans with, and delivery and commit author the session's own.
 #[must_use]
 pub fn settings_snapshot(
@@ -287,6 +291,15 @@ pub fn settings_snapshot(
     crate::session_engine::slice_compiler::apply_session_overrides(&mut graph.nodes, changes)
         .ok()?;
     crate::project_rules::apply_slot_assignments(&mut graph, choices.bindings);
+    // The session's own changes by node, as the session driver hands them to each run.
+    let session_changes: BTreeMap<NodeId, AgentOverride> = changes
+        .iter()
+        .map(|ov| (ov.node_id.clone(), ov.changes.clone()))
+        .collect();
+    let run_changes = RunAgentChanges {
+        project: choices.project,
+        session: Some(&session_changes),
+    };
     let mut snapshot_agents = Vec::new();
     for node in &graph.nodes {
         let NodeKind::Agent {
@@ -298,12 +311,8 @@ pub fn settings_snapshot(
             continue;
         };
         let profile = agent_id.as_ref().and_then(|id| by_id.get(id).copied());
-        snapshot_agents.push(agent_settings(
-            node,
-            agent_id.as_ref(),
-            overrides.as_ref(),
-            profile,
-        ));
+        let layers = run_changes.layers(&node.id, agent_id.as_ref(), overrides.as_ref());
+        snapshot_agents.push(agent_settings(node, agent_id.as_ref(), &layers, profile));
     }
     let flow = &launch.flow;
     let (repeat, max_rounds) = crate::session_engine::rounds::planned_rounds(
@@ -349,7 +358,7 @@ pub fn settings_snapshot(
 fn agent_settings(
     node: &FlowNode,
     agent_id: Option<&AgentId>,
-    overrides: Option<&AgentOverride>,
+    layers: &[(OverrideLayer, &AgentOverride)],
     profile: Option<&AgentProfile>,
 ) -> AgentSettingsSnapshot {
     let label = if node.label.trim().is_empty() {
@@ -368,11 +377,7 @@ fn agent_settings(
             prompt: None,
         };
     };
-    let layers: Vec<(OverrideLayer, &AgentOverride)> = overrides
-        .map(|ov| (OverrideLayer::FlowNode, ov))
-        .into_iter()
-        .collect();
-    let resolved = resolve_agent(profile, &layers);
+    let resolved = resolve_agent(profile, layers);
     let prompt = [resolved.system_prompt.trim(), resolved.main_prompt.trim()]
         .into_iter()
         .filter(|p| !p.is_empty())
