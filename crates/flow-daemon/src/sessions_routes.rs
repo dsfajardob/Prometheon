@@ -68,6 +68,7 @@ use flow_engine::{
         run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        tree::parent_resume_lifts,
         waves::{compute_waves, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
@@ -3018,11 +3019,103 @@ async fn control_session_as(
     moved.map(|(_, controlled)| controlled)
 }
 
+/// The session's own control, then the same control spread through the sessions inside it.
 async fn control_session_moved(
     state: &AppState,
     sid: SessionId,
     control: SessionControl,
     reason: PauseReason,
+) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
+    let (store, _) = find_session_store_for_write(state, &sid).await?;
+    let one = control_one(state, &store, sid.clone(), control, reason.clone(), false);
+    let moved = Box::pin(one).await?;
+    Box::pin(control_inside(state, &store, &sid, control, &reason)).await;
+    Ok(moved)
+}
+
+/// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
+/// from the top, each under its own control lock (never two at once). A resume goes down only
+/// through the sessions it resumed: what waits under a session paused alone stays as it is.
+async fn control_inside(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    root: &SessionId,
+    control: SessionControl,
+    reason: &PauseReason,
+) {
+    let mut level = vec![root.clone()];
+    for _ in 0..flow_contracts::MAX_CHILD_DEPTH {
+        let mut below = Vec::new();
+        for parent in &level {
+            let children = live_children(store.db(), parent).await;
+            let children = children.unwrap_or_else(|err| {
+                tracing::warn!(session = %parent, error = %err, "sessions inside not read");
+                Vec::new()
+            });
+            for child in children {
+                let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+                match Box::pin(one).await {
+                    Ok((moved, _)) if moved || control != SessionControl::Resume => {
+                        below.push(child);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(session = %child, error = %err.0.detail, "not reached");
+                    }
+                }
+            }
+        }
+        if below.is_empty() {
+            break;
+        }
+        level = below;
+    }
+}
+
+/// The sessions `parent`'s flow steps started that have not ended, oldest first (at most
+/// [`flow_contracts::MAX_CHILDREN_PER_SESSION`]).
+async fn live_children(
+    db: &crate::db::WorkspaceDb,
+    parent: &SessionId,
+) -> Result<Vec<SessionId>, DaemonError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM sessions WHERE parent_session_id = ?1 AND status NOT IN
+         ('Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled')
+         ORDER BY created_at_utc_ms LIMIT ?2",
+    )
+    .bind(parent.as_str())
+    .bind(i64::from(flow_contracts::MAX_CHILDREN_PER_SESSION))
+    .fetch_all(db.pool())
+    .await?;
+    Ok(ids.into_iter().map(SessionId::new).collect())
+}
+
+/// Whether a session inside follows its parent's `control`: a pause or a stop now passes over
+/// one paused on its own (by the person, at a limit, a quota or a failure); a resume lifts
+/// only what [`parent_resume_lifts`] allows; a cancel, a finish or a stop reaches every one.
+fn follows_parent(child: &Session, control: SessionControl) -> bool {
+    let with_parent = (child.child_of.as_ref()).and_then(|l| l.paused_with_parent);
+    let paused = matches!(child.status, SessionStatus::Paused | SessionStatus::Pausing);
+    match control {
+        SessionControl::Pause | SessionControl::StopNow => {
+            with_parent == Some(true) || !(paused && child.pause_reason.is_some())
+        }
+        SessionControl::Resume => parent_resume_lifts(child),
+        SessionControl::Cancel | SessionControl::Finish | SessionControl::Stop => true,
+    }
+}
+
+/// One session's control; `by_parent` when it is spread from the session above.
+async fn control_one(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+    by_parent: bool,
 ) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
     // A chat reply in flight is cut once the control is accepted, and again once the status is
     // written (for a message that came in between): it leaves one note, never half an answer.
@@ -3032,10 +3125,6 @@ async fn control_session_moved(
             state.run_manager.coordinator_runs().cut(&sid);
         }
     };
-    if control == SessionControl::Resume {
-        crate::disclaimer::require_accepted(state).await?;
-    }
-    let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
     let held = lock.lock().await;
@@ -3096,6 +3185,10 @@ async fn control_session_moved(
                 "Session '{sid}' not found"
             )));
         };
+        // Read under the lock: a session inside that does not follow its parent stays as it is.
+        if by_parent && !follows_parent(&session, control) {
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
+        }
         let read = session.updated_at_utc_ms;
         let current = Lifecycle {
             status: session.status,
@@ -3150,7 +3243,7 @@ async fn control_session_moved(
         };
         if next == current {
             release_holds(false).await;
-            let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+            let session = with_stopped_by(store, &state.session_drivers, session).await?;
             return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
@@ -3191,6 +3284,12 @@ async fn control_session_moved(
         }
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
+        // A pause or stop now from above marks the session so its parent's resume lifts it;
+        // any other control clears the mark (a pause asked of it alone is its own).
+        if let Some(link) = &mut session.child_of {
+            let spread = matches!(control, SessionControl::Pause | SessionControl::StopNow);
+            link.paused_with_parent = (by_parent && spread).then_some(true);
+        }
         session.updated_at_utc_ms = now;
         match db.update_session(&session, read).await {
             Err(DaemonError::Conflict { .. }) => {}
@@ -3232,9 +3331,9 @@ async fn control_session_moved(
             round,
             by: by.clone(),
         };
-        crate::session_driver::commit_session_event(&store, runs, &sid, None, asked).await?;
+        crate::session_driver::commit_session_event(store, runs, &sid, None, asked).await?;
     }
-    crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
+    crate::session_driver::commit_session_event(store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(
@@ -3256,8 +3355,8 @@ async fn control_session_moved(
     for run_id in live.iter().filter(|_| cancels) {
         let _ = state.run_manager.cancel_run(run_id).await;
     }
-    wake_driver(state, &store, &sid).await;
-    let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+    wake_driver(state, store, &sid).await;
+    let session = with_stopped_by(store, &state.session_drivers, session).await?;
     Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 
