@@ -250,6 +250,8 @@ pub struct NodeExecutionRequest {
     /// The key of this node's work, when the run does a session unit's work. The node's
     /// executor hands it to the process it starts ([`crate::RUN_KEY_ENV_VAR`]).
     pub run_key: Option<crate::RunKey>,
+    /// The values the session was given (`given.<name>`); empty when it was given none.
+    pub given: BTreeMap<String, String>,
 }
 
 impl NodeExecutionRequest {
@@ -273,6 +275,7 @@ impl NodeExecutionRequest {
             cancel,
             prev_clean_snapshot,
             run_key: None,
+            given: BTreeMap::new(),
         }
     }
 
@@ -285,6 +288,12 @@ impl NodeExecutionRequest {
     #[must_use]
     pub fn with_run_key(mut self, run_key: Option<crate::RunKey>) -> Self {
         self.run_key = run_key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_given(mut self, given: BTreeMap<String, String>) -> Self {
+        self.given = given;
         self
     }
 }

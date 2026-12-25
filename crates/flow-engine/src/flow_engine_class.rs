@@ -678,6 +678,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 repeat: config.repeat.clone(),
                 interface: config.interface.clone(),
                 archived_at_utc_ms: config.archived_at_utc_ms,
+                given: None,
             }),
         };
 
@@ -1101,6 +1102,7 @@ mod tests {
                 repeat: None,
                 interface: None,
                 archived_at_utc_ms: None,
+                given: None,
             }),
         };
 
