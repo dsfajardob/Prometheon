@@ -12,15 +12,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardWorktree, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId,
-    EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue,
-    GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId, PluginId, PortId,
-    QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId,
-    StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage,
-    ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord, WorkspacePaths,
+    Blake3Hash, CardWorktree, ContextFileType, DeliverRequest, DeliveryOutcome, DiffSummary,
+    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
+    FlowValue, GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId,
+    PluginId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch,
+    SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord,
+    WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -1038,6 +1039,13 @@ pub trait FlowEngineBackend: Send + Sync {
     ) -> ContractResult<FlowConfigFile>;
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
+}
+
+/// Reads the text of a context file from its bytes (FTR-FILES). No I/O beyond the bytes given.
+pub trait ContextTextExtractor: Send + Sync {
+    /// # Errors
+    /// [`ContractError::InvalidInput`] when the bytes hold no text of that type.
+    fn extract(&self, file_type: ContextFileType, bytes: &[u8]) -> ContractResult<String>;
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@ flow-engine.workspace = true
 flow-git-cas.workspace = true
 flow-harnesses.workspace = true
 futures-util.workspace = true
+# PDF text of context files (FILES-02, Line A ruling): already in the lockfile through png.
+flate2 = "1.1"
 glob.workspace = true
 serde.workspace = true
 serde_json.workspace = true
