@@ -421,9 +421,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
   const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
   const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
-  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
-    session.active_turn_id ?? session.turns[0]?.id ?? null,
-  );
+  // The turn picked last (kept in the address as `?turn=`) when it is one of this session's.
+  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(() => {
+    const kept = useNavigationStore.getState().activeTurnId;
+    return session.turns.some((t) => t.id === kept) ? kept : (session.active_turn_id ?? session.turns[0]?.id ?? null);
+  });
+  const selectTurn = useCallback((turnId: TurnId): void => {
+    setSelectedTurnId(turnId);
+    useNavigationStore.getState().setActiveTurnId(turnId);
+  }, []);
   const pluginScope = useMemo<PluginSurfaceScope | null>(
     () => (sessionWorkspace === null || activeView === undefined ? null
       : {
@@ -570,7 +576,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     if (updated !== null) {
       const added = updated.turns[updated.turns.length - 1];
       if (added !== undefined) {
-        setSelectedTurnId(added.id);
+        selectTurn(added.id);
       }
     }
   };
@@ -667,7 +673,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       return;
     }
     useSessionStore.getState().closeCardDiff();
-    setSelectedTurnId(firstQuestion.turn_id);
+    selectTurn(firstQuestion.turn_id);
     handleOpenView('turn');
   };
 
@@ -676,7 +682,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     agents,
     flows: resolvedFlows,
     selectedTurnId: resolvedSelectedTurn?.id ?? null,
-    onSelectTurn: setSelectedTurnId,
+    onSelectTurn: selectTurn,
     onOpenView: handleOpenView,
     visibleViewIds,
     onAddTurn: openAddTurnDialog,
@@ -1061,9 +1067,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <SessionTurnLine
         session={session}
         selectedTurnId={resolvedSelectedTurn?.id ?? null}
-        onSelectTurn={(turnId) => {
-          setSelectedTurnId(turnId);
+        onSelectTurn={selectTurn}
+        onOpenGate={(turnId) => {
+          selectTurn(turnId);
+          handleOpenView('turn');
         }}
+        client={effectiveClient}
       />
 
       {/* Row 3: Plugin-driven view tabs (NEVER includes Retrospective) */}
