@@ -697,11 +697,13 @@ impl GlobalHub {
                 },
                 |s| s.cursor,
             );
-            if !self.tail && exceeds_cutoff(wm, start) {
+            // A tailing client skips the history of a store it first meets (start is its
+            // watermark), never what a store it follows again wrote while it was away.
+            if exceeds_cutoff(wm, start) {
                 send_close(ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
                 return false;
             }
-            if !self.tail && wm > start {
+            if wm > start {
                 let (mut cursor, f) = (start, EventFilter::default());
                 let scope = ReplayScope::Filtered(&f, is_global_stream_event);
                 if replay_pages(ws_tx, ev_store, scope, &mut cursor, Some(wm))
@@ -1544,6 +1546,58 @@ mod tests {
 
         drop(in_tx);
         within("the global stream to end", driver).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tailing_global_stream_replays_what_an_upgraded_store_wrote_before_it_reattached()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let workspaces = Arc::new(crate::workspace_stores::WorkspaceStores::new());
+        drop(workspaces.open(&ws).await?);
+        workspaces.evict(&ws).await;
+        let WorkspaceLookup::Open(read_only) = workspaces.lookup(&ws).await? else {
+            return Err("expected a read-only store".into());
+        };
+        let (bus_tx, _bus_rx) = mpsc::channel(8);
+        let mut hub = GlobalHub {
+            db: crate::db::DaemonDb::connect(&tmp.path().join("data")).await?,
+            workspaces: Arc::clone(&workspaces),
+            attention: Arc::default(),
+            since_seq: 0,
+            tail: true,
+            attached: HashMap::new(),
+            tx: bus_tx,
+            tasks: JoinSet::new(),
+        };
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let mut sink = ChannelSink(out_tx);
+        assert!(hub.sync(false, &mut sink).await);
+        drop(read_only);
+
+        // The first write upgrades the store; its event lands before the hub follows the new one.
+        let writable = workspaces.open(&ws).await?;
+        let written = writable
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                SessionId::new("ses_up"),
+                None,
+                SessionEvent::SessionPaused {
+                    reason: PauseReason::User,
+                },
+            ))
+            .await?;
+        assert!(hub.sync(false, &mut sink).await);
+        let Ok(Message::Text(txt)) = out_rx.try_recv() else {
+            return Err("the event written across the upgrade was lost".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<StoredEvent>(txt.as_str())?.seq,
+            written.seq
+        );
         Ok(())
     }
 }
