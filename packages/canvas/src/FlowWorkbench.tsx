@@ -20,6 +20,7 @@ import type {
   RecentlyDeletedItem,
   RunEvent,
   RunProjectFlowRequest,
+  SearchHit,
   Session,
   StartRunResponse,
 } from '@prometheon/contracts';
@@ -34,6 +35,7 @@ import {
   createTakeBackApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
+  createSearchApiClient,
   createSpec003ApiClient,
   createVersionsApiClient,
   extractConcurrencyConflict,
@@ -80,6 +82,8 @@ import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
+import { GlobalCommandPalette, useGlobalShortcuts } from './search/GlobalCommandPalette';
+import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -1192,6 +1196,58 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const effectiveOpenNewSessionModal =
     onOpenNewSessionModal ?? defaultOpenNewSessionModal;
 
+  // Cmd/Ctrl-K and `?` (SEARCH-04): the palette jumps where a screen's own control goes.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  useGlobalShortcuts(
+    () => { setPaletteOpen((was) => !was); },
+    () => { setShortcutsOpen(true); },
+  );
+  const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const paletteSearch = useCallback((q: string) => searchClient.search({ q }), [searchClient]);
+  const needsYou = useAttentionStore((state) => state.items);
+  const settingsSections = useMemo(
+    () => resolvedRegistry.listSettingsSections().filter((section) =>
+      section.isAvailable?.({ hasDaemon: workerClient != null, activeProjectId: activeBackendProjectId }) ?? true),
+    [resolvedRegistry, workerClient, activeBackendProjectId],
+  );
+  const openSearchHit = useCallback((hit: SearchHit): void => {
+    const { project_id: projectId, session_id: sessionId, turn_id: turnId } = hit.target;
+    const nav = useNavigationStore.getState();
+    switch (hit.kind) {
+      case 'project':
+      case 'document':
+        // A project's specifications are on its page; a session's documents in the session.
+        if (hit.kind === 'document' && sessionId != null) { openSession(sessionId, 'summary'); return; }
+        if (projectId != null) handleSelectWorkspaceProject(projectId);
+        return;
+      case 'session':
+      case 'chat':
+        if (sessionId != null) openSession(sessionId);
+        return;
+      case 'summary':
+        if (sessionId != null) openSession(sessionId, 'summary');
+        return;
+      case 'turn':
+        if (sessionId != null) { openSession(sessionId, 'turn'); nav.setActiveTurnId(turnId ?? null); }
+        return;
+      case 'card':
+        if (sessionId != null) openSession(sessionId, 'board');
+        return;
+      case 'flow':
+        if (hit.target.flow_id != null) handleSelectSavedFlow(hit.target.flow_id);
+        return;
+      case 'agent':
+        setActivePage('agents');
+        return;
+      case 'setting':
+        nav.openSettings(hit.target.setting_section ?? '');
+        return;
+      default:
+        hit.kind satisfies never;
+    }
+  }, [handleSelectSavedFlow, handleSelectWorkspaceProject, openSession, setActivePage]);
+
   const defaultRenderSessionWorkspace = useCallback(
     (session: Session): ReactElement => (
       <SessionWorkspace
@@ -1370,6 +1426,22 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(created.id, 'graph');
             }}
           />
+          <GlobalCommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            search={paletteSearch}
+            settingsSections={settingsSections}
+            needsYou={needsYou}
+            onGoTo={setActivePage}
+            onStartSession={effectiveOpenNewSessionModal}
+            onOpenSettings={(sectionId): void => { useNavigationStore.getState().openSettings(sectionId); }}
+            onOpenNeedsYou={(item): void => {
+              if (item.session_id.length === 0) { setActivePage('home'); return; }
+              openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
+            }}
+            onOpenHit={openSearchHit}
+          />
+          <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
           <VersionRecoveryOverlay
             entityKindLabel="flow" conflictState={flowConflict} onUpdateConflict={setFlowConflict}
             onKeepMine={async (s): Promise<void> => { if ((await saveCurrentFlow(s.conflict.current_revision)) !== null) setFlowConflict(null); }}

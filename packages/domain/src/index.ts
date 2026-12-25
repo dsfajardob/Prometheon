@@ -11,6 +11,7 @@ export * from './apiClient';
 export * from './eventStreamClient';
 export * from './attentionApiClient';
 export * from './attentionStore';
+export * from './searchApiClient';
 export * from './watchWallStore';
 export * from './agentFormRules';
 export * from './spec002ApiClient';
