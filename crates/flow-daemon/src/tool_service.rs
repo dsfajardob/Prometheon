@@ -28,11 +28,11 @@ use flow_contracts::{
     AgentId, AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs,
     AskUserToolInput, AssetKind, AssetStore, Blake3Hash, CardId, DashboardPointRecord,
     FlowAgentBindingDef, FlowConfigFile, FlowGraph, GetArtifactToolArgs, NodeId, NodeKind,
-    OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome,
-    QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs, RunId, RunTicket,
-    SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd, SubAgentStart,
-    SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord, ToolGrantSet,
-    TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
+    OpenContextToolArgs, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
+    PluginToolOutcome, QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs,
+    RunId, RunTicket, SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd,
+    SubAgentStart, SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord,
+    ToolGrantSet, TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
@@ -873,9 +873,21 @@ impl AgentToolService {
                 Err(reply) => reply,
             },
             AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
+            AgentToolName::OpenContext => match parse::<OpenContextToolArgs>(args) {
+                Ok(args) => match crate::context_files::open_context(&store, args).await {
+                    Ok(text) => reply(
+                        &AgentToolResult::Answer {
+                            text,
+                            conversation_id: None,
+                        },
+                        false,
+                    ),
+                    Err(err) => refused(format!("The context could not be read: {err}")),
+                },
+                Err(reply) => reply,
+            },
             AgentToolName::StateGet
             | AgentToolName::StateSet
-            | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
             | AgentToolName::CoordinatorCommand => {

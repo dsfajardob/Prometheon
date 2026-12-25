@@ -181,9 +181,14 @@ fn tool_def(tool: AgentToolName) -> Value {
             }),
             json!(["name", "value"]),
         ),
+        AgentToolName::OpenContext => (
+            "Read the project's context: with no name, the list of its context files and specifications; with a name, that file's text or that specification."
+                .to_owned(),
+            json!({ "name": string }),
+            json!([]),
+        ),
         AgentToolName::StateGet
         | AgentToolName::StateSet
-        | AgentToolName::OpenContext
         | AgentToolName::HostModuleTool
         | AgentToolName::PluginTool
         | AgentToolName::CoordinatorCommand => (
