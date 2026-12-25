@@ -407,6 +407,38 @@ async fn held_at_a(d: &RunningDaemon, ws: &TempDir) -> TestResult<(String, Value
     Ok((sid, held[0]["breakpoint_id"].clone()))
 }
 
+/// A node held at a breakpoint waits for the person: the session tree counts it on the
+/// session's row and in the tree's total, and stops once the hold is decided and the session
+/// ends.
+#[tokio::test]
+async fn a_held_breakpoint_counts_as_waiting_in_the_session_tree() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(&data, &bin).await?;
+    let (sid, id) = held_at_a(&d, &ws).await?;
+    let uri = format!("/api/sessions/{sid}");
+    let waiting = |tree: &Value| {
+        let row = (tree["rows"].as_array().into_iter().flatten()).find(|r| r["session_id"] == sid);
+        (
+            row.map(|r| r["waiting_count"].clone()),
+            tree["waiting_count"].clone(),
+        )
+    };
+    let (status, tree) = call(&d, Method::GET, &format!("{uri}/tree"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{tree}");
+    assert_eq!(waiting(&tree), (Some(json!(1)), json!(1)), "{tree}");
+    let resolve = format!(
+        "{uri}/breakpoints/{}/resolve",
+        id.as_str().unwrap_or_default()
+    );
+    let (status, _) = call(&d, Method::POST, &resolve, json!({"action": "run"})).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    until(&d, &uri, ended).await?;
+    let (_, tree) = call(&d, Method::GET, &format!("{uri}/tree"), Value::Null).await?;
+    assert_eq!(waiting(&tree), (Some(json!(0)), json!(0)), "{tree}");
+    d.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn removing_the_breakpoint_of_a_paused_hold_closes_it() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
