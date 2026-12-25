@@ -27,6 +27,9 @@ import type {
   CardTimelineResponse,
   DiffFileStatus,
   SessionSummaryReport,
+  ShareableReportPart,
+  ShareableReportPreview,
+  ShareableReportRequest,
   SessionSummaryResponse,
   SummaryCardLine,
   NodeRunStatus,
@@ -487,6 +490,10 @@ export interface Spec003ApiClient {
   getSessionTestResults?: ((sessionId: SessionId) => Promise<TestResultsResponse>) | undefined;
   /** The session as one redacted zip (`POST /api/sessions/{id}/export`): no home path, environment value or key. */
   exportSession?: ((sessionId: SessionId) => Promise<Blob>) | undefined;
+  /** What each part of the shareable report holds (`POST /api/sessions/{id}/shareable-report/preview`). */
+  previewShareableReport?: (sessionId: SessionId) => Promise<ShareableReportPreview>;
+  /** Writes the one-file HTML report into the workspace and returns it (`POST /api/sessions/{id}/shareable-report`). */
+  writeShareableReport?: (sessionId: SessionId, request: ShareableReportRequest) => Promise<Blob>;
   listPreviews?: ((query?: PreviewListQuery) => Promise<PreviewInstance[]>) | undefined;
   startPreview?: ((request: StartPreviewRequest) => Promise<PreviewInstance>) | undefined;
   openPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
@@ -2436,6 +2443,18 @@ function parseSummaryCard(rec: Record<string, unknown>, at: string): SummaryCard
   };
 }
 
+const REPORT_PARTS: Readonly<Record<ShareableReportPart, true>> = { summary: true, documents: true, diffs: true, timeline: true, replay: true, screenshots: true };
+
+/** The answer to `POST /api/sessions/{id}/shareable-report/preview`; a part this client does not know is left out. */
+export function parseShareableReportPreview(value: unknown, field: string = 'ShareableReportPreview'): ShareableReportPreview {
+  const sections = expectArray(expectRecord(value, field)['sections'], `${field}.sections`).flatMap((item, i) => {
+    const rec = expectRecord(item, `${field}.sections[${String(i)}]`);
+    const part = Object.keys(REPORT_PARTS).find((k): k is ShareableReportPart => k === rec['part']);
+    return part === undefined ? [] : [{ part, items: expectNumber(rec['items'], 'section.items'), bytes: expectNumber(rec['bytes'], 'section.bytes') }];
+  });
+  return { sections };
+}
+
 /** The answer to `GET /api/sessions/{id}/summary`. */
 export function parseSessionSummaryResponse(value: unknown, field: string = 'SessionSummaryResponse'): SessionSummaryResponse {
   const top = expectRecord(value, field);
@@ -3186,6 +3205,18 @@ export function createSpec003ApiClient(
     async exportSession(sessionId: SessionId): Promise<Blob> {
       const res = await fetch(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/export`, { method: 'POST' });
       if (!res.ok) throw new Spec002ApiError(res.status, `The session could not be exported (HTTP ${String(res.status)})`, []);
+      return res.blob();
+    },
+
+    previewShareableReport(sessionId: SessionId): Promise<ShareableReportPreview> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/shareable-report/preview`, { method: 'POST' }, (raw) => parseShareableReportPreview(raw));
+    },
+
+    async writeShareableReport(sessionId: SessionId, request: ShareableReportRequest): Promise<Blob> {
+      const res = await fetch(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/shareable-report`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+      });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The report could not be made (HTTP ${String(res.status)})`, []);
       return res.blob();
     },
 
