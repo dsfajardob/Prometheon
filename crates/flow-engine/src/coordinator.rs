@@ -1094,7 +1094,8 @@ impl FlowCoordinator {
                             start.cancel.clone(),
                             exec_step.prev_clean_snapshot,
                         )
-                        .with_workspace_inputs(exec_step.workspace_inputs);
+                        .with_workspace_inputs(exec_step.workspace_inputs)
+                        .with_given(topology.given.clone());
 
                         let spawn_params = ExecutorSpawnParams {
                             executor,
@@ -1715,6 +1716,8 @@ struct GraphTopology {
     /// For each loop controller node, the set of nodes reachable from its `continue` port via `Forward` edges.
     loop_body_nodes: BTreeMap<NodeId, BTreeSet<NodeId>>,
     all_edge_ids: Vec<String>,
+    /// The values the session was given (`given.<name>`), read by every condition of the run.
+    given: BTreeMap<String, String>,
 }
 
 impl GraphTopology {
@@ -1789,6 +1792,9 @@ impl GraphTopology {
             loop_policies,
             loop_body_nodes,
             all_edge_ids,
+            given: (graph.ui_meta.as_ref())
+                .and_then(|m| m.given.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -2182,6 +2188,7 @@ impl SchedulerState {
         now: Instant,
     ) -> ScheduledStep {
         let feedback_inputs = self.collect_loopback_inputs(topology, node_id);
+        let held_back = self.held_back_loopbacks(topology, node_id);
         self.mark_loopback_inputs_consumed(topology, node_id);
 
         let loop_state = self.loop_states.get(node_id).cloned().unwrap_or_default();
@@ -2228,8 +2235,23 @@ impl SchedulerState {
                 &eval_outputs,
                 &feedback_value,
                 &checkers,
+                &topology.given,
             );
             (feedback_value, break_reason)
+        };
+        // No conditional loop-back held this round: the loop ends as met and hands on what they
+        // would have carried, unless a limit that rolls the round back broke it.
+        let (feedback_value, break_reason) = match held_back {
+            Some(carried) => {
+                let keep = break_reason.as_ref().is_some_and(|r| {
+                    break_reason_requires_rollback(r)
+                        || matches!(r, BreakReason::DataConditionMet { .. })
+                });
+                let met = Some(BreakReason::DataConditionMet { predicate_index: 0 });
+                let value = select_loop_feedback_value(&carried, &loop_state.entry_value);
+                (value, if keep { break_reason } else { met })
+            }
+            None => (feedback_value, break_reason),
         };
 
         match break_reason {
@@ -2755,6 +2777,33 @@ impl SchedulerState {
         inputs
     }
 
+    /// What a loop's loop-backs would have carried, by target port, when at least one of them
+    /// asks a condition and every one delivered nothing this round.
+    fn held_back_loopbacks(
+        &self,
+        topology: &GraphTopology,
+        loop_id: &NodeId,
+    ) -> Option<BTreeMap<PortId, FlowValue>> {
+        let edges = (topology.loopback_in_edges.get(loop_id)).map_or(&[][..], Vec::as_slice);
+        let asks = (edges.iter()).any(|e| e.when.as_deref().is_some_and(|w| !w.trim().is_empty()));
+        let none_delivered = edges.iter().all(|e| match self.edge_deliveries.get(&e.id) {
+            Some(EdgeDelivery::Ready { value, .. }) => value.is_skip(),
+            Some(EdgeDelivery::Pending | EdgeDelivery::LoopDormantSkip) | None => false,
+        });
+        (asks && none_delivered).then(|| {
+            (edges.iter())
+                .filter_map(|e| {
+                    let value = self
+                        .snapshots
+                        .get(&e.source_node)?
+                        .outputs
+                        .get(&e.source_port)?;
+                    (!value.is_skip()).then(|| (e.target_port.clone(), value.clone()))
+                })
+                .collect()
+        })
+    }
+
     fn collect_checker_feedback<'a>(
         &'a self,
         topology: &'a GraphTopology,
@@ -2854,11 +2903,12 @@ impl SchedulerState {
         outputs: &BTreeMap<PortId, FlowValue>,
     ) {
         let iteration = self.snapshots.get(node_id).map_or(0, |s| s.iteration);
+        let given = &topology.given;
         if let Some(fwd_edges) = topology.forward_out_edges.get(node_id) {
-            self.publish_edge_group(fwd_edges, node_id, iteration, outputs);
+            self.publish_edge_group(fwd_edges, node_id, iteration, outputs, given);
         }
         if let Some(back_edges) = topology.loopback_out_edges.get(node_id) {
-            self.publish_edge_group(back_edges, node_id, iteration, outputs);
+            self.publish_edge_group(back_edges, node_id, iteration, outputs, given);
         }
     }
 
@@ -2868,6 +2918,7 @@ impl SchedulerState {
         node_id: &NodeId,
         iteration: u32,
         outputs: &BTreeMap<PortId, FlowValue>,
+        given: &BTreeMap<String, String>,
     ) {
         let mut any_conditional_matched = false;
         let mut matched_flags = Vec::with_capacity(edges.len());
@@ -2882,12 +2933,15 @@ impl SchedulerState {
             let matched = if port_val.is_skip() {
                 false
             } else if let Some(expr_raw) = when_expr {
-                let eval_ctx = crate::expr::build_eval_context(
-                    port_val,
-                    Some(outputs),
-                    None,
-                    iteration,
-                    Some(node_id),
+                let eval_ctx = with_given(
+                    crate::expr::build_eval_context(
+                        port_val,
+                        Some(outputs),
+                        None,
+                        iteration,
+                        Some(node_id),
+                    ),
+                    given,
                 );
                 let ok = crate::expr::eval_when(expr_raw, &eval_ctx).unwrap_or(false);
                 if ok {
@@ -3171,31 +3225,49 @@ fn evaluate_loop_exit_when(
     eval_outputs: &BTreeMap<PortId, FlowValue>,
     feedback_value: &FlowValue,
     checkers: &[CheckerFeedback<'_>],
+    given: &BTreeMap<String, String>,
 ) -> bool {
     if checkers.len() >= 2 {
         return checkers.iter().all(|checker| {
             let c_outputs = checker_eval_outputs(checker);
             let c_feedback = select_loop_feedback_value(&checker.delivered, &FlowValue::Skip);
             let primary = select_loop_eval_primary(&c_outputs, &c_feedback);
-            let eval_ctx = crate::expr::build_eval_context(
-                &primary,
-                Some(&c_outputs),
-                None,
-                iteration,
-                Some(loop_id),
+            let eval_ctx = with_given(
+                crate::expr::build_eval_context(
+                    &primary,
+                    Some(&c_outputs),
+                    None,
+                    iteration,
+                    Some(loop_id),
+                ),
+                given,
             );
             crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
         });
     }
     let primary = select_loop_eval_primary(eval_outputs, feedback_value);
-    let eval_ctx = crate::expr::build_eval_context(
-        &primary,
-        Some(eval_outputs),
-        None,
-        iteration,
-        Some(loop_id),
+    let eval_ctx = with_given(
+        crate::expr::build_eval_context(
+            &primary,
+            Some(eval_outputs),
+            None,
+            iteration,
+            Some(loop_id),
+        ),
+        given,
     );
     crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
+}
+
+/// A condition's context with the values the session was given, read as `given.<name>`.
+fn with_given(mut ctx: serde_json::Value, given: &BTreeMap<String, String>) -> serde_json::Value {
+    if let Some(map) = ctx.as_object_mut() {
+        map.insert(
+            flow_contracts::GIVEN_ROOT.to_owned(),
+            serde_json::json!(given),
+        );
+    }
+    ctx
 }
 
 fn evaluate_loop_round_break(
@@ -3205,6 +3277,7 @@ fn evaluate_loop_round_break(
     eval_outputs: &BTreeMap<PortId, FlowValue>,
     feedback_value: &FlowValue,
     checkers: &[CheckerFeedback<'_>],
+    given: &BTreeMap<String, String>,
 ) -> Option<BreakReason> {
     let exit_when = policy
         .exit_when
@@ -3236,6 +3309,7 @@ fn evaluate_loop_round_break(
                 eval_outputs,
                 feedback_value,
                 checkers,
+                given,
             )
         {
             return Some(BreakReason::DataConditionMet { predicate_index: 0 });
@@ -3256,6 +3330,7 @@ fn evaluate_loop_round_break(
             eval_outputs,
             feedback_value,
             checkers,
+            given,
         )
     });
     if exit_when_matched && !matches!(break_reason, Some(BreakReason::DataConditionMet { .. })) {
@@ -6446,6 +6521,188 @@ mod tests {
                 .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
+        Ok(())
+    }
+
+    /// A loop whose loop-back asks a condition ends as met in the first round that holds it
+    /// back, in round 1 or in round 2, and hands on that round's answer, not the loop's input.
+    #[tokio::test]
+    async fn a_loop_ends_as_met_in_the_round_its_conditional_loop_back_holds_back() -> TestResult {
+        for open_rounds in [0_usize, 1] {
+            let tmp = TempDir::new()?;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+                let round = calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::fs::write(&req.log_file, "ok\n").await?;
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: Some(json!({ "open": round < open_rounds, "round": round })),
+                        stdout_text: "ok".to_owned(),
+                        captured_files: Vec::new(),
+                    })
+                }
+            }));
+            let coordinator = FlowCoordinator::new(
+                CoordinatorConfig::default(),
+                CoordinatorServices {
+                    worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                    asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                    harness_adapter: harness,
+                    event_sink: Arc::new(NoopEventSink),
+                },
+            );
+            let policy = LoopPolicy {
+                max_iterations: nz(4),
+                max_duration_ms: None,
+                max_loop_tokens: None,
+                max_run_tokens: None,
+                break_on_quota_warning: false,
+                until_data: Vec::new(),
+                exit_when: None,
+            };
+            let mut back = make_edge(
+                "e_back",
+                "step_a",
+                ports::HARNESS_OUT_RESULT,
+                "loop_ctrl",
+                ports::LOOP_FEEDBACK,
+                EdgeKind::LoopBack,
+            );
+            back.when = Some("output.open == true".to_owned());
+            let graph = FlowGraph {
+                id: FlowId::from("conditional-loop-back"),
+                name: "Conditional loop-back".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node("start", NodeKind::Start {}),
+                    make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                    make_harness("step_a"),
+                    make_harness("after_loop"),
+                ],
+                edges: vec![
+                    make_edge(
+                        "e_in",
+                        "start",
+                        ports::START_OUT,
+                        "loop_ctrl",
+                        ports::LOOP_IN,
+                        EdgeKind::Forward,
+                    ),
+                    make_edge(
+                        "e_cont",
+                        "loop_ctrl",
+                        ports::LOOP_CONTINUE,
+                        "step_a",
+                        ports::HARNESS_IN_FEEDBACK,
+                        EdgeKind::Forward,
+                    ),
+                    back,
+                    make_edge(
+                        "e_exit",
+                        "loop_ctrl",
+                        ports::LOOP_EXIT,
+                        "after_loop",
+                        ports::HARNESS_IN_FEEDBACK,
+                        EdgeKind::Forward,
+                    ),
+                ],
+                ui_meta: None,
+            };
+            let run = RunId::from("run-conditional-loop-back");
+            let (ws, cancel) = (WorkspacePaths::of(tmp.path()), CancellationToken::new());
+            let report = coordinator.execute_flow(run, ws, graph, cancel).await?;
+            assert_eq!(report.status, RunStatus::Succeeded);
+            let node = |id: &str| report.nodes.get(&NodeId::from(id)).ok_or("missing node");
+            let (looped, step_a) = (node("loop_ctrl")?, node("step_a")?);
+            let rounds = u32::try_from(open_rounds + 1)?;
+            assert_eq!((looped.iteration, step_a.iteration), (rounds, rounds));
+            assert_eq!(
+                looped.break_reason,
+                Some(BreakReason::DataConditionMet { predicate_index: 0 })
+            );
+            let port = |p: &str| PortId::from(p);
+            assert_eq!(
+                looped.outputs.get(&port(ports::LOOP_EXIT)),
+                step_a.outputs.get(&port(ports::HARNESS_OUT_RESULT))
+            );
+            assert_eq!(node("after_loop")?.status, NodeRunStatus::Succeeded);
+        }
+        Ok(())
+    }
+
+    /// What the session was given reaches every node's request and every condition's context.
+    #[tokio::test]
+    async fn the_values_a_session_was_given_reach_each_node_and_each_condition() -> TestResult {
+        let given = BTreeMap::from([("way".to_owned(), "picture".to_owned())]);
+        let answer = FlowValue::Json(json!({ "open": true }));
+        let edge_ctx = with_given(
+            crate::expr::build_eval_context(&answer, None, None, 1, None),
+            &given,
+        );
+        assert_eq!(
+            edge_ctx[flow_contracts::GIVEN_ROOT],
+            json!({ "way": "picture" })
+        );
+        assert_eq!(edge_ctx["output"], json!({ "open": true }));
+
+        struct GivenProbe(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+        #[async_trait]
+        impl NodeExecutor for GivenProbe {
+            async fn execute(
+                &self,
+                req: NodeExecutionRequest,
+            ) -> ContractResult<NodeExecutionResult> {
+                self.0.lock().await.push(req.given);
+                Ok(NodeExecutionResult::default())
+            }
+        }
+        let tmp = TempDir::new()?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let probe: Arc<dyn NodeExecutor> = Arc::new(GivenProbe(Arc::clone(&seen)));
+        let no_agent = Arc::new(ScriptedHarnessAdapter::new(|_, _, _| async {
+            Err(ContractError::Other("no agent runs here".to_owned()))
+        }));
+        let coordinator = FlowCoordinator::with_custom_executors(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: no_agent,
+                event_sink: Arc::new(NoopEventSink),
+            },
+            |registry, _| {
+                registry.register(crate::executors::NodeKindKey::Agent, probe);
+            },
+        );
+        let graph = FlowGraph {
+            id: FlowId::from("given"),
+            name: "Given".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("start", NodeKind::Start {}),
+                make_harness("maker"),
+            ],
+            edges: vec![make_edge(
+                "e_in",
+                "start",
+                ports::START_OUT,
+                "maker",
+                ports::HARNESS_IN_FEEDBACK,
+                EdgeKind::Forward,
+            )],
+            ui_meta: Some(flow_contracts::FlowGraphUiMeta {
+                given: Some(given.clone()),
+                ..Default::default()
+            }),
+        };
+        let (ws, cancel) = (WorkspacePaths::of(tmp.path()), CancellationToken::new());
+        let report =
+            (coordinator.execute_flow(RunId::from("run-given"), ws, graph, cancel)).await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(*seen.lock().await, vec![given]);
         Ok(())
     }
 

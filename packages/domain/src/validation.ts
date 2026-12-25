@@ -586,6 +586,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   const nodeKindForTurn = (n: FlowNode, tid: StepId): OutputKind => {
     const tk = n.ui_meta?.turn_tasks?.find((t) => t.turn_id === tid)?.output_kind;
     if (tk != null) return tk;
+    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind;
     if (!('Agent' in n.kind)) return 'Any';
     const ro = n.kind.Agent.required_output;
     if (ro != null && ro !== 'Any') return ro;
@@ -603,7 +604,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;
-    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
+    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
     if (active.length > 0 && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
   }
 
@@ -632,11 +633,14 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (e.fan_out === true && !((dt === undefined || dt === 'Json' || dt === 'Any') && src !== undefined && produces(src, 'Cards'))) push('error', 'invalid_fan_out_source', `Fan-out edge "${e.id}" requires a Cards source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
     if (e.when != null && hasVerdict(e.when) && !((dt === undefined || dt === 'Json' || dt === 'Text' || dt === 'Any') && src !== undefined && produces(src, 'Verdict'))) push('error', 'invalid_verdict_source', `Verdict condition on edge "${e.id}" requires a Verdict source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
   }
+  // A condition inside a loop needs no default: what it holds back ends the round.
+  const loops = graph.nodes.filter((n) => 'LoopController' in n.kind).map((n) => new Set(loopMembers(n)));
+  const inLoop = (e: FlowEdge): boolean => loops.some((m) => m.has(e.source_node) && m.has(e.target_node));
   for (const n of graph.nodes) {
     const t = n.ui_meta?.turn_id ?? null;
     const fwd = graph.edges.filter((e) => e.source_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation');
     const conds = fwd.map((e) => e.when?.trim() ?? '').filter(Boolean);
-    if (conds.length > 0 && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
+    if (fwd.some((e) => (e.when?.trim() ?? '') !== '' && !inLoop(e)) && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
     if ('Router' in n.kind) {
       const routes = n.kind.Router.routes ?? [];
       const whens = routes.map((r) => r.when?.trim() ?? '').filter(Boolean);
