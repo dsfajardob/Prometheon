@@ -211,6 +211,14 @@ async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult
         snapshot.flow_settings.get("max_rounds").map(String::as_str),
         Some("3")
     );
+    let setting = |name: &str| snapshot.flow_settings.get(name).map(String::as_str);
+    assert_eq!(
+        setting("repeat"),
+        Some(r#"{"mode":{"kind":"rounds","count":3}}"#)
+    );
+    // The launch named no commit author: the session's default, as its own field holds.
+    assert_eq!(setting("commit_author"), Some(r#""KeepAgentName""#));
+    assert_eq!(setting("delivery"), Some(r#""AfterEachRoundIntegration""#));
 
     let uri = format!(
         "/api/sessions/compare?left={}&right={}",

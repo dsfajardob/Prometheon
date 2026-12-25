@@ -1818,11 +1818,12 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    let delivery_policy = req.delivery_policy.unwrap_or_default();
+    let commit_author_mode = req.commit_author_mode.unwrap_or_default();
     let settings_snapshot = match &launch_snapshot {
         Some(snap) => {
-            let delivery = req.delivery_policy.unwrap_or_default();
-            let author = req.commit_author_mode.unwrap_or_default();
-            Some(launch_settings(&state, &store, &project_id, snap, &delivery, &author).await?)
+            let choices = (&delivery_policy, &commit_author_mode);
+            launch_settings(&state, &store, &project_id, snap, choices).await?
         }
         None => None,
     };
@@ -1879,8 +1880,8 @@ pub(crate) async fn create_session_as(
         yolo_enabled: req.yolo_enabled && yolo_in_force(&yolo).is_some(),
         delivered_round: 0,
         current_round: 1,
-        delivery_policy: req.delivery_policy.unwrap_or_default(),
-        commit_author_mode: req.commit_author_mode.unwrap_or_default(),
+        delivery_policy,
+        commit_author_mode,
         active_turn_id: None,
         linked_run_id: None,
         spec_id: pinned_spec_id,
@@ -1994,9 +1995,11 @@ async fn launch_settings(
     store: &WorkspaceStore,
     project_id: &ProjectId,
     launch: &SessionLaunchSnapshot,
-    delivery: &flow_contracts::DeliveryPolicy,
-    commit_author: &flow_contracts::CommitAuthorMode,
-) -> Result<flow_contracts::SessionSettingsSnapshot, Spec002ApiError> {
+    (delivery, commit_author): (
+        &flow_contracts::DeliveryPolicy,
+        &flow_contracts::CommitAuthorMode,
+    ),
+) -> Result<Option<flow_contracts::SessionSettingsSnapshot>, Spec002ApiError> {
     let mut agents = state.db.list_agents().await?;
     agents.extend(store.db().list_project_agents(project_id).await?);
     let bindings = store.db().get_project_flow_bindings(project_id).await?;

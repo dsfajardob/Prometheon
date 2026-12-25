@@ -4,8 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use std::num::NonZeroU32;
-
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CommitAuthorMode,
     CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, NodeKind,
@@ -279,46 +277,40 @@ pub fn settings_snapshot(
     launch: &SessionLaunchSnapshot,
     agents: &[AgentProfile],
     choices: &LaunchChoices<'_>,
-) -> SessionSettingsSnapshot {
+) -> Option<SessionSettingsSnapshot> {
+    // The run's own map: a later profile of one id (the project's) wins over an earlier one.
+    let by_id: BTreeMap<&AgentId, &AgentProfile> = agents.iter().map(|a| (&a.id, a)).collect();
+    // A graph the run path could not build names no settings: the snapshot is left out, so a
+    // comparison says the settings are not known rather than that none differ.
+    let mut graph = crate::session_engine::run_graph::session_run_graph(launch).ok()?;
+    let changes = launch.node_overrides.as_deref().unwrap_or_default();
+    crate::session_engine::slice_compiler::apply_session_overrides(&mut graph.nodes, changes)
+        .ok()?;
+    crate::project_rules::apply_slot_assignments(&mut graph, choices.bindings);
     let mut snapshot_agents = Vec::new();
-    if let Ok(mut graph) = crate::session_engine::run_graph::session_run_graph(launch) {
-        let changes = launch.node_overrides.as_deref().unwrap_or_default();
-        let laid = crate::session_engine::slice_compiler::apply_session_overrides(
-            &mut graph.nodes,
-            changes,
-        );
-        if laid.is_ok() {
-            crate::project_rules::apply_slot_assignments(&mut graph, choices.bindings);
-            for node in &graph.nodes {
-                let NodeKind::Agent {
-                    agent_id,
-                    overrides,
-                    ..
-                } = &node.kind
-                else {
-                    continue;
-                };
-                snapshot_agents.push(agent_settings(
-                    node,
-                    agent_id.as_ref(),
-                    overrides.as_ref(),
-                    agents,
-                ));
-            }
-        }
+    for node in &graph.nodes {
+        let NodeKind::Agent {
+            agent_id,
+            overrides,
+            ..
+        } = &node.kind
+        else {
+            continue;
+        };
+        let profile = agent_id.as_ref().and_then(|id| by_id.get(id).copied());
+        snapshot_agents.push(agent_settings(
+            node,
+            agent_id.as_ref(),
+            overrides.as_ref(),
+            profile,
+        ));
     }
     let flow = &launch.flow;
-    let flow_rounds = flow.settings.as_ref().and_then(|s| s.max_rounds);
-    let repeat = crate::session_engine::rounds::resolved_repeat(
-        flow.repeat.as_ref(),
+    let (repeat, max_rounds) = crate::session_engine::rounds::planned_rounds(
+        flow,
+        launch.max_rounds,
         launch.repeat.as_ref(),
     );
-    let max_rounds = repeat
-        .map(crate::session_engine::rounds::round_plan)
-        .map_or(
-            launch.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN),
-            |plan| plan.max_rounds,
-        );
     let mut flow_settings = BTreeMap::new();
     let mut put = |name: &str, value: Option<String>| {
         if let Some(v) = value {
@@ -346,11 +338,11 @@ pub fn settings_snapshot(
     );
     put("delivery", value_text(choices.delivery));
     put("commit_author", value_text(choices.commit_author));
-    SessionSettingsSnapshot {
+    Some(SessionSettingsSnapshot {
         agents: snapshot_agents,
         flow_settings,
         taken_at_utc_ms: launch.launched_at_utc_ms,
-    }
+    })
 }
 
 /// One agent node of the graph a session runs, resolved as its run resolves it.
@@ -358,9 +350,8 @@ fn agent_settings(
     node: &FlowNode,
     agent_id: Option<&AgentId>,
     overrides: Option<&AgentOverride>,
-    agents: &[AgentProfile],
+    profile: Option<&AgentProfile>,
 ) -> AgentSettingsSnapshot {
-    let profile = agent_id.and_then(|id| agents.iter().find(|a| &a.id == id));
     let label = if node.label.trim().is_empty() {
         profile.map_or_else(|| node.id.as_str().to_owned(), |p| p.name.clone())
     } else {
