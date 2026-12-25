@@ -11,7 +11,8 @@
 //!
 //! The zip holds `session.json` (the redacted session and a manifest of what was left out),
 //! `events.jsonl` (the session's stored events in order, chat and consult events included),
-//! `artifacts/` (the session's stored artifacts, text ones redacted) and, per linked folder,
+//! `artifacts/` (the session's stored artifacts, redacted whenever their bytes read as text,
+//! whatever their mime: [`artifact_body`]) and, per linked folder,
 //! `bundles/<folder>.bundle` when a scoped bundle can be written (`flow_git_cas::export_bundle`).
 //! Home folders, the values of the daemon's environment (held in memory for this request only)
 //! and key-shaped values are removed from every text (`flow_engine::sanitize`).
@@ -211,7 +212,7 @@ async fn session_events(
     Ok(((out, count), false))
 }
 
-/// Copies the session's artifacts, redacting text ones, up to [`MAX_ARTIFACT_BYTES`].
+/// Copies the session's artifacts, each through [`artifact_body`], up to [`MAX_ARTIFACT_BYTES`].
 async fn add_artifacts(
     zip: &mut zip::ZipWriter,
     store: &WorkspaceStore,
@@ -237,15 +238,13 @@ async fn add_artifacts(
             skipped.push(skip("The artifact's stored content could not be read."));
             continue;
         };
-        let (body, redacted) =
-            match is_text_mime(&record.mime).then(|| String::from_utf8(bytes.clone())) {
-                Some(Ok(text)) => {
-                    let clean = redact_text(&text, ctx);
-                    let changed = clean != text;
-                    (clean.into_owned().into_bytes(), changed)
-                }
-                Some(Err(_)) | None => (bytes, false),
-            };
+        let (body, redacted) = match artifact_body(bytes, &record.mime, ctx) {
+            Ok(kept) => kept,
+            Err(reason) => {
+                skipped.push(skip(reason));
+                continue;
+            }
+        };
         total = total.saturating_add(record.size_bytes);
         let path = format!(
             "artifacts/{}-{}",
@@ -277,6 +276,38 @@ async fn artifact_bytes(store: &WorkspaceStore, record: &ArtifactRecord) -> Opti
         tokio::fs::read(path).await.ok()
     } else {
         Some(stored.content_text.into_bytes())
+    }
+}
+
+/// What the zip holds for an artifact's stored bytes, and whether the redaction changed them,
+/// whatever the mime says (a chat attachment of an unknown kind is `application/octet-stream`).
+/// Bytes that read as UTF-8 are redacted. Other bytes are read lossily: when nothing is found to
+/// remove they are kept as stored; else they go as the redacted text when they look like text (a
+/// text mime, or no NUL byte), and a binary is left out with the reason, never mangled.
+fn artifact_body(
+    bytes: Vec<u8>,
+    mime: &str,
+    ctx: &RedactionContext<'_>,
+) -> Result<(Vec<u8>, bool), &'static str> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => {
+            let clean = redact_text(&text, ctx);
+            let changed = clean != text;
+            return Ok((clean.into_owned().into_bytes(), changed));
+        }
+        Err(not_utf8) => not_utf8.into_bytes(),
+    };
+    let cleaned = {
+        let lossy = String::from_utf8_lossy(&bytes);
+        let clean = redact_text(&lossy, ctx);
+        (clean != lossy).then(|| clean.into_owned())
+    };
+    match cleaned {
+        None => Ok((bytes, false)),
+        Some(clean) if is_text_mime(mime) || !bytes.contains(&0) => Ok((clean.into_bytes(), true)),
+        Some(_) => Err(
+            "The artifact is binary and holds a home folder, an environment value or a key-shaped value.",
+        ),
     }
 }
 

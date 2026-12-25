@@ -21,7 +21,10 @@ use flow_contracts::{
     TestResultsResponse, TestRunReport, TurnId, generate_prefixed_ulid, is_safe_relative_path,
     now_utc_ms,
 };
-use flow_engine::test_results::{compute_test_delta, parse_test_output};
+use flow_engine::{
+    mask_secrets,
+    test_results::{compute_test_delta, parse_test_output},
+};
 use sqlx::{Row, sqlite::SqliteRow};
 use tokio::io::AsyncReadExt;
 
@@ -251,14 +254,24 @@ async fn execute_and_persist(
         None => None,
     };
     let raw_text = String::from_utf8_lossy(&raw_bytes);
-    let parsed = parse_test_output(xml.as_deref(), &raw_text, exit);
+    let mut parsed = parse_test_output(xml.as_deref(), &raw_text, exit);
+    // Nothing of the check's output is stored or served unmasked (the log, its preview, the
+    // test names and messages), as every other stored run text.
+    for entry in &mut parsed.entries {
+        entry.name = mask_secrets(&entry.name).into_owned();
+        entry.message = entry
+            .message
+            .as_deref()
+            .map(|m| mask_secrets(m).into_owned());
+    }
     let trs_id = generate_prefixed_ulid("trs");
     let (raw_hash, raw_preview) = if !parsed.parsed && !raw_bytes.is_empty() {
+        let masked = mask_secrets(&raw_text);
         let h = ctx
             .store
             .asset_store()
             .put_bytes(
-                &raw_bytes,
+                masked.as_bytes(),
                 &format!("{trs_id}.log"),
                 AssetKind::Log,
                 "text/plain",
@@ -268,7 +281,7 @@ async fn execute_and_persist(
             .inspect_err(|err| tracing::warn!(error = %err, %trs_id, "CAS offload failed"))
             .ok()
             .map(|a| a.hash);
-        (h, truncate_utf8(&raw_text, MAX_PREVIEW_BYTES).to_owned())
+        (h, truncate_utf8(&masked, MAX_PREVIEW_BYTES).to_owned())
     } else {
         (None, String::new())
     };
@@ -750,6 +763,93 @@ mod tests {
             assert_eq!(runs[2].iteration, 1);
             assert_eq!(runs[2].runner_format, Some(TestRunnerFormat::CargoTest));
             assert!(runs[2].parsed && !runs[2].passed && runs[2].passed_count == 2);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_key_in_check_output_is_masked_in_stored_rows_and_the_cas_log() -> TestResult {
+            let tmp = TempDir::new()?;
+            let ws = std::fs::canonicalize(tmp.path())?;
+            // The key is put together by the shell, so the stored command never holds it.
+            let key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
+            let junit = concat!(
+                "k=sk-proj-; mkdir -p reports && cat > reports/junit.xml <<EOF\n",
+                "<testsuite tests=\"1\"><testcase classname=\"auth\" ",
+                "name=\"uses ${k}abcdefghijklmnopqrstuvwxyz0123456789\">",
+                "<failure message=\"saw ${k}abcdefghijklmnopqrstuvwxyz0123456789\"/>",
+                "</testcase></testsuite>\nEOF\nexit 1"
+            );
+            let folder = |cmd| {
+                let junit_path = (cmd == junit).then_some("reports/junit.xml");
+                mk_folder(
+                    "fld_1",
+                    &ws,
+                    FolderAccessMode::ReadWrite,
+                    Some(cmd),
+                    junit_path,
+                )
+            };
+            let (store, sid, cid) = setup_store(&ws, vec![folder(junit)], None).await?;
+            let raw = "k=sk-proj-; printf 'boot\\nOPENAI_API_KEY=%s\\n' \"${k}abcdefghijklmnopqrstuvwxyz0123456789\"; exit 2";
+            for (n, cmd) in [junit, raw].into_iter().enumerate() {
+                store.db().upsert_linked_folder(&folder(cmd)).await?;
+                run_unit_folder_checks(
+                    &store,
+                    &sid,
+                    &RunId::from(format!("run_k{n}")),
+                    Some(&cid),
+                    &TurnId::new("trn_1"),
+                    &NodeId::from("qa"),
+                    Some(&ws),
+                    None,
+                    None,
+                )
+                .await?;
+            }
+
+            let pool = store.db().pool();
+            let previews: Vec<String> =
+                sqlx::query_scalar("SELECT raw_output_preview FROM test_runs")
+                    .fetch_all(pool)
+                    .await?;
+            let cases: Vec<(String, Option<String>)> =
+                sqlx::query_as("SELECT test_name, message FROM test_results")
+                    .fetch_all(pool)
+                    .await?;
+            let hashes: Vec<String> = sqlx::query_scalar(
+                "SELECT raw_output_hash FROM test_runs WHERE raw_output_hash IS NOT NULL",
+            )
+            .fetch_all(pool)
+            .await?;
+            assert_eq!((previews.len(), cases.len(), hashes.len()), (2, 1, 1));
+            let blob = std::fs::read(
+                store
+                    .asset_store()
+                    .blob_path(&Blake3Hash(hashes[0].clone()))?,
+            )?;
+            let blob = String::from_utf8(blob)?;
+            let (name, message) = &cases[0];
+            let stored = [
+                &previews[0],
+                &previews[1],
+                name,
+                message.as_deref().unwrap_or_default(),
+                &blob,
+            ];
+            for text in stored {
+                assert!(!text.contains(key), "a stored check text holds the key");
+            }
+            assert_eq!(name, "auth::uses [secret removed]");
+            assert_eq!(message.as_deref(), Some("saw [secret removed]"));
+            assert!(
+                blob.starts_with("boot\nOPENAI_API_KEY=[secret removed]"),
+                "{blob}"
+            );
+            let runs = list_test_runs(&store, &sid, Some(&cid)).await?;
+            assert!(
+                runs.iter()
+                    .all(|r| !serde_json::to_string(r).is_ok_and(|j| j.contains(key)))
+            );
             Ok(())
         }
 

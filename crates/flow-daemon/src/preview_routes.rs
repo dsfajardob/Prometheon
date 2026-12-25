@@ -13,7 +13,7 @@ use flow_contracts::{
 use flow_engine::{PreviewRefusal, accept_proposed_preview_command};
 use serde::Deserialize;
 
-use crate::preview_manager::{field_err, map_preview_refusal, nf};
+use crate::preview_manager::{field_err, map_preview_refusal, nf, preview_env};
 use crate::projects_routes::find_folder_across_workspaces;
 use crate::{definitions::ensure_no_secret, error::Spec002ApiError, routes::AppState};
 
@@ -91,7 +91,9 @@ async fn start_preview(
         );
         return Err(field_err(u, "session_id", "required", m));
     }
-    let (inst, warn) = s.previews.start(&folder, &req, dir, key).await?;
+    let root = &store.paths().workspace_root;
+    let env = preview_env(&s.environment.catalog, root).await?;
+    let (inst, warn) = s.previews.start(&folder, &req, dir, key, &env).await?;
     let ack = req.acknowledge_first_start_warning == Some(true);
     let unw = folder.preview_first_start_warned_at_utc_ms.is_none();
     if warn || (inst.mode == PreviewMode::StaticFiles && unw && ack) {
