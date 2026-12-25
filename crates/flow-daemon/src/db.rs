@@ -471,6 +471,12 @@ impl DaemonDb {
 pub struct WorkspaceDb {
     pool: SqlitePool,
     event_store: Arc<WorkspaceEventStore>,
+    /// Behind one pointer: a clone stays small, and so do the futures that hold one.
+    opened: Arc<OpenedStore>,
+}
+
+#[derive(Debug)]
+struct OpenedStore {
     /// The `store.db` file this store was opened from.
     store_db_path: PathBuf,
     /// Set on a store written by a newer Prometheon (opened read-only): the upgrade guidance.
@@ -522,8 +528,10 @@ impl WorkspaceDb {
         Ok(Self {
             pool,
             event_store,
-            store_db_path: store_db_path.to_path_buf(),
-            newer_store: None,
+            opened: Arc::new(OpenedStore {
+                store_db_path: store_db_path.to_path_buf(),
+                newer_store: None,
+            }),
         })
     }
 
@@ -572,8 +580,10 @@ impl WorkspaceDb {
         Ok(Some(Self {
             pool,
             event_store,
-            store_db_path: store_db_path.to_path_buf(),
-            newer_store,
+            opened: Arc::new(OpenedStore {
+                store_db_path: store_db_path.to_path_buf(),
+                newer_store,
+            }),
         }))
     }
 
@@ -581,7 +591,7 @@ impl WorkspaceDb {
     /// read-only; `None` for a store this version can write.
     #[must_use]
     pub fn newer_store(&self) -> Option<&str> {
-        self.newer_store.as_deref()
+        self.opened.newer_store.as_deref()
     }
 
     /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Failed` with `reason`
@@ -651,8 +661,9 @@ impl WorkspaceDb {
     /// The paths of this store's workspace, when the store sits where [`WorkspacePaths`] puts
     /// it (`None` for a store opened from anywhere else).
     pub(crate) fn workspace_paths(&self) -> Option<WorkspacePaths> {
-        let paths = WorkspacePaths::of(self.store_db_path.parent()?.parent()?);
-        (paths.store_db == self.store_db_path).then_some(paths)
+        let at = &self.opened.store_db_path;
+        let paths = WorkspacePaths::of(at.parent()?.parent()?);
+        (&paths.store_db == at).then_some(paths)
     }
 
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.

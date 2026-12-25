@@ -5028,11 +5028,10 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let started = (self
+                let start = self
                     .runs
-                    .start_run_picking_up(launch, pick_up, base, external_talk)
-                    .await)
-                    .map_err(|e| DaemonError::from(e).to_string());
+                    .start_run_picking_up(launch, pick_up, base, external_talk);
+                let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
                 }
