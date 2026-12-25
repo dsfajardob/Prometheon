@@ -145,9 +145,10 @@ function WallTile(props: {
         data-testid={`wall-tail-${id}`}
         className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-md bg-muted/50 p-2 font-mono text-xs leading-relaxed text-muted-foreground"
       >
+        {/* Lines keep their height: a short tile drops its oldest lines at the top, never squeezes them. */}
         {tail.length > 0
-          ? tail.map((line, i) => <div key={String(tail.length - i)} className="truncate">{line === '' ? ' ' : line}</div>)
-          : <div className="truncate">{agent.last_action == null ? 'Waiting for output…' : formatLastAction(agent.last_action)}</div>}
+          ? tail.map((line, i) => <div key={String(tail.length - i)} className="shrink-0 truncate">{line === '' ? ' ' : line}</div>)
+          : <div className="shrink-0 truncate">{agent.last_action == null ? 'Waiting for output…' : formatLastAction(agent.last_action)}</div>}
       </div>
     </button>
   );

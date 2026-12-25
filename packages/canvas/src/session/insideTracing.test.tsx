@@ -527,6 +527,8 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     expect(screen.getByTestId('wall-tail-inv_w1')).toBe(tail);
     expect(tail.className.split(' ')).toEqual(expect.arrayContaining(['flex-col', 'justify-end']));
     expect(tail.textContent).toContain('step two');
+    // Each line keeps its height in the column: a short tile drops its oldest lines instead.
+    expect([...tail.children].map((line) => line.className.split(' ').includes('shrink-0'))).toEqual([true, true]);
     expect(slot.nextElementSibling).toBe(tail);
     expect(TOKEN_VIOLATION.test(screen.getByTestId('wall-tile-inv_w1').outerHTML)).toBe(false);
   });
