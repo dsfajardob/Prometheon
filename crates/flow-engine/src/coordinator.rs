@@ -99,6 +99,8 @@ pub struct RunExecutionReport {
     pub status: RunStatus,
     pub total_tokens: TokenUsage,
     pub nodes: BTreeMap<NodeId, NodeExecutionSnapshot>,
+    /// The branches a plain run published; a session's run publishes none, so each of its
+    /// entries names the commit with an empty branch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_branches: Vec<RunResultBranch>,
     /// Nodes whose brief, inputs or output a person changed at a breakpoint.
@@ -867,7 +869,13 @@ impl FlowCoordinator {
             return Err(err);
         }
 
-        let result_branches = if self.config.workspace_is_git {
+        let result_branches = if self.config.workspace_is_git && controls.is_some() {
+            // A session's run publishes no branch: the session puts its work on its own branch
+            // (and a card's), so the run's record names each snapshot's commit only.
+            let mut branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
+            branches.iter_mut().for_each(|rb| rb.branch.clear());
+            branches
+        } else if self.config.workspace_is_git {
             let branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
             let mut published: Vec<&RunResultBranch> = Vec::with_capacity(branches.len());
             for rb in &branches {

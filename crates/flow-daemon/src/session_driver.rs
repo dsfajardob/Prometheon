@@ -37,7 +37,7 @@ use flow_contracts::{
 use flow_contracts::{
     BreakRule, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
 };
-use flow_contracts::{ChangeSetId, ChangeSetRecord};
+use flow_contracts::{ChangeSetId, ChangeSetRecord, ContextNodeValue, StepInputDef};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     break_rules::eval_break_rules,
@@ -4936,6 +4936,12 @@ impl Driver {
         {
             meta.turn_id = None;
         }
+        // A node that returns code hands the parts of its change by name (CHANGES-06B).
+        let parts = match session.as_ref() {
+            Some(s) => Box::pin(self.code_parts(&step, s)).await,
+            None => None,
+        };
+        let entry = parts.as_ref().unwrap_or(&self.entry);
         let compiled = branch
             .and_then(|branch| gone.map_or(Ok(branch), Err))
             .and_then(|branch| {
@@ -4943,7 +4949,7 @@ impl Driver {
                     &writers,
                     &step,
                     &self.overrides,
-                    &self.entry,
+                    entry,
                     self.state.default_max_parallel_cards,
                 )
                 .map(|slice| (slice, branch))
@@ -5628,6 +5634,54 @@ impl Driver {
         }
     }
 
+    /// What `step` takes of the values handed on, where it takes some fields of a node that
+    /// returns code: in place of that node's values, which have no fields, the parts of its
+    /// step's newest change set of this round by name (summary, files, lines, commit; CHANGES-04F
+    /// reads them). `None` when the step takes some fields of no node that handed it a value, or
+    /// when the round's values cannot be read (then the values stay as they were handed).
+    async fn code_parts(&self, step: &FlowTurnDef, session: &Session) -> Option<EntryInputs> {
+        let some_fields = |node: &NodeId| {
+            let entry = step_input(step, node.as_str());
+            matches!(entry, Some(StepInputDef::SelectedFields { .. }))
+        };
+        let round = NonZeroU32::new(self.state.round)
+            .filter(|_| self.entry.keys().any(|(node, _)| some_fields(node)))?;
+        let db = self.store.db();
+        let now = match Box::pin(load_checked_round_samples(db, &self.graph, session, round)).await
+        {
+            Ok(now) => now,
+            Err(err) => {
+                tracing::warn!(session = %self.sid, error = %err, "a code step's parts not read");
+                return None;
+            }
+        };
+        let snapshot = context_snapshot(&session.brief, round, &now, &[]);
+        let mut entry = self.entry.clone();
+        for ((node, _), value) in &mut entry {
+            let Some(ContextNodeValue::Changes {
+                summary,
+                files,
+                lines,
+                commit,
+                ..
+            }) = snapshot.nodes.get(node).filter(|_| some_fields(node))
+            else {
+                continue;
+            };
+            let parts = serde_json::json!({
+                "summary": summary, "files": files, "lines": lines, "commit": commit,
+            });
+            // Of the same kind as the value it stands for, so its port keeps its type; a
+            // snapshot or a file it handed on stays as it is.
+            *value = match &*value {
+                FlowValue::Text(_) => FlowValue::Text(parts.to_string()),
+                FlowValue::Json(_) => FlowValue::Json(parts),
+                FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip => continue,
+            };
+        }
+        Some(entry)
+    }
+
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
@@ -5722,6 +5776,9 @@ impl Driver {
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
+                // Work on the branch whose Git evidence cannot be read is still recorded; the
+                // unit then fails with the reason.
+                let mut unread = None;
                 let moved = match moved.await {
                     Ok(moved) if kind == OutputKind::Code => {
                         let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
@@ -5745,7 +5802,11 @@ impl Driver {
                                 g.commits_after_start = cnt.parse().unwrap_or(0);
                             }
                         }
-                        ev.map(|ev| git = Some(ev)).map(|()| moved)
+                        match ev {
+                            Ok(ev) => git = Some(ev),
+                            Err(reason) => unread = Some(reason),
+                        }
+                        Ok(moved)
                     }
                     moved => moved,
                 };
@@ -5761,7 +5822,7 @@ impl Driver {
                         let changed =
                             self.record_changes(&key, card, &branch, &details, moved, last);
                         Box::pin(changed).await;
-                        Ok(details)
+                        unread.map_or(Ok(details), Err)
                     }
                     Err(reason) => Err(reason),
                 }
@@ -6160,14 +6221,26 @@ impl Driver {
                         &self.graph,
                     )
                     .await;
-                    match moved.map(|m| m.note) {
-                        Ok(Some(text)) => {
-                            self.edit_turn(&key.turn_id, |t, now| {
-                                t.activity.push(make_turn_activity_item(text.clone(), now))
-                            })
-                            .await?;
+                    match moved {
+                        Ok(mut moved) => {
+                            if let Some(text) = moved.note.take() {
+                                self.edit_turn(&key.turn_id, |t, now| {
+                                    t.activity.push(make_turn_activity_item(text.clone(), now))
+                                })
+                                .await?;
+                            }
+                            // What it put on the branch before asking is recorded as well.
+                            let (card, last) = (unit_card_id.as_ref(), asked_nodes.last());
+                            let changed = self.record_changes(
+                                &key,
+                                card,
+                                branch,
+                                &ask_details,
+                                moved,
+                                last.cloned(),
+                            );
+                            Box::pin(changed).await;
                         }
-                        Ok(None) => {}
                         Err(reason) => {
                             tracing::warn!(
                                 session = %self.sid,
