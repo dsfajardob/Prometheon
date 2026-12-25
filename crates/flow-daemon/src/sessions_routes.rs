@@ -68,6 +68,7 @@ use flow_engine::{
         run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        tree::parent_resume_lifts,
         waves::{compute_waves, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
@@ -118,6 +119,8 @@ const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
 #[derive(Debug, Deserialize)]
 struct ListSessionsQuery {
     project_id: Option<String>,
+    /// `true` lists only top sessions (no session inside another); omitted lists all.
+    top: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1528,8 +1531,10 @@ async fn list_sessions(
         .map(ProjectId::from);
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
+    let top_only = query.top == Some(true);
+    let sessions = (sessions.into_iter()).filter(|s| !top_only || s.child_of.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
-    let sessions = sessions.into_iter().map(crate::card_git::present_card_git);
+    let sessions = sessions.map(crate::card_git::present_card_git);
     Ok(Json(sessions.collect()))
 }
 
@@ -2384,17 +2389,50 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    crate::coordinator_tools::cut_cards_step_run(&state, &session_id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    let deleted = store.db().delete_session(&session_id).await?;
-    if !deleted {
+    let db = store.db();
+    if let Some(link) = &session.child_of {
+        let top = db.get_session(&link.top_session_id, None).await?;
+        let title = top.map_or_else(|| link.top_session_id.to_string(), |top| top.title);
+        let why = format!("A session inside is deleted with its top session '{title}', not alone.");
+        return Err(Spec002ApiError::conflict(why, Vec::new()));
+    }
+    // What runs anywhere in the tree is cut first, the top before what it starts, so nothing
+    // writes into a session going away.
+    Box::pin(cut_before_delete(&state, &store, &session)).await;
+    let project = (session.project_id.as_ref()).map(|p| (p, session.project_name.as_str()));
+    let tree = db.session_tree(&session_id, project).await?;
+    for inside in tree.iter().skip(1) {
+        Box::pin(cut_before_delete(&state, &store, inside)).await;
+    }
+    if !db.delete_session(&session_id).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
-    // Its card checkouts go with it (their branches stay); one with changes is kept.
-    remove_session_card_worktrees(&store, &state.run_manager, &session).await;
+    // Their card checkouts go with them (their branches stay); one with changes is kept.
+    for one in &tree {
+        remove_session_card_worktrees(&store, &state.run_manager, one).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its
+/// runs cut under its control lock, so its driver starts no other), then any run left is cut
+/// and waited for.
+async fn cut_before_delete(state: &AppState, store: &Arc<WorkspaceStore>, session: &Session) {
+    let sid = &session.id;
+    crate::coordinator_tools::cut_cards_step_run(state, sid);
+    if !is_ended(session.status) {
+        let (control, reason) = (SessionControl::Cancel, PauseReason::User);
+        let cancel = control_one(state, store, sid.clone(), control, reason, false);
+        if let Err(err) = Box::pin(cancel).await {
+            tracing::warn!(session = %sid, error = %err.0.detail, "not cancelled before its delete");
+        }
+    }
+    for run_id in state.run_manager.session_runs(sid).await {
+        let _ = state.run_manager.cancel_run(&run_id).await;
+    }
 }
 
 // ─── PERSONALIZED TURNS ─────────────────────────────────────────────────────
@@ -3019,11 +3057,85 @@ async fn control_session_as(
     moved.map(|(_, controlled)| controlled)
 }
 
+/// The session's own control, then the same control spread through the sessions inside it.
 async fn control_session_moved(
     state: &AppState,
     sid: SessionId,
     control: SessionControl,
     reason: PauseReason,
+) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
+    let (store, _) = find_session_store_for_write(state, &sid).await?;
+    let one = control_one(state, &store, sid.clone(), control, reason.clone(), false);
+    let moved = Box::pin(one).await?;
+    Box::pin(control_inside(state, &store, &sid, control, &reason)).await;
+    Ok(moved)
+}
+
+/// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
+/// from the top, each under its own control lock (never two at once). A resume goes down only
+/// through the sessions it resumed: what waits under a session paused alone stays as it is.
+async fn control_inside(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    root: &SessionId,
+    control: SessionControl,
+    reason: &PauseReason,
+) {
+    let mut level = vec![root.clone()];
+    for _ in 0..flow_contracts::MAX_CHILD_DEPTH {
+        let mut below = Vec::new();
+        for parent in &level {
+            let children = store.db().child_session_ids(parent, true).await;
+            let children = children.unwrap_or_else(|err| {
+                tracing::warn!(session = %parent, error = %err, "sessions inside not read");
+                Vec::new()
+            });
+            for child in children {
+                let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+                match Box::pin(one).await {
+                    Ok((moved, _)) if moved || control != SessionControl::Resume => {
+                        below.push(child);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(session = %child, error = %err.0.detail, "not reached");
+                    }
+                }
+            }
+        }
+        if below.is_empty() {
+            break;
+        }
+        level = below;
+    }
+}
+
+/// Whether a session inside follows its parent's `control`: a pause or a stop now passes over
+/// one paused on its own (by the person, at a limit, a quota or a failure); a resume lifts
+/// only what [`parent_resume_lifts`] allows; a cancel, a finish or a stop reaches every one.
+fn follows_parent(child: &Session, control: SessionControl) -> bool {
+    let with_parent = (child.child_of.as_ref()).and_then(|l| l.paused_with_parent);
+    let paused = matches!(child.status, SessionStatus::Paused | SessionStatus::Pausing);
+    match control {
+        SessionControl::Pause | SessionControl::StopNow => {
+            with_parent == Some(true) || !(paused && child.pause_reason.is_some())
+        }
+        SessionControl::Resume => parent_resume_lifts(child),
+        SessionControl::Cancel | SessionControl::Finish | SessionControl::Stop => true,
+    }
+}
+
+/// One session's control; `by_parent` when it is spread from the session above.
+async fn control_one(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+    by_parent: bool,
 ) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
     // A chat reply in flight is cut once the control is accepted, and again once the status is
     // written (for a message that came in between): it leaves one note, never half an answer.
@@ -3033,10 +3145,6 @@ async fn control_session_moved(
             state.run_manager.coordinator_runs().cut(&sid);
         }
     };
-    if control == SessionControl::Resume {
-        crate::disclaimer::require_accepted(state).await?;
-    }
-    let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
     let held = lock.lock().await;
@@ -3097,6 +3205,10 @@ async fn control_session_moved(
                 "Session '{sid}' not found"
             )));
         };
+        // Read under the lock: a session inside that does not follow its parent stays as it is.
+        if by_parent && !follows_parent(&session, control) {
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
+        }
         let read = session.updated_at_utc_ms;
         let current = Lifecycle {
             status: session.status,
@@ -3151,7 +3263,7 @@ async fn control_session_moved(
         };
         if next == current {
             release_holds(false).await;
-            let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+            let session = with_stopped_by(store, &state.session_drivers, session).await?;
             return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
@@ -3192,6 +3304,12 @@ async fn control_session_moved(
         }
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
+        // A pause or stop now from above marks the session so its parent's resume lifts it;
+        // any other control clears the mark (a pause asked of it alone is its own).
+        if let Some(link) = &mut session.child_of {
+            let spread = matches!(control, SessionControl::Pause | SessionControl::StopNow);
+            link.paused_with_parent = (by_parent && spread).then_some(true);
+        }
         session.updated_at_utc_ms = now;
         match db.update_session(&session, read).await {
             Err(DaemonError::Conflict { .. }) => {}
@@ -3233,9 +3351,9 @@ async fn control_session_moved(
             round,
             by: by.clone(),
         };
-        crate::session_driver::commit_session_event(&store, runs, &sid, None, asked).await?;
+        crate::session_driver::commit_session_event(store, runs, &sid, None, asked).await?;
     }
-    crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
+    crate::session_driver::commit_session_event(store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(
@@ -3257,8 +3375,8 @@ async fn control_session_moved(
     for run_id in live.iter().filter(|_| cancels) {
         let _ = state.run_manager.cancel_run(run_id).await;
     }
-    wake_driver(state, &store, &sid).await;
-    let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+    wake_driver(state, store, &sid).await;
+    let session = with_stopped_by(store, &state.session_drivers, session).await?;
     Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 

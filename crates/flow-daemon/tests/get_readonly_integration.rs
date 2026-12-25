@@ -872,8 +872,18 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/sessions", "/api/sessions".to_owned(), StatusCode::OK),
         (
+            "/api/sessions",
+            "/api/sessions?top=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/tree",
+            format!("/api/sessions/{}/tree", session.id),
             StatusCode::OK,
         ),
         (

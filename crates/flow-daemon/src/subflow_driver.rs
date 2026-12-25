@@ -1,5 +1,6 @@
 //! A flow step's child session (NESTED-04): found or started once per parent and `RunKey`, run
 //! by its own driver, awaited by its events; the step gets its output and its branch heads.
+//! "Start it again" (NESTED-04C) starts the next attempt of the same work from the same commits.
 
 use std::{
     collections::BTreeMap,
@@ -13,10 +14,10 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     CardExecutionState, ChildSessionLink, ContractError, ContractResult, CreateSessionRequest,
-    DeliveryPolicy, EventStore, FlowContextSnapshot, FlowValue, FolderAccessMode, GitSnapshot,
-    LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, PortId, Session,
-    SessionEvent, SessionFolderBinding, SessionId, StoredEvent, SubFlowFolderAccess,
-    SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus,
+    DeliveryPolicy, EventPayload, EventStore, FlowContextSnapshot, FlowValue, FolderAccessMode,
+    GitSnapshot, LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, PortId, RunId,
+    Session, SessionEvent, SessionFolderBinding, SessionId, SessionStatus, StoredEvent,
+    SubFlowFolderAccess, SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus,
 };
 use flow_engine::{
     custom_turns::step_last_nodes,
@@ -38,6 +39,10 @@ use crate::{
 
 /// How long the wait for a child goes without an event before it reads the child again.
 const RECHECK: Duration = Duration::from_secs(5);
+
+/// Why no delivery, bring-in, tidy-up, take-back or put-back is done on a session inside.
+pub(crate) const DELIVERED_BY_ITS_STEP: &str =
+    "A session inside is delivered by the step that runs it, not on its own.";
 
 /// Starts and finds the child sessions of flow steps (the run manager holds it weakly).
 pub struct SubFlowDriver {
@@ -77,7 +82,19 @@ impl SubFlowRunner for RunSubFlows {
         if tree::subflow_terminal_action(child.status, None).is_none() {
             wake_driver(&driver.state, &store, &child.id).await;
         }
-        let child = wait_ended(&db, &child.id, &mut events, &cancel).await?;
+        let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
+        let attempt = (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt);
+        if tree::subflow_terminal_action(child.status, None).is_none() {
+            // Paused while its parent pauses: the step leaves the line and finds it on resume.
+            return Ok(SubFlowRunOutcome {
+                child_session_id: child.id,
+                attempt,
+                status: child.status,
+                reason: None,
+                outputs: BTreeMap::new(),
+                heads: Vec::new(),
+            });
+        }
         let reason = child.stop.as_ref().map(|s| s.reason.clone());
         if !(db.child_end_logged(&parent_id, &child.id).await).map_err(said)? {
             let ended = SessionEvent::ChildSessionEnded {
@@ -92,7 +109,7 @@ impl SubFlowRunner for RunSubFlows {
         let folders = session_folders(&store, &child).await.map_err(said)?;
         Ok(SubFlowRunOutcome {
             child_session_id: child.id.clone(),
-            attempt: (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt),
+            attempt,
             status: child.status,
             reason,
             outputs: final_outputs(&db, &child).await?,
@@ -101,9 +118,12 @@ impl SubFlowRunner for RunSubFlows {
     }
 }
 
-/// The child once it ended, read again on each of its events (or every [`RECHECK`]).
-async fn wait_ended(
+/// The child once it ended, or once it is paused while its parent pauses (the parent's run
+/// drains, so its step leaves the line); read again on each event of the child, on each session
+/// event of the parent (or every [`RECHECK`]).
+async fn wait_settled(
     db: &WorkspaceDb,
+    parent_id: &SessionId,
     child_id: &SessionId,
     events: &mut Receiver<StoredEvent>,
     cancel: &CancellationToken,
@@ -112,7 +132,9 @@ async fn wait_ended(
         let child = db.get_session(child_id, None).await.map_err(said)?;
         let child =
             child.ok_or_else(|| said(format!("The session inside ({child_id}) is gone.")))?;
-        if tree::subflow_terminal_action(child.status, None).is_some() {
+        if tree::subflow_terminal_action(child.status, None).is_some()
+            || (child.status == SessionStatus::Paused && parent_pauses(db, parent_id).await?)
+        {
             return Ok(child);
         }
         let sleep = tokio::time::sleep(RECHECK);
@@ -123,13 +145,25 @@ async fn wait_ended(
                 () = cancel.cancelled() => return Err(ContractError::Cancelled),
                 () = &mut sleep => break,
                 got = events.recv() => match got {
-                    Ok(ev) if ev.session_id.as_ref() != Some(child_id) => {}
-                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(child_id) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(parent_id)
+                        && matches!(ev.payload, EventPayload::Session(_)) => break,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return Err(ContractError::Cancelled),
                 },
             }
         }
     }
+}
+
+/// Whether the parent is pausing or paused for a reason: a pause drains its runs.
+async fn parent_pauses(db: &WorkspaceDb, parent_id: &SessionId) -> ContractResult<bool> {
+    let parent = db.get_session(parent_id, None).await.map_err(said)?;
+    Ok(parent.is_some_and(|p| {
+        matches!(p.status, SessionStatus::Pausing | SessionStatus::Paused)
+            && p.pause_reason.is_some()
+    }))
 }
 
 impl SubFlowDriver {
@@ -154,11 +188,7 @@ impl SubFlowDriver {
                 "This flow runs flows inside flows more than {MAX_CHILD_DEPTH} deep; at most {MAX_CHILD_DEPTH} levels are allowed."
             )));
         }
-        if started >= MAX_CHILDREN_PER_SESSION {
-            return Err(said(format!(
-                "This session has started {started} sessions inside; at most {MAX_CHILDREN_PER_SESSION}."
-            )));
-        }
+        children_left(started)?;
         let top_id = up.map_or_else(|| parent.id.clone(), |l| l.top_session_id.clone());
         let top = db.get_session(&top_id, None).await.map_err(said)?;
         let frozen = (top.as_ref().and_then(|t| t.launch_snapshot.as_ref()))
@@ -183,14 +213,29 @@ impl SubFlowDriver {
         let narrowed = narrowed.map_err(said)?;
         let mut start_commits = BTreeMap::new();
         for folder in &folders {
-            let given = narrowed.iter().find(|n| n.folder_id == folder.id);
-            if given.is_some_and(|n| n.access == FolderAccessMode::ReadWrite)
+            let Some(given) = narrowed.iter().find(|n| n.folder_id == folder.id) else {
+                continue;
+            };
+            // A session's folder is as writable as the project's: a narrower one is refused.
+            if given.access == FolderAccessMode::ReadOnly
+                && folder.access == FolderAccessMode::ReadWrite
+            {
+                return Err(said(format!(
+                    "A session inside cannot be kept from writing in '{}', which its parent writes in: let the flow step write there, or leave the folder out.",
+                    folder.label
+                )));
+            }
+            if given.access == FolderAccessMode::ReadWrite
                 && folder.is_git_repo == Some(true)
                 && let Some(at) = start_commit(folder, &parent, root, base, req).await
             {
                 start_commits.insert(folder.id.clone(), at);
             }
         }
+        // A step that runs once per card hands the card's work: with its switch on, the card
+        // is the child's spec.
+        let card_id = req.run_key.scope.card_id.as_ref();
+        let card = card_id.and_then(|id| parent.cards.iter().find(|c| &c.id == id));
         let mut session_path = up.map(|l| l.session_path.clone()).unwrap_or_default();
         session_path.push(parent.id.clone());
         let link = ChildSessionLink {
@@ -202,7 +247,7 @@ impl SubFlowDriver {
             depth: NonZeroU32::new(depth).unwrap_or(NonZeroU32::MIN),
             session_path,
             start_commits,
-            card_code: None,
+            card_code: card.map(|c| c.code.clone()),
             paused_with_parent: None,
             given_values: None,
         };
@@ -224,25 +269,100 @@ impl SubFlowDriver {
             commit_author_mode: Some(parent.commit_author_mode),
             folder_bindings: Some(bindings),
             carry_over_breakpoints: Some(false),
+            input_is_spec: (card.is_some() && req.skip_spec_if_card_is_spec == Some(true))
+                .then_some(true),
             ..CreateSessionRequest::default()
         };
-        let limits = req.limits;
-        let launch = Some(ChildLaunch { link, flow, limits });
-        let launched = Box::pin(launch_session(self.state.clone(), ask, None, launch)).await;
-        let (_, child) = launched.map_err(|Spec002ApiError(e)| {
-            said(e.fields.into_iter().next().map_or(e.detail, |f| f.message))
-        })?;
-        let child = child.0;
-        let told = SessionEvent::ChildSessionStarted {
-            node_id: req.node_id.clone(),
-            child_session_id: child.id.clone(),
-            run_key: key.to_owned(),
-            attempt: NonZeroU32::MIN,
+        let launch = ChildLaunch {
+            link,
+            flow,
+            limits: req.limits,
         };
-        let ev = NewEvent::session(parent.id.clone(), Some(req.run_id.clone()), told);
-        db.event_store().append(ev).await?;
-        Ok(child)
+        launch_child(&self.state, db, ask, launch, Some(req.run_id.clone())).await
     }
+}
+
+/// "Start it again": the next attempt of the work of `old`, a session inside that ended, from
+/// the commits `old` started at, with its flow, brief, folders and switches; attempt `old`
+/// stays in the store. Its parent is told it started.
+pub(crate) async fn restart_child(
+    state: &AppState,
+    db: &WorkspaceDb,
+    old: &Session,
+) -> ContractResult<Session> {
+    let (Some(link), Some(snapshot)) = (old.child_of.clone(), old.launch_snapshot.as_ref()) else {
+        return Err(said(format!("'{}' is not a session inside", old.id)));
+    };
+    let found = db.find_child_session(&link.parent_session_id, &link.parent_run_key);
+    children_left(found.await.map_err(said)?.1)?;
+    let bindings = (old.folder_bindings.iter().flatten())
+        .map(|b| SessionFolderBinding {
+            folder_id: b.folder_id.clone(),
+            target_branch: None,
+            session_branch: None,
+        })
+        .collect();
+    let ask = CreateSessionRequest {
+        project_id: old.project_id.clone(),
+        flow_id: old.flow_id.clone(),
+        title: old.title.clone(),
+        brief: old.brief.clone(),
+        yolo_enabled: old.yolo_enabled,
+        yolo: snapshot.yolo.clone(),
+        delivery_policy: Some(DeliveryPolicy::Manual),
+        commit_author_mode: Some(old.commit_author_mode),
+        folder_bindings: Some(bindings),
+        carry_over_breakpoints: Some(false),
+        input_is_spec: snapshot.input_is_spec,
+        ..CreateSessionRequest::default()
+    };
+    let link = ChildSessionLink {
+        attempt: link.attempt.saturating_add(1),
+        paused_with_parent: None,
+        ..link
+    };
+    let launch = ChildLaunch {
+        link,
+        flow: snapshot.flow.clone(),
+        limits: old.guard_limits,
+    };
+    launch_child(state, db, ask, launch, None).await
+}
+
+/// Refused once a session has started [`MAX_CHILDREN_PER_SESSION`] sessions inside.
+fn children_left(started: u32) -> ContractResult<()> {
+    if started >= MAX_CHILDREN_PER_SESSION {
+        return Err(said(format!(
+            "This session has started {started} sessions inside; at most {MAX_CHILDREN_PER_SESSION}."
+        )));
+    }
+    Ok(())
+}
+
+/// Starts the session inside `launch` names and tells its parent, for the run `run_id` (none
+/// when the person started it again).
+async fn launch_child(
+    state: &AppState,
+    db: &WorkspaceDb,
+    ask: CreateSessionRequest,
+    launch: ChildLaunch,
+    run_id: Option<RunId>,
+) -> ContractResult<Session> {
+    let link = launch.link.clone();
+    let launched = Box::pin(launch_session(state.clone(), ask, None, Some(launch))).await;
+    let (_, child) = launched.map_err(|Spec002ApiError(e)| {
+        said(e.fields.into_iter().next().map_or(e.detail, |f| f.message))
+    })?;
+    let child = child.0;
+    let told = SessionEvent::ChildSessionStarted {
+        node_id: link.parent_node_id,
+        child_session_id: child.id.clone(),
+        run_key: link.parent_run_key,
+        attempt: link.attempt,
+    };
+    let ev = NewEvent::session(link.parent_session_id, run_id, told);
+    db.event_store().append(ev).await?;
+    Ok(child)
 }
 
 /// The commit the child starts from in `folder`: the work the step was handed there, else the

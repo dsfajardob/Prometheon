@@ -650,6 +650,7 @@ pub fn build_router(
         .merge(spec002_router())
         .merge(crate::git_identity_routes::git_identity_router())
         .merge(crate::delivery_routes::delivery_router())
+        .merge(crate::subflow_routes::subflow_router())
         .merge(crate::card_reviews_routes::card_reviews_router())
         .merge(crate::card_comments_routes::card_comments_router())
         .merge(crate::diff_routes::diff_router())

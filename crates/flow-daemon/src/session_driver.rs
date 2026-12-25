@@ -128,6 +128,7 @@ use crate::{
         apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
         owner_routes, update_session_card_once,
     },
+    subflow_driver::DELIVERED_BY_ITS_STEP,
     trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
@@ -3316,6 +3317,28 @@ impl Driver {
     }
 
     async fn carry_out(&mut self, command: SessionCommand) -> Result<Answer, DaemonError> {
+        // A session inside is delivered by the step that runs it, never on its own.
+        let delivery = matches!(
+            command,
+            SessionCommand::Deliver { .. }
+                | SessionCommand::BringTargetIn { .. }
+                | SessionCommand::TidyBranches { .. }
+                | SessionCommand::TakeBack { .. }
+                | SessionCommand::RequeueTakenBack { .. }
+        );
+        if delivery && self.session().await?.child_of.is_some() {
+            let why = ("session_inside", DELIVERED_BY_ITS_STEP.to_owned());
+            if let SessionCommand::TakeBack { .. } = command {
+                return Ok(Answer::TakenBack(Err(why)));
+            }
+            if let SessionCommand::RequeueTakenBack { .. } = command {
+                return Ok(Answer::Requeued(Err(why)));
+            }
+            return Err(DaemonError::Conflict {
+                message: why.1,
+                current_version: 0,
+            });
+        }
         if let SessionCommand::Deliver {
             delivery_id,
             folder_id,
