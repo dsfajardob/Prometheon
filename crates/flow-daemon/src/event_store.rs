@@ -131,6 +131,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
             SessionEvent::ChildSessionStarted { .. } => "session.child_session_started",
             SessionEvent::ChildSessionEnded { .. } => "session.child_session_ended",
+            SessionEvent::HandoverMade { .. } => "session.handover_made",
             SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
             SessionEvent::ProposalMade { .. } => "session.proposal_made",
@@ -1268,11 +1269,17 @@ mod tests {
             status: SessionStatus::Completed,
             reason: None,
         };
+        let made = SessionEvent::HandoverMade {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            status: flow_contracts::ChildHandoverStatus::Stopped,
+        };
         let path = |ids: &[&str]| Some(ids.iter().map(|id| SessionId::from(*id)).collect());
         // (session, event, kind, top session and path it is stored with)
         let cases = [
             (&top, started, "session.child_session_started", None, None),
             (&top, ended, "session.child_session_ended", None, None),
+            (&top, made, "session.handover_made", None, None),
             (
                 &kid,
                 SessionEvent::RoundStarted { round: 1 },

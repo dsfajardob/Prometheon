@@ -22,6 +22,7 @@ import type {
   FlowEndpointNodeDef,
   FlowGraph,
   FlowInputBindingDef,
+  FlowInterfaceDef,
   FlowLoopBindingDef,
   FlowRepeat,
   FlowNode,
@@ -108,6 +109,11 @@ function rectGap(a: TurnContainerLayout, b: TurnContainerLayout): number {
 }
 
 /** Every field of a repeat set: a field a parser or a copy drops fails a deep equality. */
+const FULL_INTERFACE: Required<FlowInterfaceDef> = {
+  takes: [{ name: 'way', field_type: 'text', required: true, description: 'How to draw it' }],
+  returns: [{ name: 'brief', source: 'given.way', field_type: 'text', description: 'The way it was drawn' }],
+};
+
 const FULL_REPEAT: Required<FlowRepeat> = {
   mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, on_failed_step: 'go_on',
   rules: [{ when: 'risk.verdict == "fail"', ends: 'round', reason: 'Rejected: {risk.findings}' }],
@@ -978,6 +984,23 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     }
   });
 
+  it('a flow file, its graph and the file again keep what the flow takes and returns; an import refuses a bad take', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('interface');
+    const file = parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, interface: FULL_INTERFACE })) as unknown);
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph(file))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.interface).toEqual(FULL_INTERFACE);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).interface).toEqual(FULL_INTERFACE);
+
+    const imported = parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: FULL_INTERFACE }));
+    expect(imported.ok ? imported.config.interface : imported.errors).toEqual(FULL_INTERFACE);
+    const badTake = { takes: [{ name: 'Way', field_type: 'text' }] };
+    const refused = parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: badTake }));
+    expect(refused.ok ? [] : refused.errors).toEqual([expect.stringMatching(/^Takes: Data field name 'Way'/)]);
+    expect(parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: {} })).ok).toBe(true);
+  });
+
   it('compiles a flow step to a SubFlow node and back, writes no key without one, and scans its texts', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     expect(base).not.toHaveProperty('subflow_nodes');
@@ -1085,6 +1108,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       default_responder_agent_id: 'agt_lead',
       question_policy: 'when_unclear',
       max_questions_per_asking: 3,
+      interface: FULL_INTERFACE,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());

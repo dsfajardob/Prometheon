@@ -387,6 +387,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             question_policy: graph_ui.and_then(|meta| meta.question_policy),
             max_questions_per_asking: graph_ui.and_then(|meta| meta.max_questions_per_asking),
             repeat: graph_ui.and_then(|meta| meta.repeat.clone()),
+            interface: graph_ui.and_then(|meta| meta.interface.clone()),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -669,6 +670,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 question_policy: config.question_policy,
                 max_questions_per_asking: config.max_questions_per_asking,
                 repeat: config.repeat.clone(),
+                interface: config.interface.clone(),
             }),
         };
 
@@ -1090,6 +1092,7 @@ mod tests {
                 question_policy: None,
                 max_questions_per_asking: None,
                 repeat: None,
+                interface: None,
             }),
         };
 
@@ -1190,6 +1193,7 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1532,6 +1536,21 @@ mod tests {
                 max_duration_ms: Some(3_600_000),
                 max_tokens: Some(50_000),
             }),
+            // And what the flow takes and returns (HANDOVER-01).
+            interface: Some(Box::new(flow_contracts::FlowInterfaceDef {
+                takes: vec![flow_contracts::projects_agents::DataFieldDef {
+                    name: "way".to_owned(),
+                    field_type: flow_contracts::projects_agents::DataFieldType::Text,
+                    required: true,
+                    description: Some("How to draw it".to_owned()),
+                }],
+                returns: vec![flow_contracts::FlowReturnDef {
+                    name: "verdict".to_owned(),
+                    source: "agent-1.verdict".to_owned(),
+                    field_type: flow_contracts::projects_agents::DataFieldType::Text,
+                    description: None,
+                }],
+            })),
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1821,6 +1840,8 @@ mod tests {
         let graph = engine.compile_config_to_graph(&config)?;
         let sub = graph.nodes.iter().find(|n| n.id.as_str() == "sub-1");
         assert!(sub.is_some_and(|n| matches!(n.kind, NodeKind::SubFlow { .. })));
+        let on_graph = graph.ui_meta.as_ref().and_then(|m| m.interface.as_ref());
+        assert_eq!(on_graph, config.interface.as_ref());
         let extracted = engine.extract_config_file(&graph, false)?;
         assert_eq!(extracted, config);
 

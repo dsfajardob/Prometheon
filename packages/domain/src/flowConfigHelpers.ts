@@ -8,6 +8,7 @@ import type {
   FlowDefaultPinDef,
   FlowEdge,
   FlowGraphUiMeta,
+  FlowInterfaceDef,
   FlowNode,
   FlowNodeTurnTask,
   FlowNodeUiMeta,
@@ -344,9 +345,18 @@ function cloneFlowRepeat(repeat: FlowRepeat | null): FlowRepeat | null {
   };
 }
 
+/** A copy of what a flow takes and returns that shares nothing with it. */
+function cloneFlowInterface(def: FlowInterfaceDef | null): FlowInterfaceDef | null {
+  if (def === null) return null;
+  return {
+    ...(def.takes !== undefined ? { takes: def.takes.map((take) => ({ ...take })) } : {}),
+    ...(def.returns !== undefined ? { returns: def.returns.map((value) => ({ ...value })) } : {}),
+  };
+}
+
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -362,12 +372,13 @@ export function extractGraphMetaExtras(
     ...(uiMeta?.question_policy !== undefined ? { question_policy: uiMeta.question_policy } : {}),
     ...(uiMeta?.max_questions_per_asking !== undefined ? { max_questions_per_asking: uiMeta.max_questions_per_asking } : {}),
     ...(uiMeta?.repeat !== undefined ? { repeat: cloneFlowRepeat(uiMeta.repeat) } : {}),
+    ...(uiMeta?.interface !== undefined ? { interface: cloneFlowInterface(uiMeta.interface) } : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -383,5 +394,6 @@ export function compileConfigMetaExtras(
     ...(config.question_policy !== undefined ? { question_policy: config.question_policy } : {}),
     ...(config.max_questions_per_asking !== undefined ? { max_questions_per_asking: config.max_questions_per_asking } : {}),
     ...(config.repeat !== undefined ? { repeat: cloneFlowRepeat(config.repeat) } : {}),
+    ...(config.interface !== undefined ? { interface: cloneFlowInterface(config.interface) } : {}),
   };
 }

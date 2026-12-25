@@ -906,6 +906,7 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

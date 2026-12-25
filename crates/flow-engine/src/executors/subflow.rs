@@ -99,6 +99,7 @@ impl NodeExecutor for SubFlowExecutor {
             round: NonZeroU32::new(run_key.scope.round).unwrap_or(NonZeroU32::MIN),
             nodes: BTreeMap::new(),
             previous: BTreeMap::new(),
+            given: None,
         });
         // An empty render falls back to what the step was handed, as an agent's prompt does.
         let brief = (input_template.as_deref())
@@ -390,6 +391,7 @@ mod tests {
                 },
             )]),
             previous: BTreeMap::new(),
+            given: None,
         };
         let drawn = "Draw a cat in round 1 after the plan; keep {not a name} {";
         let cases = [

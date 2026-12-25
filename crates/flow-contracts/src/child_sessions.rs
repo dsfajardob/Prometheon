@@ -132,6 +132,10 @@ pub struct ChildSessionLink {
     /// when the parent resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_with_parent: Option<bool>,
+    /// The values the flow step handed this session, by name (`given.<name>`), read when it
+    /// started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
 }
 
 /// One flow of a session tree as it was when the top session started
