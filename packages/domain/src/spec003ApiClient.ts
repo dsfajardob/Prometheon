@@ -307,11 +307,11 @@ export interface Spec003ApiClient {
   /** `top: true` lists only top sessions, the ones no flow step started. */
   listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
   /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
-  getSessionTree?: (sessionId: SessionId) => Promise<SessionTreeResponse>;
+  getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse>;
   /** The tree's frozen flows and where each of its sessions stands (`GET /api/sessions/{id}/pipeline`). */
   getSessionPipeline?: (sessionId: SessionId) => Promise<SessionPipelineResponse>;
-  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202). */
-  restartSubFlow?: (sessionId: SessionId, nodeId: NodeId) => Promise<void>;
+  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202 with the new session). */
+  restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session>;
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
@@ -2096,6 +2096,7 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
 
 const ATTENTION_OPTIONAL_TEXT = [
   'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+  'top_session_id',
 ] as const satisfies readonly (keyof AttentionItem)[];
 
 /** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
@@ -2124,6 +2125,9 @@ export function parseAttentionItem(
     if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
   }
   if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  // The titles above a session inside, the top first (its path in "Needs you").
+  const path = rec['session_path_titles'];
+  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
   return item;
 }
 
@@ -2365,10 +2369,11 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pipeline`, { method: 'GET' }, (raw) => parseSessionPipelineResponse(raw));
     },
 
-    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<void> {
-      return fetchVoid(
+    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session> {
+      return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/subflows/${encodeURIComponent(nodeId)}/restart`,
         { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 

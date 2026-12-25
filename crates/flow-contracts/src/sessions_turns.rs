@@ -977,6 +977,15 @@ pub struct AttentionItem {
     /// The flow to open for `UnreadCodeNode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<FlowId>,
+    /// For a row of a session inside another (`Session.child_of`): the top session of its
+    /// tree. Missing for a top session and for a row of no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+    /// For a row of a session inside another: the titles of the sessions above it, the top
+    /// first and its parent last (`ChildSessionLink::session_path`), so "Needs you" names the
+    /// path to it. A session above that the list was not given (it ended) reads `…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path_titles: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

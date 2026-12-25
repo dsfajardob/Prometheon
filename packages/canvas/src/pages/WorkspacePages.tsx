@@ -87,6 +87,7 @@ import {
 import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
+import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
@@ -583,6 +584,10 @@ function DashboardPage(props: {
   const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
   const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
   const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
+  // Top sessions, each followed by its sessions inside when the person shows them.
+  const topSessions = sessions.filter(isTopSession);
+  const sessionsInside = useSessionsInside(sessions);
+  const [openTrees, toggleTree] = useOpenTrees();
 
   return (
     <main
@@ -632,9 +637,9 @@ function DashboardPage(props: {
         <section aria-label="Usage by session" className="space-y-2">
           <SectionHeading
             title="Usage by session"
-            count={sessions.length > 0 ? sessions.length : undefined}
+            count={topSessions.length > 0 ? topSessions.length : undefined}
           />
-          {sessions.length === 0 ? (
+          {topSessions.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
               No sessions yet. Usage per turn and agent shows up here once a
               session runs.
@@ -656,7 +661,7 @@ function DashboardPage(props: {
                   </tr>
                 </thead>
                 <tbody>
-                  {sessions.map((session) => {
+                  {withRowsInside(topSessions, sessionsInside, openTrees).map((session) => {
                     const usage = computeSessionUsage(session, priceOf);
                     const doneTurns = session.turns.filter(
                       (turn) =>
@@ -664,9 +669,12 @@ function DashboardPage(props: {
                     ).length;
                     const rounds = describeSessionRounds(session);
                     return (
-                      <tr key={session.id} className="border-t border-border">
-                        <td className="max-w-80 truncate py-2 pr-4 font-medium text-foreground">
-                          {session.title}
+                      <tr key={session.id} data-testid={`dashboard-session-row-${session.id}`} className="border-t border-border">
+                        <td className={`max-w-80 py-2 pr-4 font-medium text-foreground ${isTopSession(session) ? '' : insideIndent(session)}`}>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="truncate">{session.title}</span>
+                            <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`dashboard-session-inside-${session.id}`} />
+                          </span>
                         </td>
                         <td className="py-2 pr-4 text-muted-foreground">
                           {session.project_name}
@@ -734,8 +742,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const wsState = useRunTelemetryStore((state) => state.wsState);
   const sessions = useSessionStore((state) => state.sessions);
   const liveSessions = sessions.filter(
-    (s) => s.status === 'Running' || s.status === 'NeedsYou',
+    (s) => isTopSession(s) && (s.status === 'Running' || s.status === 'NeedsYou'),
   );
+  const sessionsInside = useSessionsInside(sessions);
+  const [openTrees, toggleTree] = useOpenTrees();
 
   const nodeSnapshots = Object.values(nodesById);
   const logEntries = Object.entries(logsByNodeId).flatMap(([nodeId, lines]) =>
@@ -911,14 +921,16 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   count={liveSessions.length}
                 />
                 <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-                  {liveSessions.map((session) => (
+                  {withRowsInside(liveSessions, sessionsInside, openTrees).map((session) => (
                     <li
                       key={session.id}
-                      className="flex items-center gap-3 px-4 py-3"
+                      data-testid={`watch-session-row-${session.id}`}
+                      className={`flex items-center gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13px] font-medium text-foreground">
-                          {session.title}
+                        <p className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
+                          <span className="truncate">{session.title}</span>
+                          <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`watch-session-inside-${session.id}`} />
                         </p>
                         <p className="truncate text-xs text-muted-foreground">
                           {describeSessionStand(session)}

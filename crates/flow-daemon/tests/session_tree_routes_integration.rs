@@ -9,7 +9,8 @@
 //! NESTED-05: the tree a session is in, read from any session of it with each one's own waits,
 //! tokens and time; only top sessions listed when asked; a session inside is deleted only with
 //! its top, whose delete cuts the tree's runs first, removes its card checkouts and keeps every
-//! branch. Temp folders, sandboxed Git, and only a fake CLI runs.
+//! branch. "Needs you" names the path to a waiting session inside (NESTED-05B). Temp folders,
+//! sandboxed Git, and only a fake CLI runs.
 
 mod support;
 
@@ -234,6 +235,34 @@ async fn a_tree_reads_from_any_session_in_it_and_only_top_sessions_are_listed_wh
     );
     let (status, _) = send(&d, Method::GET, "/api/sessions/ses_none/tree", Value::Null).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // NESTED-05B: "Needs you" names the path to each waiting session inside, the top first.
+    let (status, attention) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{attention}");
+    let attention: flow_contracts::AttentionSnapshot = serde_json::from_value(attention)?;
+    let paths: Vec<_> = (attention.items.iter())
+        .map(|i| {
+            let titles = i.session_path_titles.clone().unwrap_or_default();
+            (i.id.as_str(), i.top_session_id.clone(), titles)
+        })
+        .collect();
+    let at_top = Some(top.id.clone());
+    assert_eq!(
+        paths,
+        [
+            (
+                "att_gate_gat_ses_kid",
+                at_top.clone(),
+                vec!["Top".to_owned()]
+            ),
+            (
+                "att_question_trn_x",
+                at_top,
+                vec!["Top".to_owned(), "ses_kid".to_owned()]
+            ),
+        ],
+        "{attention:?}"
+    );
 
     for (query, want) in [
         ("?top=true", vec![top.id.as_str()]),

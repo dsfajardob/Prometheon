@@ -188,7 +188,12 @@ fn feed_row(
         return None;
     };
     let mut turn_id = stored.turn_id.clone();
+    // A session inside ends into its flow step: its parent tells what came of it.
+    let inside = (stored.top_session_id.as_ref()).is_some_and(|top| top != session_id);
     let (kind, sentence) = if let SessionEvent::SessionFinished { status } = event {
+        if inside {
+            return None;
+        }
         (ActivityKind::SessionEnded, ended_sentence(&title, *status)?)
     } else if let SessionEvent::AppetiteExceeded {
         appetite,
@@ -358,6 +363,8 @@ fn row(id: String, kind: Kind, text: String, act: &str, at: i64) -> AttentionIte
         agent_id: None,
         harness_id: None,
         flow_id: None,
+        top_session_id: None,
+        session_path_titles: None,
     }
 }
 
@@ -700,6 +707,25 @@ fn quota_notices(agent: &AgentProfile) -> impl Iterator<Item = AttentionItem> + 
     })
 }
 
+/// `item` with the tree of its session when that session is inside another: its top session
+/// and the titles above it, an unknown one as `…`.
+fn in_tree(sessions: &BTreeMap<&SessionId, &Session>, item: AttentionItem) -> AttentionItem {
+    let link = (sessions.get(&item.session_id)).and_then(|s| s.child_of.as_ref());
+    let Some(link) = link else {
+        return item;
+    };
+    let title = |id: &SessionId| {
+        sessions
+            .get(id)
+            .map_or_else(|| "…".to_owned(), |s| name(&s.title))
+    };
+    AttentionItem {
+        top_session_id: Some(link.top_session_id.clone()),
+        session_path_titles: Some(link.session_path.iter().map(title).collect()),
+        ..item
+    }
+}
+
 /// Newest first, then by id; one row per id; at most `max` rows.
 fn ordered(mut rows: Vec<AttentionItem>, max: usize) -> Vec<AttentionItem> {
     rows.sort_by(|a, b| {
@@ -720,6 +746,8 @@ fn ordered(mut rows: Vec<AttentionItem>, max: usize) -> Vec<AttentionItem> {
 /// (`waiting_since_utc_ms`), then by `id`; an id is listed once, and at most
 /// [`ATTENTION_ITEMS_MAX`] and [`ATTENTION_NOTICES_MAX`] are kept. No sentence holds a time
 /// that changes with the clock, so the same sources, in any order, give the same snapshot.
+/// A row of a session inside another names its top session and the titles above it; such a
+/// session's end is not news of "What happened" (its parent goes on).
 #[must_use]
 pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapshot {
     let sessions: BTreeMap<&SessionId, &Session> =
@@ -770,6 +798,10 @@ pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapsho
     let notices = (sessions.values().copied().filter_map(size_notice))
         .chain(src.agents.iter().flat_map(quota_notices))
         .collect();
+    let tree = |rows: Vec<AttentionItem>| -> Vec<AttentionItem> {
+        rows.into_iter().map(|i| in_tree(&sessions, i)).collect()
+    };
+    let (items, notices) = (tree(items), tree(notices));
     AttentionSnapshot {
         items: ordered(items, ATTENTION_ITEMS_MAX),
         notices: ordered(notices, ATTENTION_NOTICES_MAX),
@@ -2057,6 +2089,110 @@ mod tests {
                 .all(|i| i.kind == AttentionKind::BlockedTrigger)
         );
         assert_eq!(snap.notices[0].id, "att_quota_warning_agt_1_w000");
+        Ok(())
+    }
+
+    /// A session inside `top`, below the sessions `above` (the top first).
+    fn inside(top: &Session, id: &str, title: &str, above: &[&str]) -> Session {
+        let depth = NonZeroU32::new(u32::try_from(above.len()).unwrap_or(0));
+        let link = flow_contracts::ChildSessionLink {
+            parent_session_id: SessionId::new(above.last().copied().unwrap_or_default()),
+            top_session_id: top.id.clone(),
+            parent_node_id: NodeId::new("nod_sub"),
+            parent_run_key: format!("key-{id}"),
+            attempt: NonZeroU32::MIN,
+            depth: depth.unwrap_or(NonZeroU32::MIN),
+            session_path: above.iter().copied().map(SessionId::new).collect(),
+            start_commits: BTreeMap::new(),
+            card_code: None,
+            paused_with_parent: None,
+        };
+        Session {
+            id: SessionId::new(id),
+            title: title.to_owned(),
+            child_of: Some(link),
+            ..top.clone()
+        }
+    }
+
+    /// Each item and notice of a session inside names its top session and the titles above
+    /// it, the top first; one above that the sources lack reads "…"; a top session's row names
+    /// no tree. A session inside ending is no news; its other events are.
+    #[test]
+    fn a_session_inside_names_its_path_and_its_end_is_no_news() -> TestResult {
+        let mut w = World::new()?;
+        let top = w.sessions[0].clone();
+        let mut grand = inside(&top, "ses_3", "Grand", &["ses_1", "ses_2"]);
+        (grand.status, grand.paused_at_utc_ms) = (SessionStatus::Paused, Some(5));
+        grand.appetite_warned_at_utc_ms = Some(7);
+        w.sessions
+            .extend([inside(&top, "ses_2", "Kid\nwork", &["ses_1"]), grand]);
+        let kid_gate = OpenGate {
+            session_id: SessionId::new("ses_2"),
+            ..gate("gat_k", GateKind::ApproveOutput, None, None)
+        };
+        w.gates = vec![kid_gate, gate("gat_t", GateKind::ApproveOutput, None, None)];
+        let tree =
+            |snap: &AttentionSnapshot| -> Vec<(String, Option<SessionId>, Option<Vec<String>>)> {
+                (snap.items.iter().chain(&snap.notices))
+                    .map(|i| {
+                        (
+                            i.id.clone(),
+                            i.top_session_id.clone(),
+                            i.session_path_titles.clone(),
+                        )
+                    })
+                    .collect()
+            };
+        let (at_top, path) = (Some(SessionId::new("ses_1")), |t: &[&str]| {
+            Some(t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        });
+        let grand_path = path(&["Checkout", "Kid work"]);
+        assert_eq!(
+            tree(&w.derive()),
+            [
+                (
+                    "att_gate_gat_k".to_owned(),
+                    at_top.clone(),
+                    path(&["Checkout"])
+                ),
+                ("att_gate_gat_t".to_owned(), None, None),
+                (
+                    "att_paused_ses_3".to_owned(),
+                    at_top.clone(),
+                    grand_path.clone()
+                ),
+                ("att_appetite_ses_3".to_owned(), at_top.clone(), grand_path),
+            ]
+        );
+        w.sessions.remove(0);
+        let lost = path(&["…", "Kid work"]);
+        assert_eq!(
+            tree(&w.derive()),
+            [
+                ("att_gate_gat_k".to_owned(), at_top.clone(), path(&["…"])),
+                ("att_paused_ses_3".to_owned(), at_top.clone(), lost.clone()),
+                ("att_appetite_ses_3".to_owned(), at_top.clone(), lost),
+            ]
+        );
+
+        let mut kid_end = stored(2, 20, "ses_2", finished(SessionStatus::Completed));
+        let decided = resolved("gat_k", GateDecision::Approve, Actor::System);
+        let mut kid_decided = stored(3, 30, "ses_2", decided);
+        (
+            kid_end.event.top_session_id,
+            kid_decided.event.top_session_id,
+        ) = (at_top.clone(), at_top);
+        let top_end = stored(1, 10, "ses_1", finished(SessionStatus::Completed));
+        let feed = derive_activity_feed(&[top_end, kid_end, kid_decided]);
+        let got: Vec<_> = feed.iter().map(|r| (r.id.as_str(), r.kind)).collect();
+        assert_eq!(
+            got,
+            [
+                ("act_ses_2_3", ActivityKind::DecidedForYou),
+                ("act_ses_1_1", ActivityKind::SessionEnded)
+            ]
+        );
         Ok(())
     }
 }

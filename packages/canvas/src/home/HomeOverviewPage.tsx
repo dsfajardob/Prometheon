@@ -68,6 +68,7 @@ import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import { NeedsYouSection } from './NeedsYouSection';
+import { SessionsInsideCount, isTopSession, useSessionsInside } from './SessionsInside';
 import { WhatHappenedSection } from './WhatHappenedSection';
 import {
   buildInputClassName,
@@ -197,9 +198,10 @@ function findLatestSessionForProject(
 ): Session | null {
   const matching = sessions.filter(
     (session) =>
-      session.project_id === project.id ||
-      session.project_name.trim().toLowerCase() ===
-        project.name.trim().toLowerCase(),
+      isTopSession(session) &&
+      (session.project_id === project.id ||
+        session.project_name.trim().toLowerCase() ===
+          project.name.trim().toLowerCase()),
   );
   if (matching.length === 0) {
     return null;
@@ -290,10 +292,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
+  // A session inside is counted under its top session, never listed on its own.
   const resumableSessions = useMemo<readonly Session[]>(
-    () => sessions.filter((session) => session.status !== 'Stopped'),
+    () => sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session)),
     [sessions],
   );
+  const sessionsInside = useSessionsInside(sessions);
 
   const continueSessions = useMemo<readonly Session[]>(
     () => computeContinueSessions(resumableSessions),
@@ -879,6 +883,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       >
                         {`${session.project_name} · ${standSummary}`}
                       </span>
+                      <SessionsInsideCount inside={sessionsInside.get(session.id)} testId={`home-continue-inside-${session.id}`} />
                     </div>
 
                     {session.turns.length > 0 ? (

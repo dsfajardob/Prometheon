@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  FlowSubFlowBindingDef,
   InvocationRecord,
   OpenGate,
   OutputKind,
@@ -10,6 +11,7 @@ import type {
   RunId,
   Session,
   SessionCard,
+  SessionTreeRow,
   SessionTurn,
   SessionViewProps,
   TurnActivityItem,
@@ -38,9 +40,11 @@ import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
+import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
+  formatSessionStatusDotClass,
   formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
@@ -193,6 +197,61 @@ function buildDraftCardsJsonFromBrief(
     ],
   };
   return JSON.stringify(draftPayload, null, 2);
+}
+
+/** The latest session inside each flow step of the turn: how it stands, its attempt, and the way on. */
+function FlowStepChildren(props: { readonly session: Session; readonly steps: readonly FlowSubFlowBindingDef[] }): ReactElement | null {
+  const { session, steps } = props;
+  const client = useSessionStore((state) => state.client);
+  const known = useSessionStore((state) => state.sessions);
+  const [restarts, setRestarts] = useState<number>(0);
+  const [busyNode, setBusyNode] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const tree = useSessionTree(client, session.id, true, session.updated_at_utc_ms + restarts);
+  const latest = (nodeId: string): SessionTreeRow | undefined => {
+    let found: SessionTreeRow | undefined;
+    for (const row of tree?.rows ?? []) {
+      if (row.parent_session_id === session.id && row.parent_node_id === nodeId && (found === undefined || (row.attempt ?? 1) >= (found.attempt ?? 1))) found = row;
+    }
+    return found;
+  };
+  const restart = (nodeId: string): void => {
+    if (client === null) return;
+    setBusyNode(nodeId);
+    setRestartError(null);
+    client.restartSubFlow(session.id, nodeId).then((child) => { rememberSession(child); setRestarts((n) => n + 1); }, (error: unknown) => {
+      setRestartError(error instanceof Error ? error.message : 'The flow step could not start again.');
+    }).finally(() => { setBusyNode(null); });
+  };
+  const started = steps.flatMap((step) => { const row = latest(step.node_id); return row === undefined ? [] : [{ step, row }]; });
+  if (started.length === 0) return null;
+  return (
+    <section data-testid="turn-flow-steps" aria-label="Sessions inside" className="space-y-1.5 text-xs">
+      {started.map(({ step, row }) => {
+        const state = childSessionState(row, known.find((s) => s.id === row.session_id));
+        const open = (): void => { openTreeSession(client, row.session_id); };
+        return (
+          <div key={step.node_id} data-testid={`turn-flow-step-${step.node_id}`} className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className={`size-2 shrink-0 rounded-full ${formatSessionStatusDotClass(row.status)}${row.status === 'Running' ? ' animate-pulse' : ''}`} aria-hidden="true" />
+            <span className="truncate font-medium text-foreground">{step.label}</span>
+            <span data-testid={`turn-flow-step-state-${step.node_id}`} className={state.tone}>{state.text}</span>
+            {row.attempt != null ? <span className="tabular-nums text-muted-foreground">{`Attempt ${String(row.attempt)}`}</span> : null}
+            {state.action === 'open' ? <Button variant="secondary" size="xs" testId={`turn-flow-step-open-${step.node_id}`} onClick={open}>Open session inside</Button> : null}
+            {state.action === 'failed' ? (
+              <>
+                <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>Go on inside</Button>
+                <Button variant="ghost" size="xs" testId={`turn-flow-step-restart-${step.node_id}`} disabled={busyNode !== null} onClick={() => { restart(step.node_id); }}>
+                  <RotateCcw />
+                  Start it again
+                </Button>
+              </>
+            ) : null}
+          </div>
+        );
+      })}
+      {restartError !== null ? <p role="alert" data-testid="turn-flow-step-error" className="text-status-error">{restartError}</p> : null}
+    </section>
+  );
 }
 
 export interface TurnViewProps extends SessionViewProps {
@@ -441,6 +500,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     } finally { setReviseSubmitting(false); }
   };
 
+  const flowSteps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => turn.step_id != null && step.turn_id === turn.step_id && step.enabled !== false);
+
   const hasStateAction =
     turn.status === 'Pending' ||
     turn.status === 'WaitingForYou' ||
@@ -598,6 +659,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         ) : null}
 
         <SpecChecksPanel turn={turn} />
+        {flowSteps.length > 0 ? <FlowStepChildren session={session} steps={flowSteps} /> : null}
 
         {retryError !== null ? (
           <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
