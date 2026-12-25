@@ -18,9 +18,12 @@ use crate::disabled_effects::{bypass_disabled_nodes, reduce_graph};
 use crate::executors::router::{port_for_rule, taken_routes};
 use crate::expr::{Expr, ExprRoot, build_eval_context, eval_expr};
 
-fn is_step_agent(node: &FlowNode, step_id: &StepId) -> bool {
-    matches!(node.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. })
-        && node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
+/// A node of `step_id` that does its work and may own its cards: an agent, a CLI or a flow step.
+pub(crate) fn is_step_agent(node: &FlowNode, step_id: &StepId) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::Agent { .. } | NodeKind::Harness { .. } | NodeKind::SubFlow { .. }
+    ) && node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
 }
 
 fn step_agents<'a>(graph: &'a FlowGraph, step_id: &StepId) -> StepAgents<'a> {
@@ -31,7 +34,7 @@ fn step_agents<'a>(graph: &'a FlowGraph, step_id: &StepId) -> StepAgents<'a> {
 }
 
 /// An edge that hands work on; talk lines and round links do not.
-fn hands_on(edge: &FlowEdge) -> bool {
+pub(crate) fn hands_on(edge: &FlowEdge) -> bool {
     edge.kind == EdgeKind::Forward
         && matches!(
             edge.interaction,
@@ -863,6 +866,38 @@ mod tests {
             Some("Tag it with one of: `api` → api dev.")
         );
         assert_eq!(owner_hint(None, &[]), None);
+    }
+
+    /// A flow step of a per-card step owns the cards routed to it, as an agent does.
+    #[test]
+    fn a_card_routed_to_a_flow_step_is_owned_by_it() {
+        let mut g = graph(true);
+        for node in g.nodes.iter_mut().filter(|n| n.id.as_str() == "docs") {
+            node.kind = NodeKind::SubFlow {
+                flow_id: FlowId::from("flw_child"),
+                pinned_version: None,
+                output_kind: flow_contracts::OutputKind::Asset,
+                input_template: None,
+                given_bindings: None,
+                folder_access: None,
+                yolo: None,
+                limits: None,
+                skip_spec_if_card_is_spec: None,
+            };
+        }
+        let build = StepId::from("build");
+        for (tag, folder, want) in [
+            (Some("web"), "fld_api", ["web>docs"]),
+            (Some("web"), "fld_web", ["web>web_dev"]),
+        ] {
+            assert_eq!(ids(&route_of(&g, &build, tag, Some(folder))), want);
+        }
+        let team = compute_round_team(&g, &build, 1, &[card(Some("web"), "fld_api")]);
+        let owners: Vec<&str> = (team.members.iter())
+            .filter(|m| m.role == RoundTeamRole::Owner)
+            .map(|m| m.node_id.as_str())
+            .collect();
+        assert_eq!(owners, ["docs"]);
     }
 
     /// [`graph`] with a router `rv` in step `ship` that takes only `web` cards (to `writer`).

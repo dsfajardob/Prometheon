@@ -128,17 +128,21 @@ fn last_step_kinds(flow: &FlowConfigFile) -> Vec<OutputKind> {
 
 /// Whether a flow step that runs `flow` can return as `want`. A flow that works cards never gives
 /// a verdict or cards; one that declares returns gives data, and cards when it returns `cards`;
-/// any flow gives what its last step returns.
+/// any flow gives what its last step returns, and a flow that makes assets fills a place for
+/// code: its files are work in the folder.
 #[must_use]
 pub fn return_kind_ok(flow: &FlowConfigFile, want: OutputKind) -> bool {
     let declared = declared_returns(flow.interface.as_deref());
     if is_card_flow(&flow.turns) {
         return !matches!(want, OutputKind::Verdict | OutputKind::Cards);
     }
+    let gives = |k: OutputKind| {
+        k == OutputKind::Any || k == want || (want == OutputKind::Code && k == OutputKind::Asset)
+    };
     want == OutputKind::Any
         || (want == OutputKind::Data && !declared.is_empty())
         || (want == OutputKind::Cards && declared.iter().any(|r| r.name == "cards"))
-        || (last_step_kinds(flow).into_iter()).any(|k| k == OutputKind::Any || k == want)
+        || last_step_kinds(flow).into_iter().any(gives)
 }
 
 struct Tree<'a, 'l> {
@@ -835,6 +839,9 @@ mod tests {
         let returns = |name: &str| json!({ "interface": { "returns": [{ "name": name, "source": "input", "field_type": "list" }] } });
         let planned = expand(&fixture.defaults, "flw_p", returns("cards"))?;
         let other = expand(&fixture.defaults, "flw_o", returns("notes"))?;
+        let step_of = |kind: &str| json!({ "turns": [{ "id": "t1", "output_kind": kind }] });
+        let assets = expand(&fixture.defaults, "flw_a", step_of("Asset"))?;
+        let text = expand(&fixture.defaults, "flw_t", step_of("Text"))?;
         for (flow, kind, ok) in [
             (&card, OutputKind::Data, true),
             (&card, OutputKind::Code, true),
@@ -844,6 +851,10 @@ mod tests {
             (&other, OutputKind::Data, true),
             (&other, OutputKind::Cards, false),
             (&other, OutputKind::Any, true),
+            (&assets, OutputKind::Code, true),
+            (&assets, OutputKind::Asset, true),
+            (&assets, OutputKind::Text, false),
+            (&text, OutputKind::Code, false),
         ] {
             assert_eq!(
                 return_kind_ok(flow, kind),
