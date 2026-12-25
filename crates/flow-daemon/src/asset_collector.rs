@@ -262,7 +262,7 @@ async fn lfs_at_start(dir: &Path, start: &str, paths: &[String]) -> BTreeSet<Str
         };
         let text = String::from_utf8_lossy(&out);
         let fields: Vec<&str> = text.split('\0').collect();
-        for triple in fields.chunks_exact(3) {
+        for triple in fields.as_chunks::<3>().0 {
             if let [path, _, "lfs"] = triple {
                 tracked.insert((*path).to_owned());
             }
