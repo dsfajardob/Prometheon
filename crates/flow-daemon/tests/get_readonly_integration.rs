@@ -807,6 +807,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/art-direction",
+            format!("/api/projects/{}/art-direction", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/agents/{agent_id}/resolved",
             format!("/api/projects/{}/agents/{}/resolved", project.id, agent.id),
             StatusCode::OK,
