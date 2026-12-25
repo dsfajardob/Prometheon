@@ -88,6 +88,7 @@ struct CreateFolderRequest {
 /// Builds the sub-router containing all SPEC-002 REST endpoints (nested under `/api`).
 pub fn spec002_router() -> Router<AppState> {
     Router::new()
+        .merge(crate::context_files::context_files_router())
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
