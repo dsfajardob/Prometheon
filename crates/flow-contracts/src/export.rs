@@ -914,6 +914,18 @@ pub fn collect_types() -> Types {
         .register::<crate::HandoverRecord>()
         .register::<crate::FlowUsageRef>()
         .register::<crate::FlowInterfaceBreakage>()
+        // TREE-01: use counts, archive, tree bundles, the overview's flow steps and a pipeline.
+        .register::<crate::FlowConsumerRef>()
+        .register::<crate::FlowUseCountsEntry>()
+        .register::<crate::ArchiveFlowRequest>()
+        .register::<crate::ArchiveFlowResponse>()
+        .register::<crate::FlowTreeBundle>()
+        .register::<crate::BundledFlowRemap>()
+        .register::<crate::BundledFlowImportEntry>()
+        .register::<crate::BundledFlowImportResponse>()
+        .register::<crate::FlowOverviewSubFlowSummary>()
+        .register::<crate::SessionPipelineNodeSummary>()
+        .register::<crate::SessionPipelineResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -18,6 +18,7 @@ pub mod environment;
 pub mod export;
 mod flow_context;
 pub mod flow_schema;
+pub mod flow_tree;
 pub mod handovers;
 pub mod harness;
 pub mod inside;
@@ -98,6 +99,7 @@ pub use flow_schema::{
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
     TalkDirection, TalkLineStepOverride,
 };
+pub use flow_tree::*;
 pub use handovers::*;
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
@@ -1039,6 +1041,10 @@ pub struct FlowGraphUiMeta {
     /// What the flow takes and returns (`FlowConfigFile::interface`), carried both ways.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1315,6 +1321,11 @@ pub struct FlowConfigFile {
     /// means it takes nothing and returns what its last step's last nodes return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived; missing means it is not. An archived flow is left out of
+    /// lists to start from, and the flow steps that run it keep running it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -1619,6 +1630,10 @@ pub struct FlowSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub last_run_at_utc_ms: Option<u64>,
+    /// `FlowConfigFile::archived_at_utc_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2271,6 +2286,7 @@ mod tests {
             max_questions_per_asking: None,
             repeat: None,
             interface: None,
+            archived_at_utc_ms: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),

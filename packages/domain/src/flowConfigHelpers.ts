@@ -356,7 +356,7 @@ function cloneFlowInterface(def: FlowInterfaceDef | null): FlowInterfaceDef | nu
 
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface' | 'archived_at_utc_ms'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -373,12 +373,13 @@ export function extractGraphMetaExtras(
     ...(uiMeta?.max_questions_per_asking !== undefined ? { max_questions_per_asking: uiMeta.max_questions_per_asking } : {}),
     ...(uiMeta?.repeat !== undefined ? { repeat: cloneFlowRepeat(uiMeta.repeat) } : {}),
     ...(uiMeta?.interface !== undefined ? { interface: cloneFlowInterface(uiMeta.interface) } : {}),
+    ...(uiMeta?.archived_at_utc_ms !== undefined ? { archived_at_utc_ms: uiMeta.archived_at_utc_ms } : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface' | 'archived_at_utc_ms'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -395,5 +396,6 @@ export function compileConfigMetaExtras(
     ...(config.max_questions_per_asking !== undefined ? { max_questions_per_asking: config.max_questions_per_asking } : {}),
     ...(config.repeat !== undefined ? { repeat: cloneFlowRepeat(config.repeat) } : {}),
     ...(config.interface !== undefined ? { interface: cloneFlowInterface(config.interface) } : {}),
+    ...(config.archived_at_utc_ms !== undefined ? { archived_at_utc_ms: config.archived_at_utc_ms } : {}),
   };
 }

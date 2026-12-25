@@ -672,6 +672,23 @@ export type AppearancePreferences = {
  */
 export type AppetiteChoice = "auto" | "small" | "medium" | "large";
 
+/**  `POST /api/flows/{id}/archive`. */
+export type ArchiveFlowRequest = {
+	/**  `true` archives the flow; `false` brings it back. */
+	archived: boolean,
+};
+
+/**
+ *  What an archive did. A flow that others use is archived all the same: they keep running it,
+ *  and `used_by` names them so the person is told.
+ */
+export type ArchiveFlowResponse = {
+	flow_id: FlowId,
+	/**  When it was archived; missing once it is back. */
+	archived_at_utc_ms?: number | null,
+	used_by: FlowConsumerRef[],
+};
+
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
 	session_id?: SessionId | null,
@@ -1150,6 +1167,38 @@ export type BuilderToolCallSummary = {
 	tool_name: string,
 	summary: string,
 	succeeded: boolean,
+};
+
+/**  One flow a bundled import wrote. */
+export type BundledFlowImportEntry = {
+	/**  The id and name it was written under. */
+	flow_id: FlowId,
+	name: string,
+	/**  Missing when its own id and name were free. */
+	remap?: BundledFlowRemap | null,
+	quarantine: ImportQuarantineReport,
+};
+
+/**
+ *  What `POST /api/flows/import` answers for a bundle: every flow was checked before any was
+ *  written.
+ */
+export type BundledFlowImportResponse = {
+	/**  The root, as written. */
+	flow: FlowGraph,
+	/**  In the bundle's order, the root last. */
+	flows: BundledFlowImportEntry[],
+};
+
+/**
+ *  A flow of a bundle written under another id or name, since its own was taken. The flow steps
+ *  of the bundle that ran it run it under its new id.
+ */
+export type BundledFlowRemap = {
+	from_flow_id: FlowId,
+	to_flow_id: FlowId,
+	from_name: string,
+	to_name: string,
 };
 
 export type CancelRunResponse = {
@@ -3055,6 +3104,11 @@ export type FlowConfigFile = {
 	 *  means it takes nothing and returns what its last step's last nodes return.
 	 */
 	interface?: FlowInterfaceDef | null,
+	/**
+	 *  When the flow was archived; missing means it is not. An archived flow is left out of
+	 *  lists to start from, and the flow steps that run it keep running it.
+	 */
+	archived_at_utc_ms?: number | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -3092,6 +3146,15 @@ export type FlowConnectionDef = {
 	fan_out?: boolean | null,
 	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
+};
+
+/**  A flow on the other side of a use: one that a flow runs, or one that runs it. */
+export type FlowConsumerRef = {
+	flow_id: FlowId,
+	name: string,
+	is_template: boolean,
+	/**  A flow step of the one flow names the other; `false` when only a flow in between does. */
+	direct: boolean,
 };
 
 /**
@@ -3190,6 +3253,8 @@ export type FlowGraphUiMeta = {
 	repeat?: FlowRepeat | null,
 	/**  What the flow takes and returns (`FlowConfigFile::interface`), carried both ways. */
 	interface?: FlowInterfaceDef | null,
+	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
+	archived_at_utc_ms?: number | null,
 };
 
 export type FlowId = string;
@@ -3293,6 +3358,26 @@ export type FlowOverviewResponse = {
 	loop_node_ids: NodeId[],
 	router_node_ids: NodeId[],
 	talk_lines: FlowTalkLineDef[],
+	/**
+	 *  The flow's flow steps and what the flows they run take and return; missing when it has
+	 *  none.
+	 */
+	subflow_nodes?: FlowOverviewSubFlowSummary[] | null,
+};
+
+/**
+ *  A flow step of a flow, in `FlowOverviewResponse::subflow_nodes`: the flow it runs, and what
+ *  that flow takes and returns.
+ */
+export type FlowOverviewSubFlowSummary = {
+	node_id: NodeId,
+	label: string,
+	flow_id: FlowId,
+	pinned_version?: number | null,
+	turn_id?: StepId | null,
+	output_kind: OutputKind,
+	/**  Missing when the flow it runs declares none or is not found. */
+	interface?: FlowInterfaceDef | null,
 };
 
 /**  Per-turn summary returned inside `FlowOverviewResponse`. */
@@ -3431,6 +3516,8 @@ export type FlowSummary = {
 	current_version_id?: string | null,
 	session_count?: number | null,
 	last_run_at_utc_ms?: number | null,
+	/**  `FlowConfigFile::archived_at_utc_ms`. */
+	archived_at_utc_ms?: number | null,
 };
 
 /**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
@@ -3468,6 +3555,20 @@ export type FlowTemplateId = string;
 export type FlowTemplateListEntry = {
 	source_plugin_id?: PluginId | null,
 } & FlowGraph;
+
+/**
+ *  `GET /api/flows/{id}/export?bundle=true`: a flow with every flow it runs, at any depth, each
+ *  once. `POST /api/flows/import` takes it as well as a single flow file.
+ */
+export type FlowTreeBundle = {
+	/**  [`FLOW_TREE_BUNDLE_SCHEMA_VERSION`]. */
+	schema_version: number,
+	root_flow_id: FlowId,
+	/**  Each flow before the flows that run it; the root last. At most [`MAX_BUNDLE_FLOWS`]. */
+	flows: FlowConfigFile[],
+	/**  What the export masked, each location starting with its flow's id. */
+	secret_warnings?: ExportSecretWarning[],
+};
 
 export type FlowTurnDef = {
 	id: StepId,
@@ -3550,6 +3651,16 @@ export type FlowUsageRef = {
 	node_label: string,
 	/**  The version the step is pinned to; it keeps that version, so no edit breaks it. */
 	pinned_version?: number | null,
+};
+
+/**
+ *  One row of `GET /api/flows/use-counts`: the flows a flow or template runs and those that run
+ *  it, at any depth, each once. A flow that uses none and is used by none has no row.
+ */
+export type FlowUseCountsEntry = {
+	flow_id: FlowId,
+	uses: FlowConsumerRef[],
+	used_by: FlowConsumerRef[],
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -8412,6 +8523,44 @@ export type SessionLaunchSnapshot = {
 export type SessionNodeOverride = {
 	node_id: NodeId,
 	changes: AgentOverride,
+};
+
+/**
+ *  One session of a tree as its pipeline draws it, inside the frame of its parent's flow step:
+ *  its own numbers, where its work stands and what it handed back.
+ */
+export type SessionPipelineNodeSummary = {
+	session: SessionTreeRow,
+	/**
+	 *  The version its parent's flow step pinned; with `session.flow_id` it names its flow in
+	 *  `SessionPipelineResponse::tree_flows`.
+	 */
+	pinned_version?: number | null,
+	/**  The card whose work it does, when its flow step runs once per card. */
+	card_code?: string | null,
+	/**  The step of its flow it is in. */
+	current_turn_id?: StepId | null,
+	/**  Its nodes running now. */
+	active_node_ids: NodeId[],
+	/**  Its nodes waiting for the person: open gates, questions and held breakpoints. */
+	waiting_node_ids: NodeId[],
+	/**  One line on where it stands; the same records give the same line. */
+	summary: string,
+	/**  What it handed back, once it ended. */
+	handover?: HandoverRecord | null,
+	started_at_utc_ms: number,
+	ended_at_utc_ms?: number | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/pipeline`: the tree the session is in, with the flows its top session
+ *  froze when it started, so the pipeline is drawn as it runs, whatever was edited since.
+ */
+export type SessionPipelineResponse = {
+	top_session_id: SessionId,
+	tree_flows: FrozenTreeFlow[],
+	/**  The top session first, then each child after its parent, in the order they started. */
+	nodes: SessionPipelineNodeSummary[],
 };
 
 /**

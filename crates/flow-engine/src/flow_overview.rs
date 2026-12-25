@@ -183,6 +183,7 @@ pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
         loop_node_ids,
         router_node_ids,
         talk_lines,
+        subflow_nodes: None,
     }
 }
 
