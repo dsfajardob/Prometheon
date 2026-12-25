@@ -3346,7 +3346,9 @@ impl Driver {
             let deleted = self.delete_card(&card_id, confirm_delete_commits).await?;
             Ok(Answer::CardDeleted(deleted))
         } else if let SessionCommand::TakeBack { delivery_id } = command {
-            Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
+            Ok(Answer::TakenBack(
+                Box::pin(self.take_back(&delivery_id)).await?,
+            ))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
             let outcome = self
                 .requeue_taken_back(card_ids)

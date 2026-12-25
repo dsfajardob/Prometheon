@@ -905,6 +905,15 @@ pub fn collect_types() -> Types {
         .register::<crate::FrozenTreeFlow>()
         .register::<crate::SessionTreeRow>()
         .register::<crate::SessionTreeResponse>()
+        // HANDOVER-01: what a flow takes and returns, and what a child session hands over.
+        .register::<crate::FlowInterfaceDef>()
+        .register::<crate::FlowReturnDef>()
+        .register::<crate::ChildHandoverStatus>()
+        .register::<crate::HandoverBranchDelivery>()
+        .register::<crate::HandoverAssetItem>()
+        .register::<crate::HandoverRecord>()
+        .register::<crate::FlowUsageRef>()
+        .register::<crate::FlowInterfaceBreakage>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -310,6 +310,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
         }),
     }
 }

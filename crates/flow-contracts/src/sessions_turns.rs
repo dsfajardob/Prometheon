@@ -720,6 +720,9 @@ pub struct SessionLaunchSnapshot {
     /// started. Set on the top session only; a child takes its flow from its top's list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree_flows: Option<Vec<crate::FrozenTreeFlow>>,
+    /// The values the flow takes, by name (`given.<name>`), as the session was given them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -1047,6 +1050,9 @@ pub struct CreateSessionRequest {
     /// How much work the session is held to; missing means `Auto` (the team sizes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<AppetiteChoice>,
+    /// Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

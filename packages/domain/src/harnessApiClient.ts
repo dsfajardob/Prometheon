@@ -57,6 +57,7 @@ import {
   parseFlowInputMediaKind,
   parseFlowNodeTurnTask,
   parseFlowRoundDef,
+  parseFlowInterfaceDef,
   parseFlowTalkLineDef,
   parseFlowTurnDef,
   parseFlowValue,
@@ -976,6 +977,7 @@ export function parseFlowConfigFile(
   const rawAppetite = rec['appetite'];
   const rawDefaultPins = rec['default_pins'];
   const rawRepeat = rec['repeat'];
+  const rawInterface = rec['interface'];
   const rawCodeNodes = rec['code_nodes'];
   const rawSubflowNodes = rec['subflow_nodes'];
   return {
@@ -1084,6 +1086,9 @@ export function parseFlowConfigFile(
       : {}),
     ...(rawRepeat !== undefined
       ? { repeat: rawRepeat === null ? null : parseFlowRepeat(rawRepeat, `${field}.repeat`) }
+      : {}),
+    ...(rawInterface !== undefined
+      ? { interface: rawInterface === null ? null : parseFlowInterfaceDef(rawInterface, `${field}.interface`) }
       : {}),
   };
 }

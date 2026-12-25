@@ -1,6 +1,6 @@
 //! The names of a flow's values (CONTEXT-01): how a flow file points at what the session was
-//! asked, at the number of the round and at a part of what a node returned, and the values one
-//! round of a session holds under those names.
+//! asked, at the number of the round, at a part of what a node returned and at a value the flow
+//! takes (HANDOVER-01), and the values one round of a session holds under those names.
 //!
 //! Types and limits only. Reading a name from its text, checking it against what each node
 //! returns and reading its value are pure functions of `flow-engine`.
@@ -22,12 +22,13 @@ pub const DATA_FIELD_DESCRIPTION_MAX_CHARS: usize = 200;
 pub const CONTEXT_NAME_MAX_CHARS: usize = 200;
 
 /// Where a name of the flow context starts when it is not a node id. What the session was
-/// asked is `FLOW_INPUT_SOURCE` (`input`); `given` is reserved for a flow's own inputs.
+/// asked is `FLOW_INPUT_SOURCE` (`input`); `given` opens a value the flow takes.
 pub const CONTEXT_ROOT_ROUND: &str = "round";
 pub const CONTEXT_ROOT_PREVIOUS: &str = "previous";
 
 /// One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
-/// `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
+/// `<node id>.<part>`, `previous.<node id>.<part>` or `given.<name>`. The part is what follows
+/// the last dot.
 /// Which parts a node has follows from the kind it returns: data has its fields, a verdict
 /// has `verdict` and `findings`, every other kind has `text`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
@@ -42,6 +43,9 @@ pub enum ContextRef {
     Node { node_id: NodeId, part: String },
     /// The same part as the node returned it in the round before. No value in round 1.
     Previous { node_id: NodeId, part: String },
+    /// A value the flow takes (`FlowInterfaceDef::takes`): `given.<name>`. No value when the
+    /// session was not given one.
+    Given { name: String },
 }
 
 /// What one node returned, read by the kind it returns.
@@ -69,6 +73,10 @@ pub struct FlowContextSnapshot {
     pub nodes: BTreeMap<NodeId, ContextNodeValue>,
     /// The same for the round before. Empty in round 1.
     pub previous: BTreeMap<NodeId, ContextNodeValue>,
+    /// The values the session was given, by name: by its flow step in a child session, at the
+    /// start in a top one. Missing when it was given none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<BTreeMap<String, String>>,
 }
 
 #[cfg(test)]
@@ -104,6 +112,7 @@ mod tests {
                 ContextRef::Round => roots[1] = true,
                 ContextRef::Node { .. } => roots[2] = true,
                 ContextRef::Previous { .. } => roots[3] = true,
+                ContextRef::Given { .. } => {}
             }
         }
         assert_eq!(roots, [true; 4], "a case for every root");
@@ -123,6 +132,23 @@ mod tests {
             }
         }
         assert_eq!(kinds, [true; 3], "a value of every kind");
+
+        // A value the flow takes, and the values a session was given (HANDOVER-01).
+        let given = json!({ "root": "given", "name": "way" });
+        let name: ContextRef = serde_json::from_value(given.clone())?;
+        assert_eq!(name, ContextRef::Given { name: "way".into() });
+        assert_eq!(serde_json::to_value(&name)?, given);
+        let mut with_given = cases["snapshot"].clone();
+        with_given["given"] = json!({ "way": "with ink" });
+        let read: FlowContextSnapshot = serde_json::from_value(with_given.clone())?;
+        assert_eq!(
+            read.given
+                .as_ref()
+                .and_then(|g| g.get("way"))
+                .map(String::as_str),
+            Some("with ink")
+        );
+        assert_eq!(serde_json::to_value(&read)?, with_given);
 
         let mut round_zero = cases["snapshot"].clone();
         round_zero["round"] = json!(0);

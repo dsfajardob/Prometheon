@@ -25,6 +25,8 @@ import type {
   FlowDefaultPinDef,
   FlowEdge,
   FlowRepeat,
+  FlowInterfaceDef,
+  FlowReturnDef,
   RepeatMode,
   FlowGateRole,
   FlowGraph,
@@ -88,6 +90,7 @@ import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
   parseDataFieldDef,
+  parseDataFieldType,
   parseHarnessId,
   parseInvocationBudgets,
   parseLoopGuard,
@@ -1464,6 +1467,29 @@ export function parseFlowRepeat(value: unknown, field: string): FlowRepeat {
   };
 }
 
+function parseFlowReturnDef(value: unknown, field: string): FlowReturnDef {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec.name, `${field}.name`),
+    source: expectString(rec.source, `${field}.source`),
+    field_type: parseDataFieldType(rec.field_type, `${field}.field_type`),
+    ...(rec.description !== undefined ? { description: expectNullableString(rec.description, `${field}.description`) } : {}),
+  };
+}
+
+/** What a flow takes and returns (`FlowConfigFile.interface`, `FlowGraphUiMeta.interface`). */
+export function parseFlowInterfaceDef(value: unknown, field: string): FlowInterfaceDef {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec.takes !== undefined
+      ? { takes: expectArray(rec.takes, `${field}.takes`).map((item, idx) => parseDataFieldDef(item, `${field}.takes[${String(idx)}]`)) }
+      : {}),
+    ...(rec.returns !== undefined
+      ? { returns: expectArray(rec.returns, `${field}.returns`).map((item, idx) => parseFlowReturnDef(item, `${field}.returns[${String(idx)}]`)) }
+      : {}),
+  };
+}
+
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
   const rec = expectRecord(value, field);
   return {
@@ -1515,6 +1541,9 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
       : {}),
     ...(rec.repeat !== undefined
       ? { repeat: rec.repeat === null ? null : parseFlowRepeat(rec.repeat, `${field}.repeat`) }
+      : {}),
+    ...(rec.interface !== undefined
+      ? { interface: rec.interface === null ? null : parseFlowInterfaceDef(rec.interface, `${field}.interface`) }
       : {}),
   };
 }

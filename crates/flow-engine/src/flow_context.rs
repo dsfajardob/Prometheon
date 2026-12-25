@@ -205,6 +205,7 @@ pub fn context_ref_text(name: &ContextRef) -> String {
         ContextRef::Previous { node_id, part } => {
             format!("{CONTEXT_ROOT_PREVIOUS}.{node_id}.{part}")
         }
+        ContextRef::Given { name } => format!("{GIVEN}.{name}"),
     }
 }
 
@@ -309,6 +310,8 @@ pub fn check_context_ref(
 ) -> ContextRefCheck {
     let (node_id, part) = match name {
         ContextRef::Input | ContextRef::Round => return ContextRefCheck::Known,
+        // What the flow takes is not in `contracts`.
+        ContextRef::Given { .. } => return ContextRefCheck::Unchecked,
         ContextRef::Node { node_id, part } | ContextRef::Previous { node_id, part } => {
             (node_id, part)
         }
@@ -578,6 +581,7 @@ pub fn context_snapshot(
         round,
         nodes: values(now),
         previous: values(before),
+        given: None,
     }
 }
 
@@ -588,6 +592,9 @@ pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) ->
     let (values, node_id, part) = match name {
         ContextRef::Input => return Some(Value::from(snapshot.input.as_str())),
         ContextRef::Round => return Some(Value::from(snapshot.round.get())),
+        ContextRef::Given { name } => {
+            return (snapshot.given.as_ref()?.get(name)).map(|v| Value::from(v.as_str()));
+        }
         ContextRef::Node { node_id, part } => (&snapshot.nodes, node_id, part),
         ContextRef::Previous { node_id, part } => (&snapshot.previous, node_id, part),
     };

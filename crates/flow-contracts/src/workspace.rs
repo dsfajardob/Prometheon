@@ -275,6 +275,20 @@ impl WorkspacePaths {
         Some(self.session_round_dir(session_id, round)?.join(file_name))
     }
 
+    /// `sessions/<top_session_id>/handover/<child_session_id>`: the files a child session of
+    /// the top session's tree handed over beside its code.
+    #[must_use]
+    pub fn session_handover_assets_dir(
+        &self,
+        top_session_id: &SessionId,
+        child_session_id: &SessionId,
+    ) -> Option<PathBuf> {
+        let handover = self
+            .session_docs_dir(top_session_id)?
+            .with_file_name("handover");
+        Some(handover.join(segment(child_session_id.as_str())?))
+    }
+
     #[must_use]
     pub fn library_source_dir(&self, source_id: &LibrarySourceId) -> Option<PathBuf> {
         Some(self.root.join("library").join(segment(source_id.as_str())?))
@@ -387,6 +401,27 @@ mod tests {
                     "{session_id:?} {node_id:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn handover_files_stay_inside_the_top_sessions_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        let (top, child) = (SessionId::new("ses_top"), SessionId::new("ses_kid"));
+        assert_eq!(
+            paths.session_handover_assets_dir(&top, &child),
+            Some(PathBuf::from(
+                "/work/shop/.prometheon/sessions/ses_top/handover/ses_kid"
+            ))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", ".", "ses_1/../.."] {
+            let bad = SessionId::new(bad);
+            assert_eq!(
+                paths.session_handover_assets_dir(&bad, &child),
+                None,
+                "{bad}"
+            );
+            assert_eq!(paths.session_handover_assets_dir(&top, &bad), None, "{bad}");
         }
     }
 

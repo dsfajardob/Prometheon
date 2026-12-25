@@ -649,6 +649,9 @@ export function parseAndValidateFlowConfigJson(
   for (const [idx, prereq] of (config.prerequisites ?? []).entries()) {
     if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
+  // What a flow takes follows the rule of a data output's fields; a flow may take nothing.
+  const takes = config.interface?.takes ?? [];
+  if (takes.length > 0) for (const why of Object.values(validateDataFields(takes))) errors.push(`Takes: ${why}`);
 
   errors.push(...validateDefaultPins(config, turnIds));
   // Whether the agent exists is not checked: a flow may be imported before its agents.

@@ -18,6 +18,7 @@ pub mod environment;
 pub mod export;
 mod flow_context;
 pub mod flow_schema;
+pub mod handovers;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
@@ -97,6 +98,7 @@ pub use flow_schema::{
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
     TalkDirection, TalkLineStepOverride,
 };
+pub use handovers::*;
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
@@ -1034,6 +1036,9 @@ pub struct FlowGraphUiMeta {
     /// editor saves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes and returns (`FlowConfigFile::interface`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1306,6 +1311,10 @@ pub struct FlowConfigFile {
     /// How a session of this flow repeats its steps; missing means once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes (`given.<name>`) and returns to a flow step that runs it; missing
+    /// means it takes nothing and returns what its last step's last nodes return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2261,6 +2270,7 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),

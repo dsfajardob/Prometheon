@@ -1608,6 +1608,13 @@ export type CheckDirectoryResponse = {
 	git_branch?: string | null,
 };
 
+/**  How the child session of a handover ended. */
+export type ChildHandoverStatus = 
+/**  It reached the end of its flow. */
+"completed" | 
+/**  It was stopped first; what it did so far is handed over with the reason. */
+"stopped";
+
 /**
  *  A child session's link to the session whose flow step started it (`Session.child_of`). The
  *  store repeats it in columns of `sessions`, so a tree and the one child of a step's work are
@@ -1641,6 +1648,11 @@ export type ChildSessionLink = {
 	 *  when the parent resumes.
 	 */
 	paused_with_parent?: boolean | null,
+	/**
+	 *  The values the flow step handed this session, by name (`given.<name>`), read when it
+	 *  started.
+	 */
+	given_values?: { [key in string]: string } | null,
 };
 
 /**
@@ -1781,7 +1793,8 @@ export type ContextNodeValue =
 
 /**
  *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
- *  `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
+ *  `<node id>.<part>`, `previous.<node id>.<part>` or `given.<name>`. The part is what follows
+ *  the last dot.
  *  Which parts a node has follows from the kind it returns: data has its fields, a verdict
  *  has `verdict` and `findings`, every other kind has `text`.
  */
@@ -1796,7 +1809,12 @@ export type ContextRef =
  */
 { root: "node"; node_id: NodeId; part: string } | 
 /**  The same part as the node returned it in the round before. No value in round 1. */
-{ root: "previous"; node_id: NodeId; part: string };
+{ root: "previous"; node_id: NodeId; part: string } | 
+/**
+ *  A value the flow takes (`FlowInterfaceDef::takes`): `given.<name>`. No value when the
+ *  session was not given one.
+ */
+{ root: "given"; name: string };
 
 /**  How an invocation relates to earlier conversations of the same harness. */
 export type ConversationMode = 
@@ -2126,6 +2144,8 @@ export type CreateSessionRequest = {
 	folder_target_branches?: { [key in string]: string } | null,
 	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
 	appetite?: AppetiteChoice | null,
+	/**  Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`). */
+	given_values?: { [key in string]: string } | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -3030,6 +3050,11 @@ export type FlowConfigFile = {
 	max_questions_per_asking?: number | null,
 	/**  How a session of this flow repeats its steps; missing means once. */
 	repeat?: FlowRepeat | null,
+	/**
+	 *  What the flow takes (`given.<name>`) and returns to a flow step that runs it; missing
+	 *  means it takes nothing and returns what its last step's last nodes return.
+	 */
+	interface?: FlowInterfaceDef | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -3081,6 +3106,11 @@ export type FlowContextSnapshot = {
 	nodes: { [key in NodeId]: ContextNodeValue },
 	/**  The same for the round before. Empty in round 1. */
 	previous: { [key in NodeId]: ContextNodeValue },
+	/**
+	 *  The values the session was given, by name: by its flow step in a child session, at the
+	 *  start in a top one. Missing when it was given none.
+	 */
+	given?: { [key in string]: string } | null,
 };
 
 /**  One default pin declared on a flow so sessions chart or list it across rounds. */
@@ -3158,6 +3188,8 @@ export type FlowGraphUiMeta = {
 	 *  editor saves it.
 	 */
 	repeat?: FlowRepeat | null,
+	/**  What the flow takes and returns (`FlowConfigFile::interface`), carried both ways. */
+	interface?: FlowInterfaceDef | null,
 };
 
 export type FlowId = string;
@@ -3172,6 +3204,29 @@ export type FlowInputBindingDef = {
 };
 
 export type FlowInputMediaKind = "Workspace" | "Text" | "Code" | "Image" | "Video";
+
+/**  One use of a flow that a change of its interface breaks. */
+export type FlowInterfaceBreakage = {
+	usage: FlowUsageRef,
+	/**
+	 *  `subflow_missing_required_given`, `subflow_broken_return_ref` or
+	 *  `subflow_incompatible_return_kind`.
+	 */
+	code: string,
+	/**  The value taken or returned that breaks it. */
+	name: string,
+};
+
+/**
+ *  What a flow takes and returns (`FlowConfigFile::interface`). A flow with neither takes
+ *  nothing and returns what the last nodes of its last step return.
+ */
+export type FlowInterfaceDef = {
+	/**  The values the flow takes, read as `given.<name>`; checked like a data output's fields. */
+	takes?: DataFieldDef[],
+	/**  The values the flow returns; a flow step reads each as `<step node id>.<name>`. */
+	returns?: FlowReturnDef[],
+};
 
 export type FlowLoopBindingDef = {
 	node_id: NodeId,
@@ -3266,6 +3321,17 @@ export type FlowRepeat = {
 	max_duration_ms?: number | null,
 	/**  Input and output tokens of every step so far; missing means no limit. */
 	max_tokens?: number | null,
+};
+
+/**  One value a flow returns. */
+export type FlowReturnDef = {
+	/**  Small letters, digits and `_`; never one of [`RESERVED_HANDOVER_FIELDS`]. */
+	name: string,
+	/**  The text of the name of this flow's context ([`crate::ContextRef`]) whose value it is. */
+	source: string,
+	field_type: DataFieldType,
+	/**  One line, as a data field's. */
+	description?: string | null,
 };
 
 export type FlowRoleSlot = {
@@ -3474,6 +3540,16 @@ export type FlowTurnDef = {
 	 *  `question_policy` ([`QuestionAskingPolicy`]).
 	 */
 	question_policy?: QuestionAskingPolicy | null,
+};
+
+/**  A flow step of another flow that runs a flow: where the flow is used. */
+export type FlowUsageRef = {
+	flow_id: FlowId,
+	flow_name: string,
+	node_id: NodeId,
+	node_label: string,
+	/**  The version the step is pinned to; it keeps that version, so no edit breaks it. */
+	pinned_version?: number | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -3744,6 +3820,68 @@ export type GuardWarningEvent = {
  *  hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
  */
 export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
+
+/**  One asset a child session made outside its branches, put beside the code for its parent. */
+export type HandoverAssetItem = {
+	asset: AssetHandle,
+	/**
+	 *  Where the file was put, relative to the workspace folder: inside
+	 *  `WorkspacePaths::session_handover_assets_dir`.
+	 */
+	path: string,
+};
+
+/**
+ *  One Git folder's work of a child session: its commits stay on its session branch, and the
+ *  parent's work takes them from there.
+ */
+export type HandoverBranchDelivery = {
+	/**  `LinkedFolder::id` (`fld_...`). */
+	folder_id: string,
+	/**  The child's session branch (`prometheon/session-<8 hex>`). */
+	branch: string,
+	/**  The commit the child started at: the work its flow step handed it. */
+	start_commit: string,
+	/**  The child's last commit on that branch. */
+	head_commit: string,
+};
+
+/**
+ *  What one child session handed the flow step that started it. One per child session: a
+ *  restart is a new child, and each loop pass of the step starts its own.
+ */
+export type HandoverRecord = {
+	child_session_id: SessionId,
+	parent_session_id: SessionId,
+	top_session_id: SessionId,
+	/**  The flow step of the parent that started the child. */
+	parent_node_id: NodeId,
+	/**  The parent's round and the step's loop pass, as its run key counts them (`r=`, `i=`). */
+	parent_round: number,
+	parent_iteration: number,
+	attempt: number,
+	/**  The flow the child ran. */
+	flow_id: FlowId,
+	status: ChildHandoverStatus,
+	/**  Why it stopped. */
+	reason?: string | null,
+	/**  The values the flow returned, by name. */
+	values: { [key in string]: Value },
+	/**  The branches that hold its commits, one per Git folder. */
+	deliveries: HandoverBranchDelivery[],
+	assets: HandoverAssetItem[],
+	/**
+	 *  The note the app writes from the child's records, secrets masked: the same records give
+	 *  the same note.
+	 */
+	deterministic_note: string,
+	/**  What the child left open: decisions not agreed, cards not done. */
+	open_items: string[],
+	/**  The note written as prose by an agent, and who wrote it; the app's note stays as it was. */
+	note_text?: string | null,
+	note_attribution?: AgentAttribution | null,
+	created_at_utc_ms: number,
+};
 
 /**
  *  What a harness class can do. Declared by the class in code, because each flag promises that
@@ -8149,6 +8287,11 @@ run_key: string; attempt: number } |
 { type: "child_session_ended"; node_id: NodeId; child_session_id: SessionId; status: SessionStatus; 
 /**  Why it stopped or failed. */
 reason?: string | null } | 
+/**
+ *  The child session of a flow step handed its work over ([`crate::HandoverRecord`]);
+ *  logged in the parent, in the transaction that stores the record.
+ */
+{ type: "handover_made"; node_id: NodeId; child_session_id: SessionId; status: ChildHandoverStatus } | 
 /**  A process that ran below the invocation's CLI was still alive when the run ended. */
 { type: "process_left_running"; invocation_id: string; process: RunProcessRecord } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
 /**
@@ -8260,6 +8403,8 @@ export type SessionLaunchSnapshot = {
 	 *  started. Set on the top session only; a child takes its flow from its top's list.
 	 */
 	tree_flows?: FrozenTreeFlow[] | null,
+	/**  The values the flow takes, by name (`given.<name>`), as the session was given them. */
+	given_values?: { [key in string]: string } | null,
 	launched_at_utc_ms: number,
 };
 

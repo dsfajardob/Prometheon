@@ -81,6 +81,8 @@ export function contextRefText(name: ContextRef): string {
       return `${name.node_id}.${name.part}`;
     case 'previous':
       return `${CONTEXT_ROOT_PREVIOUS}.${name.node_id}.${name.part}`;
+    case 'given':
+      return `given.${name.name}`;
     default:
       return name satisfies never;
   }
@@ -158,6 +160,8 @@ export function nodeContracts(
  */
 export function checkContextRef(name: ContextRef, contracts: ReadonlyMap<NodeId, OutputContract>): ContextRefCheck {
   if (name.root === 'input' || name.root === 'round') return { check: 'known' };
+  // What the flow takes is not in `contracts`.
+  if (name.root === 'given') return { check: 'unchecked' };
   const { node_id, part } = name;
   const contract = contracts.get(node_id);
   if (contract === undefined) return { check: 'refused', problem: { code: 'unknown_node', node_id } };

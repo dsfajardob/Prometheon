@@ -1692,6 +1692,13 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The child session of a flow step handed its work over ([`crate::HandoverRecord`]);
+    /// logged in the parent, in the transaction that stores the record.
+    HandoverMade {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: crate::ChildHandoverStatus,
+    },
     /// A process that ran below the invocation's CLI was still alive when the run ended.
     ProcessLeftRunning {
         invocation_id: String,
