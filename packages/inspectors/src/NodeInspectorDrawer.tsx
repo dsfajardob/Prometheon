@@ -91,8 +91,19 @@ interface QuotaPresentation {
 
 /** One invocation's own record: its time and tokens, "not reported" when an incomplete record counted none. */
 export function invocationFacts(inv: InvocationRecord): string {
-  const unreported = inv.incomplete_metrics && inv.input_tokens + inv.output_tokens === 0;
-  const tokens = unreported ? 'tokens not reported' : `${inv.input_tokens.toLocaleString('en-US')} in · ${inv.output_tokens.toLocaleString('en-US')} out`;
+  const reported = inv.reported_tokens;
+  // A count is "not reported" when the run counted none and its usage record left it out; a
+  // record kept before usage records were says so only as a whole, when it is incomplete.
+  const old = reported === undefined && inv.incomplete_metrics && inv.input_tokens + inv.output_tokens === 0;
+  const missing = (counted: number, value: number | null | undefined): boolean =>
+    old || (counted === 0 && reported != null && value == null);
+  const inputMissing = missing(inv.input_tokens, reported?.input_tokens);
+  const outputMissing = missing(inv.output_tokens, reported?.output_tokens);
+  const part = (counted: number, gone: boolean, name: string): string =>
+    gone ? `${name} not reported` : `${counted.toLocaleString('en-US')} ${name}`;
+  const tokens = inputMissing && outputMissing
+    ? 'tokens not reported'
+    : `${part(inv.input_tokens, inputMissing, 'in')} · ${part(inv.output_tokens, outputMissing, 'out')}`;
   return `This run: ${(inv.duration_ms / 1000).toFixed(1)} s · ${tokens}`;
 }
 

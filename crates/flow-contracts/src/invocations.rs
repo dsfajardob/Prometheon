@@ -103,6 +103,11 @@ pub struct InvocationRecord {
     #[specta(type = Option<specta_typescript::Number>)]
     pub cost_usd: Option<f64>,
     pub incomplete_metrics: bool,
+    /// The counts as the CLI reported them, each `None` when not reported (FTR-USAGE), from the
+    /// invocation's usage record. Absent when it has none: `input_tokens` and `output_tokens`
+    /// are then the only counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_tokens: Option<crate::ReportedTokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -217,6 +222,7 @@ mod tests {
             turn_id: None,
             card_id: None,
             sub_agent_count: Some(3),
+            reported_tokens: None,
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;

@@ -25,7 +25,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   NOT_REPORTED,
-  reportedTotal,
+  shownTotal,
   specCheckWaits,
   parseStructuredCardsPayload,
   runningInvocationOf,
@@ -1064,11 +1064,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         ) : (
           <ul>
             {turn.agents.map((exec) => {
-              // What the CLI reported, when it was kept: a count it never reported reads so.
-              const reported = exec.reported_tokens;
-              const totalTok = reported == null
-                ? exec.tokens.input_tokens + exec.tokens.output_tokens
-                : reportedTotal(reported);
+              // What the run counted; none counted where the CLI never reported a count reads so.
+              const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
               return (
                 <li
                   key={`${exec.agent_name}-${exec.model_label}`}
@@ -1260,10 +1257,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   );
 }
 
-/** An invocation's tokens as its record holds them: none counted on an incomplete record were not reported. */
+/**
+ * An invocation's tokens: none counted where its usage record says a count was not reported read
+ * so; a record kept before usage records were, when it is incomplete.
+ */
 export function invocationTokens(inv: InvocationRecord): string {
-  const total = inv.input_tokens + inv.output_tokens;
-  return total === 0 && inv.incomplete_metrics ? NOT_REPORTED : `${formatTokensCompact(total)} tok`;
+  const counted = inv.input_tokens + inv.output_tokens;
+  const total = inv.reported_tokens === undefined
+    ? (counted === 0 && inv.incomplete_metrics ? null : counted)
+    : shownTotal(counted, inv.reported_tokens);
+  return total === null ? NOT_REPORTED : `${formatTokensCompact(total)} tok`;
 }
 
 /** The figures a custom agent reported for one invocation, as it named them. */

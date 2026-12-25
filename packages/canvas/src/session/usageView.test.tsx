@@ -49,6 +49,17 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     expect(screen.getByTestId('usage-consults').textContent).toContain('not reported');
   });
 
+  it('a report of no runs reads as nothing run yet, never as not reported', async () => {
+    const none: SessionUsageReport = {
+      ...report,
+      totals: { ...report.totals, invocations: 0, tokens: { input_tokens: null, output_tokens: null, cached_tokens: null } },
+      by_agent: [],
+    };
+    render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.resolve(none) }} />);
+    expect(await screen.findByText('Nothing has run in this session yet.')).toBeTruthy();
+    expect(screen.getByTestId('usage-total-tokens').textContent).not.toBe('not reported');
+  });
+
   it('shows no SQL tables until the report is read', async () => {
     render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />);
     await waitFor(() => { expect(screen.getByTestId('session-view-usage')).toBeTruthy(); });
@@ -64,5 +75,12 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     });
     expect([invocationTokens(inv({})), invocationTokens(inv({ input_tokens: 1500, incomplete_metrics: false }))])
       .toEqual(['not reported', '1.5k tok']);
+    // Its usage record decides: a count left out is not reported, a count the run kept is shown.
+    const unreported = { input_tokens: null, output_tokens: null, cached_tokens: null };
+    expect([
+      invocationTokens(inv({ incomplete_metrics: false, reported_tokens: unreported })),
+      invocationTokens(inv({ input_tokens: 40, reported_tokens: unreported })),
+      invocationTokens(inv({ reported_tokens: { input_tokens: 0, output_tokens: 0, cached_tokens: null } })),
+    ]).toEqual(['not reported', '40 tok', '0 tok']);
   });
 });

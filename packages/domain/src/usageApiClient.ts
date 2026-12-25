@@ -19,12 +19,22 @@ export function formatReported(value: number | null | undefined, format: (n: num
   return value == null ? NOT_REPORTED : format(value);
 }
 
+/**
+ * The tokens a run counted, for a line that shows one total: what it counted when above 0, and
+ * `null` ("not reported") when it counted none and its record says a count was never reported.
+ * A record without reported counts (`undefined`) keeps the count as it is.
+ */
+export function shownTotal(counted: number, reported: ReportedTokens | null | undefined): number | null {
+  return counted === 0 && reported != null && reportedTotal(reported) === null ? null : counted;
+}
+
 /** Input plus output, when both were reported; with one missing the sum would fall short. */
 export function reportedTotal(tokens: ReportedTokens): number | null {
   return tokens.input_tokens == null || tokens.output_tokens == null ? null : tokens.input_tokens + tokens.output_tokens;
 }
 
-function parseTokens(value: unknown, field: string): ReportedTokens {
+/** The counts a record reported, each `null` when not reported. */
+export function parseReportedTokens(value: unknown, field: string): ReportedTokens {
   const rec = expectRecord(value, field);
   return {
     input_tokens: expectNullableNumber(rec['input_tokens'], `${field}.input_tokens`),
@@ -39,7 +49,7 @@ function parseTotals(value: unknown, field: string): UsageTotals {
   return {
     key: expectNullableString(rec['key'], `${field}.key`),
     invocations: n('invocations'),
-    tokens: parseTokens(rec['tokens'], `${field}.tokens`),
+    tokens: parseReportedTokens(rec['tokens'], `${field}.tokens`),
     input_not_reported: n('input_not_reported'),
     output_not_reported: n('output_not_reported'),
     cached_not_reported: n('cached_not_reported'),
@@ -66,7 +76,7 @@ function parseConsult(value: unknown, field: string): ConsultCell {
     asker_agent_id: expectString(rec['asker_agent_id'], `${field}.asker_agent_id`),
     target_agent_id: expectString(rec['target_agent_id'], `${field}.target_agent_id`),
     consults: expectNumber(rec['consults'], `${field}.consults`),
-    tokens: parseTokens(rec['tokens'], `${field}.tokens`),
+    tokens: parseReportedTokens(rec['tokens'], `${field}.tokens`),
   };
 }
 

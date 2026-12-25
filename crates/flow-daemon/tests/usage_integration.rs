@@ -273,6 +273,23 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
         .ok_or("no card group")?;
     Expected::of(all().filter(|r| !r.claude && r.card.is_none())).check(no_card, "no card");
 
+    // A time window counts the records started in it.
+    let window: UsageResponse =
+        timed(&d, "/api/usage?since_utc_ms=100000&until_utc_ms=200000").await?;
+    Expected::of((100..200).filter_map(seeded)).check(&window.totals, "window");
+
+    // Past the limit, the other groups are one row; the totals are those of all groups.
+    let top: UsageResponse = timed(&d, "/api/usage?group_by=card&limit=3").await?;
+    Expected::of(all()).check(&top.totals, "limited");
+    let rest = top.rest.as_ref().ok_or("no rest row")?;
+    let listed: u32 = top.groups.iter().map(|g| g.invocations).sum();
+    assert_eq!(
+        (top.groups.len(), listed + rest.invocations),
+        (3, top.totals.invocations)
+    );
+    let cards: UsageResponse = timed(&d, "/api/usage?group_by=card").await?;
+    assert!(cards.rest.is_none() && cards.groups.len() == 26, "{}", cards.groups.len());
+
     let (status, body) = send(&d, Method::GET, "/api/usage?group_by=model", Value::Null).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
