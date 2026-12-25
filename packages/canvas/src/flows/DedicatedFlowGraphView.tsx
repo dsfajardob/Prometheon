@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { checkInterfaceBreakage } from '@prometheon/contracts';
 import type {
@@ -9,7 +9,6 @@ import type {
   BuilderDraftSnapshot,
   CheckDirectoryResponse,
   ContextNodeValue,
-  DataFieldDef,
   EdgeInteraction,
   EdgeKind,
   EntityVersionDetail,
@@ -34,6 +33,7 @@ import {
   createBuilderApiClient,
   createFlowApiClient,
   createHandoversApiClient,
+  createVersionsApiClient,
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
@@ -58,6 +58,7 @@ import {
   ErrorBanner,
   FolderPickerModal,
   isEditableElementFocused,
+  toast,
 } from '@prometheon/ui';
 import { SubflowCardContext } from '@prometheon/nodes';
 import type { SubflowCardInfo } from '@prometheon/nodes';
@@ -80,6 +81,7 @@ import {
   allocateNextPalettePosition,
   createPaletteFlowNode,
 } from './paletteHelpers';
+import { frameTrail, useExpandedPipeline } from './useExpandedPipeline';
 
 export interface DedicatedFlowGraphViewProps {
   readonly registry: PluginRegistry;
@@ -146,6 +148,10 @@ interface UsedBy {
 }
 
 const NO_RUN_NODES: Readonly<Record<string, NodeRuntimeState>> = {};
+
+/** The flows opened before this one from their flow steps, oldest first. */
+type BackTrail = readonly { readonly id: FlowId; readonly name: string }[];
+const NO_TRAIL: BackTrail = [];
 
 /** What the nodes returned in the last run, as the flow context names them; null while nothing ran. */
 function lastRunSnapshot(runNodes: Readonly<Record<string, NodeRuntimeState>>): FlowContextSnapshot | null {
@@ -228,7 +234,7 @@ export function DedicatedFlowGraphView(
   const [isInterfaceOpen, setIsInterfaceOpen] = useState<boolean>(false);
   const [usedBy, setUsedBy] = useState<UsedBy | null>(null);
   const [breakages, setBreakages] = useState<readonly FlowInterfaceBreakage[]>([]);
-  const [targetTakes, setTargetTakes] = useState<ReadonlyMap<FlowId, readonly DataFieldDef[]>>(() => new Map());
+  const [trail, setTrail] = useState<{ readonly at: FlowId; readonly flows: BackTrail }>({ at: '', flows: NO_TRAIL });
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
     'run' | 'change' | null
   >(null);
@@ -267,6 +273,9 @@ export function DedicatedFlowGraphView(
   const runNodes = useRunTelemetryStore((state) => (targetsKey === '' ? NO_RUN_NODES : state.nodesById));
   const flowApi = useMemo(() => flowClient ?? createFlowApiClient(apiBaseUrl), [apiBaseUrl, flowClient]);
   const usagesApi = useMemo(() => handoversClient ?? createHandoversApiClient(apiBaseUrl), [apiBaseUrl, handoversClient]);
+  const versionsApi = useMemo(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
+  const focusedFrameId = useFlowGraphStore((state) => state.focusedFrameId);
+  const backTrail = trail.at === flowId ? trail.flows : NO_TRAIL;
 
   const [rememberedPref, setRememberedPref] = useState<{
     readonly flowId: FlowId;
@@ -458,22 +467,36 @@ export function DedicatedFlowGraphView(
     return (): void => { live = false; };
   }, [flowApi, flowId, isDraftMode, usagesApi]);
 
-  // What each flow a step runs takes, for the steps' cards.
-  useEffect(() => {
-    if (targetsKey === '') return undefined;
-    let live = true;
-    void Promise.all(targetsKey.split('\n').map(async (id) => {
-      try { return [id, (await flowApi.getFlow(id)).ui_meta?.interface?.takes ?? []] as const; } catch { return null; }
-    })).then((read) => {
-      if (live) setTargetTakes(new Map(read.filter((pair): pair is NonNullable<typeof pair> => pair !== null)));
-    });
-    return (): void => { live = false; };
-  }, [flowApi, targetsKey]);
+  // The flows the steps run, drawn inside them; what each takes, for the steps' cards.
+  const expanded = useExpandedPipeline(currentGraph, flowApi, versionsApi);
+  const frameIds = expanded.pipeline?.frameIds ?? [];
+  const hasOpenFrames = expanded.pipeline?.nodes.some((node) => node.kind === 'frame') === true;
+  const focusTrail = useMemo(() => frameTrail(expanded.pipeline, focusedFrameId), [expanded.pipeline, focusedFrameId]);
 
   const subflowCard = useMemo<SubflowCardInfo>(
-    () => ({ graph: { nodes: [...nodes], ui_meta: flowUiMeta }, snapshot: lastRunSnapshot(runNodes), takes: targetTakes }),
-    [flowUiMeta, nodes, runNodes, targetTakes],
+    () => ({ graph: { nodes: [...nodes], ui_meta: flowUiMeta }, snapshot: lastRunSnapshot(runNodes), takes: expanded.takes }),
+    [expanded.takes, flowUiMeta, nodes, runNodes],
   );
+
+  const loadIntoEditor = useCallback(async (id: FlowId): Promise<void> => {
+    const loaded = await flowApi.getFlow(id);
+    const normalized = (loaded.ui_meta?.turns.length ?? 0) > 0 ? turnRoundFlowEngine.ensureStartAndEndNodes(loaded) : loaded;
+    useFlowGraphStore.getState().loadFlow(normalized, flowApi.getFlowRevision?.(loaded.id) ?? null);
+  }, [flowApi]);
+
+  // Opens another flow in this editor, keeping the path back; unsaved changes stay until saved.
+  const goToFlow = useCallback((target: FlowId, flows: BackTrail, nodeId: NodeId | null): void => {
+    if (useFlowGraphStore.getState().isDirty) { toast.info('Save this flow before you open another one.'); return; }
+    void loadIntoEditor(target).then(() => {
+      setTrail({ at: target, flows });
+      onChangeTurnFilter(null);
+      if (nodeId !== null) useFlowGraphStore.getState().selectNode(nodeId);
+    }).catch(() => { toast.error('That flow could not be opened.'); });
+  }, [loadIntoEditor, onChangeTurnFilter]);
+
+  const handleOpenSubflow = useCallback((target: FlowId, nodeId: NodeId | null): void => {
+    goToFlow(target, [...backTrail, { id: flowId, name: flowName }], nodeId);
+  }, [backTrail, flowId, flowName, goToFlow]);
 
   const handleAddPaletteNodeKind = useCallback(
     (kind: FlowPaletteNodeKind): void => {
@@ -567,22 +590,14 @@ export function DedicatedFlowGraphView(
     async (detail: EntityVersionDetail): Promise<void> => {
       const targetFlowId = flowId;
       try {
-        const client = flowClient ?? createFlowApiClient(apiBaseUrl);
-        const reloaded = await client.getFlow(targetFlowId);
-        const normalized =
-          (reloaded.ui_meta?.turns.length ?? 0) > 0
-            ? turnRoundFlowEngine.ensureStartAndEndNodes(reloaded)
-            : reloaded;
-        useFlowGraphStore
-          .getState()
-          .loadFlow(normalized, client.getFlowRevision?.(reloaded.id) ?? null);
+        await loadIntoEditor(targetFlowId);
       } catch {
         // Best-effort reload when running offline/mocked without a flowClient.
       }
       onRefreshSavedFlows();
       await onFlowRestored?.(targetFlowId, detail);
     },
-    [apiBaseUrl, flowClient, flowId, onFlowRestored, onRefreshSavedFlows],
+    [flowId, loadIntoEditor, onFlowRestored, onRefreshSavedFlows],
   );
 
   const runFlow = useCallback(
@@ -783,6 +798,8 @@ export function DedicatedFlowGraphView(
         canGroupAsLoop={canGroupAsLoop}
         onGroupAsLoop={handleGroupSelectionAsLoop}
         onFitView={handleToolbarFitView}
+        onOpenAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, true); } : undefined}
+        onFoldAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, false); } : undefined}
         hideTalkLines={hideTalkLines}
         onToggleHideTalkLines={onToggleHideTalkLines}
         runFolderAction={
@@ -895,10 +912,36 @@ export function DedicatedFlowGraphView(
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 onSave={handleEffectiveSave}
-                fitViewSignal={fitViewSignal}
+                // Open frames move the flow's nodes, so the canvas fits again when the first opens or all fold.
+                fitViewSignal={fitViewSignal * 2 + (hasOpenFrames ? 1 : 0)}
                 onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
+                expandedPipeline={expanded.pipeline}
+                onOpenSubflow={handleOpenSubflow}
               />
               </SubflowCardContext.Provider>
+              {backTrail.length > 0 || focusTrail.length > 0 || expanded.pipeline?.notice != null ? (
+                <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
+                  {backTrail.length > 0 || focusTrail.length > 0 ? (
+                    <nav aria-label="Flow path" data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
+                      {[
+                        ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
+                        { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
+                        ...focusTrail.map((frame, i) => ({ key: frame.id, label: frame.label, go: i < focusTrail.length - 1 ? (): void => { useFlowGraphStore.getState().focusFrame(frame.id); } : undefined })),
+                      ].map((crumb, i) => (
+                        <Fragment key={crumb.key}>
+                          {i > 0 ? <span aria-hidden="true" className="px-0.5 text-muted-foreground">▸</span> : null}
+                          {crumb.go === undefined ? <span className="px-2 font-medium">{crumb.label}</span> : (
+                            <Button variant="ghost" size="sm" testId={`flow-tree-crumb-${String(i)}`} onClick={crumb.go} className="font-normal text-muted-foreground">{crumb.label}</Button>
+                          )}
+                        </Fragment>
+                      ))}
+                    </nav>
+                  ) : null}
+                  {expanded.pipeline?.notice != null ? (
+                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-[11px] text-muted-foreground shadow-pop backdrop-blur-md">{expanded.pipeline.notice}</p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="absolute inset-0 overflow-auto">

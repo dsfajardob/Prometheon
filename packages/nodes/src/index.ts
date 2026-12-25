@@ -36,6 +36,8 @@ export { loopControllerNodePlugin } from './loopControllerNodePlugin';
 export { routerNodePlugin } from './routerNodePlugin';
 export { SubflowCardContext, subflowNodePlugin } from './subflowNodePlugin';
 export type { SubflowCardInfo } from './subflowNodePlugin';
+export { SubFlowFrameFlowNodeView, SubFlowFrameNode, SubFlowInnerFlowNodeView } from './SubFlowFrameNode';
+export type { SubFlowFrameBox, SubFlowFrameFlowNode, SubFlowFrameNodeProps, SubFlowInnerFlowNode, SubFlowInnerNodeData } from './SubFlowFrameNode';
 
 export {
   extractQuotaUiProps,

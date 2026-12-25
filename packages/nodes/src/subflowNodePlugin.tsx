@@ -25,7 +25,7 @@ export interface SubflowCardInfo {
 export const SubflowCardContext: Context<SubflowCardInfo | null> = createContext<SubflowCardInfo | null>(null);
 
 /** "latest" for a flow step that runs its flow as it is when the session starts, else "vN". */
-function subflowVersionLabel(pinnedVersion: number | null | undefined): string {
+export function subflowVersionLabel(pinnedVersion: number | null | undefined): string {
   return pinnedVersion == null ? 'latest' : `v${String(pinnedVersion)}`;
 }
 
