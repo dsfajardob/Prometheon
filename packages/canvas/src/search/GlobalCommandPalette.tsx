@@ -11,7 +11,7 @@ import { searchSettings } from '../settings/settingsSearch';
 
 /** The words of the sidebar's entries: the palette's "Go to" mirrors them. */
 const PAGE_LABELS: Readonly<Record<AppPage, string>> = {
-  home: 'Home', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
+  home: 'Home', search: 'Search', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
   builder: 'Builder', settings: 'Settings', compare: 'Compare sessions',
 };
 
@@ -44,7 +44,7 @@ export interface GlobalCommandPaletteProps {
 }
 
 /** A snippet with its matched words in the foreground. */
-function Snippet(props: { readonly hit: SearchHit }): ReactElement {
+export function SearchSnippet(props: { readonly hit: SearchHit }): ReactElement {
   const { snippet, matches } = props.hit;
   // The marks are in UTF-16 units, which is what string slices count.
   const parts: ReactElement[] = [];
@@ -141,7 +141,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
                   <CommandItem key={`${kind}-${String(i)}`} testId={`palette-hit-${kind}-${String(i)}`} onSelect={done(() => { props.onOpenHit(hit); })}>
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate">{hit.title}</span>
-                      {hit.snippet !== hit.title ? <Snippet hit={hit} /> : null}
+                      {hit.snippet !== hit.title ? <SearchSnippet hit={hit} /> : null}
                     </span>
                     <CommandShortcut>{hit.location_label}</CommandShortcut>
                   </CommandItem>

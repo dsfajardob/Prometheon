@@ -1380,6 +1380,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             ) : (
               <WorkspacePages
                 activePage={activePage}
+                onOpenSearchHit={openSearchHit}
                 activeProject={activeProject}
                 savedFlows={savedFlows}
                 apiClient={resolvedApiClient}

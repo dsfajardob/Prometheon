@@ -19,6 +19,8 @@ export { Badge } from './Badge';
 export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 
 export { Button } from './Button';
+export { VirtualList, groupByMonth } from './VirtualList';
+export type { VirtualListProps } from './VirtualList';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
 
 export {
