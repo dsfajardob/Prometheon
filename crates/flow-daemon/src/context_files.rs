@@ -102,14 +102,14 @@ fn to_record(row: &SqliteRow, project_id: &ProjectId) -> Option<ContextFileRecor
 }
 
 /// Every context file of the store, by name.
-pub async fn list_context_files(
-    pool: &SqlitePool,
+pub async fn list_context_files<'e, E: sqlx::SqliteExecutor<'e>>(
+    exec: E,
     project_id: &ProjectId,
 ) -> Result<Vec<ContextFileRecord>, DaemonError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM context_files ORDER BY filename"
     )))
-    .fetch_all(pool)
+    .fetch_all(exec)
     .await?;
     Ok(rows
         .iter()
@@ -232,6 +232,16 @@ async fn upload_file(
         Err(ContractError::InvalidInput(why)) => (String::new(), Some(why)),
         Err(other) => (String::new(), Some(other.to_string())),
     };
+    // The text goes straight into prompts: no credential is kept or passed on (HC2).
+    if let Err(mut found) = crate::secret_scan::ensure_no_secret(&text) {
+        found.field = "file".to_owned();
+        found.message = format!(
+            "`{}` holds what looks like a secret: {}",
+            q.filename, found.message
+        );
+        let detail = found.message.clone();
+        return Err(Spec002ApiError::unprocessable(detail, vec![found]));
+    }
     let text_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     let source = match q.session_id {
         Some(session_id) => ContextFileSource::Session {
@@ -267,7 +277,7 @@ async fn upload_file(
     };
     let pinned = q.pinned.unwrap_or(was_pinned);
     if pinned {
-        let files = list_context_files(store.db().pool(), &project_id).await?;
+        let files = list_context_files(&mut *tx, &project_id).await?;
         check_pinned_budget(&files, &file_id, text_bytes, true)
             .map_err(|e| contract_err("pinned", e))?;
     }
@@ -302,7 +312,7 @@ async fn upload_file(
     .await
     .map_err(DaemonError::from)?;
     tx.commit().await.map_err(DaemonError::from)?;
-    let record = find_in(&store, &project_id, &file_id).await?;
+    let record = find_in(store.db().pool(), &project_id, &file_id).await?;
     let status = if existing.is_some() {
         StatusCode::OK
     } else {
@@ -311,8 +321,8 @@ async fn upload_file(
     Ok((status, Json(record)))
 }
 
-async fn find_in(
-    store: &WorkspaceStore,
+async fn find_in<'e, E: sqlx::SqliteExecutor<'e>>(
+    exec: E,
     project_id: &ProjectId,
     id: &ContextFileId,
 ) -> Result<ContextFileRecord, Spec002ApiError> {
@@ -320,7 +330,7 @@ async fn find_in(
         "SELECT {COLS} FROM context_files WHERE id = ?1"
     )))
     .bind(&id.0)
-    .fetch_optional(store.db().pool())
+    .fetch_optional(exec)
     .await
     .map_err(DaemonError::from)?;
     row.as_ref()
@@ -361,13 +371,16 @@ async fn update_file(
 ) -> Result<Json<ContextFileRecord>, Spec002ApiError> {
     let id = ContextFileId(id);
     let (project_id, store) = locate(&state, &id).await?;
-    let mut file = find_in(&store, &project_id, &id).await?;
+    let mut tx =
+        (store.db().pool().begin_with("BEGIN IMMEDIATE").await).map_err(DaemonError::from)?;
+    let mut file = find_in(&mut *tx, &project_id, &id).await?;
     if let Some(pinned) = req.pinned {
-        let files = list_context_files(store.db().pool(), &project_id).await?;
+        let files = list_context_files(&mut *tx, &project_id).await?;
         check_pinned_budget(&files, &id, file.text_bytes, pinned)
             .map_err(|e| contract_err("pinned", e))?;
         file.pinned = pinned;
     }
+    let mut renamed = None;
     if let Some(name) = req.filename.filter(|n| *n != file.filename) {
         file.file_type = check_context_upload(&name, file.size_bytes)
             .map_err(|e| contract_err("filename", e))?;
@@ -381,9 +394,7 @@ async fn update_file(
                 format!("a context file named `{name}` exists"),
             ));
         }
-        tokio::fs::rename(dir.join(&file.filename), dir.join(&name))
-            .await
-            .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+        renamed = Some((dir.join(&file.filename), dir.join(&name)));
         file.filename = name;
     }
     let done = sqlx::query("UPDATE context_files SET pinned = ?2, filename = ?3, file_type = ?4, updated_at_utc_ms = ?5 WHERE id = ?1")
@@ -392,10 +403,18 @@ async fn update_file(
         .bind(&file.filename)
         .bind(word(&file.file_type))
         .bind(now_utc_ms())
-        .execute(store.db().pool())
+        .execute(&mut *tx)
         .await;
     done.map_err(|e| invalid("filename", format!("the file could not be saved: {e}")))?;
-    Ok(Json(find_in(&store, &project_id, &id).await?))
+    // The bytes move once the row has; a failed move rolls the row back.
+    if let Some((from, to)) = renamed {
+        tokio::fs::rename(from, to)
+            .await
+            .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    }
+    let saved = find_in(&mut *tx, &project_id, &id).await?;
+    tx.commit().await.map_err(DaemonError::from)?;
+    Ok(Json(saved))
 }
 
 /// `DELETE /api/context-files/{id}`: the row and the file.
@@ -405,12 +424,15 @@ async fn delete_file(
 ) -> Result<StatusCode, Spec002ApiError> {
     let id = ContextFileId(id);
     let (project_id, store) = locate(&state, &id).await?;
-    let file = find_in(&store, &project_id, &id).await?;
+    let mut tx =
+        (store.db().pool().begin_with("BEGIN IMMEDIATE").await).map_err(DaemonError::from)?;
+    let file = find_in(&mut *tx, &project_id, &id).await?;
     sqlx::query("DELETE FROM context_files WHERE id = ?1")
         .bind(&id.0)
-        .execute(store.db().pool())
+        .execute(&mut *tx)
         .await
         .map_err(DaemonError::from)?;
+    tx.commit().await.map_err(DaemonError::from)?;
     match tokio::fs::remove_file(store.paths().context_files_dir().join(&file.filename)).await {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -788,101 +810,4 @@ fn hex_string(h: &[u8]) -> Vec<u8> {
             p.first().copied().unwrap_or_default() * 16 + p.get(1).copied().unwrap_or_default()
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::Write as _;
-
-    use super::*;
-
-    fn pdf_with(content: &[u8], deflate: bool, extra: &str) -> Vec<u8> {
-        let (data, filter) = if deflate {
-            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-            let _ = z.write_all(content);
-            (z.finish().unwrap_or_default(), "/Filter /FlateDecode ")
-        } else {
-            (content.to_vec(), "")
-        };
-        let mut out = b"%PDF-1.4\n".to_vec();
-        out.extend_from_slice(format!("1 0 obj << /Type /Font {extra} >> endobj\n").as_bytes());
-        out.extend_from_slice(
-            format!("2 0 obj << {filter}/Length {} >>\nstream\n", data.len()).as_bytes(),
-        );
-        out.extend_from_slice(&data);
-        out.extend_from_slice(b"\nendstream\nendobj\ntrailer << >>\n%%EOF\n");
-        out
-    }
-
-    #[test]
-    fn reads_the_text_of_a_plain_and_a_compressed_pdf() {
-        let page = b"BT /F1 12 Tf 72 700 Td (Hello \\(context\\)) Tj T* [(fi) -300 (les)] TJ ET";
-        for deflate in [false, true] {
-            let text = extract_pdf_text(&pdf_with(page, deflate, "/Subtype /Type1"), PDF_LIMITS);
-            assert_eq!(
-                text.as_deref(),
-                Ok("Hello (context)\nfi les"),
-                "deflate {deflate}"
-            );
-        }
-        assert_eq!(
-            ContextTextReader
-                .extract(ContextFileType::Markdown, b"\xEF\xBB\xBF# Hi")
-                .ok()
-                .as_deref(),
-            Some("# Hi")
-        );
-        assert!(
-            ContextTextReader
-                .extract(ContextFileType::Text, b"\xff\xfe")
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn a_broken_or_hostile_pdf_ends_in_an_error_never_a_panic() {
-        let good = pdf_with(b"BT (Some words) Tj ET", true, "");
-        // Cut anywhere: an error or the text before the cut, never a panic.
-        for end in (0..good.len()).step_by(7) {
-            let _ = extract_pdf_text(good.get(..end).unwrap_or_default(), PDF_LIMITS);
-        }
-        assert_eq!(
-            extract_pdf_text(b"not a pdf", PDF_LIMITS),
-            Err("not a PDF file".to_owned())
-        );
-        // A deflate bomb: a few kilobytes that unpack past the cap.
-        let small = PdfLimits {
-            inflated_max: 1024 * 1024,
-            ..PDF_LIMITS
-        };
-        let bomb = pdf_with(&vec![b' '; 8 * 1024 * 1024], true, "");
-        assert!(bomb.len() < 64 * 1024);
-        assert_eq!(
-            extract_pdf_text(&bomb, small),
-            Err("PDF unpacks to more than 1 MB".to_owned())
-        );
-        // A CID font's glyph ids are not text.
-        let cid = pdf_with(
-            b"BT /F1 12 Tf <002B004C0051> Tj ET",
-            false,
-            "/Subtype /Type0 /Encoding /Identity-H",
-        );
-        assert_eq!(
-            extract_pdf_text(&cid, PDF_LIMITS),
-            Err(PDF_NO_TEXT.to_owned())
-        );
-        let few = PdfLimits {
-            tokens_max: 3,
-            ..PDF_LIMITS
-        };
-        assert!(extract_pdf_text(&good, few).is_err());
-        let one = PdfLimits {
-            streams_max: 0,
-            ..PDF_LIMITS
-        };
-        assert_eq!(
-            extract_pdf_text(&good, one),
-            Err("PDF has too many streams".to_owned())
-        );
-    }
 }

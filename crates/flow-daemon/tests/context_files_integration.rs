@@ -21,7 +21,13 @@ use axum::{
 use flow_contracts::{
     ContextFileListResponse, ContextFileRecord, OpenContextToolArgs, WorkspacePaths,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, context_files::open_context};
+use flow_contracts::{ContextFileType, ContextTextExtractor};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon,
+    context_files::{
+        ContextTextReader, PDF_LIMITS, PDF_NO_TEXT, PdfLimits, extract_pdf_text, open_context,
+    },
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -148,6 +154,18 @@ async fn context_files_are_kept_read_capped_replaced_and_served() -> TestResult 
     assert!(dir.join("notes.md").is_file() && dir.join("guide.pdf").is_file());
     assert!(!data.path().join("documents").exists());
 
+    // A file whose text holds a key is refused, naming the file, and nothing is kept.
+    let leaked = b"token: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789".to_vec();
+    let (status, body) = upload(&d, &pid_a, "keys.txt", leaked, None).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["field"], "file", "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|m| m.contains("keys.txt")),
+        "{body}"
+    );
+
     // A PDF with no readable text is kept, with the reason.
     let (status, blank) = upload(&d, &pid_a, "scan.pdf", pdf(b"BT ET")?, None).await?;
     assert_eq!(status, StatusCode::CREATED, "{blank}");
@@ -157,6 +175,7 @@ async fn context_files_are_kept_read_capped_replaced_and_served() -> TestResult 
     let a = list(&d, &pid_a).await?;
     let names: Vec<_> = a.files.iter().map(|f| f.filename.as_str()).collect();
     assert_eq!(names, ["guide.pdf", "notes.md", "scan.pdf"]);
+    assert!(!dir.join("keys.txt").exists());
     assert_eq!(
         (a.pinned_text_bytes, a.pinned_text_cap_bytes),
         (22, 200 * 1024)
@@ -321,4 +340,94 @@ fn over_page() -> Vec<u8> {
     page.extend(std::iter::repeat_n(b'z', 20 * 1024));
     page.extend_from_slice(b") Tj ET");
     page
+}
+
+fn raw_pdf(content: &[u8], deflate: bool, extra: &str) -> Vec<u8> {
+    let (data, filter) = if deflate {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        let _ = z.write_all(content);
+        (z.finish().unwrap_or_default(), "/Filter /FlateDecode ")
+    } else {
+        (content.to_vec(), "")
+    };
+    let mut out = b"%PDF-1.4\n".to_vec();
+    out.extend_from_slice(format!("1 0 obj << /Type /Font {extra} >> endobj\n").as_bytes());
+    out.extend_from_slice(
+        format!("2 0 obj << {filter}/Length {} >>\nstream\n", data.len()).as_bytes(),
+    );
+    out.extend_from_slice(&data);
+    out.extend_from_slice(b"\nendstream\nendobj\ntrailer << >>\n%%EOF\n");
+    out
+}
+
+#[test]
+fn the_reader_takes_text_from_plain_and_compressed_pdfs() {
+    let page = b"BT /F1 12 Tf 72 700 Td (Hello \\(context\\)) Tj T* [(fi) -300 (les)] TJ ET";
+    for deflate in [false, true] {
+        let text = extract_pdf_text(&raw_pdf(page, deflate, "/Subtype /Type1"), PDF_LIMITS);
+        assert_eq!(
+            text.as_deref(),
+            Ok("Hello (context)\nfi les"),
+            "deflate {deflate}"
+        );
+    }
+    assert_eq!(
+        ContextTextReader
+            .extract(ContextFileType::Markdown, b"\xEF\xBB\xBF# Hi")
+            .ok()
+            .as_deref(),
+        Some("# Hi")
+    );
+    assert!(
+        ContextTextReader
+            .extract(ContextFileType::Text, b"\xff\xfe")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_broken_or_hostile_pdf_ends_in_an_error_never_a_panic() {
+    let good = raw_pdf(b"BT (Some words) Tj ET", true, "");
+    // Cut anywhere: an error or the text before the cut, never a panic.
+    for end in (0..good.len()).step_by(7) {
+        let _ = extract_pdf_text(good.get(..end).unwrap_or_default(), PDF_LIMITS);
+    }
+    assert_eq!(
+        extract_pdf_text(b"not a pdf", PDF_LIMITS),
+        Err("not a PDF file".to_owned())
+    );
+    // A deflate bomb: a few kilobytes that unpack past the cap.
+    let small = PdfLimits {
+        inflated_max: 1024 * 1024,
+        ..PDF_LIMITS
+    };
+    let bomb = raw_pdf(&vec![b' '; 8 * 1024 * 1024], true, "");
+    assert!(bomb.len() < 64 * 1024);
+    assert_eq!(
+        extract_pdf_text(&bomb, small),
+        Err("PDF unpacks to more than 1 MB".to_owned())
+    );
+    // A CID font's glyph ids are not text.
+    let cid = raw_pdf(
+        b"BT /F1 12 Tf <002B004C0051> Tj ET",
+        false,
+        "/Subtype /Type0 /Encoding /Identity-H",
+    );
+    assert_eq!(
+        extract_pdf_text(&cid, PDF_LIMITS),
+        Err(PDF_NO_TEXT.to_owned())
+    );
+    let few = PdfLimits {
+        tokens_max: 3,
+        ..PDF_LIMITS
+    };
+    assert!(extract_pdf_text(&good, few).is_err());
+    let one = PdfLimits {
+        streams_max: 0,
+        ..PDF_LIMITS
+    };
+    assert_eq!(
+        extract_pdf_text(&good, one),
+        Err("PDF has too many streams".to_owned())
+    );
 }
