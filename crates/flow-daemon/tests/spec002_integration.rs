@@ -3947,6 +3947,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         skip_optional_steps: None,
         folder_bindings: None,
         launch_snapshot: None,
+        settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,

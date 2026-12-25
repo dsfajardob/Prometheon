@@ -69,8 +69,10 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -89,6 +91,7 @@ import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
+import { SessionComparePage } from './SessionComparePage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
@@ -445,6 +448,7 @@ function HomePage(props: {
       className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <HomeOverviewPage
+        onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
         dashboardClient={spec002Client}
         activityClient={spec003Client}
         sessions={sessions}
@@ -577,6 +581,22 @@ function DashboardActiveRunCard(props: {
   );
 }
 
+/** The compare page over the sessions loaded in the app. */
+function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | undefined }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const client = props.spec003Client;
+  if (client === undefined) {
+    return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
+  }
+  return (
+    <SessionComparePage
+      client={client}
+      sessions={sessions}
+      onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
+    />
+  );
+}
+
 function DashboardPage(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement {
@@ -597,6 +617,13 @@ function DashboardPage(props: {
           title="Dashboard"
           meta={
             <span className="text-xs text-muted-foreground">Last 30 days</span>
+          }
+          actions={
+            <ActionMenu ariaLabel="More for the dashboard" testId="dashboard-menu">
+              <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
+                Compare sessions
+              </DropdownMenuItem>
+            </ActionMenu>
           }
         />
 
@@ -1195,6 +1222,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           registry={registry}
         />
       );
+    case 'compare':
+      return <ComparePageRoute spec003Client={spec003Client} />;
     default:
       return activePage satisfies never;
   }

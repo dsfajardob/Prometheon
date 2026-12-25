@@ -1,4 +1,8 @@
 import type {
+  CompareSessionSide,
+  CompareTurnSide,
+  SessionCompareResponse,
+  SettingDifference,
   ActivityCalendarResponse,
   ActivityDay,
   ActivityDayDetail,
@@ -421,6 +425,8 @@ export interface Spec003ApiClient {
   getSessionReplay?: (sessionId: SessionId) => Promise<SessionReplayResponse>;
   /** The session's summary from stored records, with its sanitized Markdown (`GET /api/sessions/{id}/summary`). */
   getSessionSummary?: (sessionId: SessionId) => Promise<SessionSummaryResponse>;
+  /** Two sessions of one flow side by side (`GET /api/sessions/compare`); other flows answer 400. */
+  compareSessions?: (left: SessionId, right: SessionId) => Promise<SessionCompareResponse>;
   /** Home's activity calendar (`GET /api/activity/calendar`), days local to `offsetMinutes` from UTC. */
   getActivityCalendar?: (months: number, offsetMinutes: number) => Promise<ActivityCalendarResponse>;
   /** One calendar day and the sessions behind its numbers (`GET /api/activity/calendar/{day}`). */
@@ -2516,6 +2522,70 @@ export function parseActivityDayDetail(value: unknown, field: string = 'Activity
   };
 }
 
+function optionalText(value: unknown, field: string): { readonly some: string } | null {
+  return value === undefined || value === null ? null : { some: expectString(value, field) };
+}
+
+function parseCompareSide(rec: Record<string, unknown>, at: string): CompareSessionSide {
+  return {
+    session_id: expectString(rec['session_id'], `${at}.session_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    status: parseSessionStatus(rec['status'], `${at}.status`),
+    created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${at}.created_at_utc_ms`),
+    duration_ms: expectNumber(rec['duration_ms'], `${at}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    turns: expectNumber(rec['turns'], `${at}.turns`),
+    cards_done: expectNumber(rec['cards_done'], `${at}.cards_done`),
+  };
+}
+
+function parseCompareTurnSide(value: unknown, at: string): CompareTurnSide | undefined {
+  if (value === undefined || value === null) return undefined;
+  const rec = expectRecord(value, at);
+  return {
+    turn_id: expectString(rec['turn_id'], `${at}.turn_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    status: parseTurnStatus(rec['status'], `${at}.status`),
+    duration_ms: expectNumber(rec['duration_ms'], `${at}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    verdicts: expectStringArray(rec['verdicts'], `${at}.verdicts`),
+    outputs: expectStringArray(rec['outputs'], `${at}.outputs`),
+  };
+}
+
+/** Parses `GET /api/sessions/compare`. */
+export function parseSessionCompareResponse(value: unknown, field: string = 'SessionCompareResponse'): SessionCompareResponse {
+  const rec = expectRecord(value, field);
+  const unknown = rec['settings_unknown'];
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    left: parseCompareSide(expectRecord(rec['left'], `${field}.left`), `${field}.left`),
+    right: parseCompareSide(expectRecord(rec['right'], `${field}.right`), `${field}.right`),
+    setting_differences: listOf(rec['setting_differences'], `${field}.setting_differences`, (d, at): SettingDifference => {
+      const l = optionalText(d['left'], `${at}.left`);
+      const r = optionalText(d['right'], `${at}.right`);
+      return {
+        key: expectString(d['key'], `${at}.key`),
+        label: expectString(d['label'], `${at}.label`),
+        ...(l === null ? {} : { left: l.some }),
+        ...(r === null ? {} : { right: r.some }),
+      };
+    }),
+    turns: listOf(rec['turns'], `${field}.turns`, (t, at) => {
+      const l = parseCompareTurnSide(t['left'], `${at}.left`);
+      const r = parseCompareTurnSide(t['right'], `${at}.right`);
+      return {
+        key: expectString(t['key'], `${at}.key`),
+        round: expectNumber(t['round'], `${at}.round`),
+        ...(l === undefined ? {} : { left: l }),
+        ...(r === undefined ? {} : { right: r }),
+        differs: expectBoolean(t['differs'], `${at}.differs`),
+      };
+    }),
+    ...(unknown === true ? { settings_unknown: true } : {}),
+  };
+}
+
 export function parseSessionSummaryResponse(value: unknown, field: string = 'SessionSummaryResponse'): SessionSummaryResponse {
   const top = expectRecord(value, field);
   const rec = expectRecord(top['report'], `${field}.report`);
@@ -3097,6 +3167,11 @@ export function createSpec003ApiClient(
     getActivityDay(dayIso: string, offsetMinutes: number): Promise<ActivityDayDetail> {
       const url = `${normalizedBase}/api/activity/calendar/${encodeURIComponent(dayIso)}?offset_minutes=${String(offsetMinutes)}`;
       return fetchJson(url, { method: 'GET' }, (raw) => parseActivityDayDetail(raw));
+    },
+
+    compareSessions(left: SessionId, right: SessionId): Promise<SessionCompareResponse> {
+      const query = `?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`;
+      return fetchJson(`${normalizedBase}/api/sessions/compare${query}`, { method: 'GET' }, (raw) => parseSessionCompareResponse(raw));
     },
 
     getSessionSummary(sessionId: SessionId): Promise<SessionSummaryResponse> {

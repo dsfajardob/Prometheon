@@ -491,6 +491,19 @@ export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: Harnes
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
 
+/**  One agent of a flow as it was resolved when the session launched. */
+export type AgentSettingsSnapshot = {
+	node_id: NodeId,
+	/**  The agent's name as shown. */
+	label: string,
+	agent_id?: AgentId | null,
+	harness?: string | null,
+	model?: string | null,
+	effort?: string | null,
+	/**  The agent's instructions after this session's changes. */
+	prompt?: string | null,
+};
+
 /**  One call an agent makes. */
 export type AgentToolCall = 
 /**  Consult another agent of the flow and wait for its answer. */
@@ -1764,6 +1777,45 @@ export type CodeNodeTestRunResponse = {
 };
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
+
+/**  One side of a comparison: the session's totals. */
+export type CompareSessionSide = {
+	session_id: SessionId,
+	title: string,
+	status: SessionStatus,
+	created_at_utc_ms: number,
+	duration_ms: number,
+	tokens: number,
+	turns: number,
+	cards_done: number,
+};
+
+/**  A turn on one side of a comparison. */
+export type CompareTurnSide = {
+	turn_id: TurnId,
+	title: string,
+	status: TurnStatus,
+	duration_ms: number,
+	tokens: number,
+	/**  The summaries of the turn's verdict outputs, in order. */
+	verdicts: string[],
+	/**  `label: summary` of the turn's other outputs, in order. */
+	outputs: string[],
+};
+
+/**
+ *  The same turn of the flow in both sessions, side by side; a side is missing when that
+ *  session never reached it.
+ */
+export type ComparedTurn = {
+	/**  The step (or the title, without one) and round the two sides were matched on. */
+	key: string,
+	round: number,
+	left?: CompareTurnSide | null,
+	right?: CompareTurnSide | null,
+	/**  Status, verdicts or outputs differ, or a side is missing. */
+	differs: boolean,
+};
 
 /**  The system and main prompts of one invocation, each kept as source-attributed parts. */
 export type ComposedPromptBundle = {
@@ -7653,6 +7705,11 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**
+	 *  The agents' prompts, models and efforts and the flow's settings as they were resolved at
+	 *  launch, kept so two sessions of a flow can be compared after later edits.
+	 */
+	settings_snapshot?: SessionSettingsSnapshot | null,
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
@@ -8016,6 +8073,20 @@ invocation_id: string; question_ids: QuestionId[] } |
  *  in the store. A paused or ended session starts nothing for it.
  */
 { type: "resume_after_questions"; turn_id: TurnId; card_id?: CardId | null; node_id: NodeId };
+
+/**  `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first. */
+export type SessionCompareResponse = {
+	flow_id: FlowId,
+	left: CompareSessionSide,
+	right: CompareSessionSide,
+	setting_differences: SettingDifference[],
+	turns: ComparedTurn[],
+	/**
+	 *  A session kept no settings snapshot (it launched before snapshots existed), so the
+	 *  settings cannot be told apart.
+	 */
+	settings_unknown?: boolean,
+};
 
 /**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
@@ -8580,6 +8651,14 @@ export type SessionRoundsResponse = {
 	kept_rounds: number,
 };
 
+/**  What a session's agents and flow were set to at launch. Written once, never changed. */
+export type SessionSettingsSnapshot = {
+	agents: AgentSettingsSnapshot[],
+	/**  The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version). */
+	flow_settings: { [key in string]: string },
+	taken_at_utc_ms: number,
+};
+
 export type SessionStatus = "Running" | "NeedsYou" | 
 /**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
 "Pausing" | "Paused" | 
@@ -8768,6 +8847,16 @@ export type SetPluginEnablementRequest = {
 export type SetPluginSettingsRequest = {
 	scope: PluginEnablementScope,
 	settings: { [key in string]: Value },
+};
+
+/**  A setting that was not the same in the two sessions; `None` when a side had none. */
+export type SettingDifference = {
+	/**  Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`. */
+	key: string,
+	/**  Words for the setting: "Reviewer · Model", "Max rounds". */
+	label: string,
+	left?: string | null,
+	right?: string | null,
 };
 
 /**
