@@ -46,6 +46,7 @@ import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
+import { ShareableReportModal } from './ShareableReportModal';
 
 const STRINGS = {
   decidedForYou: 'Decided for you',
@@ -459,13 +460,9 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback('Generated deterministic plain-text summary.');
   };
 
-  const handleShareableReport = (): void => {
-    const markdown = buildSessionSummaryMarkdown(session, summaryExtra);
-    void copyTextSafe(
-      markdown,
-      'Shareable report snapshot prepared and copied to clipboard.',
-    );
-  };
+  const [reportOpen, setReportOpen] = useState<boolean>(false);
+  const previewReport = client?.previewShareableReport;
+  const writeReport = client?.writeShareableReport;
 
   const uncheckedTurns = session.turns.filter((t) => t.spec_unchecked === true).map((t) => t.title);
   return (
@@ -539,19 +536,28 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                 Write it as text
               </span>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              testId="summary-shareable-report"
-              onSelect={handleShareableReport}
-            >
-              <span className="inline-flex items-center gap-2">
-                <Share2 />
-                Shareable report
-              </span>
-            </DropdownMenuItem>
+            {previewReport !== undefined && writeReport !== undefined ? (
+              <DropdownMenuItem testId="summary-shareable-report" onSelect={() => { setReportOpen(true); }}>
+                <span className="inline-flex items-center gap-2">
+                  <Share2 />
+                  Shareable report
+                </span>
+              </DropdownMenuItem>
+            ) : null}
           </ActionMenu>
         </div>
       </div>
 
+      {previewReport !== undefined && writeReport !== undefined ? (
+        <ShareableReportModal
+          open={reportOpen}
+          sessionId={session.id}
+          preview={previewReport}
+          write={writeReport}
+          onClose={() => { setReportOpen(false); }}
+          onSaved={(filename) => { setReportOpen(false); setFeedback(`Saved ${filename}: one file that opens offline, also kept in the project.`); }}
+        />
+      ) : null}
       {exportError !== null ? (
         <p data-testid="summary-export-error" role="alert" className="flex items-center gap-1.5 text-xs text-status-error">
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />

@@ -7,6 +7,7 @@ import type { ArtifactsApiClient } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { CardDetailDrawer } from './CardDetailDrawer';
 import { SessionWorkspace } from './index';
+import { ShareableReportModal } from './ShareableReportModal';
 import { SummaryView } from './SummaryView';
 
 const CARD = makeCard({ id: 'crd_1', code: 'C1', title: 'Form checks', column: 'InProgress' });
@@ -93,5 +94,22 @@ describe('SummaryView (SUMMARY-03, 1440x900)', () => {
     useSessionStore.setState({ sessions: [{ ...SESSION, status: 'Completed' }] });
     await waitFor(() => { expect(onChangeTab).toHaveBeenCalledWith('summary'); });
     expect(onChangeTab.mock.calls.filter(([tab]) => tab === 'summary')).toHaveLength(1);
+  });
+
+  it('lists the report parts, leaves the unticked ones out, downloads and closes on Escape', async () => {
+    const preview = vi.fn(() => Promise.resolve({ sections: [
+      { part: 'summary' as const, items: 1, bytes: 900 }, { part: 'diffs' as const, items: 2, bytes: 4096 }, { part: 'replay' as const, items: 7, bytes: 2048 },
+    ] }));
+    const write = vi.fn(() => Promise.resolve(new Blob(['<!DOCTYPE html>'], { type: 'text/html' })));
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    render(<ShareableReportModal open sessionId="ses_sum" preview={preview} write={write} onClose={onClose} onSaved={onSaved} />);
+    expect((await screen.findByTestId('shareable-report-part-diffs')).closest('label')?.textContent).toContain('2 · 4');
+    fireEvent.click(screen.getByTestId('shareable-report-part-replay'));
+    fireEvent.click(screen.getByTestId('shareable-report-download'));
+    await waitFor(() => { expect(onSaved).toHaveBeenCalledWith('report-ses_sum.html'); });
+    expect(write).toHaveBeenCalledWith('ses_sum', { exclude: ['replay'] });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
   });
 });
