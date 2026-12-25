@@ -99,6 +99,8 @@ import type {
   SessionRoundRecord,
   SessionRoundsResponse,
   SessionStatus,
+  SessionTreeResponse,
+  SessionTreeRow,
   SessionStop,
   SessionPlanResponse,
   StopCause,
@@ -299,7 +301,12 @@ export interface Spec003ApiClient {
   createDirectory(
     req: CreateDirectoryRequest,
   ): Promise<BrowseDirectoryResponse>;
-  listSessions(projectId?: ProjectId): Promise<Session[]>;
+  /** `top: true` lists only top sessions, the ones no flow step started. */
+  listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
+  /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
+  getSessionTree?: (sessionId: SessionId) => Promise<SessionTreeResponse>;
+  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202). */
+  restartSubFlow?: (sessionId: SessionId, nodeId: NodeId) => Promise<void>;
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
@@ -2187,6 +2194,38 @@ export function parseSessionRoundsResponse(value: unknown, field: string = 'Sess
   };
 }
 
+/** One session of a tree, with its own numbers only. */
+function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
+  const rec = expectRecord(value, field);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    ...(rec['parent_session_id'] === undefined ? {} : { parent_session_id: expectNullableString(rec['parent_session_id'], `${field}.parent_session_id`) }),
+    ...(rec['parent_node_id'] === undefined ? {} : { parent_node_id: expectNullableString(rec['parent_node_id'], `${field}.parent_node_id`) }),
+    ...(rec['attempt'] === undefined ? {} : { attempt: expectNullableNumber(rec['attempt'], `${field}.attempt`) }),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    title: expectString(rec['title'], `${field}.title`),
+    ...(rec['flow_id'] === undefined ? {} : { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) }),
+    status: parseSessionStatus(rec['status'], `${field}.status`),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/tree`: the top session first, each child after its parent, and the sums. */
+export function parseSessionTreeResponse(value: unknown, field: string = 'SessionTreeResponse'): SessionTreeResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    rows: expectArray(rec['rows'], `${field}.rows`).map((item, i) => parseSessionTreeRow(item, `${field}.rows[${String(i)}]`)),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2245,11 +2284,12 @@ export function createSpec003ApiClient(
       );
     },
 
-    listSessions(projectId?: ProjectId): Promise<Session[]> {
-      const query =
-        projectId !== undefined
-          ? `?project_id=${encodeURIComponent(projectId)}`
-          : '';
+    listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]> {
+      const params = [
+        ...(projectId !== undefined ? [`project_id=${encodeURIComponent(projectId)}`] : []),
+        ...(filter?.top === true ? ['top=true'] : []),
+      ];
+      const query = params.length > 0 ? `?${params.join('&')}` : '';
       return fetchJson(
         `${normalizedBase}/api/sessions${query}`,
         { method: 'GET' },
@@ -2277,6 +2317,21 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/preflight`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSessionPreflightResponse(raw),
+      );
+    },
+
+    getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/tree`,
+        { method: 'GET' },
+        (raw) => parseSessionTreeResponse(raw),
+      );
+    },
+
+    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/subflows/${encodeURIComponent(nodeId)}/restart`,
+        { method: 'POST' },
       );
     },
 
