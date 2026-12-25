@@ -12,6 +12,8 @@ import type {
   Actor,
   InvocationRecord,
   LiveRunningInvocation,
+  WatchActiveInvocation,
+  WatchActiveResponse,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
@@ -191,7 +193,7 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
-import { knownWord, parseLiveToolCall } from './eventStreamClient';
+import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
 import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
@@ -519,6 +521,8 @@ export interface Spec003ApiClient {
   listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
   /** The invocations of a session that run now, as the daemon holds them in memory (`GET /api/sessions/{id}/invocations/running`); empty after a restart. */
   listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
+  /** `GET /api/watch/active`: every agent at work now in any session, the longest running first. */
+  getWatchActive?: () => Promise<WatchActiveResponse>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
   /** The inside of one invocation (`GET /api/invocations/{id}/inside`): its sub-agents without prompt and result, and its kept processes. */
@@ -599,6 +603,34 @@ function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningI
     ...(cardId !== null ? { card_id: cardId } : {}),
     ...(kind === 'work' || kind === 'consult' ? { kind } : {}),
   };
+}
+
+/** `GET /api/watch/active`. A state or limit word this client does not know reads as not known. */
+export function parseWatchActiveResponse(value: unknown, field: string = 'WatchActiveResponse'): WatchActiveResponse {
+  const rec = expectRecord(value, field);
+  const invocations = expectArray(rec['invocations'], `${field}.invocations`).map((item, i): WatchActiveInvocation => {
+    const f = `${field}.invocations[${String(i)}]`;
+    const row = expectRecord(item, f);
+    const opt = (key: string): string | null => (row[key] === undefined ? null : expectNullableString(row[key], `${f}.${key}`));
+    const ratio = row['tightest_limit_ratio'];
+    return {
+      session_id: expectString(row['session_id'], `${f}.session_id`),
+      session_title: expectString(row['session_title'], `${f}.session_title`),
+      project_name: expectString(row['project_name'], `${f}.project_name`),
+      running: parseLiveRunningInvocation(row['running'], `${f}.running`),
+      agent_name: expectString(row['agent_name'], `${f}.agent_name`),
+      harness_id: opt('harness_id'),
+      active_card_id: opt('active_card_id'),
+      active_card_code: opt('active_card_code'),
+      active_card_title: opt('active_card_title'),
+      state: parseWorkerState(row['state'], `${f}.state`),
+      last_action: opt('last_action'),
+      elapsed_ms: expectNumber(row['elapsed_ms'], `${f}.elapsed_ms`),
+      tightest_limit_ratio: ratio === undefined || ratio === null ? null : expectNumber(ratio, `${f}.tightest_limit_ratio`),
+      tightest_limit: knownWord(LIVE_LIMIT_KINDS, row['tightest_limit']),
+    };
+  });
+  return { invocations };
 }
 
 function parseCardAdvice(value: unknown, field: string): CardAdvice {
@@ -3385,6 +3417,10 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations/running`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'LiveRunningInvocation[]').map((item, i) => parseLiveRunningInvocation(item, `LiveRunningInvocation[${String(i)}]`)),
       );
+    },
+
+    getWatchActive(): Promise<WatchActiveResponse> {
+      return fetchJson(`${normalizedBase}/api/watch/active`, { method: 'GET' }, (raw) => parseWatchActiveResponse(raw));
     },
 
     getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {

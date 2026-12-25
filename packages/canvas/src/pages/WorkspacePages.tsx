@@ -56,6 +56,7 @@ import type {
   AttentionRow,
   CatalogApiClient,
   EstimateApiClient,
+  EventStreamClient,
   FlowApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -92,6 +93,7 @@ import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { SessionComparePage } from './SessionComparePage';
+import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
@@ -137,6 +139,9 @@ export interface WorkspacePagesProps {
     | ((session: Session) => ReactElement)
     | undefined;
   readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** The Watch wall's second-screen mode, held by the workbench, which hides its sidebar. */
+  readonly watchSecondScreen?: boolean | undefined;
+  readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
 }
 
 function HomePage(props: {
@@ -578,6 +583,29 @@ function DashboardActiveRunCard(props: {
         <ArrowRight aria-hidden="true" />
       </Button>
     </section>
+  );
+}
+
+/** The Watch wall over the daemon's cross-session feed; the reader and stream are kept stable. */
+function WatchWallRoute(props: {
+  readonly stream: EventStreamClient;
+  readonly getWatchActive: NonNullable<Spec003ApiClient['getWatchActive']>;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly secondScreen: boolean;
+  readonly onSecondScreenChange?: ((on: boolean) => void) | undefined;
+}): ReactElement {
+  const { getWatchActive, onSecondScreenChange } = props;
+  const reader = useMemo(() => ({ getWatchActive }), [getWatchActive]);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
+  return (
+    <WatchWallPage
+      reader={reader}
+      stream={props.stream}
+      apiBaseUrl={apiBaseUrl}
+      loadInvocationDetail={props.spec003Client?.getInvocationDetail}
+      secondScreen={props.secondScreen}
+      onSecondScreenChange={(on): void => { onSecondScreenChange?.(on); }}
+    />
   );
 }
 
@@ -1168,8 +1196,21 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'dashboard':
       return <DashboardPage onOpenFlows={onOpenFlows} />;
-    case 'watch':
-      return <WatchPage onOpenFlows={onOpenFlows} />;
+    case 'watch': {
+      const stream = apiClient?.eventStreamClient?.();
+      const getWatchActive = spec003Client?.getWatchActive;
+      // Without a daemon that serves the wall (tests, an older daemon) the run view stays.
+      if (stream === undefined || getWatchActive === undefined) return <WatchPage onOpenFlows={onOpenFlows} />;
+      return (
+        <WatchWallRoute
+          stream={stream}
+          getWatchActive={getWatchActive}
+          spec003Client={spec003Client}
+          secondScreen={props.watchSecondScreen === true}
+          onSecondScreenChange={props.onWatchSecondScreenChange}
+        />
+      );
+    }
     case 'agents':
       return (
         <AgentsPage
