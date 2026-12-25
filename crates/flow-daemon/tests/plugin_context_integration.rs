@@ -229,6 +229,7 @@ fn apply(
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
         handed_in: Default::default(),
+        art_direction: None,
     };
     let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });
     let mut flow: FlowGraph = serde_json::from_value(

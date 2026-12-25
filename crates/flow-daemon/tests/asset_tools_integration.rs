@@ -303,6 +303,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         node_kinds: Default::default(),
         key_scope: None,
         handed_in: Default::default(),
+        art_direction: None,
     };
     let launch = RunLaunch::Graph {
         flow,

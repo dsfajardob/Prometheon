@@ -1799,6 +1799,15 @@ pub(crate) async fn create_session_as(
         Some(cards) => Some(cards),
         None => user_settings(&state).await.default_max_parallel_cards,
     };
+    let art_direction = match &launch {
+        Some(_) => store
+            .db()
+            .get_art_direction()
+            .await?
+            .map(|(art, _, _)| art)
+            .filter(|art| !art.is_empty()),
+        None => None,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -1815,7 +1824,7 @@ pub(crate) async fn create_session_as(
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
-        art_direction: None,
+        art_direction,
         launched_at_utc_ms: now,
     });
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the

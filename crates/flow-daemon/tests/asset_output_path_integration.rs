@@ -168,6 +168,7 @@ fn session(
         node_kinds: Default::default(),
         key_scope: None,
         handed_in: Default::default(),
+        art_direction: None,
     })
 }
 

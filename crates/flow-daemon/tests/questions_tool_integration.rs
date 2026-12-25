@@ -987,6 +987,7 @@ fn session_ctx(
         node_kinds: BTreeMap::new(),
         key_scope: None,
         handed_in: Default::default(),
+        art_direction: None,
     }
 }
 

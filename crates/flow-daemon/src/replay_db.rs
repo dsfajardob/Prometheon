@@ -325,6 +325,7 @@ mod tests {
             node_kinds: BTreeMap::new(),
             key_scope,
             handed_in: BTreeMap::new(),
+            art_direction: None,
         }
     }
 
