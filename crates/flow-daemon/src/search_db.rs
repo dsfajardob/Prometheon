@@ -7,7 +7,8 @@ use crate::error::DaemonError;
 
 /// The row sources of a trigger (`NEW`); a rebuild reads the tables.
 const TRIGGER_SESSION: &str = "(SELECT NEW.id AS id, NEW.session_json AS session_json, \
-                               NEW.updated_at_utc_ms AS updated_at_utc_ms)";
+                               NEW.updated_at_utc_ms AS updated_at_utc_ms \
+                               WHERE json_valid(NEW.session_json))";
 const TRIGGER_MESSAGE: &str = "(SELECT NEW.id AS id, NEW.chat_id AS chat_id, \
                                NEW.content AS content, NEW.created_at_utc_ms AS created_at_utc_ms)";
 const TRIGGER_SPEC: &str = "(SELECT NEW.spec_id AS spec_id, NEW.markdown_body AS markdown_body, \
@@ -160,7 +161,7 @@ pub async fn rebuild(pool: &SqlitePool) -> Result<(), DaemonError> {
     let latest = "(SELECT v.* FROM project_spec_versions AS v JOIN project_specs AS p \
                   ON p.id = v.spec_id AND p.current_version = v.version)";
     for fill in [
-        session_rows("sessions"),
+        session_rows("(SELECT * FROM sessions WHERE json_valid(session_json))"),
         message_rows("chat_messages"),
         spec_rows(latest),
     ] {

@@ -804,7 +804,7 @@ impl WorkspaceDb {
             .map(serde_json::to_string)
             .transpose()?
             .map(|raw| mask_json_text(&raw).into_owned());
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, spec_id, spec_version, created_at_utc_ms,
@@ -935,7 +935,7 @@ impl WorkspaceDb {
             .max(read_version.saturating_add(1));
         let session_json = stored_session_json(&session)?;
 
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "UPDATE sessions
              SET status = ?1,
@@ -1090,7 +1090,7 @@ impl WorkspaceDb {
     /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
     /// Returns `true` if a row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for statement in [
             "DELETE FROM session_folders WHERE session_id = ?1",
             "DELETE FROM card_file_views WHERE session_id = ?1",
@@ -1134,7 +1134,7 @@ impl WorkspaceDb {
         folder_id: &str,
         files: &[flow_contracts::ViewedFile],
     ) -> Result<(), DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for file in files {
             sqlx::query(
                 "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
@@ -1449,7 +1449,7 @@ impl WorkspaceDb {
         pending: &[SessionCheckpoint],
     ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
         let version = record.version.saturating_add(1);
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         // Only the version changes in the stored gate: a run that took the gate over meanwhile
         // keeps it.
         let closed_card: Option<(Option<String>,)> = sqlx::query_as(
@@ -1527,7 +1527,7 @@ impl WorkspaceDb {
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
