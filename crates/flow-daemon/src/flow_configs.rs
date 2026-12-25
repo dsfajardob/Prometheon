@@ -1869,6 +1869,7 @@ fn import_flow_http_response(
     graph: FlowGraph,
     quarantine: ImportQuarantineReport,
     include_quarantine: bool,
+    renamed_from: Option<String>,
 ) -> Response {
     if include_quarantine {
         (
@@ -1876,6 +1877,7 @@ fn import_flow_http_response(
             Json(ImportFlowResponse {
                 flow: graph,
                 quarantine,
+                renamed_from,
             }),
         )
             .into_response()
@@ -1890,7 +1892,18 @@ async fn import_flow(
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
-    let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
+    let (mut config, mut graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
+    // A taken name becomes `Name 2`, `Name 3`, … instead of a second flow with the same name.
+    let existing: Vec<String> = (state.db.list_flows().await?.into_iter())
+        .filter(|f| f.id != graph.id)
+        .map(|f| f.name)
+        .collect();
+    let name = flow_engine::resolve_import_collision_name(&graph.name, &existing);
+    let renamed_from = (name != graph.name.trim()).then(|| graph.name.clone());
+    if renamed_from.is_some() {
+        graph.name.clone_from(&name);
+        config.name = name;
+    }
     let source = FlowFileSource::of(&config);
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
         .await?;
@@ -1898,6 +1911,7 @@ async fn import_flow(
         graph,
         report,
         query.include_quarantine,
+        renamed_from,
     ))
 }
 
@@ -1937,6 +1951,7 @@ async fn import_flow_template(
         graph,
         report,
         query.include_quarantine,
+        None,
     ))
 }
 

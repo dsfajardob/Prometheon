@@ -5656,10 +5656,41 @@ impl Driver {
         } else {
             None
         };
+        let advisory_gate = self
+            .state
+            .turn(&key.turn_id)
+            .is_some_and(|t| t.gates_cards() && card_loop(&self.graph, &t.step.id).is_none());
+        let check_cmd = if let Some(d) = ok
+            && !advisory_gate
+            && (unit_card_id.is_some() || is_integration)
+        {
+            let repo = step_branch.as_ref().map(|(r, _, _)| r.as_path());
+            let fut = crate::test_results_db::run_unit_folder_checks(
+                &self.store,
+                &self.sid,
+                &d.summary.run_id,
+                unit_card_id.as_ref(),
+                &key.turn_id,
+                &node_id,
+                card_worktree.as_deref(),
+                repo,
+                self.runs.data_dir(),
+            );
+            Box::pin(fut)
+                .await
+                .inspect_err(
+                    |e| tracing::warn!(error = %e, session_id = %self.sid, "test results failed"),
+                )
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let evidence = OutputEvidence {
             card_drafts: drafts.clone(),
             owner_routes,
             git,
+            check_command: (kind == OutputKind::Code).then_some(check_cmd).flatten(),
             ..OutputEvidence::default()
         };
         let context = OutputCheckContext {
