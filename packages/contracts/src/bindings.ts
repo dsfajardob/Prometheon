@@ -822,6 +822,17 @@ export type AttentionItem = {
 	harness_id?: HarnessId | null,
 	/**  The flow to open for `UnreadCodeNode`. */
 	flow_id?: FlowId | null,
+	/**
+	 *  For a row of a session inside another (`Session.child_of`): the top session of its
+	 *  tree. Missing for a top session and for a row of no session.
+	 */
+	top_session_id?: SessionId | null,
+	/**
+	 *  For a row of a session inside another: the titles of the sessions above it, the top
+	 *  first and its parent last (`ChildSessionLink::session_path`), so "Needs you" names the
+	 *  path to it. A session above that the list was not given (it ended) reads `…`.
+	 */
+	session_path_titles?: string[] | null,
 };
 
 /**
