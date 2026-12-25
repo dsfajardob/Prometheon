@@ -30,9 +30,11 @@ import type {
   UpdateAgentProfileRequest,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
+  SearchHit,
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
+  createSearchApiClient,
   createSettingsApiClient,
   computeLast30DaysOverview,
   computeSessionUsage,
@@ -82,6 +84,7 @@ import {
   StatTile,
   TokenChip,
 } from '@prometheon/ui';
+import { SearchPage } from '../search/SearchPage';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   Activity,
@@ -142,6 +145,15 @@ export interface WorkspacePagesProps {
   /** The Watch wall's second-screen mode, held by the workbench, which hides its sidebar. */
   readonly watchSecondScreen?: boolean | undefined;
   readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
+  /** Goes where a search hit is, as the Cmd-K palette does. */
+  readonly onOpenSearchHit?: ((hit: SearchHit) => void) | undefined;
+}
+
+/** The Search page, on the daemon of this window. */
+function SearchRoute(props: { readonly onOpenHit: (hit: SearchHit) => void }): ReactElement {
+  const client = useMemo(() => createSearchApiClient(resolveApiBaseUrl()), []);
+  const projects = useProjectStore((state) => state.projects);
+  return <SearchPage client={client} projects={projects} onOpenHit={props.onOpenHit} />;
 }
 
 function HomePage(props: {
@@ -1194,6 +1206,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           onOpenNewSessionModal={onOpenNewSessionModal}
         />
       );
+    case 'search':
+      return <SearchRoute onOpenHit={props.onOpenSearchHit ?? ((): void => {})} />;
     case 'dashboard':
       return <DashboardPage onOpenFlows={onOpenFlows} />;
     case 'watch': {
