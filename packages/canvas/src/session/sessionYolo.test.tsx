@@ -35,6 +35,8 @@ function renderWorkspace(session: Session, onChangeTab: (tab: SessionViewTab) =>
 }
 
 /** The turn line's own read, answered empty so these tests count only the YOLO requests. */
+/** The summary GET is not part of these tests. */
+const NO_SUMMARY = (): Response => new Response('{}', { status: 404 });
 const EMPTY_TURN_LINE = (): Response => new Response(JSON.stringify({ turns: [], last_seq: 0, agent_names: {} }), { status: 200 });
 
 describe('session YOLO controls', () => {
@@ -46,6 +48,7 @@ describe('session YOLO controls', () => {
     const bodies: YoloConfig[] = [];
     const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
       if (url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
+      if (url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
       expect(url).toBe('http://daemon.test/api/sessions/ses_yolo/yolo');
       expect(init?.method).toBe('PATCH');
       const yolo = patchedYolo(init);
@@ -80,6 +83,7 @@ describe('session YOLO controls', () => {
     const bodies: YoloConfig[] = [];
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
+      if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
       const yolo = patchedYolo(init);
       bodies.push(yolo);
       return Promise.resolve(answered(session, yolo));
@@ -101,6 +105,7 @@ describe('session YOLO controls', () => {
     const answers: (() => void)[] = [];
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
+      if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
       const yolo = patchedYolo(init);
       bodies.push(yolo);
       return new Promise((resolve) => { answers.push(() => { resolve(answered(session, yolo)); }); });
@@ -130,6 +135,7 @@ describe('session YOLO controls', () => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit): Promise<Response> => {
       if (url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
+      if (url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
       calls.push(`${init?.method ?? 'GET'} ${url}`);
       if (init?.method === 'PATCH') {
         const busy = { error: 'conflict', detail: 'The session was busy, so the change may take a moment to apply.' };
@@ -154,6 +160,7 @@ describe('session YOLO controls', () => {
     const reads: (() => void)[] = [];
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
+      if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
       if (init?.method !== 'PATCH') {
         return new Promise((resolve) => { reads.push(() => { resolve(new Response(JSON.stringify(session), { status: 200 })); }); });
       }

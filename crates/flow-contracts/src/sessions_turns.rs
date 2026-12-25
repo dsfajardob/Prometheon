@@ -800,6 +800,170 @@ pub struct SessionReplayResponse {
     pub frames: Vec<ReplayFrame>,
 }
 
+// ============================================================================
+// 4c. SESSION SUMMARY (FTR-SUMMARY)
+// ============================================================================
+
+/// A card as the summary names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryCardLine {
+    pub card_id: CardId,
+    pub code: String,
+    pub title: String,
+    pub column: BoardColumn,
+}
+
+/// One output a turn handed on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryOutputLine {
+    pub turn_title: String,
+    pub label: String,
+    pub kind: OutputKind,
+    pub summary: String,
+}
+
+/// The files the session's work changed, from the git diff stats.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryChanges {
+    pub files: Vec<crate::delivery::DiffFileStat>,
+    #[specta(type = specta_typescript::Number)]
+    pub insertions: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub deletions: u64,
+}
+
+/// A card whose review advisers did not agree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryDisagreement {
+    pub card_code: String,
+    pub approved_by: Vec<String>,
+    /// Each adviser that did not approve, with its finding when it gave one.
+    pub objections: Vec<SummaryObjection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryObjection {
+    pub agent_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+}
+
+/// A card sent back at its gate, with the reason given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummarySendBack {
+    pub card_code: String,
+    pub round: u32,
+    pub note: String,
+}
+
+/// A run that moved to another harness or model after its own failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryFallback {
+    pub agent_name: String,
+    pub meant_harness_id: crate::HarnessId,
+    pub meant_model: String,
+    pub harness_id: crate::HarnessId,
+    pub model: String,
+    pub reason: crate::harness::AdapterErrorClass,
+}
+
+/// One agent's share of the work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SummaryAgentUsage {
+    pub agent_name: String,
+    pub runs: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    /// The cost the CLI reported, `None` when no run of the agent reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
+}
+
+/// Where the work was delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryDelivery {
+    pub target_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub delivered_head: String,
+    #[specta(type = specta_typescript::Number)]
+    pub delivered_at_utc_ms: i64,
+    pub taken_back: bool,
+}
+
+/// A picture the last integration made ("What it looks like").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryImage {
+    pub artifact_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub mime: String,
+}
+
+/// What a session did, computed the same way from the same records every time
+/// (`GET /api/sessions/{id}/summary`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionSummaryReport {
+    pub session_id: SessionId,
+    pub title: String,
+    pub brief: String,
+    pub status: SessionStatus,
+    pub completed_cards: Vec<SummaryCardLine>,
+    pub outputs: Vec<SummaryOutputLine>,
+    pub changes: SummaryChanges,
+    pub disagreements: Vec<SummaryDisagreement>,
+    pub send_backs: Vec<SummarySendBack>,
+    pub fallbacks: Vec<SummaryFallback>,
+    pub agents: Vec<SummaryAgentUsage>,
+    pub unfinished: Vec<SummaryCardLine>,
+    pub deliveries: Vec<SummaryDelivery>,
+    pub images: Vec<SummaryImage>,
+}
+
+/// The summary with its Markdown, both sanitized.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionSummaryResponse {
+    pub report: SessionSummaryReport,
+    pub markdown: String,
+}
+
+/// A part of the shareable report that the person may leave out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareableReportPart {
+    Summary,
+    Documents,
+    Diffs,
+    Timeline,
+    Replay,
+    Screenshots,
+}
+
+/// One part of the shareable report with how much it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportSection {
+    pub part: ShareableReportPart,
+    pub items: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes: u64,
+}
+
+/// `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportPreview {
+    pub sections: Vec<ShareableReportSection>,
+}
+
+/// `POST /api/sessions/{id}/shareable-report`: the parts to leave out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportRequest {
+    #[serde(default)]
+    pub exclude: Vec<ShareableReportPart>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionAssetRecord {
     pub id: String,

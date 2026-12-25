@@ -19,6 +19,7 @@ import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@pro
 import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@prometheon/ui';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { ScreenshotGallery } from './SummaryView';
 
 /** One remembered width for every card's detail drawer. */
 export const CARD_DETAIL_DRAWER_KEY = 'prometheon.card-detail.drawer-width.v1';
@@ -267,6 +268,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const getTimeline = client?.getCardTimeline;
   const timeline = useCardRead<CardTimelineResponse>(card.id, getTimeline === undefined ? null : () => getTimeline(card.id));
   const artifacts = useCardRead<readonly ArtifactRecord[]>(card.id, artifactsClient === null ? null : () => artifactsClient.listArtifacts({ session_id: session.id, card_id: card.id }));
+  const shots = (artifacts ?? []).filter((a) => a.type === 'image').map((a) => ({ artifact_id: a.id, name: a.name, mime: a.mime }));
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
   return (
     <div className="fixed inset-y-0 right-0 z-40 flex">
@@ -276,7 +278,14 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
             {TABS.map((t) => <TabsTrigger key={t.id} value={t.id} testId={`card-detail-tab-${t.id}`}>{t.label}</TabsTrigger>)}
           </TabsList>
           <TabsContent value="timeline" testId="card-detail-panel-timeline"><TimelineTab timeline={timeline} onInspect={onInspectInvocation} /></TabsContent>
-          <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((): void => { useSessionStore.getState().openCardDiff(session.id, card.id); })} /></TabsContent>
+          <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((): void => { useSessionStore.getState().openCardDiff(session.id, card.id); })} />
+            {artifactsClient !== null && shots.length > 0 ? (
+              <section data-testid="card-detail-gallery" className="mt-4 space-y-2">
+                <h3 className="text-xs font-medium text-foreground">What it looks like</h3>
+                <ScreenshotGallery images={shots} contentUrl={artifactsClient.contentUrl} testIdPrefix="card-detail-shot" />
+              </section>
+            ) : null}
+          </TabsContent>
           <TabsContent value="artifacts" testId="card-detail-panel-artifacts">
             {artifactsClient === null || (artifacts ?? []).length === 0 ? <p className="text-xs text-muted-foreground">No files were made for this card.</p> : (
               <ArtifactPreviewDrawer artifacts={artifacts ?? []} contentUrl={artifactsClient.contentUrl} loadText={artifactsClient.loadText} />

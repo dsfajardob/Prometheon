@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type {
@@ -448,6 +449,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       onChangeTab(activeView.id);
     }
   }, [activeView, activeTab, onChangeTab]);
+  // When the open session finishes, its Summary opens: once, on the change to ended.
+  const endedBefore = useRef<{ readonly id: SessionId; readonly ended: boolean }>({ id: session.id, ended: isSessionEnded(session.status) });
+  useEffect(() => {
+    const ended = isSessionEnded(session.status);
+    const before = endedBefore.current;
+    endedBefore.current = { id: session.id, ended };
+    if (before.id === session.id && !before.ended && ended && activeTab !== 'summary') onChangeTab('summary');
+  }, [session.id, session.status, activeTab, onChangeTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
