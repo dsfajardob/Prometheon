@@ -32,6 +32,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { resolveApiBaseUrl } from '../origin';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
@@ -568,6 +569,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+        <ChangeSetReviewPanel session={session} turn={turn} />
         <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
