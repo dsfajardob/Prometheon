@@ -246,6 +246,8 @@ async fn create_comment(
         anchor_status: ReviewCommentAnchorStatus::Anchored,
         created_at_ms: now,
         updated_at_ms: now,
+        asset_id: None,
+        media_anchor: None,
     };
     if !store
         .db()

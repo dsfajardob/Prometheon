@@ -25,6 +25,7 @@ pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
 pub mod live;
+pub mod media_review;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
@@ -111,6 +112,7 @@ pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
+pub use media_review::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,

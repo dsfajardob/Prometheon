@@ -455,6 +455,8 @@ async fn fill(
         notice: None,
         at_utc_ms: now_utc_ms(),
         description,
+        source_path: None,
+        preview_file: None,
     };
     let made = db.finish_asset_try(&opened.id, taken).await.map_err(fail)?;
     Ok(AgentToolResult::AssetSaved {
@@ -696,6 +698,8 @@ pub(crate) async fn put_handed_in_pictures(
                 notice: None,
                 at_utc_ms: now_utc_ms(),
                 description: None,
+                source_path: None,
+                preview_file: None,
             };
             db.finish_asset_try(&request.try_id, taken)
                 .await
@@ -836,6 +840,8 @@ async fn save(
         notice: note.clone(),
         at_utc_ms: now_utc_ms(),
         description,
+        source_path: None,
+        preview_file: None,
     };
     let made = store
         .db()

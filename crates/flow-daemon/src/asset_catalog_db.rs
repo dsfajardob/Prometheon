@@ -134,6 +134,8 @@ fn row_to_record(row: &SqliteRow) -> Result<AssetCatalogRecord, DaemonError> {
         version: u32::try_from(int("version")?).unwrap_or(0),
         in_lfs: (int("in_lfs")? != 0).then_some(true),
         collected_at_utc_ms: int("collected_at_utc_ms")?,
+        source_path: None,
+        preview_file: None,
     })
 }
 

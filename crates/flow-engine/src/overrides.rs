@@ -419,6 +419,7 @@ mod tests {
                         ],
                         default_effort: Some(EffortId::new("high")),
                         price_per_mtok: None,
+                        supports_vision: None,
                     },
                     HarnessModelDef {
                         id: "claude-sonnet-4-6".to_owned(),
@@ -426,6 +427,7 @@ mod tests {
                         efforts: vec![EffortId::new("low"), EffortId::new("high")],
                         default_effort: Some(EffortId::new("high")),
                         price_per_mtok: None,
+                        supports_vision: None,
                     },
                 ],
                 default_model: Some("claude-opus-4-6".to_owned()),
@@ -456,6 +458,7 @@ mod tests {
                     efforts: Vec::new(),
                     default_effort: None,
                     price_per_mtok: None,
+                    supports_vision: None,
                 }],
                 default_model: Some("oc-default".to_owned()),
                 install_hint: None,
