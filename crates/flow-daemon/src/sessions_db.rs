@@ -1140,10 +1140,19 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
-    /// Returns `true` if a row was removed.
+    /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`], with the
+    /// handovers of its tree below it and their folders (HANDOVER-03). Returns `true` if a
+    /// row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
+        let handed: Vec<(String, String)> = sqlx::query_as(
+            "DELETE FROM handovers
+             WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
+             RETURNING top_session_id, child_session_id",
+        )
+        .bind(id.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
         for statement in [
             "DELETE FROM session_folders WHERE session_id = ?1",
             "DELETE FROM card_file_views WHERE session_id = ?1",
@@ -1159,6 +1168,7 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.remove_handover_folders(id, &handed).await;
         Ok(result.rows_affected() > 0)
     }
 
