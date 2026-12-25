@@ -387,6 +387,47 @@ async fn a_session_works_on_another_writable_folder_in_its_run_worktree_never_in
 }
 
 #[tokio::test]
+async fn a_flow_step_hands_back_the_head_of_each_folder_its_child_changed() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let sid = start_session(&d, &project, "flw_top").await?;
+    completed(&d, &sid).await?;
+
+    // The parent's session branch of each folder holds what its child wrote there.
+    let branch = session_branch_name(&sid);
+    assert_eq!(
+        git(&game, &["show", &format!("{branch}:game.txt")])?,
+        "game"
+    );
+    assert_eq!(
+        git(&site, &["show", &format!("{branch}:launch.md")])?,
+        "launch"
+    );
+    let runs = session_runs(&d, &game, &sid).await?;
+    let details = run(&d, runs.first().ok_or("no run")?).await?;
+    let site_id = folder_id(&project, "site")?;
+    let heads = (details.nodes.iter())
+        .filter_map(
+            |n| match n.outputs.get(&flow_contracts::PortId::from("workspace")) {
+                Some(flow_contracts::FlowValue::Workspace(snap)) => snap.folder_heads.clone(),
+                Some(_) | None => None,
+            },
+        )
+        .next()
+        .ok_or("the step handed back no folder heads")?;
+    let site_head = git(&site, &["rev-parse", &branch])?;
+    assert_eq!(heads.get(&site_id), Some(&site_head), "{heads:?}");
+    assert_eq!(checkout(&site)?, before);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_writable_folder_without_git_runs_in_place_one_run_at_a_time() -> TestResult {
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;

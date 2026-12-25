@@ -2284,8 +2284,13 @@ impl RunManager {
                 let context =
                     crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
                 let root = workspace.workspace_root.clone();
-                let runner =
-                    crate::subflow_driver::RunSubFlows(driver, root, workspace_git_head.clone());
+                let bases = (run_folders.iter()).map(|f| (f.id.clone(), f.base.clone()));
+                let runner = crate::subflow_driver::RunSubFlows(
+                    driver,
+                    root,
+                    workspace_git_head.clone(),
+                    bases.collect(),
+                );
                 let report = ctx.round_report.as_ref().map(|part| part.content.clone());
                 Some((Arc::new(runner), context, report))
             }
