@@ -15,7 +15,7 @@ function namePaths(files: readonly string[]): string {
   return files.length > 3 ? `${shown} and ${String(files.length - 3)} more` : shown;
 }
 
-/** Why the folder's Done cards wait, in plain words. */
+/** Why the folder's Done cards or steps' changes wait, in plain words. */
 export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
   switch (wait.wait) {
     case 'conflict': return `conflicts with the target on ${plural(wait.files.length, 'file')}`;
@@ -62,10 +62,17 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
   const labelOf = (id: string): string => folders.find((f) => f.id === id)?.label ?? id;
   const codesOf = (ids: readonly string[]): string =>
     ids.map((id) => session.cards.find((c) => c.id === id)?.code ?? id).join(', ');
+  // A step without a card waits as a change set, named by its count beside the cards' codes.
+  const waitingOf = (status: FolderDeliveryStatus): string => {
+    const changes = status.undelivered_change_sets?.length ?? 0;
+    const cards = status.undelivered.length > 0 ? [codesOf(status.undelivered)] : [];
+    return [...cards, ...(changes > 0 ? [plural(changes, 'step change')] : [])].join(' and ');
+  };
 
   const line = (status: FolderDeliveryStatus): ReactElement => {
     const id = status.folder_id;
-    const wait = status.undelivered.length > 0 ? (status.waiting ?? null) : null;
+    const waiting = status.undelivered.length + (status.undelivered_change_sets?.length ?? 0);
+    const wait = waiting > 0 ? (status.waiting ?? null) : null;
     const blocked = wait !== null && (wait.wait === 'conflict' || wait.wait === 'refused');
     const files = wait !== null && blocked ? wait.files : [];
     const open = openFolder === id;
@@ -81,9 +88,9 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
           <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>
           <span className="shrink-0 tabular-nums">{`${String(status.delivered.length)} delivered`}</span>
-          {status.undelivered.length > 0 ? (
+          {waiting > 0 ? (
             <span className={`min-w-0 truncate ${blocked ? 'text-status-warning' : ''}`}>
-              <span className="tabular-nums">{`· ${String(status.undelivered.length)} waiting`}</span>
+              <span className="tabular-nums">{`· ${String(waiting)} waiting`}</span>
               {wait !== null ? `: ${describeDeliveryWait(wait)}` : ''}
             </span>
           ) : null}
@@ -96,7 +103,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
         </button>
         {open ? (
           <div data-testid={`delivery-folder-details-${id}`} className="ml-6 flex flex-col gap-1 py-1 text-muted-foreground">
-            {status.undelivered.length > 0 ? <p>{`Waiting: ${codesOf(status.undelivered)}`}</p> : <p>Every Done card is delivered.</p>}
+            {waiting > 0 ? <p>{`Waiting: ${waitingOf(status)}`}</p> : <p>Every Done card is delivered.</p>}
             {wait !== null && wait.wait === 'refused' && files.length > 0 ? <p data-testid={`delivery-refused-reason-${id}`}>{wait.reason}</p> : null}
             {files.length > 0 ? (
               <ul className="font-mono text-[11px]">

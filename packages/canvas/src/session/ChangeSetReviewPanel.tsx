@@ -1,6 +1,8 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardDiffResponse, ChangeSetRecord, Session, SessionTurn } from '@prometheon/contracts';
+import type {
+  CardDiffResponse, ChangeSetRecord, NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, Session, SessionTurn,
+} from '@prometheon/contracts';
 import { createChangeSetsApiClient, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
@@ -35,10 +37,16 @@ interface ChangeSetDiffProps {
   readonly turn: SessionTurn;
   readonly record: ChangeSetRecord;
   readonly folder: string;
+  /** The step's comments of this round in this folder (never matched by commit: a moved comment keeps its first). */
+  readonly comments: readonly ReviewComment[];
+  readonly onCreateComment: (comment: NewReviewComment) => Promise<void>;
+  readonly onUpdateComment: (commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>;
+  readonly onDeleteComment: (commentId: ReviewCommentId) => Promise<void>;
 }
 
 /** The stored diff of one change set; a diff no longer kept shows the daemon's sentence with its two commits. */
-function ChangeSetDiff({ client, session, turn, record, folder }: ChangeSetDiffProps): ReactElement {
+function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
+  const { client, session, turn, record, folder, comments, onCreateComment, onUpdateComment, onDeleteComment } = props;
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -64,7 +72,13 @@ function ChangeSetDiff({ client, session, turn, record, folder }: ChangeSetDiffP
             {record.diff_note != null ? <p data-testid="change-set-diff-note" className={quiet}>{record.diff_note}</p> : null}
             <div className="min-h-0 flex-1">
               <Suspense fallback={<p className={quiet}>Loading the changes…</p>}>
-                <CardDiffViewer diff={diff} />
+                <CardDiffViewer
+                  diff={diff}
+                  comments={comments}
+                  onCreateComment={onCreateComment}
+                  onUpdateComment={onUpdateComment}
+                  onDeleteComment={onDeleteComment}
+                />
               </Suspense>
             </div>
           </>
@@ -78,6 +92,8 @@ export interface ChangeSetReviewPanelProps {
   readonly session: Session;
   readonly turn: SessionTurn;
   readonly client?: ChangeSetsApiClient | undefined;
+  /** Told how many of the step's comments of this round are drafts, which a Send back takes. */
+  readonly onDraftsChange?: ((drafts: number) => void) | undefined;
 }
 
 /**
@@ -85,12 +101,13 @@ export interface ChangeSetReviewPanelProps {
  * Review changes; earlier change sets of a chain fold under one line. Nothing when there is none.
  */
 export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactElement | null {
-  const { session, turn, client: clientProp } = props;
+  const { session, turn, client: clientProp, onDraftsChange } = props;
   const client = useMemo(() => clientProp ?? createChangeSetsApiClient(resolveApiBaseUrl()), [clientProp]);
   const folders = useProjectStore((s) => s.projects.find((p) => p.id === session.project_id)?.linked_folders);
   const [records, setRecords] = useState<readonly ChangeSetRecord[]>([]);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const [open, setOpen] = useState<ChangeSetRecord | null>(null);
+  const [comments, setComments] = useState<readonly ReviewComment[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -99,9 +116,30 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
       (entries) => { if (live) setRecords(entries.map((e) => e.record)); },
       () => undefined,
     );
+    client.listStepComments(session.id, turn.id, turn.round).then(
+      (read) => { if (live) setComments(read); },
+      () => undefined,
+    );
     return (): void => { live = false; };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when the step runs or the session changes
   }, [client, session.id, turn.id, turn.round, turn.status, session.updated_at_utc_ms]);
+
+  // Only this step's comments of this round count: a read of another turn may still be on screen.
+  const mine = comments.filter((c) => c.turn_id === turn.id && c.round === turn.round);
+  const drafts = mine.filter((c) => c.state === 'Draft').length;
+  useEffect(() => { onDraftsChange?.(drafts); }, [drafts, onDraftsChange]);
+  const commentOn = (folderId: string) => async (comment: NewReviewComment): Promise<void> => {
+    const made = await client.createStepComment(session.id, turn.id, turn.round, { ...comment, folder_id: folderId });
+    setComments((was) => [...was, made]);
+  };
+  const updateComment = async (commentId: ReviewCommentId, patch: ReviewCommentPatch): Promise<void> => {
+    const next = await client.updateStepComment(session.id, turn.id, turn.round, commentId, patch);
+    setComments((was) => was.map((c) => (c.id === commentId ? next : c)));
+  };
+  const deleteComment = async (commentId: ReviewCommentId): Promise<void> => {
+    await client.deleteStepComment(session.id, turn.id, turn.round, commentId);
+    setComments((was) => was.filter((c) => c.id !== commentId));
+  };
 
   const chains = chainsOf(records);
   if (chains.length === 0) return null;
@@ -167,7 +205,20 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
         })}
       </ul>
       <Dialog open={open !== null} onOpenChange={(next) => { if (!next) setOpen(null); }}>
-        {open !== null ? <ChangeSetDiff key={open.id} client={client} session={session} turn={turn} record={open} folder={labelOf(open.folder_id)} /> : null}
+        {open !== null ? (
+          <ChangeSetDiff
+            key={open.id}
+            client={client}
+            session={session}
+            turn={turn}
+            record={open}
+            folder={labelOf(open.folder_id)}
+            comments={mine.filter((c) => c.folder_id === open.folder_id)}
+            onCreateComment={commentOn(open.folder_id)}
+            onUpdateComment={updateComment}
+            onDeleteComment={deleteComment}
+          />
+        ) : null}
       </Dialog>
     </section>
   );

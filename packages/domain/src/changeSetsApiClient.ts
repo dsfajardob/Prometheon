@@ -1,11 +1,12 @@
 import type {
-  CardDiffResponse, ChangeSetCommit, ChangeSetDiffState, ChangeSetEntry, ChangeSetId, ChangeSetRecord, SessionId, TurnId,
+  CardDiffResponse, ChangeSetCommit, ChangeSetDiffState, ChangeSetEntry, ChangeSetId, ChangeSetRecord, NewReviewComment,
+  ReviewComment, ReviewCommentId, ReviewCommentPatch, SessionId, TurnId,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
-  expectStringArray, fetchJson, normalizeBaseUrl,
+  expectStringArray, fetchJson, fetchVoid, normalizeBaseUrl,
 } from './wireHelpers';
-import { parseCardDiffResponse, parseDiffSummary } from './spec003ApiClient';
+import { parseCardDiffResponse, parseDiffSummary, parseReviewComment } from './spec003ApiClient';
 
 /** What a step without a card put on the session branch: read only, the daemon starts no Git for it. */
 export interface ChangeSetsApiClient {
@@ -13,6 +14,16 @@ export interface ChangeSetsApiClient {
   readonly listChangeSets: (sessionId: SessionId, turnId: TurnId, round: number) => Promise<readonly ChangeSetEntry[]>;
   /** `GET /api/sessions/{id}/change-sets/{change_set_id}/diff`: the stored, masked diff; a 404 says it is no longer kept. */
   readonly getChangeSetDiff: (sessionId: SessionId, changeSetId: ChangeSetId) => Promise<CardDiffResponse>;
+  /** `GET /api/sessions/{id}/turns/{turn_id}/comments?round=`: the review comments on the step's change in that round. */
+  readonly listStepComments: (sessionId: SessionId, turnId: TurnId, round: number) => Promise<readonly ReviewComment[]>;
+  /** `POST …/comments?round=`: a new Draft on a commit one of the step's change sets of that round ends at. */
+  readonly createStepComment: (sessionId: SessionId, turnId: TurnId, round: number, comment: NewReviewComment) => Promise<ReviewComment>;
+  /** `PATCH …/comments/{comment_id}?round=`: its text, or Open and Resolved. */
+  readonly updateStepComment: (
+    sessionId: SessionId, turnId: TurnId, round: number, commentId: ReviewCommentId, patch: ReviewCommentPatch,
+  ) => Promise<ReviewComment>;
+  /** `DELETE …/comments/{comment_id}?round=`. */
+  readonly deleteStepComment: (sessionId: SessionId, turnId: TurnId, round: number, commentId: ReviewCommentId) => Promise<void>;
 }
 
 const DIFF_STATES: readonly ChangeSetDiffState[] = ['stored', 'cut', 'unavailable'];
@@ -67,6 +78,12 @@ export function parseChangeSetsResponse(value: unknown): readonly ChangeSetEntry
 
 export function createChangeSetsApiClient(baseUrl: string): ChangeSetsApiClient {
   const sessions = `${normalizeBaseUrl(baseUrl)}/api/sessions`;
+  const comments = (sessionId: SessionId, turnId: TurnId, round: number, commentId?: ReviewCommentId): string =>
+    `${sessions}/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/comments`
+    + `${commentId === undefined ? '' : `/${encodeURIComponent(commentId)}`}?round=${String(round)}`;
+  const send = (method: 'POST' | 'PATCH', body: unknown): RequestInit =>
+    ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const one = (raw: unknown): ReviewComment => parseReviewComment(raw, 'ReviewComment');
   return {
     listChangeSets(sessionId, turnId, round) {
       const qs = new URLSearchParams({ turn_id: turnId, round: String(round) });
@@ -75,6 +92,19 @@ export function createChangeSetsApiClient(baseUrl: string): ChangeSetsApiClient 
     getChangeSetDiff(sessionId, changeSetId) {
       const url = `${sessions}/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/diff`;
       return fetchJson(url, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+    },
+    listStepComments(sessionId, turnId, round) {
+      return fetchJson(comments(sessionId, turnId, round), { method: 'GET' }, (raw) =>
+        expectArray(raw, 'ReviewComment[]').map((c, i) => parseReviewComment(c, `ReviewComment[${String(i)}]`)));
+    },
+    createStepComment(sessionId, turnId, round, comment) {
+      return fetchJson(comments(sessionId, turnId, round), send('POST', comment), one);
+    },
+    updateStepComment(sessionId, turnId, round, commentId, patch) {
+      return fetchJson(comments(sessionId, turnId, round, commentId), send('PATCH', patch), one);
+    },
+    deleteStepComment(sessionId, turnId, round, commentId) {
+      return fetchVoid(comments(sessionId, turnId, round, commentId), { method: 'DELETE' });
     },
   };
 }
