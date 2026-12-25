@@ -87,6 +87,7 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
 import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { SubFlowLaunchPreview } from './SubFlowLaunchPreview';
+import { StudioLaunchReadiness, isStartAvailabilityCheck } from './StudioLaunchReadiness';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -1199,12 +1200,18 @@ function NewSessionModalBody(
                     <AlertDescription>{preflightRefusal}</AlertDescription>
                   </Alert>
                 ) : null}
-                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
+                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass' && !isStartAvailabilityCheck(c)).map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
                     {c.remediation != null ? <AlertDescription>{c.remediation}</AlertDescription> : null}
                   </Alert>
                 ))}
+                {selectedFlow !== undefined ? (
+                  <StudioLaunchReadiness
+                    flow={selectedFlow} agents={agents} choices={choices} report={preflight?.report ?? null}
+                    onGivenChange={(given): void => { setChoices((c) => ({ ...c, given_values: given })); }}
+                  />
+                ) : null}
                 {selectedFlow !== undefined ? <SubFlowLaunchPreview flow={selectedFlow} flows={resolvedFlows} /> : null}
                 <div className="flex items-start justify-between gap-3">
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>

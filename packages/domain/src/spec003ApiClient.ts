@@ -20,6 +20,7 @@ import type {
   AfterRestartPolicy,
   AppetiteChoice,
   AttemptEnd,
+  AutoDisabledNode,
   AttentionItem,
   AttentionKind,
   BoardColumn,
@@ -128,6 +129,7 @@ import type {
   SessionLaunchSnapshot,
   SessionNodeOverride,
   SessionPreflightCheck,
+  StartNodeDisableReason,
   SessionPreflightResponse,
   SessionRepeatState,
   SessionRoundRecord,
@@ -1667,6 +1669,33 @@ function parseNamedInputs(value: unknown, field: string): { [key in string]: str
   return Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, expectString(v, `${field}.${k}`)]));
 }
 
+/** The values a start gives what the flow takes (`given.<name>`); `null` as sent. */
+function parseGivenValues(value: unknown, field: string): { [key in string]: string } | null {
+  return value === null ? null : parseNamedInputs(value, field);
+}
+
+function parseStartNodeDisableReason(value: unknown, field: string): StartNodeDisableReason {
+  switch (value) {
+    case 'no_picture_maker':
+    case 'no_library_tool':
+      return value;
+    default:
+      throw new Error(`Invalid StartNodeDisableReason for ${field}`);
+  }
+}
+
+/** A node the start turns off because it cannot work on this computer. */
+function parseAutoDisabledNode(value: unknown, field: string): AutoDisabledNode {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    ...(rec['step_id'] === undefined ? {} : { step_id: expectNullableString(rec['step_id'], `${field}.step_id`) }),
+    reasons: expectArray(rec['reasons'], `${field}.reasons`).map((r, i) => parseStartNodeDisableReason(r, `${field}.reasons[${String(i)}]`)),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['remediation'] === undefined ? {} : { remediation: expectNullableString(rec['remediation'], `${field}.remediation`) }),
+  };
+}
+
 function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessionTurnInput {
   const rec = expectRecord(value, field);
   return {
@@ -1733,6 +1762,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
       : {}),
     ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
     ...(has('appetite') ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
+    ...(has('given_values') ? { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) } : {}),
   };
 }
 
@@ -1756,6 +1786,9 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
       can_launch: expectBoolean(report['can_launch'], `${field}.report.can_launch`),
       skipped_step_ids: expectStringArray(report['skipped_step_ids'], `${field}.report.skipped_step_ids`),
       checks: expectArray(report['checks'], `${field}.report.checks`).map((c, i) => parseSessionPreflightCheck(c, `${field}.report.checks[${String(i)}]`)),
+      ...(report['auto_disabled_nodes'] === undefined
+        ? {}
+        : { auto_disabled_nodes: report['auto_disabled_nodes'] === null ? null : expectArray(report['auto_disabled_nodes'], `${field}.report.auto_disabled_nodes`).map((n, i) => parseAutoDisabledNode(n, `${field}.report.auto_disabled_nodes[${String(i)}]`)) }),
     },
     defaults: parseCreateSessionRequest(rec['defaults'], `${field}.defaults`),
     inputs: expectArray(rec['inputs'], `${field}.inputs`).map((d, i) => parseFlowInputBindingDef(d, `${field}.inputs[${String(i)}]`)),
@@ -1835,6 +1868,7 @@ function parseChildSessionLink(value: unknown, field: string): ChildSessionLink 
     start_commits: parseNamedInputs(rec['start_commits'], `${field}.start_commits`),
     ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
     ...(rec['paused_with_parent'] === undefined ? {} : { paused_with_parent: parseNullableBoolean(rec['paused_with_parent'], `${field}.paused_with_parent`) }),
+    ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
   };
 }
 
@@ -1978,6 +2012,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
         ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
         ...(rec['tree_flows'] === undefined ? {} : { tree_flows: rec['tree_flows'] === null ? null : list(parseFrozenTreeFlow)(rec['tree_flows'], `${field}.tree_flows`) }),
+        ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };
