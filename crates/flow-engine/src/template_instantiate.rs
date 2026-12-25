@@ -414,6 +414,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,

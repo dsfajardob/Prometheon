@@ -2965,6 +2965,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
     .await?;
 
     let valid_settings = ProjectSettings {
+        include_specs_as_context: None,
         documents_folder_id: None,
         documents_of_record: None,
         rag_strategy: Some("fts".to_owned()),

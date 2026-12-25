@@ -840,6 +840,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,

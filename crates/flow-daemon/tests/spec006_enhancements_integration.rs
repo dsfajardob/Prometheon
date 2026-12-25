@@ -344,6 +344,7 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path) -> serde_json::Value {
 
 fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
+        knowledge_enabled: None,
         definition_version: None,
         extra: Default::default(),
         plugins: None,

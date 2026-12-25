@@ -230,6 +230,11 @@ export type AgentConfigFile = {
 	sort_index?: number | null,
 	/**  Whether the agent may write notes to the project brain. Defaults to false when omitted. */
 	brain_write?: boolean | null,
+	/**
+	 *  Lets the agent use the project's knowledge: pinned context files open its main prompt
+	 *  (on when missing).
+	 */
+	knowledge_enabled?: boolean | null,
 	runtime_kind?: string | null,
 	source_path?: string | null,
 	approved_hash?: string | null,
@@ -1873,6 +1878,44 @@ export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes
 export type ConfirmationPreferences = {
 	skip?: ConfirmableAction[] | null,
 };
+
+export type ContextFileId = string;
+
+/**  `GET /api/projects/{id}/context-files`. */
+export type ContextFileListResponse = {
+	files: ContextFileRecord[],
+	/**  The text bytes of the pinned files, against `pinned_text_cap_bytes`. */
+	pinned_text_bytes: number,
+	pinned_text_cap_bytes: number,
+	include_specs_as_context: boolean,
+};
+
+/**
+ *  A file attached to a project as context for its agents. A pinned file's text opens every
+ *  worker's main prompt; any file can be opened with `open_context`.
+ */
+export type ContextFileRecord = {
+	id: ContextFileId,
+	project_id: ProjectId,
+	/**  One safe path segment, unique in the project. */
+	filename: string,
+	file_type: ContextFileType,
+	source: ContextFileSource,
+	size_bytes: number,
+	/**  The length of the text read from the file, in UTF-8 bytes; what a pin counts. */
+	text_bytes: number,
+	pinned: boolean,
+	/**  Why no text could be read from the file; its text is then empty. */
+	extraction_error?: string | null,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+/**  Where a context file came from: the person's upload, or a file a session kept. */
+export type ContextFileSource = { kind: "upload" } | { kind: "session"; session_id: SessionId };
+
+/**  What a context file holds; it decides how its text is read. */
+export type ContextFileType = "markdown" | "text" | "pdf" | "code" | "csv" | "json";
 
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
@@ -5636,6 +5679,15 @@ export type OnFailedStep =
 "go_on";
 
 /**
+ *  The `open_context` tool, as the agent calls it: with no name it lists the project's context
+ *  files and the specifications offered as context; with a name it answers that file's text or
+ *  that specification (by its title or id).
+ */
+export type OpenContextToolArgs = {
+	name?: string | null,
+};
+
+/**
  *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
  *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
  *  older version is refused.
@@ -6709,6 +6761,11 @@ export type ProjectSettings = {
 	disabled_node_ids?: NodeId[] | null,
 	/**  What this project changes of the user's preferences. */
 	preferences?: ProjectPreferenceOverrides | null,
+	/**
+	 *  Offer the project's specifications that are not archived through `open_context` (on when
+	 *  missing; FTR-FILES).
+	 */
+	include_specs_as_context?: boolean | null,
 };
 
 /**
@@ -10226,6 +10283,12 @@ export type UpdateAgentProfileRequest = {
 	 *  answered 422 naming `origin` (only their own routes record them).
 	 */
 	origin?: VersionOrigin | null,
+};
+
+/**  `PATCH /api/projects/{id}/context-files/{file}`: only the fields that are set change. */
+export type UpdateContextFileRequest = {
+	pinned?: boolean | null,
+	filename?: string | null,
 };
 
 export type UpdateFlowBindingRequest = {
