@@ -1598,7 +1598,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
     })
 }
 
-fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
+pub(crate) fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
     let id: String = row.try_get("id")?;
     let flow_id: String = row.try_get("flow_id")?;
     let status_raw: String = row.try_get("status")?;
