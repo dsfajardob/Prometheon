@@ -142,6 +142,7 @@ pub fn sessions_router() -> Router<AppState> {
                 .merge(post(create_session).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT))),
         )
         .route("/sessions/preflight", post(preflight_session))
+        .route("/sessions/compare", get(compare_two_sessions))
         .route(
             "/sessions/{id}",
             get(get_session)
@@ -1817,6 +1818,10 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    let settings_snapshot = match &launch_snapshot {
+        Some(snap) => Some(launch_settings(&state, &store, &project_id, snap).await?),
+        None => None,
+    };
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
     // specification step skipped, Auto takes the size the specification names (Medium when it
     // names none): a pinned one's first document, else a brief that is the specification.
@@ -1880,7 +1885,7 @@ pub(crate) async fn create_session_as(
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
         launch_snapshot,
-        settings_snapshot: None,
+        settings_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
@@ -1974,6 +1979,60 @@ pub(crate) async fn create_session_as(
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Each agent's prompt, model and effort and the flow's settings as this launch resolves them,
+/// kept on the session so it can be compared after later edits (COMPARE-02).
+async fn launch_settings(
+    state: &AppState,
+    store: &WorkspaceStore,
+    project_id: &ProjectId,
+    launch: &SessionLaunchSnapshot,
+) -> Result<flow_contracts::SessionSettingsSnapshot, Spec002ApiError> {
+    let mut agents = state.db.list_agents().await?;
+    agents.extend(store.db().list_project_agents(project_id).await?);
+    let (all, rows) = store.db().list_project_agent_overrides().await?;
+    let by_agent: Vec<(AgentId, AgentOverride)> = rows
+        .into_iter()
+        .filter_map(|row| row.agent_id.map(|id| (id, row.override_patch)))
+        .collect();
+    let project = flow_engine::session_compare::ProjectOverrides {
+        all_agents: all.as_ref().map(|row| &row.override_patch),
+        by_agent: &by_agent,
+    };
+    let (harnesses, installed) = crate::overrides_routes::harness_context(state).await;
+    Ok(flow_engine::session_compare::settings_snapshot(
+        launch, &agents, &project, &harnesses, &installed,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareQuery {
+    left: String,
+    right: String,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow side by side; sessions of
+/// different flows (or without one) answer 400.
+async fn compare_two_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Json<flow_contracts::SessionCompareResponse>, Spec002ApiError> {
+    let mut found = Vec::with_capacity(2);
+    for id in [query.left, query.right] {
+        let sid = SessionId::new(id);
+        let (_, session) = find_session_store(&state, &sid, false)
+            .await?
+            .into_write_result(format!("Session '{sid}' not found"))?;
+        found.push(session);
+    }
+    let (Some(left), Some(right)) = (found.first(), found.get(1)) else {
+        return Err(Spec002ApiError::bad_request("Two sessions are needed."));
+    };
+    flow_engine::session_compare::compare_sessions(left, right)
+        .map(Json)
+        .map_err(|refusal| Spec002ApiError::bad_request(refusal.message()))
 }
 
 async fn get_session(
