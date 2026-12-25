@@ -2184,6 +2184,7 @@ pub(crate) fn parse_create_flow_payload(
                 max_questions_per_asking: None,
                 repeat: None,
                 interface: None,
+                archived_at_utc_ms: None,
             })
         }
     };

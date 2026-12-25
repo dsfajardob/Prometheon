@@ -37,6 +37,7 @@ import type {
   FlowNodeTurnTask,
   FlowNodeUiMeta,
   FlowOverviewResponse,
+  FlowOverviewSubFlowSummary,
   FlowOverviewTurnSummary,
   FlowRoundDef,
   FlowSummary,
@@ -1545,6 +1546,10 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     ...(rec.interface !== undefined
       ? { interface: rec.interface === null ? null : parseFlowInterfaceDef(rec.interface, `${field}.interface`) }
       : {}),
+    // Dropped here, saving a flow from the editor would bring an archived flow back.
+    ...(rec.archived_at_utc_ms !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec.archived_at_utc_ms, `${field}.archived_at_utc_ms`) }
+      : {}),
   };
 }
 
@@ -1631,6 +1636,9 @@ function parseFlowSummary(value: unknown, field: string): FlowSummary {
     ...(rec.last_run_at_utc_ms !== undefined
       ? { last_run_at_utc_ms: expectNullableNumber(rec.last_run_at_utc_ms, `${field}.last_run_at_utc_ms`) }
       : {}),
+    ...(rec.archived_at_utc_ms !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec.archived_at_utc_ms, `${field}.archived_at_utc_ms`) }
+      : {}),
   };
 }
 
@@ -1644,6 +1652,23 @@ function parseFlowOverviewTurnSummary(value: unknown, field: string): FlowOvervi
     ...(rec.output_name !== undefined ? { output_name: expectNullableString(rec.output_name, `${field}.output_name`) } : {}),
     ...(rec.output_kind !== undefined ? { output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`) } : {}),
     ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+  };
+}
+
+/** A flow step in `FlowOverviewResponse.subflow_nodes`: the flow it runs and what that flow takes and returns. */
+function parseFlowOverviewSubFlowSummary(value: unknown, field: string): FlowOverviewSubFlowSummary {
+  const rec = expectRecord(value, field);
+  const { flow_id, pinned_version, output_kind } = parseSubFlowFields(rec, field);
+  return {
+    node_id: expectString(rec.node_id, `${field}.node_id`),
+    label: expectString(rec.label, `${field}.label`),
+    flow_id,
+    ...(pinned_version !== undefined ? { pinned_version } : {}),
+    ...(rec.turn_id !== undefined && rec.turn_id !== null ? { turn_id: expectString(rec.turn_id, `${field}.turn_id`) } : {}),
+    output_kind,
+    ...(rec.interface !== undefined && rec.interface !== null
+      ? { interface: parseFlowInterfaceDef(rec.interface, `${field}.interface`) }
+      : {}),
   };
 }
 
@@ -1664,6 +1689,13 @@ export function parseFlowOverviewResponse(value: unknown, field: string = 'FlowO
     talk_lines: expectArray(rec.talk_lines, `${field}.talk_lines`).map((item, idx) =>
       parseFlowTalkLineDef(item, `${field}.talk_lines[${String(idx)}]`),
     ),
+    ...(rec.subflow_nodes !== undefined && rec.subflow_nodes !== null
+      ? {
+          subflow_nodes: expectArray(rec.subflow_nodes, `${field}.subflow_nodes`).map((item, idx) =>
+            parseFlowOverviewSubFlowSummary(item, `${field}.subflow_nodes[${String(idx)}]`),
+          ),
+        }
+      : {}),
   };
 }
 

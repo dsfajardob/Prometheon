@@ -1127,6 +1127,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             max_questions_per_asking: None,
             repeat: None,
             interface: None,
+            archived_at_utc_ms: None,
         }),
     };
 
@@ -1312,6 +1313,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         max_questions_per_asking: None,
         repeat: None,
         interface: None,
+        archived_at_utc_ms: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,

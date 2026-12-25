@@ -1090,6 +1090,9 @@ export function parseFlowConfigFile(
     ...(rawInterface !== undefined
       ? { interface: rawInterface === null ? null : parseFlowInterfaceDef(rawInterface, `${field}.interface`) }
       : {}),
+    ...(rec['archived_at_utc_ms'] !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], `${field}.archived_at_utc_ms`) }
+      : {}),
   };
 }
 

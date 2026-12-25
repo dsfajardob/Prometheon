@@ -386,6 +386,7 @@ impl DaemonDb {
             current_version_id: None,
             session_count: None,
             last_run_at_utc_ms: None,
+            archived_at_utc_ms: None,
         })
     }
 
@@ -1580,6 +1581,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
         current_version_id: None,
         session_count: None,
         last_run_at_utc_ms: None,
+        archived_at_utc_ms: None,
     })
 }
 

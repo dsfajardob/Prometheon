@@ -388,6 +388,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             max_questions_per_asking: graph_ui.and_then(|meta| meta.max_questions_per_asking),
             repeat: graph_ui.and_then(|meta| meta.repeat.clone()),
             interface: graph_ui.and_then(|meta| meta.interface.clone()),
+            archived_at_utc_ms: graph_ui.and_then(|meta| meta.archived_at_utc_ms),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -671,6 +672,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 max_questions_per_asking: config.max_questions_per_asking,
                 repeat: config.repeat.clone(),
                 interface: config.interface.clone(),
+                archived_at_utc_ms: config.archived_at_utc_ms,
             }),
         };
 
@@ -1093,6 +1095,7 @@ mod tests {
                 max_questions_per_asking: None,
                 repeat: None,
                 interface: None,
+                archived_at_utc_ms: None,
             }),
         };
 
@@ -1194,6 +1197,7 @@ mod tests {
             max_questions_per_asking: None,
             repeat: None,
             interface: None,
+            archived_at_utc_ms: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1551,6 +1555,8 @@ mod tests {
                     description: None,
                 }],
             })),
+            // And when it was archived (TREE-01).
+            archived_at_utc_ms: Some(1_700_000_000_000),
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

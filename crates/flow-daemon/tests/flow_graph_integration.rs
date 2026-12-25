@@ -343,6 +343,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             max_questions_per_asking: None,
             repeat: None,
             interface: None,
+            archived_at_utc_ms: None,
         }),
     }
 }

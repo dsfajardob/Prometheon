@@ -1001,6 +1001,15 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: {} })).ok).toBe(true);
   });
 
+  it('a flow file, its graph and the file again keep when the flow was archived; a shipped flow has no time', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('archived_at_utc_ms');
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph({ ...base, archived_at_utc_ms: 1_700 }))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.archived_at_utc_ms).toBe(1_700);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).archived_at_utc_ms).toBe(1_700);
+  });
+
   it('compiles a flow step to a SubFlow node and back, writes no key without one, and scans its texts', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     expect(base).not.toHaveProperty('subflow_nodes');
@@ -1109,6 +1118,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       question_policy: 'when_unclear',
       max_questions_per_asking: 3,
       interface: FULL_INTERFACE,
+      archived_at_utc_ms: 1_700_000_000_000,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1787,6 +1797,13 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
           turn_id: 'turn_1_spec',
         },
       ],
+      // A flow step and what the flow it runs takes and returns (TREE-01).
+      subflow_nodes: [
+        {
+          node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', pinned_version: 2, turn_id: 'turn_1_spec', output_kind: 'Asset',
+          interface: { takes: [{ name: 'way', field_type: 'text', required: true }] },
+        },
+      ],
     };
     const summariesPayload: FlowSummary[] = [
       {
@@ -1799,6 +1816,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
         current_version_id: 'ver_004',
         session_count: 5,
         last_run_at_utc_ms: 1_700_000_100_000,
+        archived_at_utc_ms: 1_700_000_200_000,
       },
     ];
 
