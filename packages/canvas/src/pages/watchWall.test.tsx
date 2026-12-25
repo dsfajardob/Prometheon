@@ -1,0 +1,96 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { WatchActiveInvocation, WatchActiveResponse } from '@prometheon/contracts';
+import type { WatchWallStream } from '@prometheon/domain';
+import { WatchWallPage, wallColumns } from './WatchWallPage';
+
+vi.mock('@prometheon/inspectors', () => ({
+  loadInvocationInspectorDrawer: () => Promise.resolve({
+    default: (props: { readonly invocationId?: string | null }) => (
+      <div data-testid="invocation-inspector-drawer">{props.invocationId}</div>
+    ),
+  }),
+}));
+
+const agent = (n: number): WatchActiveInvocation => ({
+  session_id: n % 2 === 0 ? 'ses_a' : 'ses_b',
+  session_title: n % 2 === 0 ? 'Login' : 'Billing',
+  project_name: 'P',
+  running: { invocation_id: `inv_${String(n).padStart(2, '0')}`, node_id: 'dev', agent_id: `agt_${String(n)}`, started_at_utc_ms: 1_000 + n },
+  agent_name: `Agent ${String(n)}`,
+  active_card_code: n === 0 ? 'C-7' : null,
+  active_card_title: n === 0 ? 'Wire the login' : null,
+  state: { kind: 'writing' },
+  elapsed_ms: 65_000,
+  tightest_limit_ratio: n === 0 ? 0.9 : null,
+  tightest_limit: n === 0 ? 'time' : null,
+});
+
+const stream: WatchWallStream = {
+  subscribeGlobal: () => (): void => {},
+  subscribeInvocation: () => (): void => {},
+};
+
+function wall(count: number, extra: { secondScreen?: boolean; onSecondScreenChange?: (on: boolean) => void } = {}) {
+  const answer: WatchActiveResponse = { invocations: Array.from({ length: count }, (_, i) => agent(i)) };
+  const reader = { getWatchActive: (): Promise<WatchActiveResponse> => Promise.resolve(answer) };
+  const props = {
+    reader, stream, apiBaseUrl: 'http://127.0.0.1:0',
+    secondScreen: extra.secondScreen ?? false,
+    onSecondScreenChange: extra.onSecondScreenChange ?? ((): void => {}),
+  };
+  return { props, ...render(<WatchWallPage {...props} />) };
+}
+
+afterEach(() => {
+  cleanup();
+  Reflect.deleteProperty(navigator, 'wakeLock');
+});
+
+describe('WatchWallPage (WALL-02, 1440x900)', () => {
+  it('shows 12 live tiles and lists every other agent at work below them', async () => {
+    wall(14);
+    const grid = await screen.findByTestId('wall-grid');
+    expect(grid.querySelectorAll('[data-testid^="wall-tile-"]')).toHaveLength(12);
+    expect(grid.getAttribute('data-columns')).toBe('4');
+    const rows = screen.getByTestId('wall-overflow').querySelectorAll('[data-testid^="wall-row-"]');
+    expect([...rows].map((r) => r.getAttribute('data-testid'))).toEqual(['wall-row-inv_12', 'wall-row-inv_13']);
+    const first = screen.getByTestId('wall-tile-inv_00');
+    expect(first.textContent).toContain('Agent 0');
+    expect(first.textContent).toContain('Login');
+    expect(first.textContent).toContain('C-7 · Wire the login');
+    expect(screen.getByTestId('wall-ring-inv_00')).toBeTruthy();
+    expect([wallColumns(1), wallColumns(3), wallColumns(7)]).toEqual([1, 2, 3]);
+  });
+
+  it('opens the inspector of a tile or of a listed agent on the wall itself', async () => {
+    wall(13);
+    fireEvent.click(await screen.findByTestId('wall-tile-inv_02'));
+    expect((await screen.findByTestId('invocation-inspector-drawer')).textContent).toBe('inv_02');
+    fireEvent.click(screen.getByTestId('wall-row-inv_12'));
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toBe('inv_12'); });
+    expect(screen.getByTestId('page-watch')).toBeTruthy();
+  });
+
+  it('goes fullscreen with the screen kept awake in second-screen mode and lets both go on leaving', async () => {
+    const release = vi.fn(() => Promise.resolve());
+    const request = vi.fn(() => Promise.resolve({ release }));
+    Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true });
+    const requestFullscreen = vi.fn(() => Promise.resolve());
+    document.documentElement.requestFullscreen = requestFullscreen;
+    const onSecondScreenChange = vi.fn();
+    const { props, rerender } = wall(2, { onSecondScreenChange });
+    fireEvent.click(await screen.findByTestId('wall-second-screen'));
+    expect(onSecondScreenChange).toHaveBeenCalledWith(true);
+
+    rerender(<WatchWallPage {...props} secondScreen />);
+    expect(screen.getByTestId('page-watch').getAttribute('data-second-screen')).toBe('true');
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith('screen');
+    await act(async () => { await Promise.resolve(); });
+
+    rerender(<WatchWallPage {...props} secondScreen={false} />);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('wall-second-screen').getAttribute('aria-pressed')).toBe('false');
+  });
+});
