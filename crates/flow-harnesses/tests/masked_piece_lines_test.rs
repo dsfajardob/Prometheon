@@ -355,6 +355,12 @@ async fn collapses_two_and_three_piece_keys_across_claude_pi_hermes_and_reasonin
             assert!(!chunk.bytes.is_empty(), "empty chunk");
             let chunk_str = String::from_utf8_lossy(&chunk.bytes);
             assert_no_secret_or_piece(harness_name, &chunk_str, &secrets, &dropped, false);
+            // Telemetry notes (the run's times) are live state, never part of the sealed log.
+            if chunk.stream == LogStream::System
+                && flow_contracts::HarnessTelemetryNote::from_log_line(&chunk_str).is_some()
+            {
+                continue;
+            }
             sealed.extend_from_slice(&chunk.bytes);
         }
         let sealed_text = String::from_utf8(sealed)?;

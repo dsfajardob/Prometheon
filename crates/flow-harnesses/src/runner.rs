@@ -1869,8 +1869,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             times: Some(times),
             ..HarnessTelemetryNote::default()
         };
+        // On the live channel only: the run's log file keeps the CLI's bytes as they came.
         if let Some(line) = times_note.to_log_line() {
-            write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+            let chunk = system_chunk(&req.node_id, &line);
+            let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, log_tx.send(chunk)).await;
         }
         let stdout_acc =
             finalize_capture_state(&stdout_capture, harness.as_deref(), LogStream::Stdout);
