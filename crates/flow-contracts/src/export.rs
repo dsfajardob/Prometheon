@@ -947,6 +947,8 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::ProcessCommandLineResponse>()
         // LIVE-07: the invocations that run now
         .register::<crate::live::LiveRunningInvocation>()
+        .register::<crate::live::WatchActiveInvocation>()
+        .register::<crate::live::WatchActiveResponse>()
         // KEYS-01: the key of a piece of work in a session run.
         .register::<crate::RunKey>()
         // CONTEXT-01: the names of a flow's values and what one round holds under them.
