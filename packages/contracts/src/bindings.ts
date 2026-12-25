@@ -10470,6 +10470,39 @@ export type ViewedFile = {
 	viewed: boolean,
 };
 
+/**
+ *  One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.
+ *  Read from what the daemon holds in memory for the invocations it runs; nothing is stored.
+ */
+export type WatchActiveInvocation = {
+	session_id: SessionId,
+	session_title: string,
+	project_name: string,
+	running: LiveRunningInvocation,
+	/**  The agent's name as shown; its id when the agent is gone. */
+	agent_name: string,
+	harness_id?: string | null,
+	/**  The card it works on now (the live frame's, else the run's), with its code and title. */
+	active_card_id?: CardId | null,
+	active_card_code?: string | null,
+	active_card_title?: string | null,
+	/**  What it is doing; `None` before its first live frame. */
+	state?: LiveWorkerState | null,
+	last_action?: string | null,
+	/**  Milliseconds since it started, when the answer was made. */
+	elapsed_ms: number,
+	tightest_limit_ratio?: number | null,
+	tightest_limit?: LiveLimitKind | null,
+};
+
+/**
+ *  `GET /api/watch/active`: every agent at work now across the known workspaces, the longest
+ *  running first.
+ */
+export type WatchActiveResponse = {
+	invocations: WatchActiveInvocation[],
+};
+
 /**  A day of the week, for a schedule that runs on some days only. */
 export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 

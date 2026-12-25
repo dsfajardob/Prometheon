@@ -932,6 +932,42 @@ impl WorkspaceEventStore {
         });
         out
     }
+
+    /// Every invocation that runs now in this store, whatever its session, with its last live
+    /// frame counted on to now (`None` before its first frame). For the Watch wall.
+    #[must_use]
+    pub fn watch_running(
+        &self,
+    ) -> Vec<(
+        SessionId,
+        LiveRunningInvocation,
+        Option<InvocationProgressEvent>,
+    )> {
+        let running: Vec<(SessionId, LiveRunningInvocation)> = (self.running.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let streams = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        running
+            .into_iter()
+            .map(|(sid, entry)| {
+                let frame = streams.get(&entry.invocation_id).and_then(|e| {
+                    e.progress.as_ref().map(|(frame, made)| {
+                        let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        InvocationProgressEvent {
+                            elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                            ..frame.clone()
+                        }
+                    })
+                });
+                (sid, entry, frame)
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
