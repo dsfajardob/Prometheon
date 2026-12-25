@@ -5,7 +5,9 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 ## Now
 - **2026-12-24 (single Opus agent, no sub-agents, user directive):** `dev` synced into `lane-b` (`666266de`; RESULTS/PREVIEW migrations renumbered to workspace steps **47, 48** above dev's 46; test-results check command now inherits only the check-scope env via `workspace_hook_env`).
 - **B5: `FTR-EXPORT` done** (4/4), merged into `lane-b` (`ad7071ad`); per RULES.md review levels (2026-12-24) the full gate and review run once at the H5 epic gate (EXPORT + SUMMARY), not per feature.
-- **Next: `FTR-TIMELINE`** (TIMELINE-01 first; SUMMARY-01 depends on it), then SUMMARY, in `.worktrees/B5`.
+- **B5: `FTR-TIMELINE` done** (5/5), merged into `lane-b` (`485da40b`): read-only `turn-line`/`timeline`/`replay`/card `timeline` GETs (in the GET audit), turn line, card detail drawer, timeline arrows/markers, stored-event replay. `spec003ApiClient.ts` took the new reads (outside 03-05 briefs).
+- **Next: `FTR-SUMMARY`** (SUMMARY-01..04), then the H5 epic gate (EXPORT + TIMELINE + SUMMARY).
+- **Line A takes the B4 + EXPORT fix round** on `fix/lane-b-review` (preview_manager, test_results_db, session_export, export_bundle): Line B does not edit those four files until the next dev sync; `find_session_ro` keeps its signature (used by `timeline_routes.rs`).
 - **Rulings taken (for Line A review):** export is `POST /api/sessions/{id}/export` (writing the bundle runs `git`; a GET never starts a process); no new crate: a stored-zip writer with CRC32 in `session_export.rs`; env values redacted = the daemon's own environment values (>= 6 chars), held in memory per request.
 - **Resumed 2026-12-24 21:05:** no 5-hour Claude limit applies (user, 2026-12-24); pace on CPU load only. One agent, no sub-agents.
 
@@ -39,7 +41,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
-| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 4 | 16% | EXPORT on `lane-b`; TIMELINE next | H3 | 2026-12-24 |
+| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 9 | 36% | EXPORT, TIMELINE on `lane-b`; SUMMARY next | H3 | 2026-12-24 |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
 | B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
@@ -55,10 +57,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| EXPORT-01 | B | merged into feature (`54584dae`) | PASS (`--fast`) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
-| EXPORT-02 | B | merged into feature (`edfe5de7`) | PASS (`--fast`) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
-| EXPORT-03 | B | merged into feature (`7432b452`) | FAIL only on pre-existing `coordinator_chat_integration` | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
-| EXPORT-04 | B | merged into feature (`0000276d`) | PASS (`--fast`, vitest 1218) | epic gate | feature/EPC-012-EXPORT | 2026-12-24 |
+| EXPORT-01..04 | B | feature on `lane-b` (`ad7071ad`) | PASS (`--fast`; 03 only pre-existing coordinator failures) | Line A: 3 blocking, fixed by Line A | feature/EPC-012-EXPORT | 2026-12-24 |
+| TIMELINE-01..05 | B | feature on `lane-b` (`485da40b`) | PASS (`--fast` each; 01 split in two for the size cap) | epic gate | feature/EPC-012-TIMELINE | 2026-12-24 |
 
 ## Ledger
 - Quota 2026-12-24 15:00: Claude 5h 17% left, weekly 55% left (one Opus agent, ~80 points of 5h for dev sync + EXPORT-01..04).
