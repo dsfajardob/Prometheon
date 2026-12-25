@@ -657,6 +657,7 @@ pub fn build_router(
         .merge(crate::diff_routes::diff_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
+        .merge(crate::flow_tree_routes::flow_tree_router())
         .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())

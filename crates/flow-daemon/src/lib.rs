@@ -59,6 +59,7 @@ pub mod error;
 pub mod estimate_routes;
 pub mod event_store;
 pub mod flow_configs;
+pub mod flow_tree_routes;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod gates_routes;
