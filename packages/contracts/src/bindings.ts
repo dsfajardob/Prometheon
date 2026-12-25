@@ -8398,6 +8398,33 @@ export type SessionStop = {
 	at_utc_ms: number,
 };
 
+/**
+ *  What a session did, computed the same way from the same records every time
+ *  (`GET /api/sessions/{id}/summary`).
+ */
+export type SessionSummaryReport = {
+	session_id: SessionId,
+	title: string,
+	brief: string,
+	status: SessionStatus,
+	completed_cards: SummaryCardLine[],
+	outputs: SummaryOutputLine[],
+	changes: SummaryChanges,
+	disagreements: SummaryDisagreement[],
+	send_backs: SummarySendBack[],
+	fallbacks: SummaryFallback[],
+	agents: SummaryAgentUsage[],
+	unfinished: SummaryCardLine[],
+	deliveries: SummaryDelivery[],
+	images: SummaryImage[],
+};
+
+/**  The summary with its Markdown, both sanitized. */
+export type SessionSummaryResponse = {
+	report: SessionSummaryReport,
+	markdown: string,
+};
+
 export type SessionTemplateConfigFile = {
 	schema_version: number,
 	template_id: string,
@@ -9070,6 +9097,86 @@ export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; 
 { kind: "code"; summary: string } | { kind: "verdict"; passed: boolean; reason: string } | { kind: "data"; value: Value } | 
 /**  Files the agent made, relative to its working folder. */
 { kind: "asset"; paths: string[] };
+
+/**  One agent's share of the work. */
+export type SummaryAgentUsage = {
+	agent_name: string,
+	runs: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The cost the CLI reported, `None` when no run of the agent reported one. */
+	reported_cost_usd?: number | null,
+};
+
+/**  A card as the summary names it. */
+export type SummaryCardLine = {
+	card_id: CardId,
+	code: string,
+	title: string,
+	column: BoardColumn,
+};
+
+/**  The files the session's work changed, from the git diff stats. */
+export type SummaryChanges = {
+	files: DiffFileStat[],
+	insertions: number,
+	deletions: number,
+};
+
+/**  Where the work was delivered. */
+export type SummaryDelivery = {
+	target_branch: string,
+	folder_id?: string | null,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
+	taken_back: boolean,
+};
+
+/**  A card whose review advisers did not agree. */
+export type SummaryDisagreement = {
+	card_code: string,
+	approved_by: string[],
+	/**  Each adviser that did not approve, with its finding when it gave one. */
+	objections: SummaryObjection[],
+};
+
+/**  A run that moved to another harness or model after its own failed. */
+export type SummaryFallback = {
+	agent_name: string,
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	harness_id: HarnessId,
+	model: string,
+	reason: AdapterErrorClass,
+};
+
+/**  A picture the last integration made ("What it looks like"). */
+export type SummaryImage = {
+	artifact_id: string,
+	name: string,
+	card_id?: CardId | null,
+	mime: string,
+};
+
+export type SummaryObjection = {
+	agent_label: string,
+	finding?: string | null,
+};
+
+/**  One output a turn handed on. */
+export type SummaryOutputLine = {
+	turn_title: string,
+	label: string,
+	kind: OutputKind,
+	summary: string,
+};
+
+/**  A card sent back at its gate, with the reason given. */
+export type SummarySendBack = {
+	card_code: string,
+	round: number,
+	note: string,
+};
 
 export type SyncTurnCardsRequest = {
 	author_name: string,
