@@ -3196,6 +3196,10 @@ impl Driver {
         triggers: &[DeliveryTrigger],
     ) -> Result<(), DaemonError> {
         let session = self.session().await?;
+        // A session inside is delivered by the step that runs it, never on its own.
+        if session.child_of.is_some() {
+            return Ok(());
+        }
         let folders = session_folders(&self.store, &session).await?;
         let writable = (folders.into_iter())
             .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
@@ -5423,9 +5427,14 @@ impl Driver {
                 continue;
             }
             let fail = |e: flow_contracts::ContractError| format!("{}: {e}", folder.label);
+            // A child session starts at the commit its flow step was handed, not at a branch of
+            // the person's: it has no target (NESTED-04).
+            let start = (session.child_of.as_ref()).map(|l| l.start_commits.get(&folder.id));
             let target = (binding.and_then(|b| b.target_branch.clone()))
                 .or_else(|| folder.default_target_branch.clone())
                 .or_else(|| folder.git_branch.clone().filter(|b| b != "HEAD"))
+                .filter(|_| start.is_none())
+                .or_else(|| start.map(|_| String::new()))
                 .ok_or_else(|| {
                     format!("{} has no branch to start the session from", folder.label)
                 })?;
@@ -5433,9 +5442,16 @@ impl Driver {
             // names): an existing branch of that name the binding does not name is never adopted.
             let known = binding.and_then(|b| b.session_branch.clone());
             let repo = folder.path.as_path();
-            let ensured =
-                delivery.ensure_session_branch(repo, &self.sid, &target, known.as_deref());
-            let session_branch = ensured.await.map_err(fail)?;
+            let session_branch = if let Some(start) = start {
+                let at = start.ok_or_else(|| format!("{} has no start commit", folder.label))?;
+                let made = delivery.ensure_session_branch_at(repo, &self.sid, at, known.as_deref());
+                made.await
+            } else {
+                let made =
+                    delivery.ensure_session_branch(repo, &self.sid, &target, known.as_deref());
+                made.await
+            }
+            .map_err(fail)?;
             if known.is_none() {
                 let (db, name) = (store.db(), &session_branch.name);
                 let held = (db
