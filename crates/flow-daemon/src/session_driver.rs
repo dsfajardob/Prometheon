@@ -802,9 +802,12 @@ async fn drive(
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
     }
-    // Every end the driver makes passes here, once its own runs are cut and recorded.
-    if d.ends_tree || passed.is_err() {
+    // Every end the driver makes passes here, once its own runs are cut and recorded. A pass
+    // that failed is no end: the sessions inside wait, paused, for a retry of their step.
+    if d.ends_tree {
         Box::pin(d.stop_inside()).await;
+    } else if passed.is_err() {
+        Box::pin(d.pause_inside()).await;
     }
     passed.map(|()| (d.limit_held, d.wake_at))
 }
@@ -1922,6 +1925,15 @@ impl Driver {
         crate::sessions_routes::stop_inside(&subflows.state, &self.store, &self.sid).await;
     }
 
+    /// Pauses the sessions inside this one, whose pass failed: a retry of their step takes them
+    /// up again ([`crate::subflow_driver`]), a stop or a delete of this one stops them.
+    async fn pause_inside(&self) {
+        let Some(subflows) = self.runs.subflows.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        crate::sessions_routes::pause_inside(&subflows.state, &self.store, &self.sid).await;
+    }
+
     /// The engine state as the store has it: turn statuses, cards, the rounds of the event log
     /// and the latest checkpoint of each unit. A checkpoint left `running` by a stopped daemon
     /// counts as failed; a `pending` one is a retry asked for.
@@ -2368,7 +2380,10 @@ impl Driver {
             wake_at: None,
             rules,
             stop: None,
-            ends_tree: false,
+            // An end its flow made that was written before its spread was (a crash, a rebuild)
+            // still reaches the sessions inside; a cancel or a finish spreads from its route.
+            ends_tree: logged.ended.is_some_and(|s| s != SessionStatus::Cancelled)
+                && session.finished_by_user_at_utc_ms.is_none(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -4814,7 +4829,7 @@ impl Driver {
             requeued_cards,
         };
         self.event(reopened, None).await?;
-        (self.finished, self.ended) = (false, None);
+        (self.finished, self.ended, self.ends_tree) = (false, None, false);
         self.reopened_at = Some(now_utc_ms());
         let db = self.store.db();
         db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;

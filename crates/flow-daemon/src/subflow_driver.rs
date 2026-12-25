@@ -48,7 +48,9 @@ use crate::{
     round_outputs::load_checked_round_samples,
     routes::AppState,
     session_driver::{git_text, session_folders},
-    sessions_routes::{ChildLaunch, launch_session, pause_with_parent, wake_driver},
+    sessions_routes::{
+        ChildLaunch, launch_session, pause_with_parent, resume_with_parent, wake_driver,
+    },
     workspace_stores::WorkspaceStore,
 };
 
@@ -62,9 +64,68 @@ const READ_ONLY_MODIFIED: &str = "subflow_readonly_folder_modified";
 pub(crate) const DELIVERED_BY_ITS_STEP: &str =
     "A session inside is delivered by the step that runs it, not on its own.";
 
+/// A session inside a flow step waits for, with the store it is in.
+type Inside = (Arc<WorkspaceStore>, SessionId);
+
 /// Starts and finds the child sessions of flow steps (the run manager holds it weakly).
 pub struct SubFlowDriver {
     pub state: AppState,
+    /// The sessions inside the flow steps of each live run wait for: a cancel of that run on
+    /// its own stops them ([`SubFlowDriver::waited_by`]).
+    waiting: std::sync::Mutex<BTreeMap<RunId, Vec<Inside>>>,
+}
+
+impl SubFlowDriver {
+    #[must_use]
+    pub fn new(state: AppState) -> Self {
+        Self {
+            state,
+            waiting: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The sessions inside that the flow steps of the run `run_id` wait for now.
+    pub(crate) fn waited_by(&self, run_id: &RunId) -> Vec<Inside> {
+        let waiting = self.waiting.lock();
+        let waiting = waiting.unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.get(run_id).cloned().unwrap_or_default()
+    }
+}
+
+/// A flow step's wait for its child, listed in [`SubFlowDriver::waiting`] while it lasts.
+struct Waiting<'a>(&'a SubFlowDriver, RunId, SessionId);
+
+impl<'a> Waiting<'a> {
+    fn new(
+        driver: &'a SubFlowDriver,
+        store: &Arc<WorkspaceStore>,
+        run: &RunId,
+        child: &SessionId,
+    ) -> Self {
+        let mut waiting = driver
+            .waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = waiting.entry(run.clone()).or_default();
+        entry.push((Arc::clone(store), child.clone()));
+        Self(driver, run.clone(), child.clone())
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let Self(driver, run, child) = self;
+        let mut waiting = driver
+            .waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = waiting.get_mut(run) {
+            entry.retain(|(_, c)| c != child);
+            if entry.is_empty() {
+                waiting.remove(run);
+            }
+        }
+    }
 }
 
 /// The flow steps of one run, which works in the folder `.1` from the commit `.2`.
@@ -105,7 +166,9 @@ impl SubFlowRunner for RunSubFlows {
             }
             wake_driver(&driver.state, &store, &child.id).await;
         }
-        let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
+        let _waiting = Waiting::new(driver, &store, &req.run_id, &child.id);
+        let at = (&driver.state, &store);
+        let child = wait_settled(at, &parent_id, &child.id, &mut events, &cancel).await?;
         let attempt = (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt);
         if tree::subflow_terminal_action(child.status, None).is_none() {
             // Paused while its parent pauses: the step leaves the line and finds it on resume.
@@ -378,22 +441,30 @@ fn plain_name(filename: &str, hash: &str, taken: &mut BTreeSet<String>) -> Strin
 
 /// The child once it ended, or once it is paused while its parent pauses (the parent's run
 /// drains, so its step leaves the line); read again on each event of the child, on each session
-/// event of the parent (or every [`RECHECK`]).
+/// event of the parent (or every [`RECHECK`]). A child held with its parent while the parent
+/// goes on (its step runs again after its pass failed) is resumed.
 async fn wait_settled(
-    db: &WorkspaceDb,
+    (state, store): (&AppState, &Arc<WorkspaceStore>),
     parent_id: &SessionId,
     child_id: &SessionId,
     events: &mut Receiver<StoredEvent>,
     cancel: &CancellationToken,
 ) -> ContractResult<Session> {
+    let db = store.db();
     loop {
         let child = db.get_session(child_id, None).await.map_err(said)?;
         let child =
             child.ok_or_else(|| said(format!("The session inside ({child_id}) is gone.")))?;
-        if tree::subflow_terminal_action(child.status, None).is_some()
-            || (child.status == SessionStatus::Paused && parent_pauses(db, parent_id).await?)
-        {
+        if tree::subflow_terminal_action(child.status, None).is_some() {
             return Ok(child);
+        }
+        if child.status == SessionStatus::Paused {
+            if parent_pauses(db, parent_id).await? {
+                return Ok(child);
+            }
+            if tree::parent_resume_lifts(&child) {
+                Box::pin(resume_with_parent(state, store, child_id)).await;
+            }
         }
         let sleep = tokio::time::sleep(RECHECK);
         tokio::pin!(sleep);

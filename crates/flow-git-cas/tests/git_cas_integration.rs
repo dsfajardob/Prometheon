@@ -2177,7 +2177,14 @@ async fn diff_input_never_becomes_an_option_or_runs_a_program() -> TestResult {
     }
     tokio::fs::write(repo.join(".gitattributes"), "* diff=evil\n").await?;
     card_diff(repo, DiffFrom::Commit(&base), &head).await?;
-    file_lines(repo, &head, "modified.txt", 1, 3).await?;
+    file_lines(
+        repo,
+        &head,
+        "modified.txt",
+        (1, 3),
+        &flow_engine::mask_secrets,
+    )
+    .await?;
     assert!(
         !marker.exists(),
         "the review diff started the repository's external diff driver"
@@ -2214,7 +2221,14 @@ async fn diff_input_never_becomes_an_option_or_runs_a_program() -> TestResult {
 async fn line_windows_and_raw_files_are_read_from_git_objects_under_caps() -> TestResult {
     let (dir, _, _, head, _) = card_diff_repo().await?;
     let repo = dir.path();
-    let window = file_lines(repo, &head, "big.txt", 1000, 10).await?;
+    let window = file_lines(
+        repo,
+        &head,
+        "big.txt",
+        (1000, 10),
+        &flow_engine::mask_secrets,
+    )
+    .await?;
     let got: Vec<_> = window
         .lines
         .iter()
@@ -2227,9 +2241,20 @@ async fn line_windows_and_raw_files_are_read_from_git_objects_under_caps() -> Te
             vec![("big 1000", Some(1000)), ("big 1001", Some(1001))]
         )
     );
-    let capped = file_lines(repo, &head, "big.txt", 1, 10_000).await?;
+    let capped = file_lines(
+        repo,
+        &head,
+        "big.txt",
+        (1, 10_000),
+        &flow_engine::mask_secrets,
+    )
+    .await?;
     assert_eq!(capped.lines.len(), usize::try_from(MAX_WINDOW_LINES)?);
-    assert!(file_lines(repo, &head, "big.txt", 0, 1).await.is_err());
+    assert!(
+        file_lines(repo, &head, "big.txt", (0, 1), &flow_engine::mask_secrets)
+            .await
+            .is_err()
+    );
     // The checkout is on main, where image.png still has its base bytes; the read is the card's.
     tokio::fs::write(repo.join("image.png"), [9, 9]).await?;
     let cases: [(&str, &[u8]); 4] = [
@@ -2440,7 +2465,7 @@ async fn file_raw_and_lines_refuse_missing_path_and_submodule_plainly() -> TestR
     for (commit, path, needle) in cases {
         for err in [
             file_raw(repo, commit, path).await.err().ok_or(path)?,
-            file_lines(repo, commit, path, 1, 5)
+            file_lines(repo, commit, path, (1, 5), &flow_engine::mask_secrets)
                 .await
                 .err()
                 .ok_or(path)?,

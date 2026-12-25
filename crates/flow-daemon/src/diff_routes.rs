@@ -677,8 +677,14 @@ async fn post_lines(
     };
     let repo = checked_file(&state, ids, &query).await?;
     let count = query.count.unwrap_or(MAX_WINDOW_LINES);
-    let lines = file_lines(&repo, &query.commit, &query.path, start, count).await;
-    let mut lines = lines.map_err(git_err)?;
+    let lines = file_lines(
+        &repo,
+        &query.commit,
+        &query.path,
+        (start, count),
+        &mask_secrets,
+    );
+    let mut lines = lines.await.map_err(git_err)?;
     mask_lines(&mut lines.lines, &mask_secrets);
     Ok(Json(lines))
 }
