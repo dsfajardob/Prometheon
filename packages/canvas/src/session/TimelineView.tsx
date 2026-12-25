@@ -1,6 +1,7 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  InsideChangedEvent,
   RunOverrideAudit,
   RunOverrideKind,
   Session,
@@ -8,11 +9,15 @@ import type {
   SessionId,
   SessionTimelineResponse,
   SessionViewProps,
+  SubRunState,
   TimelineMark,
   TimelineSpanKind,
 } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  buildSubRunTree, insideNotices, isActiveSubRunState, subRunModeLabel, subRunStatusWords, subRunTitle, useRunTelemetryStore, useSessionStore,
+} from '@prometheon/domain';
+import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
+import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
@@ -239,6 +244,117 @@ function useServerTimeline(
   return server?.sessionId === sessionId ? server.timeline : null;
 }
 
+/** Levels of sub-agents a run's bar unfolds into; deeper ones are counted on the last level. */
+const SUB_LANE_LEVELS = 2;
+
+/** One lane under an unfolded run's bar: a sub-agent, or one sentence about them. */
+type SubLaneRow =
+  | { readonly kind: 'note'; readonly key: string; readonly invocationId: string; readonly text: string }
+  | { readonly kind: 'sub'; readonly key: string; readonly node: SubRunTreeNode; readonly level: number; readonly runEndMs: number };
+
+/** The lanes of one unfolded run: each sub-agent two levels deep, or why there are none. */
+function subLaneRows(
+  invocationId: string,
+  read: InsideReadState | undefined,
+  live: InsideChangedEvent | undefined,
+  runEndMs: number,
+): readonly SubLaneRow[] {
+  const note = (text: string): SubLaneRow => ({ kind: 'note', key: `${invocationId}:${text}`, invocationId, text });
+  if (read === undefined || read.status === 'loading') return [note('Reading the sub-agents…')];
+  if (read.status === 'failed') return [note('The sub-agents could not be read.')];
+  const tree = buildSubRunTree(read.inside.sub_runs ?? [], live?.working ?? [], SUB_LANE_LEVELS);
+  const notices = insideNotices(read.inside);
+  const rows = (notices.length === 0 && tree.length === 0 ? ['It started no sub-agents'] : notices).map(note);
+  const add = (node: SubRunTreeNode, level: number): void => {
+    rows.push({ kind: 'sub', key: node.subRun.id, node, level, runEndMs });
+    for (const child of node.children) add(child, level + 1);
+  };
+  for (const node of tree) add(node, 1);
+  return rows;
+}
+
+/** A sub-agent's bar by where it stands: stopped with its run or with no reported end it is hollow, never a failure's colour. */
+function subBarClass(state: SubRunState | null, atWork: boolean): string {
+  if (atWork) return 'bg-status-running/70';
+  switch (state) {
+    case null:
+    case 'stopped_with_run':
+    case 'end_not_reported':
+      return 'bg-status-idle/15 ring-1 ring-inset ring-status-idle';
+    case 'starting':
+    case 'working':
+      return 'bg-status-running/70';
+    case 'done':
+      return 'bg-status-success/60';
+    case 'failed':
+      return 'bg-status-error/70';
+    default:
+      return state satisfies never;
+  }
+}
+
+function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number; readonly totalRangeMs: number }): ReactElement {
+  const { row, minMs, totalRangeMs } = props;
+  if (row.kind === 'note') {
+    return (
+      <div data-testid={`timeline-sub-note-${row.invocationId}`} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
+        <p className="col-span-10 col-start-3 h-6 truncate text-[11px] leading-6 text-muted-foreground">{row.text}</p>
+      </div>
+    );
+  }
+  const { node, level, runEndMs } = row;
+  const subRun = node.subRun;
+  const ended = subRun.ended_at_utc_ms ?? null;
+  const words = subRunStatusWords(subRun, node.live);
+  const atWork = node.live !== null || (subRun.state !== null && isActiveSubRunState(subRun.state));
+  const pct = (ms: number): number => ((ms - minMs) / totalRangeMs) * 100;
+  const leftPct = Math.max(0, Math.min(98, pct(subRun.started_at_utc_ms)));
+  const widthPct = Math.max(1.5, Math.min(100 - leftPct, pct(ended ?? runEndMs) - pct(subRun.started_at_utc_ms)));
+  const endPct = leftPct + widthPct;
+  const title = subRunTitle(subRun);
+  const mode = subRun.mode === 'background' ? subRunModeLabel(subRun.mode) : null;
+  const meta = [
+    words.state,
+    words.doing,
+    `${formatClockTime(subRun.started_at_utc_ms)}–${ended === null ? '…' : formatClockTime(ended)}`,
+    node.hiddenBelow > 0 ? `${String(node.hiddenBelow)} more inside` : null,
+  ].filter((part): part is string => part !== null).join(' · ');
+  // The words sit after the bar, else before it, else on it.
+  const metaPlace = endPct <= 70 ? { left: `${endPct.toFixed(2)}%` } : leftPct >= 30 ? { right: `${(100 - leftPct).toFixed(2)}%` } : { left: `${leftPct.toFixed(2)}%` };
+  return (
+    <div data-testid={`timeline-sub-${subRun.id}`} data-level={level} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
+      <div className={`col-span-2 flex min-w-0 items-baseline gap-1.5 pr-2 text-xs text-secondary-foreground ${level > 1 ? 'pl-6' : 'pl-3'}`}>
+        <span className="truncate">{title}</span>
+        {mode !== null ? <span data-testid={`timeline-sub-mode-${subRun.id}`} className="shrink-0 text-[11px] text-muted-foreground">{mode}</span> : null}
+      </div>
+      <div className="relative col-span-10 h-6 rounded-sm bg-muted/30">
+        <span
+          role="img"
+          data-testid={`timeline-sub-bar-${subRun.id}`}
+          aria-label={`${title} · ${meta}`}
+          title={`${title}: ${meta}`}
+          style={{ left: `${leftPct.toFixed(2)}%`, width: `${widthPct.toFixed(2)}%` }}
+          className={`absolute top-1 h-4 rounded-sm ${subBarClass(subRun.state, atWork)}`}
+        />
+        <span
+          data-testid={`timeline-sub-meta-${subRun.id}`}
+          style={metaPlace}
+          className={`absolute top-1 h-4 whitespace-nowrap px-1 text-[10px] leading-4 tabular-nums ${endPct > 70 && leftPct < 30 ? 'text-foreground' : 'text-muted-foreground'}`}
+        >
+          {meta}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** An unfolded run's sub-agents are watched while its lanes show: one read, then the session's events keep it current. */
+function InsideWatch(props: { readonly sessionId: SessionId; readonly invocationId: string }): null {
+  const { sessionId, invocationId } = props;
+  useEffect(() => useRunTelemetryStore.getState().watchInvocationInside(sessionId, invocationId), [sessionId, invocationId]);
+  return null;
+}
+
 export function TimelineView(props: SessionViewProps): ReactElement {
   const { session, onSelectTurn, onOpenView } = props;
   const [zoomIndex, setZoomIndex] = useState<number>(1);
@@ -320,6 +436,42 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     () => collectTimelineActivityEntries(session),
     [session],
   );
+
+  // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
+  const records = useMemo(() => new Map((invocations?.invocations ?? []).map((r) => [r.id, r])), [invocations]);
+  const insideReads = useRunTelemetryStore((s) => s.insideByInvocationId);
+  const liveInside = useRunTelemetryStore((s) => s.liveInsideByInvocationId);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
+  const subAgentCount = (invocationId: string): number =>
+    records.get(invocationId)?.sub_agent_count ?? liveInside[invocationId]?.active_subagents ?? 0;
+  const toggleUnfold = (invocationId: string): void => {
+    setUnfolded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(invocationId)) next.add(invocationId);
+      return next;
+    });
+  };
+  const subRowsByAgent = useMemo(() => {
+    const byAgent = new Map<string, readonly SubLaneRow[]>();
+    for (const name of agentNames) {
+      const runEnds = new Map<string, number>();
+      for (const span of spans) {
+        const id = span.invocation_id;
+        if (span.agent_name === name && id != null && unfolded.has(id)) runEnds.set(id, Math.max(runEnds.get(id) ?? 0, span.end_utc_ms));
+      }
+      byAgent.set(name, [...runEnds].flatMap(([id, end]) => subLaneRows(id, insideReads[id], liveInside[id], end)));
+    }
+    return byAgent;
+  }, [agentNames, spans, unfolded, insideReads, liveInside]);
+  // An agent's row among all rows, its sub-agents' lanes counted: the arrows' unit.
+  const rowIndex = (name: string): number => {
+    let row = 0;
+    for (const other of agentNames) {
+      if (other === name) return row;
+      row += 1 + (subRowsByAgent.get(other)?.length ?? 0);
+    }
+    return -1;
+  };
 
   return (
     <div
@@ -418,9 +570,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               const agentSpans = spans.filter(
                 (span) => span.agent_name === agentName,
               );
+              // One unfold control per run, after its last bar.
+              const lastSpanOfRun = new Map<string, DisplaySpan>();
+              for (const span of agentSpans) if (span.invocation_id != null) lastSpanOfRun.set(span.invocation_id, span);
               return (
+                <Fragment key={agentName}>
                 <div
-                  key={agentName}
                   className="grid grid-cols-12 items-center border-t border-border px-1 py-2"
                 >
                   <div className="col-span-2 truncate pr-2 text-xs font-medium text-foreground">
@@ -472,6 +627,27 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         </button>
                       );
                     })}
+                    {[...lastSpanOfRun].map(([invocationId, span]) => {
+                      const count = subAgentCount(invocationId);
+                      if (count <= 0) return null;
+                      const open = unfolded.has(invocationId);
+                      const endPct = Math.max(0, Math.min(100, ((span.end_utc_ms - minMs) / totalRangeMs) * 100));
+                      return (
+                        <button
+                          key={`sub-${span.id}`}
+                          type="button"
+                          data-testid={`timeline-sub-open-${span.id}`}
+                          aria-expanded={open}
+                          aria-label={`${open ? 'Hide' : 'Show'} the ${count === 1 ? 'sub-agent' : `${String(count)} sub-agents`} of ${span.agent_name} · ${span.label}`}
+                          onClick={() => { toggleUnfold(invocationId); }}
+                          style={endPct > 95 ? { right: `${(100 - endPct).toFixed(2)}%` } : { left: `${endPct.toFixed(2)}%` }}
+                          className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          {String(count)}
+                          <ChevronDown aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+                        </button>
+                      );
+                    })}
                     {agentSpans.filter((span) => span.id === hoveredSpanId).map((span) => (
                       <div
                         key={`tip-${span.id}`}
@@ -490,8 +666,13 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     ))}
                   </div>
                 </div>
+                {(subRowsByAgent.get(agentName) ?? []).map((row) => (
+                  <SubAgentLane key={row.key} row={row} minMs={minMs} totalRangeMs={totalRangeMs} />
+                ))}
+                </Fragment>
               );
             })}
+            {[...unfolded].map((id) => <InsideWatch key={id} sessionId={session.id} invocationId={id} />)}
             {/* Questions between lanes and the moments work was delivered, over the bars. */}
             <div className="pointer-events-none absolute inset-y-0 right-1 left-[calc(0.25rem+(100%-0.5rem)*2/12)]">
               {(serverTimeline?.marks ?? []).map((mark, i) => (
@@ -506,8 +687,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 />
               ))}
               {(serverTimeline?.arrows ?? []).map((arrow) => {
-                const from = agentNames.indexOf(arrow.from_lane);
-                const to = agentNames.indexOf(arrow.to_lane);
+                const from = rowIndex(arrow.from_lane);
+                const to = rowIndex(arrow.to_lane);
                 if (from < 0 || to < 0 || from === to) return null;
                 const top = Math.min(from, to) * LANE_ROW_PX + LANE_ROW_PX / 2;
                 const height = Math.abs(to - from) * LANE_ROW_PX;

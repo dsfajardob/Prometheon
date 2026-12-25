@@ -923,11 +923,40 @@ pub struct SessionSummaryReport {
     pub images: Vec<SummaryImage>,
 }
 
+/// One sub-agent of a run as the summary names it: the names from the top sub-agent down to it
+/// (`…` first when its starter was not kept) and where it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummarySubAgentLine {
+    pub path: Vec<String>,
+    pub state: crate::SubRunState,
+}
+
+/// A process a run left running that nothing ended, named by its kind and program name only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryLeftRunningProcess {
+    pub kind: crate::ProcessKind,
+    pub program: String,
+}
+
+/// What ran inside one run of the session that started sub-agents or left a process running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryRunInside {
+    pub invocation_id: String,
+    pub agent_name: String,
+    /// In the order of the tree: a sub-agent, then the ones it started.
+    pub sub_agents: Vec<SummarySubAgentLine>,
+    pub left_running: Vec<SummaryLeftRunningProcess>,
+}
+
 /// The summary with its Markdown, both sanitized.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SessionSummaryResponse {
     pub report: SessionSummaryReport,
     pub markdown: String,
+    /// The runs that started sub-agents or left a process running, in the order they started;
+    /// absent when none did, sanitized like the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<Vec<SummaryRunInside>>,
 }
 
 // ─── 4d. ACTIVITY CALENDAR (FTR-CALENDAR) ───────────────────────────────────

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { LiveLimitKind, LiveWorkerState, WatchActiveInvocation } from '@prometheon/contracts';
-import { liveStateLabel, useWatchWallStore } from '@prometheon/domain';
+import type { LiveLimitKind, LiveWorkerState, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
+import { liveStateLabel, subRunDoingLabel, useWatchWallStore } from '@prometheon/domain';
 import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
@@ -72,6 +72,31 @@ function cardLine(agent: WatchActiveInvocation): string | null {
 
 const NO_TAIL: readonly string[] = [];
 
+/** A tile shows at most this many of its sub-agents' lines, in a slot of that height. */
+const WALL_SUB_AGENT_LINES = 3;
+const NO_WORKING: readonly SubRunLive[] = [];
+
+const subAgentsLabel = (n: number): string => `${String(n)} ${n === 1 ? 'sub-agent' : 'sub-agents'}`;
+
+/**
+ * "4 agents at work, with 6 sub-agents"; without its second part when no sub-agent works. Only
+ * the `shown` tiles are followed: with agents listed below them, it says the count is theirs.
+ */
+function atWorkLabel(agents: number, subAgents: number, shown: number): string {
+  const head = `${String(agents)} ${agents === 1 ? 'agent' : 'agents'} at work`;
+  if (subAgents === 0) return head;
+  const where = shown < agents ? ` in the ${String(shown)} shown` : '';
+  return `${head}, with ${subAgentsLabel(subAgents)}${where}`;
+}
+
+/** A sub-agent's line: the last thing it did, else what it does now. */
+function subAgentLine(live: SubRunLive): string {
+  if (live.last_action != null) return formatLastAction(live.last_action);
+  if (live.state.kind === 'starting') return 'Starting';
+  const doing = subRunDoingLabel(live.state);
+  return doing === null ? 'Working' : `Working, ${doing}`;
+}
+
 function WallTile(props: {
   readonly agent: WatchActiveInvocation;
   readonly now: number;
@@ -81,6 +106,8 @@ function WallTile(props: {
   const id = agent.running.invocation_id;
   // Each tile reads its own tail: a streamed word renders that tile only.
   const tail = useWatchWallStore((s) => s.tails[id]) ?? NO_TAIL;
+  const inside = useWatchWallStore((s) => s.inside[id]);
+  const subAgents = inside?.active_subagents ?? 0;
   const card = cardLine(agent);
   const elapsed = Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms);
   return (
@@ -107,16 +134,26 @@ function WallTile(props: {
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
         <span className="truncate">{agent.state == null ? 'Working' : liveStateLabel(agent.state)}</span>
+        {subAgents > 0 ? <span data-testid={`wall-subagents-${id}`} className="shrink-0 tabular-nums">{subAgentsLabel(subAgents)}</span> : null}
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
       {card !== null ? <div className="truncate text-xs">{card}</div> : null}
+      {subAgents > 0 ? (
+        // A slot of fixed height above a tail held to its newest line: nothing moves as lines come and go.
+        <div data-testid={`wall-subagent-lines-${id}`} className="h-12 shrink-0 overflow-hidden text-xs leading-4 text-muted-foreground">
+          {(inside?.working ?? NO_WORKING).slice(-WALL_SUB_AGENT_LINES).map((live) => (
+            <div key={live.sub_run_id} className="truncate"><span aria-hidden="true">↳ </span>{subAgentLine(live)}</div>
+          ))}
+        </div>
+      ) : null}
       <div
         data-testid={`wall-tail-${id}`}
-        className="min-h-0 flex-1 overflow-hidden rounded-md bg-muted/50 p-2 font-mono text-xs leading-relaxed text-muted-foreground"
+        className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-md bg-muted/50 p-2 font-mono text-xs leading-relaxed text-muted-foreground"
       >
+        {/* Lines keep their height: a short tile drops its oldest lines at the top, never squeezes them. */}
         {tail.length > 0
-          ? tail.map((line, i) => <div key={String(tail.length - i)} className="truncate">{line === '' ? ' ' : line}</div>)
-          : <div className="truncate">{agent.last_action == null ? 'Waiting for output…' : formatLastAction(agent.last_action)}</div>}
+          ? tail.map((line, i) => <div key={String(tail.length - i)} className="shrink-0 truncate">{line === '' ? ' ' : line}</div>)
+          : <div className="shrink-0 truncate">{agent.last_action == null ? 'Waiting for output…' : formatLastAction(agent.last_action)}</div>}
       </div>
     </button>
   );
@@ -181,6 +218,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const overflow = useWatchWallStore((s) => s.overflow);
   const loading = useWatchWallStore((s) => s.loading);
   const error = useWatchWallStore((s) => s.error);
+  const subAgents = useWatchWallStore((s) => Object.values(s.inside).reduce((sum, seen) => sum + seen.active_subagents, 0));
   const [inspected, setInspected] = useState<string | null>(null);
   const now = useLiveClock(tiles.length > 0);
   useEffect(() => useWatchWallStore.getState().start(reader, stream), [reader, stream]);
@@ -215,7 +253,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
           <PageContainer>
             <PageHeader
               title="Watch"
-              meta={<span className="text-xs tabular-nums text-muted-foreground">{`${String(tiles.length + overflow.length)} at work`}</span>}
+              meta={<span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(tiles.length + overflow.length, subAgents, tiles.length)}</span>}
               actions={toggle}
             />
           </PageContainer>

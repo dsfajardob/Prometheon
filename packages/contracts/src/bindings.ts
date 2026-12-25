@@ -8718,6 +8718,11 @@ export type SessionSummaryReport = {
 export type SessionSummaryResponse = {
 	report: SessionSummaryReport,
 	markdown: string,
+	/**
+	 *  The runs that started sub-agents or left a process running, in the order they started;
+	 *  absent when none did, sanitized like the rest.
+	 */
+	inside?: SummaryRunInside[] | null,
 };
 
 export type SessionTemplateConfigFile = {
@@ -9483,6 +9488,12 @@ export type SummaryImage = {
 	mime: string,
 };
 
+/**  A process a run left running that nothing ended, named by its kind and program name only. */
+export type SummaryLeftRunningProcess = {
+	kind: ProcessKind,
+	program: string,
+};
+
 export type SummaryObjection = {
 	agent_label: string,
 	finding?: string | null,
@@ -9496,11 +9507,29 @@ export type SummaryOutputLine = {
 	summary: string,
 };
 
+/**  What ran inside one run of the session that started sub-agents or left a process running. */
+export type SummaryRunInside = {
+	invocation_id: string,
+	agent_name: string,
+	/**  In the order of the tree: a sub-agent, then the ones it started. */
+	sub_agents: SummarySubAgentLine[],
+	left_running: SummaryLeftRunningProcess[],
+};
+
 /**  A card sent back at its gate, with the reason given. */
 export type SummarySendBack = {
 	card_code: string,
 	round: number,
 	note: string,
+};
+
+/**
+ *  One sub-agent of a run as the summary names it: the names from the top sub-agent down to it
+ *  (`…` first when its starter was not kept) and where it ended.
+ */
+export type SummarySubAgentLine = {
+	path: string[],
+	state: SubRunState,
 };
 
 export type SyncTurnCardsRequest = {
