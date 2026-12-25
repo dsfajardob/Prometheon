@@ -2,15 +2,19 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { RenderResult } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CardTimelineResponse, InsideChangedEvent, InvocationRecord, Session, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
+import type {
+  CardTimelineResponse, EphemeralEvent, InsideChangedEvent, InvocationRecord, Session, SessionTimelineResponse, SessionViewProps, SubRunLive, SubRunRecord,
+  WatchActiveInvocation, WatchActiveResponse,
+} from '@prometheon/contracts';
 import {
   createSpec003ApiClient, createStarterAgents, parseFlowConfigFile, parseSessionSummaryResponse, turnRoundFlowEngine, useFlowGraphStore, useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { InsideReadState, InvocationInsideRead } from '@prometheon/domain';
+import type { EventStreamListener, InsideReadState, InvocationInsideRead, WatchWallStream } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { CardDetailDrawer } from './CardDetailDrawer';
 import { FlowCanvas } from '../FlowCanvas';
+import { WatchWallPage } from '../pages/WatchWallPage';
 import { createDefaultPluginRegistry } from '../registry';
 import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
@@ -438,5 +442,92 @@ describe('sub-agents in a card\'s history and in the Summary (INSIDE-08B, 1440x9
     expect(document.body.textContent).toContain(lines === null ? 'Who did what' : 'Sub-agents and processes');
     if (lines === null) expect(document.body.textContent).not.toMatch(/Left running|sub-agent/i);
     if (section !== null) expect(TOKEN_VIOLATION.test(section.innerHTML)).toBe(false);
+  });
+});
+
+describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
+  const runner = (n: number): WatchActiveInvocation => ({
+    session_id: 'ses_wall', session_title: 'Login', project_name: 'P', agent_name: `Agent ${String(n)}`, elapsed_ms: 1_000, state: { kind: 'writing' },
+    running: { invocation_id: `inv_w${String(n)}`, node_id: 'dev', agent_id: `agt_${String(n)}`, started_at_utc_ms: 1_000 + n },
+  });
+  const sub = (id: string, lastAction: string | null, state: SubRunLive['state'] = { kind: 'thinking' }): SubRunLive => ({ sub_run_id: id, state, last_action: lastAction });
+  let follows = new Map<string, EventStreamListener>(), globals: EventStreamListener[] = [];
+  const stream: WatchWallStream = {
+    subscribeGlobal: (listener) => { globals.push(listener); return (): void => { globals.splice(globals.indexOf(listener), 1); }; },
+    subscribeInvocation: (id, listener) => { follows.set(id, listener); return (): void => { follows.delete(id); }; },
+  };
+  const send = (id: string, payload: EphemeralEvent['payload']): void => {
+    act(() => { follows.get(id)?.onEphemeral?.({ seq: 1, ts_utc_ms: 0, invocation_id: id, payload }); });
+  };
+  const changed = (id: string, active: number, working: SubRunLive[]): void => { send(id, { type: 'inside_changed', active_subagents: active, working }); };
+  const finished = (id: string): void => {
+    act(() => {
+      globals[0]?.onEvent?.({
+        seq: 1, ts_utc_ms: 0, session_id: null, run_id: null, turn_id: null, card_id: null, node_id: null,
+        invocation_id: id, top_session_id: null, session_path: null, stream: 'session', eventType: 'invocation_finished', event: {},
+      });
+    });
+  };
+  async function renderWall(count: number): Promise<() => Promise<WatchActiveResponse>> {
+    const getWatchActive = vi.fn((): Promise<WatchActiveResponse> => Promise.resolve({ invocations: Array.from({ length: count }, (_, i) => runner(i + 1)) }));
+    render(
+      <div style={{ width: 1440, height: 900 }}>
+        <WatchWallPage reader={{ getWatchActive }} stream={stream} apiBaseUrl="http://127.0.0.1:0" secondScreen={false} onSecondScreenChange={vi.fn()} />
+      </div>,
+    );
+    await screen.findByTestId('wall-tile-inv_w1');
+    return getWatchActive;
+  }
+  const header = (): string => screen.getByTestId('wall-at-work').textContent ?? '';
+  beforeEach(() => { follows = new Map(); globals = []; });
+  afterEach(() => { cleanup(); });
+
+  it('counts each tile\'s sub-agents with their three latest lines, and the header, from the frames alone; an ended run clears its count', async () => {
+    const getWatchActive = await renderWall(2);
+    expect(header()).toBe('2 agents at work');
+    expect(screen.queryByTestId('wall-subagents-inv_w1')).toBeNull();
+
+    changed('inv_w1', 4, [
+      sub('s1', 'Read {"path":"src/old.ts"}'), sub('s2', 'Grep {"pattern":"login","path":"src"}'),
+      sub('s3', null, { kind: 'tool_call', tool_name: 'Edit' }), sub('s4', null, { kind: 'starting' }),
+    ]);
+    expect(screen.getByTestId('wall-subagents-inv_w1').textContent).toBe('4 sub-agents');
+    const lines = [...screen.getByTestId('wall-subagent-lines-inv_w1').children].map((line) => line.textContent);
+    expect(lines).toEqual(['↳ Grep "login" in src', '↳ Working, calling Edit', '↳ Starting']);
+    expect(header()).toBe('2 agents at work, with 4 sub-agents');
+
+    changed('inv_w2', 1, [sub('s9', 'Bash ls')]);
+    expect(screen.getByTestId('wall-subagents-inv_w2').textContent).toBe('1 sub-agent');
+    expect(header()).toBe('2 agents at work, with 5 sub-agents');
+    expect([screen.getByTestId('wall-at-work'), screen.getByTestId('wall-subagents-inv_w1')].every((el) => el.classList.contains('tabular-nums'))).toBe(true);
+
+    // The run that ended takes its count with it; one with none left shows nothing of them.
+    finished('inv_w1');
+    expect(screen.queryByTestId('wall-tile-inv_w1')).toBeNull();
+    expect(header()).toBe('1 agent at work, with 1 sub-agent');
+    changed('inv_w2', 0, []);
+    expect(header()).toBe('1 agent at work');
+    expect(screen.queryByTestId('wall-subagents-inv_w2')).toBeNull();
+    expect(screen.queryByTestId('wall-subagent-lines-inv_w2')).toBeNull();
+    // The wall was read once, at its start: nothing is read per tile.
+    expect(getWatchActive).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the tile still as the lines come and go, in the design tokens only', async () => {
+    await renderWall(1);
+    send('inv_w1', { type: 'text_delta', text: 'step one\nstep two' });
+    const tail = screen.getByTestId('wall-tail-inv_w1');
+    changed('inv_w1', 1, [sub('s1', 'Bash ls')]);
+    const slot = screen.getByTestId('wall-subagent-lines-inv_w1');
+    changed('inv_w1', 3, [sub('s1', 'Bash ls'), sub('s2', null), sub('s3', null)]);
+    // A slot of three lines' height from the first line on, above a tail held to its newest line.
+    expect(screen.getByTestId('wall-subagent-lines-inv_w1')).toBe(slot);
+    expect(slot.children).toHaveLength(3);
+    expect(slot.className.split(' ')).toEqual(expect.arrayContaining(['h-12', 'shrink-0', 'leading-4', 'overflow-hidden', 'text-muted-foreground']));
+    expect(screen.getByTestId('wall-tail-inv_w1')).toBe(tail);
+    expect(tail.className.split(' ')).toEqual(expect.arrayContaining(['flex-col', 'justify-end']));
+    expect(tail.textContent).toContain('step two');
+    expect(slot.nextElementSibling).toBe(tail);
+    expect(TOKEN_VIOLATION.test(screen.getByTestId('wall-tile-inv_w1').outerHTML)).toBe(false);
   });
 });
