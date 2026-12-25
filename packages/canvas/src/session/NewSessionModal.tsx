@@ -92,7 +92,7 @@ import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes }
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
-import { deriveActivePluginGrants } from '../workspace/ProjectAgentsOverridesView';
+import { AssetOutputPathOverride, deriveActivePluginGrants, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
 function setSessionNodeGrant(
@@ -1249,6 +1249,18 @@ function NewSessionModalBody(
                               </div>
                             </div>
                           ))}
+                          <AssetOutputPathOverride
+                            id={`new-session-node-output-path-${node.id}`} className="pl-5" boundLayer="session" agent={matchedAgent}
+                            flowNode={flowOv} projectId={chosenProject?.id} session={sessionOv} folderClient={spec002Client}
+                            folders={chosenProject?.linked_folders.filter((f) => checkedFolderIds.has(f.id))}
+                            onChange={(next): void => {
+                              setChoices((c) => {
+                                const others = (c.node_overrides ?? []).filter((o) => o.node_id !== node.id);
+                                const changes = withOutputPath(c.node_overrides?.find((o) => o.node_id === node.id)?.changes, next);
+                                return { ...c, node_overrides: changes !== null ? [...others, { node_id: node.id, changes }] : others };
+                              });
+                            }}
+                          />
                         </div>
                       );
                     })}
