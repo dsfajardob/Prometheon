@@ -1,4 +1,4 @@
-//! Checks of flow steps, the nodes that run another flow (NESTED-02).
+//! Checks of flow steps, the nodes that run another flow (NESTED-02, HANDOVER-02).
 //!
 //! [`flow_uses`] lists the flows a flow runs. [`validate_subflow_tree`] reads the tree they make
 //! from a top flow down: no flow inside itself, at most [`MAX_CHILD_DEPTH`] levels, at most
@@ -16,23 +16,24 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, FlowConfigFile, FlowGraph, FlowId, FlowNode,
-    FlowSubFlowBindingDef, MAX_CHILD_DEPTH, MAX_GIVEN_BINDINGS, NodeId, NodeKind, OutputContract,
-    OutputKind, SUBFLOW_GIVEN_VALUE_MAX_BYTES, SUBFLOW_INPUT_TEMPLATE_MAX_CHARS, StepId,
-    SubFlowGiven, SubFlowGivenValue, ValidationDiagnostic, ValidationSeverity,
+    AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, FLOW_RETURNS_MAX, FlowConfigFile, FlowGraph,
+    FlowId, FlowInterfaceDef, FlowNode, FlowSubFlowBindingDef, MAX_CHILD_DEPTH, MAX_GIVEN_BINDINGS,
+    MAX_TREE_FLOWS, NodeId, NodeKind, OutputContract, OutputKind, RESERVED_HANDOVER_FIELDS,
+    SUBFLOW_GIVEN_VALUE_MAX_BYTES, SUBFLOW_INPUT_TEMPLATE_MAX_CHARS, StepId, SubFlowGiven,
+    SubFlowGivenValue, ValidationDiagnostic, ValidationSeverity, projects_agents::DataFieldDef,
 };
 
 use crate::{
-    agent_profile_rules::is_valid_data_field_name,
+    agent_profile_rules::{is_valid_data_field_name, validate_data_fields},
     flow_context::{
-        ContextRefCheck, check_context_ref, context_ref_problem_text, node_contracts,
-        parse_context_ref,
+        ContextRefCheck, ContextRefProblem, check_context_ref_with_takes, context_ref_problem_text,
+        node_contracts, parse_context_ref,
+    },
+    handover::{
+        BROKEN_RETURN_REF, MISSING_REQUIRED_GIVEN, declared_returns, is_card_flow, step_breakages,
+        template_names,
     },
 };
-
-/// The most different `(flow, pinned version)` a tree runs below its top flow. Stands in for
-/// `flow_contracts::MAX_TREE_FLOWS` (NESTED-01B) until that is in this base.
-const MAX_TREE_FLOWS: usize = 16;
 
 /// The sentence of a talk line that ends in a flow step.
 pub const TALK_LINE_INTO_SUBFLOW: &str =
@@ -76,14 +77,14 @@ fn flow_name(flow: &FlowConfigFile) -> &str {
 fn diagnostic(
     code: &str,
     message: String,
-    node: &NodeId,
+    node: Option<&NodeId>,
     turn: Option<&StepId>,
 ) -> ValidationDiagnostic {
     ValidationDiagnostic {
         severity: ValidationSeverity::Error,
         code: code.to_owned(),
         message,
-        node_id: Some(node.clone()),
+        node_id: node.cloned(),
         edge_id: None,
         turn_id: turn.cloned(),
         loop_id: None,
@@ -123,8 +124,18 @@ fn last_step_kinds(flow: &FlowConfigFile) -> Vec<OutputKind> {
         .collect()
 }
 
-fn can_return(flow: &FlowConfigFile, want: OutputKind) -> bool {
+/// Whether a flow step that runs `flow` can return as `want`. A flow that works cards never gives
+/// a verdict or cards; one that declares returns gives data, and cards when it returns `cards`;
+/// any flow gives what its last step returns.
+#[must_use]
+pub fn return_kind_ok(flow: &FlowConfigFile, want: OutputKind) -> bool {
+    let declared = declared_returns(flow.interface.as_deref());
+    if is_card_flow(&flow.turns) {
+        return !matches!(want, OutputKind::Verdict | OutputKind::Cards);
+    }
     want == OutputKind::Any
+        || (want == OutputKind::Data && !declared.is_empty())
+        || (want == OutputKind::Cards && declared.iter().any(|r| r.name == "cards"))
         || (last_step_kinds(flow).into_iter()).any(|k| k == OutputKind::Any || k == want)
 }
 
@@ -143,14 +154,14 @@ struct Tree<'a, 'l> {
 
 impl<'a> Tree<'a, '_> {
     fn report(&mut self, code: &str, message: String, node: &NodeId) {
-        self.found.push(diagnostic(code, message, node, None));
+        self.found.push(diagnostic(code, message, Some(node), None));
     }
 
     /// The levels of flows `step` makes, a step of the flow at the end of the path: its flow
     /// and the deepest line below it, or 0 when its flow is not read. Problems are reported on
     /// `entry`, the top flow's step they are found under.
     fn step(&mut self, step: &'a FlowSubFlowBindingDef, entry: &'a NodeId) -> u32 {
-        let Some(&(own, _)) = self.path.last() else {
+        let Some(&(own, parent)) = self.path.last() else {
             return 0;
         };
         if &step.flow_id == own {
@@ -176,13 +187,26 @@ impl<'a> Tree<'a, '_> {
             self.report("subflow_target_missing", message, entry);
             return 0;
         };
-        if !can_return(target, step.output_kind) {
+        if !return_kind_ok(target, step.output_kind) {
             let message = format!(
                 "'{}' cannot return {:?}, which this place needs.",
                 flow_name(target),
                 step.output_kind
             );
             self.report("subflow_output_mismatch", message, entry);
+        }
+        let (label, to) = (named(&step.label, step.node_id.as_str()), flow_name(target));
+        for (code, name) in step_breakages(parent, step, target) {
+            let message = match code {
+                MISSING_REQUIRED_GIVEN => {
+                    format!("'{label}' does not hand '{name}', which '{to}' requires.")
+                }
+                BROKEN_RETURN_REF => {
+                    format!("This flow reads '{name}' of '{label}': '{to}' does not return it.")
+                }
+                _ => continue,
+            };
+            self.report(code, message, entry);
         }
         let key = (&step.flow_id, step.pinned_version);
         if !self.seen.insert(key) {
@@ -247,12 +271,72 @@ pub fn validate_subflow_tree<'a>(
     tree.found
 }
 
+/// Why the text of a name of a flow's context cannot be read there, if it cannot: `contracts` say
+/// what its nodes return, `takes` what it takes.
+fn ref_problem(
+    text: &str,
+    contracts: &BTreeMap<NodeId, OutputContract>,
+    takes: &[DataFieldDef],
+) -> Option<ContextRefProblem> {
+    match parse_context_ref(text) {
+        Err(problem) => Some(problem),
+        Ok(name) => match check_context_ref_with_takes(&name, contracts, takes) {
+            ContextRefCheck::Refused(problem) => Some(problem),
+            ContextRefCheck::Known | ContextRefCheck::Unchecked => None,
+        },
+    }
+}
+
+/// What is wrong with what a flow takes and returns, as codes and sentences: a bad value it takes
+/// (`flow_takes_invalid`), too many returns (`flow_returns_too_many`), a return named unlike a
+/// field (`flow_return_name_invalid`), like what every flow step returns
+/// (`flow_return_name_reserved`) or twice (`flow_return_duplicate`), or read from a name of the
+/// flow context that cannot be read (`flow_return_source_invalid`; `contracts` of its nodes).
+#[must_use]
+pub fn interface_problems(
+    interface: &FlowInterfaceDef,
+    contracts: &BTreeMap<NodeId, OutputContract>,
+) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    if !interface.takes.is_empty() {
+        for problem in validate_data_fields(&interface.takes) {
+            let message = format!("What this flow takes: {}", problem.message);
+            found.push(("flow_takes_invalid", message));
+        }
+    }
+    if interface.returns.len() > FLOW_RETURNS_MAX {
+        let too_many = format!("This flow returns more than {FLOW_RETURNS_MAX} values.");
+        return vec![("flow_returns_too_many", too_many)];
+    }
+    let mut names = BTreeSet::new();
+    for one in &interface.returns {
+        let (name, raw) = (shown(&one.name), one.name.as_str());
+        let named_wrong = if !is_valid_data_field_name(raw) {
+            Some(("flow_return_name_invalid", "it is not a field name"))
+        } else if RESERVED_HANDOVER_FIELDS.contains(&raw) {
+            Some(("flow_return_name_reserved", "every flow step returns it"))
+        } else {
+            (!names.insert(raw)).then_some(("flow_return_duplicate", "it is returned twice"))
+        };
+        if let Some((code, why)) = named_wrong {
+            found.push((code, format!("This flow returns '{name}': {why}.")));
+        }
+        if let Some(problem) = ref_problem(&one.source, contracts, &interface.takes) {
+            let text = context_ref_problem_text(&problem, &one.source);
+            let message = format!("This flow returns '{name}': {text}.");
+            found.push(("flow_return_source_invalid", message));
+        }
+    }
+    found
+}
+
 /// What is wrong with the values a flow step hands its flow, each sentence after the step's
 /// name: too many, a name the flow cannot read or names twice, a text too long, or a name of
-/// the flow context that cannot be read or points at nothing.
+/// the flow context that cannot be read, points at nothing or is a value the flow does not take.
 fn given_problems(
     given: &[SubFlowGiven],
     contracts: &BTreeMap<NodeId, OutputContract>,
+    takes: &[DataFieldDef],
 ) -> Vec<String> {
     if given.len() > MAX_GIVEN_BINDINGS {
         let n = given.len();
@@ -278,14 +362,7 @@ fn given_problems(
             }
             SubFlowGivenValue::Text { .. } => {}
             SubFlowGivenValue::Context { source } => {
-                let problem = match parse_context_ref(source) {
-                    Err(problem) => Some(problem),
-                    Ok(reference) => match check_context_ref(&reference, contracts) {
-                        ContextRefCheck::Refused(problem) => Some(problem),
-                        ContextRefCheck::Known | ContextRefCheck::Unchecked => None,
-                    },
-                };
-                if let Some(problem) = problem {
+                if let Some(problem) = ref_problem(source, contracts, takes) {
                     let text = context_ref_problem_text(&problem, source);
                     found.push(format!("hands '{name}': {text}."));
                 }
@@ -297,8 +374,9 @@ fn given_problems(
 
 /// The rules of each enabled flow step of `graph` inside its own graph: its step allows a flow
 /// inside it (`step_disallows_subflow`), the text it hands its flow is at most
-/// [`SUBFLOW_INPUT_TEMPLATE_MAX_CHARS`] characters (`subflow_input_too_long`) and the values it
-/// hands its flow can be read (`subflow_given_invalid`). `disabled` says which nodes are off.
+/// [`SUBFLOW_INPUT_TEMPLATE_MAX_CHARS`] characters (`subflow_input_too_long`) with each `{name}`
+/// readable (`subflow_input_ref_invalid`) and the values it hands its flow can be read
+/// (`subflow_given_invalid`); then [`interface_problems`]. `disabled` says which nodes are off.
 #[must_use]
 pub fn subflow_node_problems(
     graph: &FlowGraph,
@@ -306,6 +384,8 @@ pub fn subflow_node_problems(
     disabled: &dyn Fn(&FlowNode) -> bool,
 ) -> Vec<ValidationDiagnostic> {
     let steps = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+    let interface = graph.ui_meta.as_ref().and_then(|m| m.interface.as_deref());
+    let takes = interface.map_or(&[][..], |i| &i.takes);
     let contracts = node_contracts(graph, agents, disabled);
     let mut found = Vec::new();
     for node in graph.nodes.iter().filter(|n| !disabled(n)) {
@@ -320,7 +400,7 @@ pub fn subflow_node_problems(
         let name = named(&node.label, node.id.as_str());
         let turn = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
         let mut report = |code: &str, message: String| {
-            found.push(diagnostic(code, message, &node.id, turn));
+            found.push(diagnostic(code, message, Some(&node.id), turn));
         };
         if let Some(step) = turn.and_then(|id| steps.iter().find(|s| &s.id == id))
             && step.allow_subflow == Some(false)
@@ -335,10 +415,23 @@ pub fn subflow_node_problems(
                 "The text '{name}' hands its flow is longer than {SUBFLOW_INPUT_TEMPLATE_MAX_CHARS} characters."
             );
             report("subflow_input_too_long", message);
+        } else {
+            for (_, _, text) in template_names(input_template.as_deref().unwrap_or_default()) {
+                if let Some(problem) = ref_problem(text, &contracts, takes) {
+                    let why = context_ref_problem_text(&problem, text);
+                    let message = format!("'{name}' hands its flow '{{{}}}': {why}.", shown(text));
+                    report("subflow_input_ref_invalid", message);
+                }
+            }
         }
-        for problem in given_problems(given_bindings.as_deref().unwrap_or(&[]), &contracts) {
+        let given = given_bindings.as_deref().unwrap_or(&[]);
+        for problem in given_problems(given, &contracts, takes) {
             report("subflow_given_invalid", format!("'{name}' {problem}"));
         }
+    }
+    let problems = interface.map(|i| interface_problems(i, &contracts));
+    for (code, message) in problems.unwrap_or_default() {
+        found.push(diagnostic(code, message, None, None));
     }
     found
 }
@@ -542,6 +635,119 @@ mod tests {
         ];
         wanted.sort();
         assert_eq!(graph_found(&flow, &fixture.graph_codes)?, wanted);
+        Ok(())
+    }
+
+    #[test]
+    fn a_flow_s_interface_and_the_names_its_steps_read_are_checked() -> TestResult {
+        let shared: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/handover-cases.json"))?;
+        for case in shared["interface_cases"]
+            .as_array()
+            .ok_or("interface_cases")?
+        {
+            let interface: FlowInterfaceDef = serde_json::from_value(case["interface"].clone())?;
+            let codes: BTreeSet<&str> = (interface_problems(&interface, &BTreeMap::new()))
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect();
+            let want: BTreeSet<&str> = (case["codes"].as_array().ok_or("codes")?.iter())
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(codes, want, "{}", case["about"]);
+        }
+        let many: Vec<Value> = (0..=FLOW_RETURNS_MAX)
+            .map(|i| json!({ "name": format!("r{i}"), "source": "input", "field_type": "text" }))
+            .collect();
+        let many: FlowInterfaceDef = serde_json::from_value(json!({ "returns": many }))?;
+        let codes: Vec<_> = interface_problems(&many, &BTreeMap::new());
+        assert_eq!(
+            codes.first().map(|(c, _)| *c),
+            Some("flow_returns_too_many")
+        );
+
+        let fixture: Fixture = serde_json::from_str(CASES)?;
+        let given = |name: &str, source: &str| json!({ "name": name, "value": { "from": "context", "source": source } });
+        let own = json!({
+            "turns": [{ "id": "t1" }],
+            "interface": {
+                "takes": [{ "name": "way", "field_type": "text" }],
+                "returns": [{ "name": "art", "source": "ghost.text", "field_type": "text" },
+                    { "name": "pic", "source": "s1.picture", "field_type": "text" }],
+            },
+            "subflow_nodes": [{ "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1",
+                "input_template": "Draw {input} {given.way} {s1.status} {given.size} {ghost.text} {not a name} {writer}",
+                "given_bindings": [given("w", "given.way"), given("s", "given.size")] }],
+        });
+        let flow = expand(&fixture.defaults, "flw_a", own)?;
+        let codes = [
+            "subflow_input_ref_invalid",
+            "subflow_given_invalid",
+            "flow_return_source_invalid",
+        ]
+        .map(str::to_owned);
+        let want = |code: &str, node: &str, message: &str| Found {
+            code: code.to_owned(),
+            node_id: node.to_owned(),
+            message: message.to_owned(),
+        };
+        let ghost = "No agent or code node 'ghost' is in this flow, or it is switched off";
+        let mut wanted = vec![
+            want(
+                "subflow_input_ref_invalid",
+                "s1",
+                "'Art' hands its flow '{given.size}': This flow does not take a value 'size'.",
+            ),
+            want(
+                "subflow_input_ref_invalid",
+                "s1",
+                &format!("'Art' hands its flow '{{ghost.text}}': {ghost}."),
+            ),
+            want(
+                "subflow_input_ref_invalid",
+                "s1",
+                "'Art' hands its flow '{writer}': 'writer' needs a part after a dot: a field, text, verdict or findings.",
+            ),
+            want(
+                "subflow_given_invalid",
+                "s1",
+                "'Art' hands 's': This flow does not take a value 'size'.",
+            ),
+            want(
+                "flow_return_source_invalid",
+                "",
+                &format!("This flow returns 'art': {ghost}."),
+            ),
+        ];
+        wanted.sort();
+        assert_eq!(graph_found(&flow, &codes)?, wanted);
+
+        // What a flow step may return as, by what its flow is and declares.
+        let card = expand(
+            &fixture.defaults,
+            "flw_c",
+            json!({ "turns": [{ "id": "t1", "step_mode": "per_card_loop" }] }),
+        )?;
+        let returns = |name: &str| json!({ "interface": { "returns": [{ "name": name, "source": "input", "field_type": "list" }] } });
+        let planned = expand(&fixture.defaults, "flw_p", returns("cards"))?;
+        let other = expand(&fixture.defaults, "flw_o", returns("notes"))?;
+        for (flow, kind, ok) in [
+            (&card, OutputKind::Data, true),
+            (&card, OutputKind::Code, true),
+            (&card, OutputKind::Verdict, false),
+            (&card, OutputKind::Cards, false),
+            (&planned, OutputKind::Cards, true),
+            (&other, OutputKind::Data, true),
+            (&other, OutputKind::Cards, false),
+            (&other, OutputKind::Any, true),
+        ] {
+            assert_eq!(
+                return_kind_ok(flow, kind),
+                ok,
+                "{} as {kind:?}",
+                flow.flow_id
+            );
+        }
         Ok(())
     }
 

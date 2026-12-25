@@ -12,7 +12,7 @@ use flow_contracts::{
     AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, CONTEXT_ROOT_PREVIOUS, CONTEXT_ROOT_ROUND,
     ContextNodeValue, ContextRef, DashboardPinSource, FLOW_INPUT_SOURCE, FlowContextSnapshot,
     FlowGraph, FlowNode, FlowValue, NodeId, NodeKind, OutputContract, OutputKind, StepId,
-    StepInputDef, ValidationDiagnostic, ValidationSeverity,
+    StepInputDef, ValidationDiagnostic, ValidationSeverity, projects_agents::DataFieldDef,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -21,11 +21,12 @@ use crate::{
     agent_profile_rules::{is_valid_data_field_name, validate_data_fields},
     custom_turns::step_last_nodes,
     dashboard_pins::RoundOutputSample,
+    handover::subflow_contract,
     output_checks::verdict_approval,
     prompt_composer::node_output_contract,
 };
 
-/// The root kept for a flow's own inputs: no name may start with it yet.
+/// The root of a value the flow takes: `given.<name>`.
 const GIVEN: &str = "given";
 /// The words a name of the flow context opens with: a node with one of them as its id cannot be
 /// named.
@@ -53,7 +54,7 @@ pub enum ContextRefProblem {
     BadPart {
         part: String,
     },
-    /// A root kept for later (`given`).
+    /// `previous.given...`: what the flow takes is the same in every round.
     Reserved {
         name: &'static str,
     },
@@ -71,6 +72,10 @@ pub enum ContextRefProblem {
     UndeclaredField {
         node_id: NodeId,
         field: String,
+    },
+    /// The flow does not take a value of this name (`given.<name>`).
+    UndeclaredGiven {
+        name: String,
     },
 }
 
@@ -108,7 +113,9 @@ pub fn context_ref_problem_text(problem: &ContextRefProblem, text: &str) -> Stri
             "'{}' is not a field name: small letters, digits and _ only",
             shown(part)
         ),
-        ContextRefProblem::Reserved { name } => format!("'{name}' cannot be named yet"),
+        ContextRefProblem::Reserved { name } => format!(
+            "'{CONTEXT_ROOT_PREVIOUS}.{name}' cannot be named: what the flow takes is the same in every round"
+        ),
         ContextRefProblem::UnknownNode { node_id } => format!(
             "No agent or code node '{}' is in this flow, or it is switched off",
             shown(node_id.as_str())
@@ -130,13 +137,16 @@ pub fn context_ref_problem_text(problem: &ContextRefProblem, text: &str) -> Stri
             shown(node_id.as_str()),
             shown(field)
         ),
+        ContextRefProblem::UndeclaredGiven { name } => {
+            format!("This flow does not take a value '{}'", shown(name))
+        }
     }
 }
 
-/// Reads a name from its text. `input` and `round` stand alone; `previous.` is taken off once; a
-/// name whose head segment is `given` is kept for later and `input` or `round` has no parts; then
-/// the node id is everything before the last dot and the part, which has a field name's shape,
-/// everything after it.
+/// Reads a name from its text. `input` and `round` stand alone; `previous.` is taken off once;
+/// `given.<name>` is a value the flow takes (not after `previous.`); `input` or `round` has no
+/// parts; then the node id is everything before the last dot and the part, which has a field
+/// name's shape, everything after it.
 ///
 /// # Errors
 /// The [`ContextRefProblem`] of a name that cannot be read.
@@ -161,7 +171,15 @@ pub fn parse_context_ref(text: &str) -> Result<ContextRef, ContextRefProblem> {
         None => (false, text),
     };
     match rest.split('.').next().unwrap_or("") {
-        GIVEN => return Err(ContextRefProblem::Reserved { name: GIVEN }),
+        GIVEN if previous => return Err(ContextRefProblem::Reserved { name: GIVEN }),
+        GIVEN => {
+            let name = rest.strip_prefix("given.").filter(|n| !n.is_empty());
+            let name = name.ok_or(ContextRefProblem::NoPart)?.to_owned();
+            let Some(part) = Some(name.clone()).filter(|n| !is_valid_data_field_name(n)) else {
+                return Ok(ContextRef::Given { name });
+            };
+            return Err(ContextRefProblem::BadPart { part });
+        }
         FLOW_INPUT_SOURCE => {
             return Err(ContextRefProblem::RootHasNoPart {
                 root: FLOW_INPUT_SOURCE,
@@ -216,8 +234,9 @@ fn plain_contract(kind: Option<OutputKind>) -> OutputContract {
 
 /// What one node returns: an agent node by [`node_output_contract`] over `agent` (its agent's
 /// own contract, `Any` when none is known, or the plain contract of `step_kind` where that gives
-/// `Any`), a code node by its `output_kind` and, for data, its `data_fields`. `None` for a node
-/// that returns nothing a name can read.
+/// `Any`), a code node by its `output_kind` and, for data, its `data_fields`, a flow step by
+/// `agent` as [`subflow_contract`] gives it, else by its `output_kind`. `None` for a node that
+/// returns nothing a name can read.
 #[must_use]
 pub fn node_contract(
     node: &FlowNode,
@@ -249,8 +268,9 @@ pub fn node_contract(
             json_schema: None,
             fields: data_fields.clone(),
         }),
-        NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
-            Some(plain_contract(Some(*output_kind)))
+        NodeKind::Code { output_kind, .. } => Some(plain_contract(Some(*output_kind))),
+        NodeKind::SubFlow { output_kind, .. } => {
+            Some(agent.map_or_else(|| plain_contract(Some(*output_kind)), Clone::clone))
         }
         NodeKind::Start {}
         | NodeKind::End {}
@@ -279,8 +299,8 @@ fn agent_of<'a>(
     }
 }
 
-/// What each enabled agent and code node of `graph` returns ([`node_contract`]): the one
-/// answer to "what does this node return". `disabled` says which nodes are switched off.
+/// What each enabled agent, code node and flow step (any field: its flow is not in `graph`)
+/// returns ([`node_contract`]). `disabled` says which nodes are switched off.
 #[must_use]
 pub fn node_contracts(
     graph: &FlowGraph,
@@ -292,10 +312,12 @@ pub fn node_contracts(
         let step = step_of(node)?;
         steps.iter().find(|s| &s.id == step)?.output_kind
     };
+    let any_field = subflow_contract(None);
     (graph.nodes.iter())
         .filter(|n| !disabled(n))
         .filter_map(|n| {
-            let agent = agent_of(n, agents).map(|p| &p.output_contract);
+            let step = matches!(n.kind, NodeKind::SubFlow { .. }).then_some(&any_field);
+            let agent = agent_of(n, agents).map(|p| &p.output_contract).or(step);
             Some((n.id.clone(), node_contract(n, agent, step_kind(n))?))
         })
         .collect()
@@ -348,6 +370,24 @@ pub fn check_context_ref(
             kind: contract.kind(),
         })
     }
+}
+
+/// [`check_context_ref`], and a value the flow takes (`given.<name>`) checked against `takes`:
+/// one it does not take is refused.
+#[must_use]
+pub fn check_context_ref_with_takes(
+    name: &ContextRef,
+    contracts: &BTreeMap<NodeId, OutputContract>,
+    takes: &[DataFieldDef],
+) -> ContextRefCheck {
+    let ContextRef::Given { name: given } = name else {
+        return check_context_ref(name, contracts);
+    };
+    if takes.iter().any(|t| &t.name == given) {
+        return ContextRefCheck::Known;
+    }
+    let name = given.clone();
+    ContextRefCheck::Refused(ContextRefProblem::UndeclaredGiven { name })
 }
 
 /// The first field a pin's path reads: `a` of `a.b` and `a.b` of `/a.b/c`.
@@ -701,7 +741,9 @@ mod tests {
     fn names_read_and_write_as_the_shared_cases_say() -> TestResult {
         let cases = cases()?;
         assert_eq!(cases["name_max_chars"], json!(CONTEXT_NAME_MAX_CHARS));
-        for case in group(&cases, "parse")? {
+        let given = group(&cases["given"], "parse")?;
+        assert!(given.len() >= 5);
+        for case in group(&cases, "parse")?.iter().chain(given) {
             let text = case["text"].as_str().ok_or("text")?;
             match parse_context_ref(text) {
                 Ok(name) => {
@@ -801,9 +843,17 @@ mod tests {
         let cases = cases()?;
         let contracts: BTreeMap<NodeId, OutputContract> =
             serde_json::from_value(cases["contracts"].clone())?;
-        for case in group(&cases, "check")? {
+        let takes: Vec<DataFieldDef> = serde_json::from_value(cases["given"]["takes"].clone())?;
+        // The two-argument check leaves a value the flow takes to the caller.
+        let size = parse("given.size")?;
+        assert_eq!(
+            check_context_ref(&size, &contracts),
+            ContextRefCheck::Unchecked
+        );
+        let given = group(&cases["given"], "check")?;
+        for case in group(&cases, "check")?.iter().chain(given) {
             let text = case["text"].as_str().ok_or("text")?;
-            let check = check_context_ref(&parse(text)?, &contracts);
+            let check = check_context_ref_with_takes(&parse(text)?, &contracts, &takes);
             let (word, problem) = match &check {
                 ContextRefCheck::Known => ("known", None),
                 ContextRefCheck::Unchecked => ("unchecked", None),
@@ -1056,9 +1106,11 @@ mod tests {
         ];
         let round = |n| NonZeroU32::new(n).ok_or("round 0");
         let input = cases["snapshot"]["input"].as_str().ok_or("input")?;
-        let second = context_snapshot(input, round(2)?, &now, &before);
+        let mut second = context_snapshot(input, round(2)?, &now, &before);
         assert_eq!(serde_json::to_value(&second)?, cases["snapshot"]);
-        for case in group(&cases, "resolve")? {
+        second.given = Some(serde_json::from_value(cases["given"]["values"].clone())?);
+        let given = group(&cases["given"], "resolve")?;
+        for case in group(&cases, "resolve")?.iter().chain(given) {
             let text = case["text"].as_str().ok_or("text")?;
             let value = resolve_context_ref(&parse(text)?, &second);
             assert_eq!(value, case.get("value").cloned(), "{text}");
