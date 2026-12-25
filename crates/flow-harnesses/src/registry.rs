@@ -365,6 +365,7 @@ mod tests {
                 }],
                 default_model: Some("gpt-5.4".to_owned()),
                 sort_index: Some(1),
+                billing_mode: None,
             },
             HarnessDefinitionFile {
                 schema_version: 1,
@@ -384,6 +385,7 @@ mod tests {
                 models: Vec::new(),
                 default_model: None,
                 sort_index: Some(2),
+                billing_mode: None,
             },
         ];
 
@@ -443,6 +445,7 @@ mod tests {
                 models: Vec::new(),
                 default_model: None,
                 sort_index: Some(10),
+                billing_mode: None,
             },
             HarnessDefinitionFile {
                 schema_version: 1,
@@ -462,6 +465,7 @@ mod tests {
                 models: Vec::new(),
                 default_model: None,
                 sort_index: Some(1),
+                billing_mode: None,
             },
         ];
 
@@ -526,6 +530,7 @@ mod tests {
             models: Vec::new(),
             default_model: None,
             sort_index: Some(1),
+            billing_mode: None,
         }];
         let registry = DefaultHarnessRegistry::new(defs);
 

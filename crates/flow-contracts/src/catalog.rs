@@ -83,6 +83,13 @@ pub struct ModelPrice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub cached_input: Option<f64>,
+    /// The day this price was read (`YYYY-MM-DD`), frozen with each run priced by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<String>)]
+    pub effective_date: Option<crate::PriceDate>,
+    /// Where the price was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::PriceSource>,
 }
 
 /// A labelled range, `min` to `max` inclusive. A definition file with `min` above `max` does
@@ -271,6 +278,10 @@ pub struct HarnessDefinitionFile {
     /// an empty list: it reads none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_env_vars: Option<Vec<BillingEnvVar>>,
+    /// How the user says this CLI's runs are paid (FTR-PRICING). Left out, it is `Auto`: read
+    /// from each run's billing variables. A word, never a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<crate::BillingMode>,
     /// What this CLI cannot be told to leave out of a run (its own memory, instruction files
     /// above the working folder), one plain sentence each. Shown to the user; the flags and
     /// variables that do hold something stay in the harness class.

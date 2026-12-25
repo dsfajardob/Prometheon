@@ -1077,6 +1077,13 @@ export type BackupContentCounts = {
 	assets: number,
 };
 
+/**  How one run was paid. */
+export type BillingClass = 
+/**  On the user's plan: its dollar figure is what the same tokens would cost on the API. */
+"plan" | 
+/**  Billed per token to the account a billing variable named. */
+"billed";
+
 /**
  *  One environment variable that changes who pays for a CLI's work, as its harness definition
  *  file names it.
@@ -1086,6 +1093,16 @@ export type BillingEnvVar = {
 	/**  One sentence saying what passing it on does, shown beside its tick box. */
 	effect: string,
 };
+
+/**
+ *  How the user says a CLI's runs are paid, in their harness file (`billing_mode`). `Auto`
+ *  (the default) reads it from each run: billed when a billing variable was passed to it.
+ */
+export type BillingMode = "auto" | 
+/**  Always on the user's plan (a subscription): no run is billed per token. */
+"plan" | 
+/**  Always billed per token. */
+"billed";
 
 export type Blake3Hash = string;
 
@@ -2394,6 +2411,32 @@ export type CopySpecToProjectResponse = {
 	version: number,
 	bytes_written: number,
 };
+
+/**
+ *  The ceilings that pause a session before it spends more (a person resumes it). Each `None`
+ *  is no ceiling.
+ */
+export type CostCeilingSettings = {
+	/**  Billed dollars one session may spend. */
+	max_session_billed_usd?: number | null,
+	/**  Billed dollars one run may spend. */
+	max_run_billed_usd?: number | null,
+	/**  Tokens one session may use, however they are paid. */
+	max_session_tokens?: number | null,
+	/**  Bytes one session's artifacts may take. */
+	artifact_limit_bytes?: number,
+};
+
+/**  Where a run's dollar figure came from. */
+export type CostSource = 
+/**  The CLI reported the cost of the run itself. */
+"cli_reported" | 
+/**  The run's tokens at the model's price in the harness file. */
+"catalog" | 
+/**  The model has no price: no figure. */
+"no_price" | 
+/**  The CLI did not report the tokens to price: no figure. */
+"not_reported";
 
 export type CreateAgentProfileRequest = {
 	project_id?: ProjectId | null,
@@ -4560,6 +4603,11 @@ export type HarnessDefinitionFile = {
 	 */
 	billing_env_vars?: BillingEnvVar[] | null,
 	/**
+	 *  How the user says this CLI's runs are paid (FTR-PRICING). Left out, it is `Auto`: read
+	 *  from each run's billing variables. A word, never a key.
+	 */
+	billing_mode?: BillingMode | null,
+	/**
 	 *  What this CLI cannot be told to leave out of a run (its own memory, instruction files
 	 *  above the working folder), one plain sentence each. Shown to the user; the flags and
 	 *  variables that do hold something stay in the harness class.
@@ -6053,6 +6101,20 @@ export type ModelPrice = {
 	output: number,
 	/**  Price of input tokens served from the provider's cache, when it differs. */
 	cached_input?: number | null,
+	/**  The day this price was read (`YYYY-MM-DD`), frozen with each run priced by it. */
+	effective_date?: string | null,
+	/**  Where the price was read. */
+	source?: PriceSource | null,
+};
+
+/**  Money over a set of runs, kept apart by how they were paid. */
+export type MoneyBreakdown = {
+	/**  What the billed runs cost. */
+	billed_usd: number,
+	/**  What the plan runs would have cost on the API. */
+	plan_api_equivalent_usd: number,
+	/**  Runs without a figure (no price, or tokens not reported): the sums leave them out. */
+	unpriced_runs: number,
 };
 
 /**
@@ -6395,6 +6457,16 @@ export type PinDashboardMetricRequest = {
 	unit?: string | null,
 };
 
+/**  What the user pays for one CLI's plan each month, from a day on (`plan_prices`). */
+export type PlanPriceEntry = {
+	harness_id: HarnessId,
+	/**  The plan's name as the user wrote it ("Max", "Pro"). */
+	plan_name: string,
+	monthly_usd: number,
+	/**  The first day this price holds; the next entry's day ends it. */
+	effective_from: string,
+};
+
 export type PlanQuotaWindow = {
 	label: string,
 	used_percent: number,
@@ -6408,6 +6480,22 @@ export type PlanQuotaWindow = {
 export type PlanWave = {
 	number: number,
 	card_codes: string[],
+};
+
+/**
+ *  What one CLI's plan was worth over a period: the API price of the tokens its plan runs used,
+ *  beside what the plan cost.
+ */
+export type PlanWorthSummary = {
+	harness_id: HarnessId,
+	/**  What the plan cost over the period; `None` when the user gave no plan price. */
+	plan_usd?: number | null,
+	/**  The API price of the plan runs that have one. */
+	api_equivalent_usd: number,
+	/**  Plan runs left out of `api_equivalent_usd`: no price, or tokens not reported. */
+	unpriced_runs: number,
+	period_from_utc_ms: number,
+	period_to_utc_ms: number,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -6999,6 +7087,13 @@ export type PreviewMode = "command" | "static_files";
 
 /**  Lifecycle state of a running or recently ended preview instance. */
 export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
+
+/**  Where a model's price was read. */
+export type PriceSource = 
+/**  The provider's published price list, as shipped in the harness file. */
+"provider_list" | 
+/**  The user set it. */
+"user";
 
 /**
  *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
@@ -8134,6 +8229,19 @@ export type RouterBranchRule = {
 
 /**  What a break rule ends when its condition holds. A rule never starts or adds a round. */
 export type RuleEnds = "round" | "session";
+
+/**
+ *  A run's cost as it was when the run finished, never computed again (a later price change
+ *  leaves it as it was).
+ */
+export type RunCostSnapshot = {
+	/**  `None` when `source` is `NoPrice` or `NotReported`: never a made-up 0. */
+	cost_usd?: number | null,
+	source: CostSource,
+	/**  The `effective_date` of the price used, when it came from the catalog. */
+	price_date?: string | null,
+	billing_class: BillingClass,
+};
 
 export type RunDetailsResponse = {
 	summary: RunSummary,
@@ -11218,6 +11326,10 @@ export type UsageRecord = {
 	/**  The CLI harness that ran it; `None` for a custom program. */
 	harness_id?: HarnessId | null,
 	source?: UsageSource,
+	/**  What it cost, frozen when it finished (FTR-PRICING); `None` before a cost was set. */
+	cost?: RunCostSnapshot | null,
+	/**  It used a tool from the user's library (a library skill or agent). */
+	used_library_tool?: boolean,
 	model?: string | null,
 	effort?: EffortId | null,
 	flow_id?: FlowId | null,
