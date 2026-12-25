@@ -1211,11 +1211,14 @@ impl HarnessAdapter for InvocationBridge {
                 stdout_text: result.error_message.unwrap_or_default(),
                 captured_files: Vec::new(),
             }),
-            (Some(Class::Timeout), _) | (_, None) => Err(ContractError::Harness(
-                result
-                    .error_message
-                    .unwrap_or_else(|| "The CLI did not run.".to_owned()),
-            )),
+            // An asset worker whose files failed their check twice fails the node.
+            (Some(Class::Timeout | Class::InvalidOutput), _) | (_, None) => {
+                Err(ContractError::Harness(
+                    result
+                        .error_message
+                        .unwrap_or_else(|| "The CLI did not run.".to_owned()),
+                ))
+            }
             // A code agent that cannot run a shell has its work committed on submit, through the
             // worktree driver's checkpoint, in its run worktree only.
             (None, Some(outcome))

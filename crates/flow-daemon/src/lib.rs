@@ -16,6 +16,7 @@ pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod asset_catalog_db;
+pub mod asset_collector;
 pub mod asset_templates;
 pub mod asset_tools;
 pub mod asset_tries_db;
