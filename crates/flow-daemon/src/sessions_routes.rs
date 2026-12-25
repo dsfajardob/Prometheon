@@ -2423,9 +2423,12 @@ async fn delete_session(
         let why = format!("A session inside is deleted with its top session '{title}', not alone.");
         return Err(Spec002ApiError::conflict(why, Vec::new()));
     }
-    // What runs anywhere in the tree is cut first, the top before what it starts, so nothing
-    // writes into a session going away.
+    // The whole tree stops first, the top, then a level at a time, each session cut under its
+    // control lock before the sessions inside it are read: one that has ended starts none, so
+    // the tree read after is whole and nothing writes into a session going away.
     Box::pin(cut_before_delete(&state, &store, &session)).await;
+    let (cancel, reason) = (SessionControl::Cancel, PauseReason::User);
+    Box::pin(control_inside(&state, &store, &session_id, cancel, &reason)).await;
     let project = (session.project_id.as_ref()).map(|p| (p, session.project_name.as_str()));
     let tree = db.session_tree(&session_id, project).await?;
     for inside in tree.iter().skip(1) {

@@ -750,13 +750,14 @@ async fn a_flow_step_per_card_runs_a_child_per_card_on_its_branch_without_the_sp
 
 /// The fake CLI as `setup` writes it, but only the first child's agent to start holds (while
 /// `hold` is there, its pid in `slow/pid` and in `slow.pid` where it works); every other one
-/// finishes at once.
+/// finishes at once. MID_WORK counts in `mids`: the first one to start outlives a cut by its
+/// grace (its pid in `trapper/pid`) and, cut, lets the others go on (they wait for `midhold`).
 fn hold_first_child(root: &Path) -> TestResult {
     use std::os::unix::fs::PermissionsExt;
     let cards = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"},{"code":"K-2","title":"B","brief":"y","size":"S"}]"#;
     let r = root.display();
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}';;\n*CHILD*)\n  echo x >> '{r}/calls'\n  if mkdir '{r}/slow' 2>/dev/null; then\n    echo $$ > slow.pid\n    echo $$ > '{r}/slow/pid.tmp'\n    mv '{r}/slow/pid.tmp' '{r}/slow/pid'\n    i=0\n    while [ -f '{r}/hold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  echo kid > kid-$$.txt\n  echo done;;\n*) echo top;;\nesac\n"
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}';;\n*CHILD*)\n  echo x >> '{r}/calls'\n  if mkdir '{r}/slow' 2>/dev/null; then\n    echo $$ > slow.pid\n    echo $$ > '{r}/slow/pid.tmp'\n    mv '{r}/slow/pid.tmp' '{r}/slow/pid'\n    i=0\n    while [ -f '{r}/hold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  echo kid > kid-$$.txt\n  echo done;;\n*MID_WORK*)\n  echo x >> '{r}/mids'\n  if mkdir '{r}/trapper' 2>/dev/null; then\n    echo $$ > '{r}/trapper/pid'\n    trap \"rm -f '{r}/midhold'\" TERM\n    i=0\n    while [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  i=0\n  while [ -f '{r}/midhold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  echo mid;;\n*) echo top;;\nesac\n"
     );
     std::fs::write(root.join("hermes"), script)?;
     std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
@@ -885,6 +886,83 @@ async fn a_stop_decided_at_another_cards_gate_stops_the_session_inside_with_no_c
     wait_status(&d, &top, "Stopped").await?;
     wait_status(&d, &held, "Stopped").await?;
     released(&pid, &checkouts, &d, &ws).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_top_session_stops_its_whole_tree_first_and_leaves_no_cli() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    hold_first_child(&root)?;
+    std::fs::write(root.join("midhold"), "")?;
+    // A card's session inside works, then runs the held child: the first one's agent outlives
+    // its cut a while and lets the second's go on meanwhile, so the second starts its child
+    // while the tree goes away.
+    let worker = agent(&d, "mid", "MID_WORK").await?;
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let step = |id: &str, order: u32| json!({"id": id, "order_index": order, "title": id, "description": "", "output_kind": "Any"});
+    let runs = |node: &str, id: &str, turn: &str| json!({"node_id": node, "label": node, "flow_id": id, "output_kind": "Any", "turn_id": turn, "position": {"x": 2, "y": 0}});
+    let at = |node: &str, agent: &Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let mid = flow(
+        "flw_mid",
+        json!([step("work", 1), step("then", 2)]),
+        json!([at("w", &worker, "work")]),
+        json!([runs("sub", "flw_child", "then")]),
+        &[("start", "out", "w"), ("w", "text", "sub")],
+    );
+    let mut build = step("build", 2);
+    build["step_mode"] = json!("per_card_loop");
+    build["max_parallel_cards"] = json!(2);
+    let top = flow(
+        "flw_cards_mid",
+        json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"}, build]),
+        json!([at("pl", &planner, "plan")]),
+        json!([runs("sub", "flw_mid", "build")]),
+        &[("start", "out", "pl"), ("pl", "text", "sub")],
+    );
+    for config in [mid, top] {
+        assert_eq!(save_flow(&d, config).await?.0, StatusCode::CREATED);
+    }
+    let top = start_session(&d, &project, "flw_cards_mid").await?;
+    let mids = root.join("mids");
+    let both = async || {
+        Ok(std::fs::read_to_string(&mids)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            == 2)
+    };
+    wait_for("both agents inside", both).await?;
+    let trapper = std::fs::read_to_string(root.join("trapper").join("pid"))?;
+
+    let uri = format!("/api/sessions/{top}");
+    let (status, body) = send(&d, Method::DELETE, &uri, json!({})).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(
+        send(&d, Method::GET, &uri, Value::Null).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    // Nothing of the tree runs on: a child started meanwhile was stopped with it.
+    let pid = root.join("slow").join("pid");
+    wait_for("the tree's agents to go", async || {
+        let kid = std::fs::read_to_string(&pid).ok();
+        let kid_alive = kid.is_some_and(|p| group_alive(p.trim()).unwrap_or(true));
+        Ok(!kid_alive && !group_alive(trapper.trim())?)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.db().pool())
+        .await?;
+    assert_eq!(left, 0);
+    let kid = std::fs::read_to_string(&pid).ok();
+    assert!(!kid.is_some_and(|p| group_alive(p.trim()).unwrap_or(true)));
     std::fs::remove_file(root.join("hold"))?;
     d.shutdown().await;
     Ok(())
