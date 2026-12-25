@@ -1,4 +1,4 @@
-import { createContext, useEffect, useState } from 'react';
+import { createContext, useEffect, useRef, useState } from 'react';
 import type { Context, FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
 import type {
@@ -74,16 +74,20 @@ function kindDot(kind: CardTimelineEntryKind, succeeded: boolean | undefined): s
 /** Reads one thing for the open card, keyed by card, so another card's answer never shows. */
 function useCardRead<T>(cardId: string, read: (() => Promise<T>) | null): T | null {
   const [answer, setAnswer] = useState<{ readonly cardId: string; readonly value: T } | null>(null);
+  // The latest loader; the read runs once per card while one is given.
+  const latest = useRef(read);
+  useEffect(() => { latest.current = read; });
+  const canRead = read !== null;
   useEffect(() => {
-    if (read === null) return undefined;
+    const load = latest.current;
+    if (!canRead || load === null) return undefined;
     let live = true;
-    read().then(
+    load().then(
       (value) => { if (live) setAnswer({ cardId, value }); },
       () => { /* A failed read leaves the tab empty. */ },
     );
     return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read once per card; `read` is rebuilt each render
-  }, [cardId, read === null]);
+  }, [cardId, canRead]);
   return answer?.cardId === cardId ? answer.value : null;
 }
 

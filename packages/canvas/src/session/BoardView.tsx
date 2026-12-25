@@ -832,8 +832,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       onMouseLeave={() => { setHovered(null); }}
                       onClick={(e) => {
                         // A click on one of the card's own controls stays with that control.
-                        const target = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
-                        if (target === null || target === e.currentTarget) openDetail?.(card.id);
+                        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
+                        if (control === null || control === e.currentTarget) openDetail?.(card.id);
                       }}
                       className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >

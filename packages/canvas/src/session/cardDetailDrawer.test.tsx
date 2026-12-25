@@ -1,9 +1,9 @@
 import type { ReactElement, ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactRecord, CardDiffResponse, CardTimelineResponse, ConversationsListing, InvocationRecord, OpenGate, SessionCard } from '@prometheon/contracts';
+import type { ArtifactRecord, CardDiffResponse, CardTimelineResponse, InvocationRecord, OpenGate, SessionCard } from '@prometheon/contracts';
 import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { ArtifactsApiClient, ConversationsListing, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
 import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
