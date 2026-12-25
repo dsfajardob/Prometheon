@@ -5,8 +5,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 ## Now
 - **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`, `TIMELINE`, `SUMMARY`, `PROJECTDASH` done on `lane-b`; `dev` round 1 (`ca1bf954`) synced (`31179387`); next: `CALENDAR`.
 - **`FTR-PROJECTDASH` done** (4/4, `de3e34d5`, workspace step **49**): `project_tiles` + `session_measures` (kept on every `SessionFinished` in `commit_session_event`; a removed pin still counts); tile CRUD, `GET /projects/{id}/dashboard{,/csv}`, `GET /dashboard/home-strip` (GET audit); Dashboard tab + Home strip. Lines changed not kept until EPC-006 CHANGES (code_diff is not the session's work).
-- **`FTR-SUMMARY` done** (4/4, `1f4aed38`): pure `summarize_session` + Markdown; `GET /summary` (in the GET audit), `POST /shareable-report{,/preview}` writes one zero-network HTML file to `sessions/<id>/reports/`; Summary sections, screenshot gallery (also in the card drawer), auto-switch on finish, `ShareableReportModal`.
-- **Rulings (for review):** the summary's diff stats come from stored `code_diff` artifacts (a GET runs no git); report redaction is local to `session_summary_routes.rs` (home dirs, daemon env values >= 6 chars in memory, key shapes, defanged URLs).
+- **`FTR-SUMMARY` done** (4/4, `1f4aed38`): pure summary + Markdown, `GET /summary`, offline `shareable-report`, Summary sections, gallery, auto-switch, report modal.
+- **Rulings (for review):** summary/report redaction is local to `session_summary_routes.rs`; code_diff "What changed" dropped (Line A ruling), rebuilt from EPC-006 CHANGES later.
 - **Line A holds** `session_summary_routes.rs`, `SummaryView.tsx`, `ShareableReportModal.tsx` (SUMMARY fix `fix/lane-b-summary`); TIMELINE is on dev (`0ab9abdc`), its files return at the next dev sync.
 
 ## Done on lane-b
