@@ -55,6 +55,7 @@ pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
+pub mod media_review;
 pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
@@ -191,6 +192,11 @@ pub use loop_guard::{
     DEFAULT_CYCLE_REPEAT_THRESHOLD, GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker,
     default_polling_tools,
 };
+pub use media_review::{
+    MediaBriefContext, MediaCommentAssetInfo, ReportAssetInput, build_report_asset_manifest,
+    encode_base64, format_media_anchor, format_timestamp_ms, is_passive_raster_image_mime,
+    validate_media_anchor,
+};
 pub use orphan_reaper::{classify_tracked_process, command_basename};
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
@@ -234,7 +240,7 @@ pub use replay_keys::{
     HANDOFF_INLINE_MAX_CHARS, HandoffPayload, RecordedOutput, handoff_hash, lookup_reusable_output,
     plan_reuse, prepare_handoff_payload,
 };
-pub use review_comments::{open_comments_brief, reanchor_comments};
+pub use review_comments::{open_comments_brief, open_comments_brief_with_media, reanchor_comments};
 pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
