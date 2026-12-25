@@ -16,6 +16,55 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**
+ *  `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+ *  covering the first day of the month `N - 1` months back up to today.
+ */
+export type ActivityCalendarResponse = {
+	months: number,
+	offset_minutes: number,
+	from_day_iso: string,
+	to_day_iso: string,
+	days: ActivityDay[],
+};
+
+/**
+ *  One calendar day (local to the offset asked for). Days before the window's first day or
+ *  after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+ */
+export type ActivityDay = {
+	/**  `YYYY-MM-DD`. */
+	day_iso: string,
+	in_range: boolean,
+	/**  Sessions started that day. */
+	sessions: number,
+	/**  Cards delivered that day (taken-back deliveries count too: they were delivered). */
+	delivered_cards: number,
+	/**  Tokens of the runs started that day. */
+	tokens: number,
+	/**  The share of a plan's window the CLIs reported using; none when no CLI reported one. */
+	plan_share_used?: number | null,
+	levels: ActivityLevels,
+};
+
+/**  `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from. */
+export type ActivityDayDetail = {
+	day: ActivityDay,
+	sessions: ActivityDaySession[],
+};
+
+/**  One session behind a calendar day's numbers. */
+export type ActivityDaySession = {
+	session_id: SessionId,
+	title: string,
+	project_name: string,
+	status: SessionStatus,
+	/**  Whether the session started that day (it counts in `sessions`). */
+	started: boolean,
+	delivered_cards: number,
+	tokens: number,
+};
+
 /**  One row of "What happened". Derived from one stored event and never stored itself. */
 export type ActivityFeedItem = {
 	/**  Stable for the event it comes from, and unique across every workspace. */
@@ -49,6 +98,17 @@ export type ActivityKind =
  *  or a question answered by an agent or by its default.
  */
 "decided_for_you";
+
+/**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
+export type ActivityLevels = {
+	sessions: number,
+	delivered_cards: number,
+	tokens: number,
+	plan_share: number,
+};
+
+/**  What the Home activity calendar shades its days by. */
+export type ActivityMetric = "sessions" | "delivered_cards" | "tokens" | "plan_share";
 
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
@@ -430,6 +490,19 @@ export type AgentProfile = {
 export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
+
+/**  One agent of a flow as it was resolved when the session launched. */
+export type AgentSettingsSnapshot = {
+	node_id: NodeId,
+	/**  The agent's name as shown. */
+	label: string,
+	agent_id?: AgentId | null,
+	harness?: string | null,
+	model?: string | null,
+	effort?: string | null,
+	/**  The agent's instructions after this session's changes. */
+	prompt?: string | null,
+};
 
 /**  One call an agent makes. */
 export type AgentToolCall = 
@@ -1705,6 +1778,45 @@ export type CodeNodeTestRunResponse = {
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
+/**  One side of a comparison: the session's totals. */
+export type CompareSessionSide = {
+	session_id: SessionId,
+	title: string,
+	status: SessionStatus,
+	created_at_utc_ms: number,
+	duration_ms: number,
+	tokens: number,
+	turns: number,
+	cards_done: number,
+};
+
+/**  A turn on one side of a comparison. */
+export type CompareTurnSide = {
+	turn_id: TurnId,
+	title: string,
+	status: TurnStatus,
+	duration_ms: number,
+	tokens: number,
+	/**  The summaries of the turn's verdict outputs, in order. */
+	verdicts: string[],
+	/**  `label: summary` of the turn's other outputs, in order. */
+	outputs: string[],
+};
+
+/**
+ *  The same turn of the flow in both sessions, side by side; a side is missing when that
+ *  session never reached it.
+ */
+export type ComparedTurn = {
+	/**  The step (or the title, without one) and round the two sides were matched on. */
+	key: string,
+	round: number,
+	left?: CompareTurnSide | null,
+	right?: CompareTurnSide | null,
+	/**  Status, verdicts or outputs differ, or a side is missing. */
+	differs: boolean,
+};
+
 /**  The system and main prompts of one invocation, each kept as source-attributed parts. */
 export type ComposedPromptBundle = {
 	system_parts: ComposedPromptPart[],
@@ -2233,6 +2345,15 @@ export type DailyBackupSchedule = {
 	last_backup_at_utc_ms?: number | null,
 };
 
+/**  How long one time bucket of the Dashboard is. */
+export type DashboardBucket = "day" | "week";
+
+/**  A flow or trigger the filters can choose. */
+export type DashboardFilterOption = {
+	id: string,
+	label: string,
+};
+
 /**  Where a declarative flow pin reads its value each round. */
 export type DashboardPinSource = 
 /**  A KPI reported by an agent via the `report_kpi` tool. */
@@ -2252,6 +2373,26 @@ export type DashboardPointRecord = {
 	unit?: string | null,
 	flow_version_id?: string | null,
 	recorded_at_utc_ms: number,
+};
+
+/**
+ *  One line of a tile. Points with the same name are split into separate series when their
+ *  value kind, unit or flow version differ.
+ */
+export type DashboardSeries = {
+	name: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	/**  One point per bucket of the response, in the same order. */
+	points: DashboardSeriesPoint[],
+};
+
+/**  One bucket of a series; `value: null` is a gap (no session in that bucket), never a zero. */
+export type DashboardSeriesPoint = {
+	bucket_start_utc_ms: number,
+	value?: number | null,
+	sessions: number,
 };
 
 /**  Kind of value stored in a round dashboard point. */
@@ -4101,6 +4242,31 @@ export type HeldBreakpointState = {
 	 */
 	can_manual_replace: boolean,
 	held_at_utc_ms: number,
+};
+
+/**  One day of the Home strip. */
+export type HomeStripDay = {
+	day_start_utc_ms: number,
+	sessions: number,
+	tokens: number,
+};
+
+/**
+ *  `GET /api/dashboard/home-strip`: the last 30 days across the known workspaces, from the
+ *  stored session measures.
+ */
+export type HomeStripResponse = {
+	from_utc_ms: number,
+	to_utc_ms: number,
+	sessions: number,
+	succeeded: number,
+	failed: number,
+	cards_done: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The sum of reported costs; none when no CLI reported one. */
+	reported_cost_usd?: number | null,
+	days: HomeStripDay[],
 };
 
 /**  `system` follows the operating system's or the browser's locale. */
@@ -6340,6 +6506,29 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**
+ *  The Dashboard's filters (query of `GET /api/projects/{id}/dashboard` and `/dashboard/csv`);
+ *  none set means every session of the last 30 days, by day.
+ */
+export type ProjectDashboardFilter = {
+	flow_id?: FlowId | null,
+	trigger_id?: TriggerId | null,
+	from_utc_ms?: number | null,
+	to_utc_ms?: number | null,
+	bucket?: DashboardBucket | null,
+};
+
+/**  `GET /api/projects/{id}/dashboard`. */
+export type ProjectDashboardResponse = {
+	project_id: ProjectId,
+	filter: ProjectDashboardFilter,
+	bucket: DashboardBucket,
+	bucket_starts_utc_ms: number[],
+	tiles: ProjectTileView[],
+	flows: DashboardFilterOption[],
+	triggers: DashboardFilterOption[],
+};
+
 /**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
 export type ProjectDocumentsSettings = {
 	/**
@@ -6422,6 +6611,20 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  A number the daemon keeps for every finished session of a project, read from the output
+ *  contracts and the event log (never from an agent's or a flow's name).
+ */
+export type ProjectMeasure = 
+/**  1 when the session completed, 0 when it failed or stopped; a bucket shows the share. */
+"succeeded" | "duration_ms" | "tokens" | 
+/**  Only what the CLIs reported; a session with no report has no point. */
+"reported_cost_usd" | "fallback_moves" | "stuck_runs" | 
+/**  The card measures exist only for sessions whose flow has a `Cards` output contract. */
+"cards_done" | "cards_sent_back" | "first_try_qa_passes" | 
+/**  The code measures exist only for sessions whose flow has a `Code` output contract. */
+"commits" | "lines_changed";
 
 /**
  *  What a project changes of the user's preferences (`ProjectSettings::preferences`), kept in
@@ -6550,6 +6753,53 @@ export type ProjectSpecVersion = {
 	author_label: string,
 	created_at_utc_ms: number,
 	documents?: SpecDocument[] | null,
+};
+
+/**  One tile the person placed on a project's Dashboard (workspace store `project_tiles`). */
+export type ProjectTileDef = {
+	id: ProjectTileId,
+	project_id: ProjectId,
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	/**  Order on the Dashboard, smallest first. */
+	position: number,
+};
+
+export type ProjectTileId = string;
+
+/**  `POST /api/projects/{id}/dashboard/tiles`. */
+export type ProjectTileInput = {
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	position?: number | null,
+};
+
+/**  How a tile draws its series. */
+export type ProjectTileMode = 
+/**  The latest bucket's value with its change from the bucket before. */
+"big_number" | "line" | "bars" | "table";
+
+/**  `PATCH /api/projects/{id}/dashboard/tiles/{tile_id}`: only the fields given change. */
+export type ProjectTilePatch = {
+	title?: string | null,
+	mode?: ProjectTileMode | null,
+	position?: number | null,
+};
+
+/**  What a tile shows: one built-in measure, or a pin by name (kept even after it is unpinned). */
+export type ProjectTileSource = { kind: "measure"; measure: ProjectMeasure } | { kind: "pin"; pin_name: string };
+
+/**
+ *  A tile with its series. Every series shares `unit` (one scale per tile); series in other
+ *  units are not drawn and are named in `other_units`.
+ */
+export type ProjectTileView = {
+	tile: ProjectTileDef,
+	unit?: string | null,
+	series: DashboardSeries[],
+	other_units?: string[],
 };
 
 export type PrometheonPluginManifest = {
@@ -7455,6 +7705,11 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**
+	 *  The agents' prompts, models and efforts and the flow's settings as they were resolved at
+	 *  launch, kept so two sessions of a flow can be compared after later edits.
+	 */
+	settings_snapshot?: SessionSettingsSnapshot | null,
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
@@ -7818,6 +8073,20 @@ invocation_id: string; question_ids: QuestionId[] } |
  *  in the store. A paused or ended session starts nothing for it.
  */
 { type: "resume_after_questions"; turn_id: TurnId; card_id?: CardId | null; node_id: NodeId };
+
+/**  `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first. */
+export type SessionCompareResponse = {
+	flow_id: FlowId,
+	left: CompareSessionSide,
+	right: CompareSessionSide,
+	setting_differences: SettingDifference[],
+	turns: ComparedTurn[],
+	/**
+	 *  A session kept no settings snapshot (it launched before snapshots existed), so the
+	 *  settings cannot be told apart.
+	 */
+	settings_unknown?: boolean,
+};
 
 /**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
@@ -8245,6 +8514,24 @@ export type SessionLaunchSnapshot = {
 	launched_at_utc_ms: number,
 };
 
+/**
+ *  One number kept for a finished session: a built-in measure (its wire name) or a pin's
+ *  session aggregate (workspace store `session_measures`).
+ */
+export type SessionMeasureRecord = {
+	session_id: SessionId,
+	name: string,
+	/**  A pin's value rather than a built-in measure: the two never share a name's numbers. */
+	from_pin?: boolean,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_id?: FlowId | null,
+	flow_version_id?: string | null,
+	trigger_id?: TriggerId | null,
+	value: number | null,
+	ended_at_utc_ms: number,
+};
+
 /**  A change to one node's agent for this session only. */
 export type SessionNodeOverride = {
 	node_id: NodeId,
@@ -8362,6 +8649,14 @@ export type SessionRoundsResponse = {
 	rounds: SessionRoundRecord[],
 	/**  How many rounds keep their details. */
 	kept_rounds: number,
+};
+
+/**  What a session's agents and flow were set to at launch. Written once, never changed. */
+export type SessionSettingsSnapshot = {
+	agents: AgentSettingsSnapshot[],
+	/**  The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version). */
+	flow_settings: { [key in string]: string },
+	taken_at_utc_ms: number,
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -8557,6 +8852,16 @@ export type SetPluginEnablementRequest = {
 export type SetPluginSettingsRequest = {
 	scope: PluginEnablementScope,
 	settings: { [key in string]: Value },
+};
+
+/**  A setting that was not the same in the two sessions; `None` when a side had none. */
+export type SettingDifference = {
+	/**  Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`. */
+	key: string,
+	/**  Words for the setting: "Reviewer · Model", "Max rounds". */
+	label: string,
+	left?: string | null,
+	right?: string | null,
 };
 
 /**
@@ -10192,6 +10497,39 @@ export type ViewedFile = {
 	/**  The patch the user saw, so a mark does not survive a changed patch. */
 	patch_hash: Blake3Hash,
 	viewed: boolean,
+};
+
+/**
+ *  One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.
+ *  Read from what the daemon holds in memory for the invocations it runs; nothing is stored.
+ */
+export type WatchActiveInvocation = {
+	session_id: SessionId,
+	session_title: string,
+	project_name: string,
+	running: LiveRunningInvocation,
+	/**  The agent's name as shown; its id when the agent is gone. */
+	agent_name: string,
+	harness_id?: string | null,
+	/**  The card it works on now (the live frame's, else the run's), with its code and title. */
+	active_card_id?: CardId | null,
+	active_card_code?: string | null,
+	active_card_title?: string | null,
+	/**  What it is doing; `None` before its first live frame. */
+	state?: LiveWorkerState | null,
+	last_action?: string | null,
+	/**  Milliseconds since it started, when the answer was made. */
+	elapsed_ms: number,
+	tightest_limit_ratio?: number | null,
+	tightest_limit?: LiveLimitKind | null,
+};
+
+/**
+ *  `GET /api/watch/active`: every agent at work now across the known workspaces, the longest
+ *  running first.
+ */
+export type WatchActiveResponse = {
+	invocations: WatchActiveInvocation[],
 };
 
 /**  A day of the week, for a schedule that runs on some days only. */

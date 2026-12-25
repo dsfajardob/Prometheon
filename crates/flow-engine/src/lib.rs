@@ -8,6 +8,7 @@
 //! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
 //! cyclic execution engine.
 
+pub mod activity_calendar;
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
@@ -56,6 +57,7 @@ pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
 pub mod preview_policy;
+pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
@@ -67,6 +69,7 @@ pub mod run_processes;
 pub mod sanitize;
 pub mod secret_mask;
 pub mod secret_mask_json;
+pub mod session_compare;
 pub mod session_engine;
 pub mod session_summary;
 pub mod spec_rules;
@@ -212,6 +215,9 @@ pub use preview_policy::{
     MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
     PreviewStartDecision, accept_proposed_preview_command, build_loopback_preview_url,
     expired_preview_ids, is_preview_active, validate_preview_start,
+};
+pub use project_dashboard::{
+    MeasureSources, bucket_starts, dashboard_csv, session_measures, split_series, tile_view,
 };
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,

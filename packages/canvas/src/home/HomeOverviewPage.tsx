@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -15,6 +15,7 @@ import type {
   SessionTurn,
   SessionViewTab,
   TurnStatus,
+  HomeStripResponse,
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
@@ -39,6 +40,7 @@ import type {
   GitDeliveryApiClient,
   HarnessConfigApiClient,
   InstantiateTemplateResponse,
+  Spec002ApiClient,
 } from '@prometheon/domain';
 import {
   ActionMenu,
@@ -53,6 +55,8 @@ import {
   StatTile,
 } from '@prometheon/ui';
 import { formatSessionStop } from '../session/sessionFormatters';
+import { ActivityCalendarSection } from './ActivityCalendarSection';
+import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import {
   Folder,
   FolderOpen,
@@ -78,6 +82,12 @@ import {
 } from '../workspace/shared';
 
 export interface HomeOverviewPageProps {
+  /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
+  readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
+  /** Opens the compare page; without it Home offers no comparison. */
+  readonly onOpenCompare?: (() => void) | undefined;
+  /** The daemon client of the activity calendar; without one no calendar is shown. */
+  readonly activityClient?: ActivityCalendarClient | undefined;
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
   readonly projects: readonly Project[];
@@ -140,6 +150,29 @@ function formatCompactTokens(tokens: number): string {
     return `${(tokens / 1_000).toFixed(1)}k`;
   }
   return String(tokens);
+}
+
+/** The last 30 days as the daemon kept them: the numbers of the sessions that finished. */
+export function HomeStrip(props: { readonly client: Pick<Spec002ApiClient, 'getHomeStrip'> }): ReactElement | null {
+  const load = props.client.getHomeStrip;
+  const [strip, setStrip] = useState<HomeStripResponse | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load().then((next) => { if (live) setStrip(next); }, () => { /* Nothing is shown rather than made up. */ });
+    return (): void => { live = false; };
+  }, [load]);
+  if (strip === null) return null;
+  const minutes = Math.round(strip.duration_ms / 60_000);
+  return (
+    <div data-testid="home-strip" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <StatTile label="Sessions succeeded" valueTestId="home-strip-sessions" value={`${String(strip.succeeded)} / ${String(strip.sessions)}`} hint={`${String(strip.failed)} did not`} />
+      <StatTile label="Cards done" valueTestId="home-strip-cards" value={String(strip.cards_done)} />
+      <StatTile label="Tokens" valueTestId="home-strip-tokens" value={formatCompactTokens(strip.tokens)} />
+      <StatTile label="Time" valueTestId="home-strip-time" value={`${String(minutes)} min`} />
+      <StatTile label="Reported cost" valueTestId="home-strip-cost" value={strip.reported_cost_usd == null ? 'not reported' : `$${strip.reported_cost_usd.toFixed(2)}`} hint="As the CLIs reported it" />
+    </div>
+  );
 }
 
 function getSessionStatusLightClass(status: SessionStatus): string {
@@ -212,6 +245,9 @@ function findLatestSessionForProject(
 
 export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
+    dashboardClient,
+    activityClient,
+    onOpenCompare,
     sessions,
     agents,
     projects,
@@ -517,6 +553,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           title="Home"
           actions={
             <>
+              {onOpenCompare !== undefined ? (
+                <ActionMenu ariaLabel="More on Home" testId="home-menu">
+                  <DropdownMenuItem testId="home-open-compare" onSelect={(): void => { onOpenCompare(); }}>
+                    Compare sessions
+                  </DropdownMenuItem>
+                </ActionMenu>
+              ) : null}
               <CommitIdentityChip
                 global={identity.global}
                 anyFolderDiffers={Object.values(identity.byProject).some((o) => differingFolders(o, 1).shown.length > 0)}
@@ -939,6 +982,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             title="The last 30 days"
           />
 
+          {dashboardClient?.getHomeStrip !== undefined ? <HomeStrip client={dashboardClient} /> : null}
           {overview.totalSessions === 0 ? (
             <p
               data-testid="home-last-30-days-empty"
@@ -948,7 +992,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div hidden={dashboardClient?.getHomeStrip !== undefined} className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 <StatTile
                   label="Sessions completed"
                   value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
@@ -1067,6 +1111,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               </div>
             </>
           )}
+          {activityClient?.getActivityCalendar !== undefined ? (
+            <ActivityCalendarSection client={activityClient} onOpenSession={(id) => { onOpenSession(id); }} />
+          ) : null}
         </section>
 
         {/* 4. Projects */}

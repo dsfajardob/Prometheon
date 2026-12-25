@@ -959,6 +959,184 @@ pub struct SessionSummaryResponse {
     pub inside: Option<Vec<SummaryRunInside>>,
 }
 
+// ─── 4d. ACTIVITY CALENDAR (FTR-CALENDAR) ───────────────────────────────────
+
+/// What the Home activity calendar shades its days by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityMetric {
+    Sessions,
+    DeliveredCards,
+    Tokens,
+    PlanShare,
+}
+
+/// A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ActivityLevels {
+    pub sessions: u8,
+    pub delivered_cards: u8,
+    pub tokens: u8,
+    pub plan_share: u8,
+}
+
+/// One calendar day (local to the offset asked for). Days before the window's first day or
+/// after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDay {
+    /// `YYYY-MM-DD`.
+    pub day_iso: String,
+    pub in_range: bool,
+    /// Sessions started that day.
+    pub sessions: u32,
+    /// Cards delivered that day (taken-back deliveries count too: they were delivered).
+    pub delivered_cards: u32,
+    /// Tokens of the runs started that day.
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The share of a plan's window the CLIs reported using; none when no CLI reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_share_used: Option<f64>,
+    pub levels: ActivityLevels,
+}
+
+/// `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+/// covering the first day of the month `N - 1` months back up to today.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityCalendarResponse {
+    pub months: u32,
+    pub offset_minutes: i32,
+    pub from_day_iso: String,
+    pub to_day_iso: String,
+    pub days: Vec<ActivityDay>,
+}
+
+/// One session behind a calendar day's numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDaySession {
+    pub session_id: SessionId,
+    pub title: String,
+    pub project_name: String,
+    pub status: SessionStatus,
+    /// Whether the session started that day (it counts in `sessions`).
+    pub started: bool,
+    pub delivered_cards: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDayDetail {
+    pub day: ActivityDay,
+    pub sessions: Vec<ActivityDaySession>,
+}
+
+// ─── SESSION COMPARISON (FTR-COMPARE) ───────────────────────────────────────
+
+/// One agent of a flow as it was resolved when the session launched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentSettingsSnapshot {
+    pub node_id: NodeId,
+    /// The agent's name as shown.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent's instructions after this session's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// What a session's agents and flow were set to at launch. Written once, never changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionSettingsSnapshot {
+    pub agents: Vec<AgentSettingsSnapshot>,
+    /// The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version).
+    pub flow_settings: BTreeMap<String, String>,
+    #[specta(type = specta_typescript::Number)]
+    pub taken_at_utc_ms: i64,
+}
+
+/// A setting that was not the same in the two sessions; `None` when a side had none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SettingDifference {
+    /// Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`.
+    pub key: String,
+    /// Words for the setting: "Reviewer · Model", "Max rounds".
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+/// One side of a comparison: the session's totals.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CompareSessionSide {
+    pub session_id: SessionId,
+    pub title: String,
+    pub status: SessionStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    pub turns: u32,
+    pub cards_done: u32,
+}
+
+/// A turn on one side of a comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CompareTurnSide {
+    pub turn_id: TurnId,
+    pub title: String,
+    pub status: TurnStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The summaries of the turn's verdict outputs, in order.
+    pub verdicts: Vec<String>,
+    /// `label: summary` of the turn's other outputs, in order.
+    pub outputs: Vec<String>,
+}
+
+/// The same turn of the flow in both sessions, side by side; a side is missing when that
+/// session never reached it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ComparedTurn {
+    /// The step (or the title, without one) and round the two sides were matched on.
+    pub key: String,
+    pub round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<CompareTurnSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<CompareTurnSide>,
+    /// Status, verdicts or outputs differ, or a side is missing.
+    pub differs: bool,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCompareResponse {
+    pub flow_id: FlowId,
+    pub left: CompareSessionSide,
+    pub right: CompareSessionSide,
+    pub setting_differences: Vec<SettingDifference>,
+    pub turns: Vec<ComparedTurn>,
+    /// A session kept no settings snapshot (it launched before snapshots existed), so the
+    /// settings cannot be told apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings_unknown: bool,
+}
+
 /// A part of the shareable report that the person may leave out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -1198,6 +1376,10 @@ pub struct Session {
     /// snapshots existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_snapshot: Option<SessionLaunchSnapshot>,
+    /// The agents' prompts, models and efforts and the flow's settings as they were resolved at
+    /// launch, kept so two sessions of a flow can be compared after later edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_snapshot: Option<SessionSettingsSnapshot>,
     /// Why the session is `Pausing` or `Paused`; cleared when it resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,

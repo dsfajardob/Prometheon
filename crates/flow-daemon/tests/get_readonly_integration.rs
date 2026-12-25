@@ -665,6 +665,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/dashboard",
+            format!("/api/projects/{}/dashboard", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/csv",
+            format!("/api/projects/{}/dashboard/csv", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/tiles",
+            format!("/api/projects/{}/dashboard/tiles", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/folders",
             format!("/api/projects/{}/folders", project.id),
             StatusCode::OK,
@@ -926,9 +941,39 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/dashboard/home-strip",
+            "/api/dashboard/home-strip".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar",
+            "/api/activity/calendar?months=3".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/watch/active",
+            "/api/watch/active".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar/{day_iso}",
+            format!(
+                "/api/activity/calendar/{}",
+                flow_engine::activity_calendar::day_iso(
+                    flow_contracts::now_utc_ms().div_euclid(86_400_000)
+                )
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/summary",
             format!("/api/sessions/{}/summary", session.id),
             StatusCode::OK,
+        ),
+        (
+            "/api/sessions/compare",
+            format!("/api/sessions/compare?left={0}&right={0}", session.id),
+            StatusCode::BAD_REQUEST,
         ),
         (
             "/api/sessions/{id}/turn-line",

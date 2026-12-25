@@ -142,6 +142,7 @@ pub fn sessions_router() -> Router<AppState> {
                 .merge(post(create_session).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT))),
         )
         .route("/sessions/preflight", post(preflight_session))
+        .route("/sessions/compare", get(compare_two_sessions))
         .route(
             "/sessions/{id}",
             get(get_session)
@@ -1540,7 +1541,7 @@ async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    create_session_as(state, req, None).await
+    Box::pin(create_session_as(state, req, None)).await
 }
 
 /// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
@@ -1817,6 +1818,15 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    let delivery_policy = req.delivery_policy.unwrap_or_default();
+    let commit_author_mode = req.commit_author_mode.unwrap_or_default();
+    let settings_snapshot = match &launch_snapshot {
+        Some(snap) => {
+            let choices = (&delivery_policy, &commit_author_mode);
+            launch_settings(&state, &store, &project_id, snap, choices).await?
+        }
+        None => None,
+    };
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
     // specification step skipped, Auto takes the size the specification names (Medium when it
     // names none): a pinned one's first document, else a brief that is the specification.
@@ -1870,8 +1880,8 @@ pub(crate) async fn create_session_as(
         yolo_enabled: req.yolo_enabled && yolo_in_force(&yolo).is_some(),
         delivered_round: 0,
         current_round: 1,
-        delivery_policy: req.delivery_policy.unwrap_or_default(),
-        commit_author_mode: req.commit_author_mode.unwrap_or_default(),
+        delivery_policy,
+        commit_author_mode,
         active_turn_id: None,
         linked_run_id: None,
         spec_id: pinned_spec_id,
@@ -1880,6 +1890,7 @@ pub(crate) async fn create_session_as(
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
         launch_snapshot,
+        settings_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
@@ -1973,6 +1984,62 @@ pub(crate) async fn create_session_as(
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Each agent's prompt, model and effort and the flow's settings as this launch resolves them,
+/// kept on the session so it can be compared after later edits (COMPARE-02).
+/// The session's settings snapshot, by the run path's own resolution
+/// ([`flow_engine::session_compare::settings_snapshot`]).
+async fn launch_settings(
+    state: &AppState,
+    store: &WorkspaceStore,
+    project_id: &ProjectId,
+    launch: &SessionLaunchSnapshot,
+    (delivery, commit_author): (
+        &flow_contracts::DeliveryPolicy,
+        &flow_contracts::CommitAuthorMode,
+    ),
+) -> Result<Option<flow_contracts::SessionSettingsSnapshot>, Spec002ApiError> {
+    let mut agents = state.db.list_agents().await?;
+    agents.extend(store.db().list_project_agents(project_id).await?);
+    let bindings = store.db().get_project_flow_bindings(project_id).await?;
+    let choices = flow_engine::session_compare::LaunchChoices {
+        delivery,
+        commit_author,
+        bindings: &bindings,
+    };
+    Ok(flow_engine::session_compare::settings_snapshot(
+        launch, &agents, &choices,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareQuery {
+    left: String,
+    right: String,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow side by side; sessions of
+/// different flows (or without one) answer 400.
+async fn compare_two_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Json<flow_contracts::SessionCompareResponse>, Spec002ApiError> {
+    let mut found = Vec::with_capacity(2);
+    for id in [query.left, query.right] {
+        let sid = SessionId::new(id);
+        let (_, session) = find_session_store(&state, &sid, false)
+            .await?
+            .into_write_result(format!("Session '{sid}' not found"))?;
+        found.push(session);
+    }
+    let (Some(left), Some(right)) = (found.first(), found.get(1)) else {
+        return Err(Spec002ApiError::bad_request("Two sessions are needed."));
+    };
+    flow_engine::session_compare::compare_sessions(left, right)
+        .map(Json)
+        .map_err(|refusal| Spec002ApiError::bad_request(refusal.message()))
 }
 
 async fn get_session(
