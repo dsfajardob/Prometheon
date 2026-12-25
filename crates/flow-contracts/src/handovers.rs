@@ -235,13 +235,14 @@ mod tests {
     #[test]
     fn a_flow_without_an_interface_writes_none_and_one_with_it_keeps_it_on_the_graph() -> TestResult
     {
-        // Every shipped flow reads and writes as before: no `interface` key appears.
+        // Every shipped flow reads and writes as before: a flow without one gains no `interface`.
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../definitions/flows");
         for entry in std::fs::read_dir(dir)? {
-            let file: FlowConfigFile =
-                serde_json::from_str(&std::fs::read_to_string(entry?.path())?)?;
-            assert!(file.interface.is_none());
-            assert!(serde_json::to_value(&file)?.get("interface").is_none());
+            let raw: Value = serde_json::from_str(&std::fs::read_to_string(entry?.path())?)?;
+            let file: FlowConfigFile = serde_json::from_value(raw.clone())?;
+            assert_eq!(file.interface.is_some(), raw.get("interface").is_some());
+            let written = serde_json::to_value(&file)?;
+            assert_eq!(written.get("interface").is_some(), file.interface.is_some());
         }
         assert_eq!(crate::FLOW_FILE_SCHEMA_VERSION, 1);
         // Only takes: the empty returns are left out.
