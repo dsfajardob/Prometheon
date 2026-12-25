@@ -29,13 +29,20 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AssetCatalogRecord, AssetMadeBy, Blake3Hash, CliProviderDetector, EdgeKind, FlowEdge,
+    AssetCatalogRecord, AssetDetailResponse, AssetDiffPair, AssetKind, AssetMadeBy, AssetStore,
+    AssetUsedBy, Blake3Hash, CardId, CliProviderDetector, EdgeKind, EventStore, FlowEdge,
     FlowGraph, FlowId, FlowNode, GateKind, HarnessDetection, HarnessId, LoginState,
-    MediaCommentAnchor, NodeId, NodeKind, NodePosition, OpenGate, OutputKind, PortId,
-    ReviewComment, ReviewCommentState, SelectCandidateResponse, Session, SessionAssetsResponse,
-    SessionCard, SessionId, card_branch_name, default_ports_for_kind, ports,
+    MediaCommentAnchor, NewEvent, NodeId, NodeKind, NodePosition, OpenGate, OutputKind, PortId,
+    ProjectId, REPORT_INLINE_ASSET_MAX_BYTES, ReviewComment, ReviewCommentState, RunId,
+    SVG_DIFF_TEXT_MAX_BYTES, SelectCandidateResponse, Session, SessionAssetsResponse, SessionCard,
+    SessionEvent, SessionId, SessionReportAssetManifest, TurnId, card_branch_name,
+    default_ports_for_kind, ports, session_branch_name,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+    start_daemon_with_detector,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -524,6 +531,223 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
             .any(|p| p.contains("MEDIA-03B-PIN: brighten emblem"));
         assert!(prompt_hit, "expected open ImagePoint comment in rerun CLI prompt");
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+#[tokio::test]
+async fn readonly_diff_pair_report_manifest_used_by_tree_and_range_content() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, data) = (root.join("ws"), root.join("data"));
+    std::fs::create_dir_all(ws.join("art"))?;
+    let png_v0: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRv000";
+    let png_v1: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRv111";
+    let png_v2: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRv222";
+    let svg_v0 = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>";
+    let svg_big = format!("<svg>{}</svg>", "a".repeat(70 * 1024));
+    let mut big_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    big_png.resize(usize::try_from(REPORT_INLINE_ASSET_MAX_BYTES)? + 1, 0x5A);
+    let ogg: Vec<u8> = (0_u8..32)
+        .map(|i| if i < 4 { b"OggS"[usize::from(i)] } else { i })
+        .collect();
+    let mp4: Vec<u8> = (0_u8..32)
+        .map(|i| {
+            if (4..8).contains(&i) {
+                b"ftyp"[usize::from(i - 4)]
+            } else {
+                i
+            }
+        })
+        .collect();
+
+    git_out(&ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("art/base.png"), png_v0)?;
+    std::fs::write(ws.join("art/base.svg"), svg_v0)?;
+    git_out(&ws, &["add", "-A"])?;
+    git_out(&ws, &["commit", "-q", "--no-verify", "-m", "base"])?;
+    let base_sha = String::from_utf8_lossy(&git_out(&ws, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_owned();
+
+    let d = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: data,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+
+    let outcome: TestResult = async {
+        let proj = send(&d, Method::POST, "/api/projects", json!({ "name": "M", "description": "", "root_path": ws })).await?;
+        let pid = proj["id"].as_str().ok_or("no pid")?.to_owned();
+        let fid = proj["linked_folders"][0]["id"].as_str().ok_or("no fid")?.to_owned();
+        let mk_ses = |title: &str| {
+            let (pid, title, d) = (pid.clone(), title.to_owned(), &d);
+            async move {
+                let s = send(
+                    d,
+                    Method::POST,
+                    "/api/sessions",
+                    json!({ "project_id": pid, "title": title, "brief": "b", "yolo_enabled": false, "turns": [] }),
+                )
+                .await?;
+                Ok::<SessionId, Box<dyn std::error::Error>>(SessionId::new(
+                    s["id"].as_str().ok_or("no sid")?,
+                ))
+            }
+        };
+        let (sid, child_sid, sibling_sid) = (mk_ses("Root").await?, mk_ses("Child").await?, mk_ses("Sib").await?);
+        let with_card: Session = serde_json::from_value(send(
+            &d, Method::POST, &format!("/api/sessions/{sid}/cards"),
+            json!({ "code": "A", "title": "Card A", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [] }),
+        ).await?)?;
+        let card_a = with_card.cards.first().ok_or("no card")?.clone();
+
+        let sb = session_branch_name(&sid);
+        let cb = card_branch_name(&sid, &card_a.code).ok_or("no card branch")?;
+        git_out(&ws, &["branch", &sb, &base_sha])?;
+        git_out(&ws, &["checkout", "-q", "-b", &cb, &sb])?;
+        std::fs::write(ws.join("art/base.png"), png_v1)?;
+        std::fs::write(ws.join("art/base.svg"), &svg_big)?;
+        std::fs::write(ws.join("art/added.png"), png_v2)?;
+        std::fs::write(ws.join("art/gone.png"), png_v0)?;
+        git_out(&ws, &["add", "-A"])?;
+        git_out(&ws, &["commit", "-q", "--no-verify", "-m", "card work"])?;
+        git_out(&ws, &["rm", "-q", "art/gone.png"])?;
+        git_out(&ws, &["commit", "-q", "--no-verify", "-m", "remove gone"])?;
+        git_out(&ws, &["checkout", "-q", "main"])?;
+
+        let store = d.state().workspaces.open(&ws).await?;
+        let put = |bytes: &[u8], name: &str, kind: AssetKind, mime: &str| {
+            let store = store.clone();
+            let (bytes, name, mime) = (bytes.to_vec(), name.to_owned(), mime.to_owned());
+            async move { store.asset_store().put_bytes(&bytes, &name, kind, &mime, &NodeId::new("w")).await }
+        };
+        let keep_one = |s: &SessionId, card: Option<&CardId>, turn: Option<&str>, path: &str, h: flow_contracts::AssetHandle| {
+            let store = store.clone();
+            let run = CollectedNodeRun {
+                session_id: Some(s.clone()), turn_id: turn.map(TurnId::new), card_id: card.cloned(),
+                run_id: RunId::new("run_1"), node_id: NodeId::new("w"), iteration: 1,
+                invocation_id: None, agent_id: None, folder_id: Some(fid.clone()),
+            };
+            let f = CollectedFile { relative_path: path.to_owned(), file: h, measures: None, scene: None, description: None, made_by: AssetMadeBy::NotReported, in_lfs: false };
+            async move { Ok::<AssetCatalogRecord, Box<dyn std::error::Error>>(store.db().keep_collected_assets(&run, vec![f]).await?.remove(0)) }
+        };
+
+        let added_v1 = keep_one(&sid, Some(&card_a.id), Some("trn_1"), "art/added.png", put(png_v1, "added.png", AssetKind::Image, "image/png").await?).await?;
+        let added_v2 = keep_one(&sid, Some(&card_a.id), Some("trn_1"), "art/added.png", put(png_v2, "added.png", AssetKind::Image, "image/png").await?).await?;
+        let mod_base = keep_one(&sid, Some(&card_a.id), None, "art/base.png", put(png_v1, "base.png", AssetKind::Image, "image/png").await?).await?;
+        let mod_svg = keep_one(&sid, Some(&card_a.id), None, "art/base.svg", put(svg_big.as_bytes(), "base.svg", AssetKind::Image, "image/svg+xml").await?).await?;
+        let gone = keep_one(&sid, Some(&card_a.id), None, "art/gone.png", put(png_v0, "gone.png", AssetKind::Image, "image/png").await?).await?;
+        let big_rec = keep_one(&sid, None, None, "art/big.png", put(&big_png, "big.png", AssetKind::Image, "image/png").await?).await?;
+        let ogg_rec = keep_one(&sid, None, None, "art/sfx.ogg", put(&ogg, "sfx.ogg", AssetKind::Audio, "audio/ogg").await?).await?;
+        let mp4_rec = keep_one(&sid, None, None, "art/clip.mp4", put(&mp4, "clip.mp4", AssetKind::Video, "video/mp4").await?).await?;
+        let html_rec = keep_one(&sid, None, None, "art/page.html", put(b"<script>x</script>", "page.html", AssetKind::Text, "text/html").await?).await?;
+        let child_rec = keep_one(&child_sid, None, None, "art/child.png", put(png_v0, "child.png", AssetKind::Image, "image/png").await?).await?;
+        let sibling_rec = keep_one(&sibling_sid, None, None, "art/sib.png", put(png_v0, "sib.png", AssetKind::Image, "image/png").await?).await?;
+
+        // Link child_sid under sid via durable event tree + pin comment + art-direction reference.
+        store.db().event_store().append(
+            NewEvent::session(child_sid.clone(), None, SessionEvent::RoundStarted { round: 1 })
+                .with_top_session(sid.clone())
+                .with_session_path(vec![sid.clone(), child_sid.clone()]),
+        ).await?;
+        send(&d, Method::POST, &format!("/api/sessions/{sid}/cards/{}/comments", card_a.id), json!({
+            "folder_id": fid, "commit_sha": base_sha, "path": "art/added.png", "side": "New",
+            "start_line": 0, "end_line": 0, "line_text": "", "body": "Pin",
+            "asset_id": added_v2.id, "media_anchor": { "kind": "image_point", "x_norm": 0.5, "y_norm": 0.5 }
+        })).await?;
+        sqlx::query("UPDATE workspace_project SET settings_json = ?1 WHERE singleton = 1")
+            .bind(json!({ "art_direction": { "references": [{ "hash": added_v2.file.hash }] } }).to_string())
+            .execute(store.db().pool()).await?;
+
+        // AC 1: diff-pair resolves Added, Modified (catalog & base commit), bounded SVG, Removed.
+        let diff_of = |aid: &str| {
+            let (d, uri) = (&d, format!("/api/sessions/{sid}/assets/{aid}/diff-pair"));
+            async move {
+                let v = send(d, Method::GET, &uri, Value::Null).await?;
+                Ok::<AssetDiffPair, Box<dyn std::error::Error>>(serde_json::from_value(v)?)
+            }
+        };
+        assert!(matches!(diff_of(added_v1.id.as_str()).await?, AssetDiffPair::Added { after } if after.asset_id == Some(added_v1.id.clone()) && after.svg_text.is_none()));
+        assert!(matches!(diff_of(added_v2.id.as_str()).await?, AssetDiffPair::Modified { before, after } if before.asset_id == Some(added_v1.id.clone()) && after.asset_id == Some(added_v2.id.clone()) && before.svg_text.is_none()));
+        assert!(matches!(diff_of(mod_base.id.as_str()).await?, AssetDiffPair::Modified { before, after } if before.asset_id.is_none() && before.commit_sha.as_deref() == Some(base_sha.as_str()) && before.mime == "image/png" && after.asset_id == Some(mod_base.id.clone())));
+        match diff_of(mod_svg.id.as_str()).await? {
+            AssetDiffPair::Modified { before, after } => {
+                assert_eq!((before.commit_sha.as_deref(), before.svg_text.as_deref()), (Some(base_sha.as_str()), Some(svg_v0)));
+                let after_svg = after.svg_text.as_deref().ok_or("missing after svg_text")?;
+                assert!(after_svg.starts_with("<svg>") && after_svg.len() == usize::try_from(SVG_DIFF_TEXT_MAX_BYTES)?);
+            }
+            other @ (AssetDiffPair::Added { .. } | AssetDiffPair::Removed { .. }) => {
+                return Err(format!("expected Modified SVG, got {other:?}").into());
+            }
+        }
+        assert!(matches!(diff_of(gone.id.as_str()).await?, AssetDiffPair::Removed { before } if before.asset_id == Some(gone.id.clone())));
+        assert_eq!(send_raw(&d, Method::GET, &format!("/api/sessions/{sid}/assets/{}/diff-pair", sibling_rec.id), Value::Null).await?.0, StatusCode::NOT_FOUND);
+
+        // AC 2: report-manifest embeds only <=200 KiB passive rasters.
+        let manifest: SessionReportAssetManifest = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}/assets/report-manifest"), Value::Null).await?,
+        )?;
+        assert!(!manifest.truncated);
+        for (aid, want_inlined) in [
+            (&added_v2.id, true), (&big_rec.id, false), (&mod_svg.id, false),
+            (&ogg_rec.id, false), (&mp4_rec.id, false), (&html_rec.id, false),
+        ] {
+            let e = manifest.entries.iter().find(|e| &e.asset_id == aid).ok_or("missing manifest entry")?;
+            assert_eq!((e.inline_base64.is_some(), e.omitted_large_binary), (want_inlined, !want_inlined), "{aid}");
+        }
+
+        // AC 3: used_by (Card, Turn, ArtDirectionReference) + Range 206 for audio/video + attachment for SVG/HTML.
+        let detail: AssetDetailResponse = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}/assets/{}", added_v2.id), Value::Null).await?,
+        )?;
+        let used = detail.used_by.unwrap_or_default();
+        assert!(used.contains(&AssetUsedBy::Card { card_id: card_a.id.clone() }));
+        assert!(used.contains(&AssetUsedBy::Turn { turn_id: TurnId::new("trn_1") }));
+        assert!(used.contains(&AssetUsedBy::ArtDirectionReference { project_id: ProjectId::new(&pid) }));
+
+        for (aid, range, mime, expected) in [
+            (&ogg_rec.id, "bytes=4-11", "audio/ogg", &ogg[4..=11]),
+            (&mp4_rec.id, "bytes=0-7", "video/mp4", &mp4[0..=7]),
+        ] {
+            let req = Request::builder().method(Method::GET)
+                .uri(format!("/api/sessions/{sid}/assets/{aid}/content"))
+                .header(header::HOST, d.addr().to_string()).header(header::ORIGIN, d.origin())
+                .header(header::RANGE, range).body(Body::empty())?;
+            let resp = d.router().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT, "{mime}");
+            assert_eq!(resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some(mime));
+            assert_eq!(resp.headers().get(header::ACCEPT_RANGES).and_then(|v| v.to_str().ok()), Some("bytes"));
+            assert!(resp.headers().get(header::CONTENT_RANGE).is_some());
+            assert!(resp.headers().get(header::CONTENT_DISPOSITION).is_none());
+            assert_eq!(&to_bytes(resp.into_body(), 1 << 20).await?[..], expected);
+        }
+        for aid in [&mod_svg.id, &html_rec.id] {
+            let req = Request::builder().method(Method::GET)
+                .uri(format!("/api/sessions/{sid}/assets/{aid}/content"))
+                .header(header::HOST, d.addr().to_string()).header(header::ORIGIN, d.origin())
+                .body(Body::empty())?;
+            let resp = d.router().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let disp = resp.headers().get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).unwrap_or("");
+            assert!(disp.starts_with("attachment;"), "{aid}: {disp}");
+        }
+
+        // AC 4: ?tree=true includes child-session assets while omitting unrelated sibling sessions.
+        let own: SessionAssetsResponse = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}/assets"), Value::Null).await?,
+        )?;
+        let tree: SessionAssetsResponse = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}/assets?tree=true"), Value::Null).await?,
+        )?;
+        assert!(!own.assets.iter().any(|a| a.id == child_rec.id || a.id == sibling_rec.id));
+        assert!(tree.assets.iter().any(|a| a.id == child_rec.id));
+        assert!(!tree.assets.iter().any(|a| a.id == sibling_rec.id));
         Ok(())
     }
     .await;
