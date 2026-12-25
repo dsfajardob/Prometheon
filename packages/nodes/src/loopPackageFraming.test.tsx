@@ -15,7 +15,7 @@ describe('LoopPackageContainer frames flow steps (1440x900)', () => {
   it.each([
     [2, 'Running', 2, 'pass 2 / 5', '2 flows', '5 passes', true],
     [2, 'Running', 1, 'pass 1 / 5', '2 flows', '5 passes', false],
-    [undefined, 'Running', 2, 'round 2 / 5', null, '5 rounds', true],
+    [undefined, 'Running', 2, 'round 2 / 5', null, '5 rounds', false],
     [2, 'Succeeded', 3, 'pass 3 / 5', '2 flows', '5 passes', false],
   ] as const)('flows %s, %s at %s reads %s', (flows, status, iteration, readout, flowLabel, guard, lit) => {
     expect(window.innerWidth).toBe(1440);

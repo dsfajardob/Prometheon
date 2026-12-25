@@ -25,6 +25,8 @@ import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
+import { HandoverDrawerHost, handoverChipsByTurn, useSessionHandovers } from './ChildHandoversSection';
+import type { HandoverChip } from './ChildHandoversSection';
 import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -288,6 +290,9 @@ export type GraphTurnNodeData = {
   readonly onJumpToConsultTarget?:
     | ((fromTurnId: TurnId, targetName: string) => void)
     | undefined;
+  /** What the flow steps of this turn handed back (the newest each); a chip opens it. */
+  readonly handovers?: readonly HandoverChip[] | undefined;
+  readonly onOpenHandover?: ((childSessionId: SessionId) => void) | undefined;
 };
 
 export type GraphTerminalFlowNode = Node<
@@ -1129,6 +1134,25 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         )}
 
+        {data.handovers !== undefined && data.handovers.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1">
+            {data.handovers.map((chip) => (
+              <button
+                key={chip.childSessionId}
+                type="button"
+                data-testid={`graph-handover-chip-${chip.childSessionId}`}
+                title={`What ${chip.label} handed back`}
+                onClick={(e) => { e.stopPropagation(); data.onOpenHandover?.(chip.childSessionId); }}
+                className="nodrag inline-flex h-5 max-w-full cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span aria-hidden="true">⇢</span>
+                <span className="truncate">{`Handover · ${chip.label}`}</span>
+                {chip.status === 'stopped' ? <span className="text-status-warning">stopped</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         <Handle
           type="source"
           position={Position.Right}
@@ -1851,6 +1875,7 @@ function SessionGraphCanvasInner(props: {
   readonly onHeatModeChange: (mode: HeatMode) => void;
   readonly showTalkLines: boolean;
   readonly onToggleTalkLines: () => void;
+  readonly onEdgeClick?: ((edgeId: string) => void) | undefined;
 }): ReactElement {
   const {
     topology,
@@ -1862,6 +1887,7 @@ function SessionGraphCanvasInner(props: {
     onHeatModeChange,
     showTalkLines,
     onToggleTalkLines,
+    onEdgeClick,
   } = props;
   const { resolvedTheme } = useTheme();
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
@@ -2146,6 +2172,7 @@ function SessionGraphCanvasInner(props: {
           nodeTypes={GRAPH_NODE_TYPES}
           onNodesChange={handleNodesChange}
           onMove={handleViewportMove}
+          onEdgeClick={(_event, edge) => { onEdgeClick?.(edge.id); }}
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
@@ -2166,6 +2193,16 @@ function SessionGraphCanvasInner(props: {
       </div>
     </div>
   );
+}
+
+/** The step arrow leaving each turn whose flow step handed back, with the child it opens (the turn's newest). */
+export function handoverExitEdges(topology: GraphTopology, chips: ReadonlyMap<TurnId, readonly HandoverChip[]>): ReadonlyMap<string, SessionId> {
+  const out = new Map<string, SessionId>();
+  for (const edge of topology.edges) {
+    const last = edge.sourceHandle === 'out' && edge.source.startsWith('graph-turn-') ? chips.get(edge.source.slice('graph-turn-'.length))?.at(-1) : undefined;
+    if (last !== undefined) out.set(edge.id, last.childSessionId);
+  }
+  return out;
 }
 
 export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
@@ -2362,6 +2399,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     ],
   );
 
+  const handovers = useSessionHandovers(session, false);
+  const [openHandoverId, setOpenHandoverId] = useState<SessionId | null>(null);
+  const handoverChips = useMemo(() => handoverChipsByTurn(session, handovers.byChild), [session, handovers.byChild]);
+  const exitEdges = useMemo(() => handoverExitEdges(topology, handoverChips), [topology, handoverChips]);
+  const shownTopology = useMemo<GraphTopology>(() => handoverChips.size === 0 ? topology : {
+    nodes: topology.nodes.map((n) => {
+      const chips = n.type === 'graph-turn' ? handoverChips.get(n.data.turn.id) : undefined;
+      return n.type === 'graph-turn' && chips !== undefined ? { ...n, data: { ...n.data, handovers: chips, onOpenHandover: setOpenHandoverId } } : n;
+    }),
+    edges: topology.edges.map((e) => (exitEdges.has(e.id) ? { ...e, className: 'cursor-pointer', interactionWidth: 18, ariaLabel: 'Open the handover' } : e)),
+  }, [topology, handoverChips, exitEdges]);
+
   const selectedTurnNode = inspectedTurn === null ? null : topology.nodes.find((n): n is GraphTurnFlowNode => n.type === 'graph-turn' && n.data.turn.id === inspectedTurn.id) ?? null;
   const selectedAgentInfo = resolvedSelectedAgent === null ? undefined : selectedTurnNode?.data.agentConsults?.[resolveTurnAgentKey(resolvedSelectedAgent)];
 
@@ -2500,7 +2549,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {viewMode === 'graph' ? (
         <ReactFlowProvider>
           <SessionGraphCanvasInner
-            topology={topology}
+            topology={shownTopology}
+            onEdgeClick={(edgeId) => { const childId = exitEdges.get(edgeId); if (childId !== undefined) setOpenHandoverId(childId); }}
             turns={session.turns}
             followActive={followActive}
             focusTarget={focusTarget}
@@ -2829,6 +2879,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {openHandoverId !== null ? (
+        <HandoverDrawerHost session={session} handovers={handovers} childId={openHandoverId} onClose={() => { setOpenHandoverId(null); }} />
       ) : null}
     </div>
   );
