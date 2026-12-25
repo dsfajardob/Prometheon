@@ -4,7 +4,8 @@
 //! from a top flow down: no flow inside itself, at most [`MAX_CHILD_DEPTH`] levels, at most
 //! `MAX_TREE_FLOWS` different flows, every flow found and able to return what its step needs.
 //! [`subflow_node_problems`] holds the rules of a flow step inside its own graph, which
-//! `validate_flow_diagnostics` reports.
+//! `validate_flow_diagnostics` reports: what it hands its flow names a node of its own step or of
+//! an earlier one, also when the graph is one step's slice of a session flow.
 //!
 //! Pure functions over immutable data: the caller hands every flow a tree may name through a
 //! lookup. Each `(flow, pinned version)` of a tree is read once, so a circle the lookup hides or
@@ -16,11 +17,12 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, FLOW_RETURNS_MAX, FlowConfigFile, FlowGraph,
-    FlowId, FlowInterfaceDef, FlowNode, FlowSubFlowBindingDef, MAX_CHILD_DEPTH, MAX_GIVEN_BINDINGS,
-    MAX_TREE_FLOWS, NodeId, NodeKind, OutputContract, OutputKind, RESERVED_HANDOVER_FIELDS,
-    SUBFLOW_GIVEN_VALUE_MAX_BYTES, SUBFLOW_INPUT_TEMPLATE_MAX_CHARS, StepId, SubFlowGiven,
-    SubFlowGivenValue, ValidationDiagnostic, ValidationSeverity, projects_agents::DataFieldDef,
+    AgentId, AgentProfile, CONTEXT_NAME_MAX_CHARS, ContextRef, FLOW_RETURNS_MAX, FlowConfigFile,
+    FlowGraph, FlowId, FlowInterfaceDef, FlowNode, FlowSubFlowBindingDef, MAX_CHILD_DEPTH,
+    MAX_GIVEN_BINDINGS, MAX_TREE_FLOWS, NodeId, NodeKind, OutputContract, OutputKind,
+    RESERVED_HANDOVER_FIELDS, SUBFLOW_GIVEN_VALUE_MAX_BYTES, SUBFLOW_INPUT_TEMPLATE_MAX_CHARS,
+    StepId, SubFlowGiven, SubFlowGivenValue, ValidationDiagnostic, ValidationSeverity,
+    projects_agents::DataFieldDef,
 };
 
 use crate::{
@@ -364,14 +366,54 @@ pub fn interface_problems(
     found
 }
 
+/// What one flow step may read: the names `contracts` and `takes` allow ([`ref_problem`]), of
+/// the nodes of `flow` that run in `own`, its step, or in an earlier one (`ranks`).
+struct Reads<'a> {
+    contracts: &'a BTreeMap<NodeId, OutputContract>,
+    takes: &'a [DataFieldDef],
+    flow: &'a FlowGraph,
+    ranks: &'a BTreeMap<&'a StepId, (u32, usize)>,
+    own: Option<&'a StepId>,
+}
+
+impl Reads<'_> {
+    /// Why the name `text` cannot be read here, if it cannot: it is no name, it points at
+    /// nothing, or at a node of a later step, which has returned nothing yet.
+    fn problem(&self, text: &str) -> Option<String> {
+        if let Some(problem) = ref_problem(text, self.contracts, self.takes) {
+            return Some(context_ref_problem_text(&problem, text));
+        }
+        let Ok(ContextRef::Node { node_id, .. }) = parse_context_ref(text) else {
+            return None;
+        };
+        let node = self.flow.nodes.iter().find(|n| n.id == node_id)?;
+        let theirs = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())?;
+        let (at, mine) = (self.ranks.get(theirs)?, self.ranks.get(self.own?)?);
+        let steps = self.flow.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+        let step = steps
+            .iter()
+            .find(|s| &s.id == theirs)
+            .filter(|_| at > mine)?;
+        Some(format!(
+            "'{}' runs in a later step, '{}', so it has returned nothing yet",
+            shown(node_id.as_str()),
+            named(&step.title, step.id.as_str())
+        ))
+    }
+}
+
+/// Where each step of `graph` runs: by `order_index`, among equals in the order of the file.
+fn step_ranks(graph: &FlowGraph) -> BTreeMap<&StepId, (u32, usize)> {
+    let steps = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+    (steps.iter().enumerate())
+        .map(|(at, s)| (&s.id, (s.order_index, at)))
+        .collect()
+}
+
 /// What is wrong with the values a flow step hands its flow, each sentence after the step's
 /// name: too many, a name the flow cannot read or names twice, a text too long, or a name of
-/// the flow context that cannot be read, points at nothing or is a value the flow does not take.
-fn given_problems(
-    given: &[SubFlowGiven],
-    contracts: &BTreeMap<NodeId, OutputContract>,
-    takes: &[DataFieldDef],
-) -> Vec<String> {
+/// the flow context that cannot be read where the step runs ([`Reads::problem`]).
+fn given_problems(given: &[SubFlowGiven], reads: &Reads<'_>) -> Vec<String> {
     if given.len() > MAX_GIVEN_BINDINGS {
         let n = given.len();
         return vec![format!(
@@ -396,8 +438,7 @@ fn given_problems(
             }
             SubFlowGivenValue::Text { .. } => {}
             SubFlowGivenValue::Context { source } => {
-                if let Some(problem) = ref_problem(source, contracts, takes) {
-                    let text = context_ref_problem_text(&problem, source);
+                if let Some(text) = reads.problem(source) {
                     found.push(format!("hands '{name}': {text}."));
                 }
             }
@@ -410,17 +451,25 @@ fn given_problems(
 /// inside it (`step_disallows_subflow`), the text it hands its flow is at most
 /// [`SUBFLOW_INPUT_TEMPLATE_MAX_CHARS`] characters (`subflow_input_too_long`) with each `{name}`
 /// readable (`subflow_input_ref_invalid`) and the values it hands its flow can be read
-/// (`subflow_given_invalid`); then [`interface_problems`]. `disabled` says which nodes are off.
+/// (`subflow_given_invalid`); then [`interface_problems`]. A name reads a node of `flow`, the
+/// whole flow `graph` is a step of (`graph` itself for a whole flow), that runs in the flow
+/// step's own step or an earlier one. `disabled` says which nodes are off.
 #[must_use]
 pub fn subflow_node_problems(
     graph: &FlowGraph,
+    flow: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     disabled: &dyn Fn(&FlowNode) -> bool,
 ) -> Vec<ValidationDiagnostic> {
     let steps = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
     let interface = graph.ui_meta.as_ref().and_then(|m| m.interface.as_deref());
     let takes = interface.map_or(&[][..], |i| &i.takes);
-    let contracts = node_contracts(graph, agents, disabled);
+    // A slice's own nodes as it runs them, over the nodes of the rest of its flow.
+    let mut contracts = node_contracts(flow, agents, disabled);
+    if !std::ptr::eq(graph, flow) {
+        contracts.extend(node_contracts(graph, agents, disabled));
+    }
+    let ranks = step_ranks(flow);
     let mut found = Vec::new();
     for node in graph.nodes.iter().filter(|n| !disabled(n)) {
         let NodeKind::SubFlow {
@@ -433,6 +482,13 @@ pub fn subflow_node_problems(
         };
         let name = named(&node.label, node.id.as_str());
         let turn = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let reads = Reads {
+            contracts: &contracts,
+            takes,
+            flow,
+            ranks: &ranks,
+            own: turn,
+        };
         let mut report = |code: &str, message: String| {
             found.push(diagnostic(code, message, Some(&node.id), turn));
         };
@@ -451,15 +507,14 @@ pub fn subflow_node_problems(
             report("subflow_input_too_long", message);
         } else {
             for (_, _, text) in template_names(input_template.as_deref().unwrap_or_default()) {
-                if let Some(problem) = ref_problem(text, &contracts, takes) {
-                    let why = context_ref_problem_text(&problem, text);
+                if let Some(why) = reads.problem(text) {
                     let message = format!("'{name}' hands its flow '{{{}}}': {why}.", shown(text));
                     report("subflow_input_ref_invalid", message);
                 }
             }
         }
         let given = given_bindings.as_deref().unwrap_or(&[]);
-        for problem in given_problems(given, &contracts, takes) {
+        for problem in given_problems(given, &reads) {
             report("subflow_given_invalid", format!("'{name}' {problem}"));
         }
     }
@@ -485,7 +540,10 @@ mod tests {
     use super::*;
     use crate::{
         default_flow_engine,
-        flow_validation::{ValidationContext, validate_flow_diagnostics},
+        flow_validation::{
+            ValidationContext, validate_flow_diagnostics, validate_step_diagnostics,
+        },
+        session_engine::slice_compiler::compile_turn_slice,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -794,6 +852,56 @@ mod tests {
                 flow.flow_id
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_run_reads_the_earlier_steps_of_its_session_flow() -> TestResult {
+        let fixture: Fixture = serde_json::from_str(CASES)?;
+        let mut case = (fixture.cases.into_iter())
+            .find(|c| c.about.starts_with("a flow step reads the nodes"))
+            .ok_or("no case of a flow step reading other steps")?;
+        let own = case.flows.remove("flw_a").ok_or("no flw_a")?;
+        let flow = expand(&fixture.defaults, "flw_a", Value::Object(own))?;
+        let whole = default_flow_engine().compile_config_to_graph(&flow)?;
+        let steps = whole.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+        let step = steps
+            .iter()
+            .find(|s| s.id.as_str() == "t2")
+            .ok_or("no t2")?;
+        let slice = compile_turn_slice(&whole, step, &[], &BTreeMap::new(), None)
+            .map_err(|e| format!("{e:?}"))?
+            .graph;
+        let (agents, harnesses, installed, off) = (
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
+        let ctx = ValidationContext {
+            agents: &agents,
+            harnesses: &harnesses,
+            installed_harnesses: &installed,
+            disabled_nodes: &off,
+        };
+        let codes = &fixture.graph_codes;
+        let pick = |r: &flow_contracts::ValidateFlowResponse| {
+            found((r.errors.iter().chain(&r.warnings)).filter(|d| codes.contains(&d.code)))
+        };
+        // Alone, the step's slice holds no node of another step.
+        let alone = pick(&validate_flow_diagnostics(&slice, &ctx));
+        assert!(
+            alone
+                .iter()
+                .any(|f| f.message.contains("node 'writer' is in")),
+            "{alone:?}"
+        );
+        // Read in its session flow, it finds what the whole flow finds at launch.
+        case.graph.sort();
+        assert_eq!(
+            pick(&validate_step_diagnostics(&slice, &whole, &ctx)),
+            case.graph
+        );
         Ok(())
     }
 

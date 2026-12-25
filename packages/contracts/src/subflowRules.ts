@@ -3,7 +3,7 @@ import type {
   FlowSubFlowBindingDef, FlowTurnDef, NodeId, OutputContract, StepId, SubFlowGiven, ValidationDiagnostic,
 } from './bindings';
 import { isValidDataFieldName } from './agentProfileRules';
-import { contextRefProblemText, nodeContracts, quotedName } from './contextNames';
+import { contextRefProblemText, nodeContracts, parseContextRef, quotedName } from './contextNames';
 import {
   BROKEN_RETURN_REF, contextNameProblem, MISSING_REQUIRED_GIVEN, returnKindOk, stepBreakages, templateNames, validateFlowInterface,
 } from './handoverRules';
@@ -172,12 +172,39 @@ function utf8Bytes(text: string): number {
   return bytes;
 }
 
+/** Why a flow step cannot read the name `text` (`Reads::problem`): it is no name, points at nothing, or at a node of a later step. */
+type ReadProblem = (text: string) => string | undefined;
+
+/**
+ * What one flow step of the step `own` may read: the names `contracts` and `takes` allow, of the
+ * nodes of `graph` that run in its own step or an earlier one (by `order_index`, then the file).
+ */
+function readsOf(graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>, contracts: ReadonlyMap<NodeId, OutputContract>, takes: readonly DataFieldDef[], own: StepId | null): ReadProblem {
+  const steps = graph.ui_meta?.turns ?? [];
+  const rank = (id: StepId | null | undefined): number => steps.findIndex((s) => s.id === id);
+  const later = (a: number, b: number): boolean => {
+    const [x, y] = [steps[a], steps[b]];
+    return x !== undefined && y !== undefined && (x.order_index > y.order_index || (x.order_index === y.order_index && a > b));
+  };
+  return (text) => {
+    const problem = contextNameProblem(text, contracts, takes);
+    if (problem !== undefined) return contextRefProblemText(problem, text);
+    const parsed = parseContextRef(text);
+    if (!parsed.ok || parsed.ref.root !== 'node') return undefined;
+    const { node_id: id } = parsed.ref;
+    const theirs = rank(graph.nodes.find((n) => n.id === id)?.ui_meta?.turn_id);
+    const step = steps[theirs];
+    if (step === undefined || !later(theirs, rank(own))) return undefined;
+    return `'${shown(id)}' runs in a later step, '${named(step.title, step.id)}', so it has returned nothing yet`;
+  };
+}
+
 /**
  * What is wrong with the values a flow step hands its flow, each sentence after the step's name:
  * too many, a name the flow cannot read or names twice, a text too long, or a name of the flow
- * context that cannot be read, points at nothing or is a value the flow does not take (`takes`).
+ * context that cannot be read where the step runs (`reads`).
  */
-function givenProblems(given: readonly SubFlowGiven[], contracts: ReadonlyMap<NodeId, OutputContract>, takes: readonly DataFieldDef[]): string[] {
+function givenProblems(given: readonly SubFlowGiven[], reads: ReadProblem): string[] {
   if (given.length > MAX_GIVEN_BINDINGS) {
     return [`hands ${String(given.length)} values to its flow; at most ${String(MAX_GIVEN_BINDINGS)} are allowed.`];
   }
@@ -196,8 +223,8 @@ function givenProblems(given: readonly SubFlowGiven[], contracts: ReadonlyMap<No
         }
         break;
       case 'context': {
-        const problem = contextNameProblem(value.source, contracts, takes);
-        if (problem !== undefined) found.push(`hands '${name}': ${contextRefProblemText(problem, value.source)}.`);
+        const problem = reads(value.source);
+        if (problem !== undefined) found.push(`hands '${name}': ${problem}.`);
         break;
       }
       default:
@@ -211,8 +238,9 @@ function givenProblems(given: readonly SubFlowGiven[], contracts: ReadonlyMap<No
  * The rules of each enabled flow step of `graph` inside its own graph (`subflow_node_problems`): its
  * step allows a flow inside it (`step_disallows_subflow`), the text it hands its flow is at most
  * `SUBFLOW_INPUT_TEMPLATE_MAX_CHARS` characters (`subflow_input_too_long`) with each `{name}` readable
- * (`subflow_input_ref_invalid`) and the values it hands its flow can be read (`subflow_given_invalid`);
- * then what the flow takes and returns (`validateFlowInterface`).
+ * (`subflow_input_ref_invalid`) and the values it hands its flow can be read (`subflow_given_invalid`),
+ * each name of a node of its own step or an earlier one; then what the flow takes and returns
+ * (`validateFlowInterface`).
  */
 export function subflowNodeProblems(
   graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>,
@@ -229,17 +257,18 @@ export function subflowNodeProblems(
     const name = named(node.label, node.id);
     const turn = node.ui_meta?.turn_id ?? null;
     const report = (code: string, message: string): void => { found.push(diagnostic(code, message, node.id, turn)); };
+    const reads = readsOf(graph, contracts, takes, turn);
     const step = turn === null ? undefined : steps.find((s) => s.id === turn);
     if (step?.allow_subflow === false) report('step_disallows_subflow', `'${named(step.title, step.id)}' does not allow a flow inside it.`);
     if (template != null && Array.from(template).length > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS) {
       report('subflow_input_too_long', `The text '${name}' hands its flow is longer than ${String(SUBFLOW_INPUT_TEMPLATE_MAX_CHARS)} characters.`);
     } else {
       for (const [, , text] of templateNames(template ?? '')) {
-        const problem = contextNameProblem(text, contracts, takes);
-        if (problem !== undefined) report('subflow_input_ref_invalid', `'${name}' hands its flow '{${shown(text)}}': ${contextRefProblemText(problem, text)}.`);
+        const problem = reads(text);
+        if (problem !== undefined) report('subflow_input_ref_invalid', `'${name}' hands its flow '{${shown(text)}}': ${problem}.`);
       }
     }
-    for (const problem of givenProblems(given ?? [], contracts, takes)) report('subflow_given_invalid', `'${name}' ${problem}`);
+    for (const problem of givenProblems(given ?? [], reads)) report('subflow_given_invalid', `'${name}' ${problem}`);
   }
   const iface = graph.ui_meta?.interface;
   for (const { code, message } of iface != null ? validateFlowInterface(iface, contracts) : []) found.push({ severity: 'error', code, message });

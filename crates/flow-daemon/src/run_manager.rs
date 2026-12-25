@@ -46,6 +46,7 @@ use flow_engine::{
     resolve_agent, resolve_effective_plugins,
     session_engine::slice_compiler::ExternalTalk,
     trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
+    validate_step_diagnostics,
 };
 use flow_git_cas::{
     GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
@@ -1935,15 +1936,17 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let diag = validate_flow_diagnostics(
-                    &flow,
-                    &ValidationContext {
-                        agents: &agents_btree,
-                        harnesses: &harnesses,
-                        installed_harnesses: &installed_harnesses,
-                        disabled_nodes: &disabled_nodes,
-                    },
-                );
+                let ctx = ValidationContext {
+                    agents: &agents_btree,
+                    harnesses: &harnesses,
+                    installed_harnesses: &installed_harnesses,
+                    disabled_nodes: &disabled_nodes,
+                };
+                // A session step's slice reads the nodes of its earlier steps by name.
+                let diag = match session.as_ref().and_then(|s| s.session_flow.as_deref()) {
+                    Some(whole) => validate_step_diagnostics(&flow, whole, &ctx),
+                    None => validate_flow_diagnostics(&flow, &ctx),
+                };
                 let has_ui_meta = flow.ui_meta.is_some();
                 let raw_blocking: Vec<ValidationDiagnostic> = diag
                     .errors

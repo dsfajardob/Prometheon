@@ -56,10 +56,22 @@ pub fn validate_flow_diagnostics(
     graph: &FlowGraph,
     ctx: &ValidationContext<'_>,
 ) -> ValidateFlowResponse {
+    validate_step_diagnostics(graph, graph, ctx)
+}
+
+/// [`validate_flow_diagnostics`] of `graph`, one step of the session flow `flow` (a slice): what
+/// its flow steps hand their flows may name the nodes of `flow` that run in an earlier step.
+#[must_use]
+pub fn validate_step_diagnostics(
+    graph: &FlowGraph,
+    flow: &FlowGraph,
+    ctx: &ValidationContext<'_>,
+) -> ValidateFlowResponse {
     let turns = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
     let nodes = graph.nodes.iter().map(|n| (&n.id, n)).collect();
     let mut v = V {
         graph,
+        flow,
         ctx,
         nodes,
         turns,
@@ -101,6 +113,8 @@ pub fn validate_flow_diagnostics(
 
 struct V<'a> {
     graph: &'a FlowGraph,
+    /// The whole flow `graph` is a step of; `graph` itself for a whole flow.
+    flow: &'a FlowGraph,
     ctx: &'a ValidationContext<'a>,
     nodes: BTreeMap<&'a NodeId, &'a FlowNode>,
     turns: &'a [FlowTurnDef],
@@ -340,10 +354,12 @@ impl<'a> V<'a> {
         let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
             self.disabled(n)
         });
-        let flow_steps =
-            crate::subflow_validation::subflow_node_problems(self.graph, self.ctx.agents, &|n| {
-                self.disabled(n)
-            });
+        let flow_steps = crate::subflow_validation::subflow_node_problems(
+            self.graph,
+            self.flow,
+            self.ctx.agents,
+            &|n| self.disabled(n),
+        );
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
             .chain(named)
