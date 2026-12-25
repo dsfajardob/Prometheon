@@ -23,7 +23,12 @@ import type {
   CardId,
   CardTimelineEntry,
   CardTimelineEntryKind,
+  AdapterErrorClass,
   CardTimelineResponse,
+  DiffFileStatus,
+  SessionSummaryReport,
+  SessionSummaryResponse,
+  SummaryCardLine,
   NodeRunStatus,
   ReplayFrame,
   ReplayFrameKind,
@@ -406,6 +411,8 @@ export interface Spec003ApiClient {
   getSessionTimeline?: (sessionId: SessionId) => Promise<SessionTimelineResponse>;
   /** The session's stored events as replay frames (`GET /api/sessions/{id}/replay`); nothing runs. */
   getSessionReplay?: (sessionId: SessionId) => Promise<SessionReplayResponse>;
+  /** The session's summary from stored records, with its sanitized Markdown (`GET /api/sessions/{id}/summary`). */
+  getSessionSummary?: (sessionId: SessionId) => Promise<SessionSummaryResponse>;
   /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
   startRoundNow?: (sessionId: SessionId) => Promise<Session>;
   /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
@@ -2403,6 +2410,115 @@ function parseReplayFrame(value: unknown, field: string): ReplayFrame {
   };
 }
 
+const SUMMARY_FILE_STATUSES: Readonly<Record<DiffFileStatus, true>> = { added: true, modified: true, deleted: true, renamed: true };
+const SUMMARY_ERROR_CLASSES: Readonly<Record<AdapterErrorClass, true>> = {
+  timeout: true, rate_limit: true, model_not_found: true, local_server_unreachable: true,
+  tool_server_unreachable: true, invalid_output: true, cancelled: true, provider_not_supported: true,
+  stuck: true, internal_error: true,
+};
+
+function oneKey<T extends string>(keys: Readonly<Record<T, true>>, value: unknown, field: string): T {
+  const found = Object.keys(keys).find((k): k is T => k === value);
+  if (found === undefined) throw new Error(`${field} is not a known value`);
+  return found;
+}
+
+function listOf<T>(value: unknown, field: string, parse: (rec: Record<string, unknown>, at: string) => T): T[] {
+  return expectArray(value, field).map((item, i) => parse(expectRecord(item, `${field}[${String(i)}]`), `${field}[${String(i)}]`));
+}
+
+function parseSummaryCard(rec: Record<string, unknown>, at: string): SummaryCardLine {
+  return {
+    card_id: expectString(rec['card_id'], `${at}.card_id`),
+    code: expectString(rec['code'], `${at}.code`),
+    title: expectString(rec['title'], `${at}.title`),
+    column: parseBoardColumn(rec['column'], `${at}.column`),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/summary`. */
+export function parseSessionSummaryResponse(value: unknown, field: string = 'SessionSummaryResponse'): SessionSummaryResponse {
+  const top = expectRecord(value, field);
+  const rec = expectRecord(top['report'], `${field}.report`);
+  const at = `${field}.report`;
+  const changes = expectRecord(rec['changes'], `${at}.changes`);
+  const report: SessionSummaryReport = {
+    session_id: expectString(rec['session_id'], `${at}.session_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    brief: expectString(rec['brief'], `${at}.brief`),
+    status: parseSessionStatus(rec['status'], `${at}.status`),
+    completed_cards: listOf(rec['completed_cards'], `${at}.completed_cards`, parseSummaryCard),
+    outputs: listOf(rec['outputs'], `${at}.outputs`, (o, p) => ({
+      turn_title: expectString(o['turn_title'], `${p}.turn_title`),
+      label: expectString(o['label'], `${p}.label`),
+      kind: parseOutputKind(o['kind'], `${p}.kind`),
+      summary: expectString(o['summary'], `${p}.summary`),
+    })),
+    changes: {
+      files: listOf(changes['files'], `${at}.changes.files`, (f, p) => ({
+        path: expectString(f['path'], `${p}.path`),
+        status: oneKey(SUMMARY_FILE_STATUSES, f['status'], `${p}.status`),
+        insertions: expectNumber(f['insertions'], `${p}.insertions`),
+        deletions: expectNumber(f['deletions'], `${p}.deletions`),
+      })),
+      insertions: expectNumber(changes['insertions'], `${at}.changes.insertions`),
+      deletions: expectNumber(changes['deletions'], `${at}.changes.deletions`),
+    },
+    disagreements: listOf(rec['disagreements'], `${at}.disagreements`, (d, p) => ({
+      card_code: expectString(d['card_code'], `${p}.card_code`),
+      approved_by: expectStringArray(d['approved_by'], `${p}.approved_by`),
+      objections: listOf(d['objections'], `${p}.objections`, (o, q) => {
+        const finding = expectNullableString(o['finding'] ?? null, `${q}.finding`);
+        return { agent_label: expectString(o['agent_label'], `${q}.agent_label`), ...(finding === null ? {} : { finding }) };
+      }),
+    })),
+    send_backs: listOf(rec['send_backs'], `${at}.send_backs`, (s, p) => ({
+      card_code: expectString(s['card_code'], `${p}.card_code`),
+      round: expectNumber(s['round'], `${p}.round`),
+      note: expectString(s['note'], `${p}.note`),
+    })),
+    fallbacks: listOf(rec['fallbacks'], `${at}.fallbacks`, (m, p) => ({
+      agent_name: expectString(m['agent_name'], `${p}.agent_name`),
+      meant_harness_id: expectString(m['meant_harness_id'], `${p}.meant_harness_id`),
+      meant_model: expectString(m['meant_model'], `${p}.meant_model`),
+      harness_id: expectString(m['harness_id'], `${p}.harness_id`),
+      model: expectString(m['model'], `${p}.model`),
+      reason: oneKey(SUMMARY_ERROR_CLASSES, m['reason'], `${p}.reason`),
+    })),
+    agents: listOf(rec['agents'], `${at}.agents`, (a, p) => {
+      const cost = expectNullableNumber(a['reported_cost_usd'] ?? null, `${p}.reported_cost_usd`);
+      return {
+        agent_name: expectString(a['agent_name'], `${p}.agent_name`),
+        runs: expectNumber(a['runs'], `${p}.runs`),
+        tokens: expectNumber(a['tokens'], `${p}.tokens`),
+        duration_ms: expectNumber(a['duration_ms'], `${p}.duration_ms`),
+        ...(cost === null ? {} : { reported_cost_usd: cost }),
+      };
+    }),
+    unfinished: listOf(rec['unfinished'], `${at}.unfinished`, parseSummaryCard),
+    deliveries: listOf(rec['deliveries'], `${at}.deliveries`, (d, p) => {
+      const folder = expectNullableString(d['folder_id'] ?? null, `${p}.folder_id`);
+      return {
+        target_branch: expectString(d['target_branch'], `${p}.target_branch`),
+        ...(folder === null ? {} : { folder_id: folder }),
+        delivered_head: expectString(d['delivered_head'], `${p}.delivered_head`),
+        delivered_at_utc_ms: expectNumber(d['delivered_at_utc_ms'], `${p}.delivered_at_utc_ms`),
+        taken_back: expectBoolean(d['taken_back'], `${p}.taken_back`),
+      };
+    }),
+    images: listOf(rec['images'], `${at}.images`, (i, p) => {
+      const card = expectNullableString(i['card_id'] ?? null, `${p}.card_id`);
+      return {
+        artifact_id: expectString(i['artifact_id'], `${p}.artifact_id`),
+        name: expectString(i['name'], `${p}.name`),
+        ...(card === null ? {} : { card_id: card }),
+        mime: expectString(i['mime'], `${p}.mime`),
+      };
+    }),
+  };
+  return { report, markdown: expectString(top['markdown'], `${field}.markdown`) };
+}
+
 /** The answer to `GET /api/sessions/{id}/replay`. */
 export function parseSessionReplayResponse(value: unknown, field: string = 'SessionReplayResponse'): SessionReplayResponse {
   const rec = expectRecord(value, field);
@@ -2892,6 +3008,10 @@ export function createSpec003ApiClient(
 
     getSessionTimeline(sessionId: SessionId): Promise<SessionTimelineResponse> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/timeline`, { method: 'GET' }, (raw) => parseSessionTimelineResponse(raw));
+    },
+
+    getSessionSummary(sessionId: SessionId): Promise<SessionSummaryResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/summary`, { method: 'GET' }, (raw) => parseSessionSummaryResponse(raw));
     },
 
     getSessionReplay(sessionId: SessionId): Promise<SessionReplayResponse> {
