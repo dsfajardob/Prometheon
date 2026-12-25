@@ -11204,7 +11204,9 @@ export type UpsertProjectAgentOverridesRequest = {
 /**  What usage totals are grouped by: one SQL view each (`usage_by_<group>`). */
 export type UsageGroupBy = "agent" | 
 /**  The CLI harness (`group_by=provider` on `GET /api/usage`). */
-"harness" | "card" | "turn" | "round" | "session" | "flow";
+"harness" | "card" | "turn" | "round" | "session" | "flow" | 
+/**  What started it: a run or session, or an agent's test run (`UsageSource`). */
+"source";
 
 /**  One finished invocation's usage, as the store's `usage_records` row holds it. */
 export type UsageRecord = {
@@ -11215,6 +11217,7 @@ export type UsageRecord = {
 	agent_id: AgentId,
 	/**  The CLI harness that ran it; `None` for a custom program. */
 	harness_id?: HarnessId | null,
+	source?: UsageSource,
 	model?: string | null,
 	effort?: EffortId | null,
 	flow_id?: FlowId | null,
@@ -11266,6 +11269,13 @@ export type UsageResponse = {
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**  What started an invocation whose usage is recorded. */
+export type UsageSource = 
+/**  A flow run or a session. */
+"run" | 
+/**  An agent's test run: real tokens, no session. */
+"trial";
 
 /**
  *  One row of a `usage_by_<group>` view. A sum is `None` when no record of the group reported

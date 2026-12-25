@@ -3,7 +3,8 @@
 //! the CLI did not report is NULL ("not reported"), never 0; demo records are never summed.
 
 use flow_contracts::{
-    AgentId, ConsultCell, NodeId, ReportedTokens, RunId, SessionId, UsageGroupBy, UsageTotals,
+    AgentId, ConsultCell, InvocationRecord, NodeId, ReportedTokens, RunId, SessionId, UsageGroupBy,
+    UsageTotals,
     harness::AdapterErrorClass,
     session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
 };
@@ -43,14 +44,16 @@ pub(crate) async fn insert_record(
             harness_id, model, effort, flow_id, session_id, turn_id, card_id, round, iteration,
             parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
             started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, agent_turns,
-            tool_calls, valid_output, limit_hit, is_demo)
+            tool_calls, valid_output, limit_hit, is_demo, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT flow_id FROM runs WHERE id = ?2), ?8, ?9,
             ?10,
             (SELECT json_extract(t.value, '$.round') FROM sessions AS s,
                 json_each(s.session_json, '$.turns') AS t
              WHERE s.id = ?8 AND json_valid(s.session_json)
                 AND json_extract(t.value, '$.id') = ?9),
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0)",
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0,
+            CASE WHEN EXISTS (SELECT 1 FROM trial_runs WHERE run_id = ?2) THEN 'trial'
+                ELSE 'run' END)",
     )
     .bind(&plan.invocation_id)
     .bind(plan.run_id.as_str())
@@ -76,6 +79,37 @@ pub(crate) async fn insert_record(
     .bind(valid)
     .bind(i64::from(limit_hit))
     .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Stores the usage record of a custom program's test run (FTR-USAGE: test runs spend real
+/// tokens). Its record counts none when it reported none.
+pub(crate) async fn insert_trial_record(
+    pool: &SqlitePool,
+    inv: &InvocationRecord,
+    kpis_json: &str,
+) -> Result<(), sqlx::Error> {
+    let unreported = inv.incomplete_metrics && inv.input_tokens == 0 && inv.output_tokens == 0;
+    let count = |n: u64| (!unreported).then_some(int(n));
+    sqlx::query(
+        "INSERT OR REPLACE INTO usage_records (invocation_id, run_id, node_id, agent_id,
+            iteration, input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms,
+            custom_kpis_json, is_demo, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'trial')",
+    )
+    .bind(&inv.id)
+    .bind(inv.run_id.as_str())
+    .bind(inv.node_id.as_str())
+    .bind(inv.agent_id.as_str())
+    .bind(i64::from(inv.iteration))
+    .bind(count(inv.input_tokens))
+    .bind(count(inv.output_tokens))
+    .bind(inv.started_at_utc_ms)
+    .bind(inv.started_at_utc_ms.saturating_add(int(inv.duration_ms)))
+    .bind(kpis_json)
+    .bind(i64::from(inv.is_demo))
+    .execute(pool)
     .await?;
     Ok(())
 }
@@ -112,6 +146,7 @@ const fn key_of(group: UsageGroupBy) -> &'static str {
         UsageGroupBy::Round => "session_id || ':' || round",
         UsageGroupBy::Session => "session_id",
         UsageGroupBy::Flow => "flow_id",
+        UsageGroupBy::Source => "source",
     }
 }
 

@@ -328,6 +328,17 @@ async fn launch_isolation_contracts_and_hc8_in_git_and_plain_workspaces() -> Tes
         (RunStatus::Succeeded, None)
     );
     assert!(pass_view.output_check.as_ref().is_some_and(|c| c.passed()));
+    // A test run spends real tokens: its usage is recorded, marked as a trial (FTR-USAGE).
+    let store = daemon.state().workspaces.open(git_ws.path()).await?;
+    let sources: Vec<String> =
+        sqlx::query_scalar("SELECT source FROM usage_records WHERE run_id = ?1")
+            .bind(started_pass.run_id.as_str())
+            .fetch_all(store.db().pool())
+            .await?;
+    assert!(
+        !sources.is_empty() && sources.iter().all(|s| s == "trial"),
+        "{sources:?}"
+    );
     assert!(
         pass_view
             .run

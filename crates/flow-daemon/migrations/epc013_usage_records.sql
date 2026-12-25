@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS usage_records (
     valid_output INTEGER,
     limit_hit INTEGER NOT NULL DEFAULT 0,
     is_demo INTEGER NOT NULL DEFAULT 0,
-    custom_kpis_json TEXT NOT NULL DEFAULT '[]'
+    custom_kpis_json TEXT NOT NULL DEFAULT '[]',
+    -- What started it: 'run' (a flow run or a session) or 'trial' (an agent's test run, which
+    -- spends real tokens and belongs to no session).
+    source TEXT NOT NULL DEFAULT 'run' CHECK (source IN ('run', 'trial'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, round, started_at_utc_ms);
@@ -119,3 +122,14 @@ SELECT flow_id AS key, COUNT(*) AS invocations,
     SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
     COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, SUM(limit_hit) AS limit_hits
 FROM usage_records WHERE is_demo = 0 GROUP BY flow_id;
+
+CREATE VIEW IF NOT EXISTS usage_by_source AS
+SELECT source AS key, COUNT(*) AS invocations,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(cached_tokens) AS cached_tokens,
+    SUM(input_tokens IS NULL) AS input_not_reported, SUM(output_tokens IS NULL) AS output_not_reported,
+    SUM(cached_tokens IS NULL) AS cached_not_reported,
+    COALESCE(SUM(finished_at_utc_ms - started_at_utc_ms), 0) AS duration_ms,
+    SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
+    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, SUM(limit_hit) AS limit_hits
+FROM usage_records WHERE is_demo = 0 GROUP BY source;

@@ -914,6 +914,7 @@ pub fn collect_types() -> Types {
         .register::<crate::usage::UsageGroupBy>()
         .register::<crate::usage::UsageTotals>()
         .register::<crate::usage::ReportedUsage>()
+        .register::<crate::usage::UsageSource>()
         .register::<crate::usage::UsageResponse>()
         .register::<crate::usage::ConsultCell>()
         .register::<crate::usage::ColumnDuration>()
