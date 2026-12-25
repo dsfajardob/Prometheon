@@ -18,3 +18,10 @@ Reviewed lane-b `485da40b..1f4aed38` by reading. `ROUTES` = `crates/flow-daemon/
 - Also raster EXIF/tEXt metadata is embedded untouched (as in the export); and the UTF-16 gap Line B already listed.
 
 Passed: the GET is read-only (no git, no process, in the GET audit); the report path comes from `WorkspacePaths::session_reports_dir` with a clock-made name; every other text is redacted then escaped under a `default-src 'none'` CSP; no unwrap/expect/wildcard or `match Some` dodge; no domain import in nodes/ui/inspectors; tokens clean; no real CLI in tests.
+
+## Fix round (Line A, `fix/lane-b-summary` ee8986bd) — Fable check: MERGE
+Both blockers fixed: SVG bytes are redacted in `gather` before they enter the image list (the only source of the embed and the preview size); parameterised or uppercase SVG mimes are redacted then refused, an empty mime is never embedded; the `http://www.w3.org/` namespace allow-list pins the host. The code_diff "What changed" is gone from the GET, the report, the preview and the UI with no empty heading; `changes` stays (always empty) and `ShareableReportPart::Diffs` still deserializes. New follow-ups for Line B:
+- (unreachable today) text stored under a non-SVG `image/*` mime is embedded raw (`ROUTES:403`); apply the export's content rule (redact anything that reads as UTF-8, `session_export.rs:292-307`).
+- (older, real) the only production writer of Image rows is `save_artifact` with mime `text/plain`, which `image_mime` refuses: a real session's report embeds no picture, leaves an empty "What it looks like" heading (`ROUTES:402-403`), and the preview still counts those pictures (`ROUTES:248-249`). Sniff the picture's type from its bytes.
+- `clean` (`ROUTES:88-92`) misses `HTTP://` and `//host` forms.
+- Tests: the "What changed" assertion cannot fail (the heading is "Changes"); no test posts `exclude: ["diffs"]` any more.
