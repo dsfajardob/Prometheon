@@ -9,6 +9,17 @@ import { joinClassNames } from './classNames';
 import type { ZoomDetailTier } from './NodeCardShell';
 import { subflowVersionLabel } from './subflowNodePlugin';
 
+/** Where a step, a node or a session of a running tree stands: an 8px light that pulses only while it runs. */
+export type SubFlowLight = 'idle' | 'running' | 'waiting' | 'done' | 'failed';
+
+const LIGHT_CLASS: Readonly<Record<SubFlowLight, string>> = {
+  idle: 'bg-status-idle', running: 'bg-status-running animate-pulse', waiting: 'bg-status-warning', done: 'bg-status-success', failed: 'bg-status-error',
+};
+
+function Light(props: { readonly light: SubFlowLight; readonly testId?: string | undefined }): ReactElement {
+  return <span aria-hidden="true" data-testid={props.testId} data-light={props.light} className={joinClassNames('size-2 shrink-0 rounded-full', LIGHT_CLASS[props.light])} />;
+}
+
 /** A step box or a loop box of the flow drawn inside a frame, placed from the frame's top left corner. */
 export type SubFlowFrameBox = {
   readonly id: string;
@@ -18,6 +29,31 @@ export type SubFlowFrameBox = {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  /** On a session's graph: where the step stands in the frame's session. */
+  readonly light?: SubFlowLight | undefined;
+};
+
+/** A node of the frame's flow on a session's graph, placed from the frame's top left corner. */
+export type SubFlowLiveNode = {
+  readonly id: string;
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly light: SubFlowLight;
+};
+
+/** What the frame's session does now; only a session's graph gives it. */
+export type SubFlowFrameLive = {
+  readonly light: SubFlowLight;
+  /** One line on where the session stands, as the daemon writes it. */
+  readonly summary: string;
+  /** On a step that works once per card: how many of its sessions are at work, and its cards. */
+  readonly atWork: number | null;
+  readonly cards: readonly { readonly code: string; readonly light: SubFlowLight; readonly selected: boolean }[];
+  readonly onSelectCard: (code: string) => void;
+  readonly nodes: readonly SubFlowLiveNode[];
+  readonly onOpenNode: (nodeId: string) => void;
 };
 
 /** A flow step drawn with the flow it runs: open as a frame around that flow, or folded to a small card. */
@@ -50,6 +86,7 @@ export type SubFlowFrameNodeProps = {
   readonly onFocus: () => void;
   readonly onOpenFlow: () => void;
   readonly onSelect?: (() => void) | undefined;
+  readonly live?: SubFlowFrameLive | undefined;
 };
 
 function stopped(action: (() => void) | undefined): (event: MouseEvent) => void {
@@ -84,6 +121,37 @@ function interfaceLine(props: SubFlowFrameNodeProps): string {
     .filter((part): part is string => part !== null).join(' · ');
 }
 
+function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFrameLive }): ReactElement {
+  const { frameId, live } = props;
+  return (
+    <>
+      {live.cards.length > 0 ? (
+        <div role="group" aria-label="Cards it works on" data-testid={`subflow-frame-cards-${frameId}`} className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
+          {live.cards.map((card) => (
+            <button
+              key={card.code} type="button" aria-pressed={card.selected} data-testid={`subflow-frame-card-${frameId}-${card.code}`} onClick={stopped(() => { live.onSelectCard(card.code); })}
+              className={joinClassNames('nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-[11px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', card.selected ? 'bg-primary/14 text-foreground' : 'bg-secondary text-secondary-foreground hover:bg-accent')}
+            >
+              <Light light={card.light} />
+              {card.code}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {live.nodes.map((n) => (
+        <button
+          key={n.id} type="button" data-testid={`subflow-frame-node-${frameId}-${n.id}`} data-light={n.light} title={`Inspect ${n.label}`} onClick={stopped(() => { live.onOpenNode(n.id); })}
+          style={{ left: `${String(n.x)}px`, top: `${String(n.y)}px`, width: `${String(n.width)}px` }}
+          className="nodrag nopan absolute flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 text-left text-xs font-medium text-card-foreground shadow-card transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <Light light={n.light} />
+          <span className="truncate">{n.label}</span>
+        </button>
+      ))}
+    </>
+  );
+}
+
 function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameBox; readonly far: boolean }): ReactElement {
   const { frameId, box, far } = props;
   const style = { left: `${String(box.x)}px`, top: `${String(box.y)}px`, width: `${String(box.width)}px`, height: `${String(box.height)}px` };
@@ -100,14 +168,19 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
       data-testid={`subflow-frame-box-${frameId}-${box.id}`} style={style}
       className={joinClassNames('pointer-events-none absolute rounded-xl', box.loop ? 'border border-dashed border-border' : 'bg-muted/50')}
     >
-      {box.loop ? null : <span className="block truncate px-3 pt-2 text-[11px] font-medium text-muted-foreground">{box.title}</span>}
+      {box.loop ? null : (
+        <span className="flex items-center gap-1.5 truncate px-3 pt-2 text-[11px] font-medium text-muted-foreground">
+          {box.light === undefined ? null : <Light light={box.light} testId={`subflow-frame-light-${frameId}-${box.id}`} />}
+          {box.title}
+        </span>
+      )}
     </div>
   );
 }
 
 /** Stateless: the canvas that draws it hands it every value and every action. */
 export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
-  const { frameId, nodeId, title, open, zoomTier, focused, selected = false } = props;
+  const { frameId, nodeId, title, open, zoomTier, focused, selected = false, live } = props;
   const portNodeId = nodeId ?? frameId;
   // From far an open frame says only its name, large enough to read, over its steps drawn as bars.
   const far = open && zoomTier === 'far';
@@ -121,12 +194,12 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
         {open ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
       </button>
       <button
-        type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title="Click to focus this flow, double-click to open it"
+        type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title={live === undefined ? 'Click to focus this flow, double-click to open it' : 'Open what this session did'}
         onClick={stopped(props.onFocus)} onDoubleClick={stopped(props.onOpenFlow)}
         className="nodrag nopan min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className={joinClassNames('flex min-w-0 items-center gap-1.5 font-semibold text-foreground', far ? 'text-3xl leading-10' : 'text-xs leading-5')}>
-          <Workflow className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+          {live === undefined ? <Workflow className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
           <span className="truncate" title={title}>{title}</span>
           <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-[11px] tabular-nums">
             {subflowVersionLabel(props.pinnedVersion)}
@@ -134,8 +207,9 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
           {props.needs.length > 0 && !far ? (
             <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{`Needs ${props.needs.join(', ')}`}</Badge>
           ) : null}
+          {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
         </span>
-        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-[11px] leading-4 text-muted-foreground">{interfaceLine(props)}</span>}
+        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-[11px] leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
       </button>
     </div>
   );
@@ -148,6 +222,7 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
       >
         {handles}
         {header}
+        {live === undefined ? null : <LiveParts frameId={frameId} live={{ ...live, nodes: [] }} />}
         {props.alsoIn !== null ? <p className="px-3 pb-1 text-[11px] text-muted-foreground">{props.alsoIn}</p> : null}
         <div data-testid={`subflow-frame-preview-${frameId}`} className="px-2.5 pb-2.5 [&_svg]:h-12">{props.preview}</div>
       </div>
@@ -163,8 +238,10 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
       )}
     >
       {handles}
+      {live === undefined ? null : <Handle type="target" position={Position.Bottom} id="handover-in" className="!h-2 !w-2 !border-port-border !bg-port-bg" />}
       {header}
       {props.boxes.filter((box) => !far || !box.loop).map((box) => <FrameBox key={box.id} frameId={frameId} box={box} far={far} />)}
+      {live === undefined || far ? null : <LiveParts frameId={frameId} live={live} />}
     </div>
   );
 }

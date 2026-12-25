@@ -5,13 +5,17 @@ import type {
   AgentProfile,
   BreakpointTarget,
   ConversationRecord,
+  HandoverRecord,
   HeldBreakpoint,
   InvocationRecord,
+  LogLineEntry,
+  NodeRuntimeState,
   NodeId,
   OpenGate,
   Session,
   SessionCard,
   SessionId,
+  SessionPipelineResponse,
   SessionTurn,
   SessionViewProps,
   TurnAgentExecution,
@@ -25,6 +29,12 @@ import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
+import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
+import type { NestedOpenNode } from './useLiveNestedPipeline';
+import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
+import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
+import { loadHandoverDrawer } from '@prometheon/inspectors';
+import { resolveApiBaseUrl } from '../origin';
 import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -36,6 +46,7 @@ import {
 import {
   ActionMenu,
   Button,
+  DrawerShell,
   DropdownMenuItem,
   Popover,
   PopoverContent,
@@ -92,6 +103,8 @@ import {
 import { motionDuration } from '../settings/applySettings';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
+const LazyHandoverDrawer = lazy(loadHandoverDrawer);
+const LazyNodeInspectorDrawer = lazy(() => import('@prometheon/inspectors/drawer').then((m) => ({ default: m.NodeInspectorDrawer })));
 const NO_HOLDS: readonly HeldBreakpoint[] = [];
 
 interface PauseRow {
@@ -298,7 +311,8 @@ export type GraphTurnFlowNode = Node<GraphTurnNodeData, 'graph-turn'>;
 
 export type SessionGraphFlowNode =
   | GraphTerminalFlowNode
-  | GraphTurnFlowNode;
+  | GraphTurnFlowNode
+  | SubFlowFrameFlowNode;
 
 export interface GraphTopology {
   readonly nodes: readonly SessionGraphFlowNode[];
@@ -1202,6 +1216,7 @@ function liveInvocationsOf(turn: SessionTurn, aliases: ReadonlyMap<string, Reado
 const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-terminal': GraphTerminalNode,
   'graph-turn': GraphTurnNode,
+  'prometheon-subflow-frame': SubFlowFrameFlowNodeView,
 };
 
 function findTurnForConsultTarget(
@@ -1851,6 +1866,7 @@ function SessionGraphCanvasInner(props: {
   readonly onHeatModeChange: (mode: HeatMode) => void;
   readonly showTalkLines: boolean;
   readonly onToggleTalkLines: () => void;
+  readonly onEdgeClick?: ((edgeId: string) => void) | undefined;
 }): ReactElement {
   const {
     topology,
@@ -1862,6 +1878,7 @@ function SessionGraphCanvasInner(props: {
     onHeatModeChange,
     showTalkLines,
     onToggleTalkLines,
+    onEdgeClick,
   } = props;
   const { resolvedTheme } = useTheme();
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
@@ -2146,6 +2163,8 @@ function SessionGraphCanvasInner(props: {
           nodeTypes={GRAPH_NODE_TYPES}
           onNodesChange={handleNodesChange}
           onMove={handleViewportMove}
+          onEdgeClick={(_event, edge) => { onEdgeClick?.(edge.id); }}
+          zoomOnDoubleClick={false}
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
@@ -2165,6 +2184,61 @@ function SessionGraphCanvasInner(props: {
         </ReactFlow>
       </div>
     </div>
+  );
+}
+
+type NestedOpen =
+  | { readonly kind: 'session'; readonly sessionId: SessionId }
+  | { readonly kind: 'handover'; readonly handover: HandoverRecord }
+  | ({ readonly kind: 'node' } & NestedOpenNode);
+
+/** Where a session inside the tree stands and what it counts; a frame's header opens it in place. */
+function NestedSessionOverview(props: { readonly pipeline: SessionPipelineResponse; readonly sessionId: SessionId; readonly onOpen: (open: NestedOpen) => void; readonly onClose: () => void }): ReactElement | null {
+  const p = props.pipeline.nodes.find((n) => n.session.session_id === props.sessionId);
+  if (p === undefined) return null;
+  const row = p.session;
+  const facts: readonly (readonly [string, string])[] = [
+    ...(p.card_code == null ? [] : [['Card', p.card_code] as const]),
+    ['Waiting for you', String(row.waiting_count)], ['Cards', String(row.cards_count)],
+    ['Tokens', formatTokensCompact(row.tokens.input_tokens + row.tokens.output_tokens)], ['Active', formatDurationCompact(row.active_ms)],
+  ];
+  return (
+    <DrawerShell title={row.title} subtitle={p.summary} onClose={props.onClose} testId="nested-session-overview">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        {facts.map(([term, value]) => [<dt key={`t-${term}`} className="text-muted-foreground">{term}</dt>, <dd key={`d-${term}`} className="tabular-nums text-foreground">{value}</dd>])}
+      </dl>
+      {p.handover != null ? <Button variant="secondary" size="sm" className="mt-3" testId="nested-session-handover" onClick={() => { if (p.handover != null) props.onOpen({ kind: 'handover', handover: p.handover }); }}>See what it handed back</Button> : null}
+    </DrawerShell>
+  );
+}
+
+/** A node inside a frame: its newest run in that session, its log and its sub-agents. */
+function NestedNodeDrawer(props: { readonly open: NestedOpenNode; readonly onInspectInvocation: ((invocationId: string) => void) | undefined; readonly onClose: () => void }): ReactElement {
+  const { open } = props;
+  const list = useSessionStore((state) => state.client?.listSessionInvocations);
+  const [run, setRun] = useState<InvocationRecord | null>(null);
+  useEffect(() => {
+    if (list === undefined) return undefined;
+    let live = true;
+    list(open.sessionId).then((records) => {
+      if (live) setRun(records.filter((r) => r.node_id === open.node.id).toSorted((a, b) => a.started_at_utc_ms - b.started_at_utc_ms).at(-1) ?? null);
+    }, () => undefined);
+    return (): void => { live = false; };
+  }, [list, open.sessionId, open.node.id]);
+  const runtime: NodeRuntimeState = {
+    nodeId: open.node.id, status: open.light === 'running' ? 'Running' : run === null ? 'Pending' : run.succeeded ? 'Succeeded' : 'Failed', iteration: run?.iteration ?? 0,
+    tokenUsage: { input_tokens: run?.input_tokens ?? 0, output_tokens: run?.output_tokens ?? 0 }, quotaStatus: 'Healthy', breakReason: null, outputs: {}, logAsset: null,
+    error: run?.error_message ?? null, invocationId: run?.id ?? null,
+  };
+  const at = run?.started_at_utc_ms ?? 0;
+  const logs: LogLineEntry[] = [
+    ...(run?.reasoning_text ?? '').split('\n').filter((text) => text.length > 0).map((text): LogLineEntry => ({ stream: 'Stdout', text, timestampUnixMs: at })),
+    ...(run?.error_message == null ? [] : [{ stream: 'Stderr', text: run.error_message, timestampUnixMs: at } satisfies LogLineEntry]),
+  ];
+  return (
+    <Suspense fallback={null}>
+      <LazyNodeInspectorDrawer node={open.node} runtime={runtime} logs={logs} apiBaseUrl={resolveApiBaseUrl()} invocation={run} treePath={open.treePath} onInspectInvocation={props.onInspectInvocation} onClose={props.onClose} />
+    </Suspense>
   );
 }
 
@@ -2362,6 +2436,21 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     ],
   );
 
+  const pipeline = useLiveNestedPipeline(session);
+  const cardFocus = useSessionStore((state) => state.boardCardFocus);
+  const [openFrames, setOpenFrames] = useState<Readonly<Record<string, boolean>>>({});
+  const [nestedOpen, setNestedOpen] = useState<NestedOpen | null>(null);
+  const topFlow = session.launch_snapshot?.flow;
+  const tree = useMemo(() => composeSessionTree(topFlow, pipeline, openFrames), [topFlow, pipeline, openFrames]);
+  const nested = useMemo(() => (tree === null || pipeline === null ? null : buildNestedLayer({
+    composed: tree, session, pipeline, turnNodes: topology.nodes, bandGap: GRAPH_ROW_SPACING, originX: GRAPH_ORIGIN_X, cardFocus,
+    onToggleFrame: (id, open) => { setOpenFrames((prev) => ({ ...prev, [id]: open })); },
+    onOpenSession: (sessionId) => { setNestedOpen({ kind: 'session', sessionId }); },
+    onOpenNode: (open) => { setNestedOpen({ kind: 'node', ...open }); },
+    onSelectCard: (owner, code) => { useSessionStore.getState().focusBoardCard(owner, code); },
+  })), [tree, session, pipeline, topology.nodes, cardFocus]);
+  const shownTopology = useMemo<GraphTopology>(() => (nested === null ? topology : { nodes: [...topology.nodes, ...nested.nodes], edges: [...topology.edges, ...nested.edges] }), [topology, nested]);
+
   const selectedTurnNode = inspectedTurn === null ? null : topology.nodes.find((n): n is GraphTurnFlowNode => n.type === 'graph-turn' && n.data.turn.id === inspectedTurn.id) ?? null;
   const selectedAgentInfo = resolvedSelectedAgent === null ? undefined : selectedTurnNode?.data.agentConsults?.[resolveTurnAgentKey(resolvedSelectedAgent)];
 
@@ -2500,7 +2589,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {viewMode === 'graph' ? (
         <ReactFlowProvider>
           <SessionGraphCanvasInner
-            topology={topology}
+            topology={shownTopology}
+            onEdgeClick={(edgeId) => { const handover = nested?.exits.get(edgeId); if (handover !== undefined) setNestedOpen({ kind: 'handover', handover }); }}
             turns={session.turns}
             followActive={followActive}
             focusTarget={focusTarget}
@@ -2830,6 +2920,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           ) : null}
         </div>
       ) : null}
+
+      {nestedOpen === null || pipeline === null ? null : (
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          {nestedOpen.kind === 'session' ? <NestedSessionOverview pipeline={pipeline} sessionId={nestedOpen.sessionId} onOpen={setNestedOpen} onClose={() => { setNestedOpen(null); }} /> : null}
+          {nestedOpen.kind === 'handover' ? <Suspense fallback={null}><LazyHandoverDrawer handover={nestedOpen.handover} apiBaseUrl={resolveApiBaseUrl()} onClose={() => { setNestedOpen(null); }} /></Suspense> : null}
+          {nestedOpen.kind === 'node' ? <NestedNodeDrawer key={`${nestedOpen.sessionId}/${nestedOpen.node.id}`} open={nestedOpen} onInspectInvocation={effectiveOnInspectInvocation} onClose={() => { setNestedOpen(null); }} /> : null}
+        </div>
+      )}
     </div>
   );
 }
