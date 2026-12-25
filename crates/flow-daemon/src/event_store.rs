@@ -21,9 +21,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
-    LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent, RunId, SessionEvent,
-    SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InsideChangedEvent,
+    InvocationProgressEvent, LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent,
+    RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -210,6 +210,8 @@ pub struct InvocationDeltaSnapshot {
     /// The last progress frame sent, the whole live picture (FTR-LIVE), with its `elapsed_ms`
     /// counted on to the moment of the follow.
     pub progress: Option<InvocationProgressEvent>,
+    /// The last `inside_changed` picture sent: a wall opened mid-run counts sub-agents at once.
+    pub inside: Option<InsideChangedEvent>,
 }
 
 impl InvocationDeltaSnapshot {
@@ -223,7 +225,8 @@ impl InvocationDeltaSnapshot {
             text: self.joined_text.clone(),
         });
         let p = self.progress.clone().map(EphemeralPayload::Progress);
-        [r, t, p]
+        let i = self.inside.clone().map(EphemeralPayload::InsideChanged);
+        [r, t, i, p]
             .into_iter()
             .flatten()
             .map(|payload| EphemeralEvent {
@@ -265,6 +268,8 @@ struct ActiveInvocationStream {
     raw_log_bytes: Vec<u8>,
     /// The last progress frame sent, and when: a catch-up counts its time on to now.
     progress: Option<(InvocationProgressEvent, std::time::Instant)>,
+    /// The last inside picture sent, masked, for a catch-up.
+    inside: Option<InsideChangedEvent>,
 }
 
 fn mask_in_place(s: &mut String) {
@@ -281,19 +286,32 @@ fn mask_opt_id<T>(opt: &mut Option<T>, as_str: impl Fn(&T) -> &str, make: impl F
     }
 }
 
-fn mask_progress(progress: &mut InvocationProgressEvent) {
-    if let Some(LiveWorkerState::ToolCall { tool_name }) = &mut progress.state {
+/// A worker's state and last action, which carry a CLI's tool name and input, masked.
+fn mask_live(state: Option<&mut LiveWorkerState>, last_action: Option<&mut String>) {
+    if let Some(LiveWorkerState::ToolCall { tool_name }) = state {
         mask_in_place(tool_name);
     }
-    if let Some(action) = &mut progress.last_action {
+    if let Some(action) = last_action {
         mask_in_place(action);
     }
+}
+
+fn mask_progress(progress: &mut InvocationProgressEvent) {
+    mask_live(progress.state.as_mut(), progress.last_action.as_mut());
     mask_opt_id(&mut progress.active_card_id, CardId::as_str, CardId::new);
     for call in &mut progress.recent_tool_calls {
         mask_in_place(&mut call.name);
         if let Some(summary) = &mut call.summary {
             mask_in_place(summary);
         }
+    }
+}
+
+/// The sub-agents' live picture masked as a parent's progress frame is: their tool names and
+/// last actions; the rest of the frame is counts and ids the daemon made.
+fn mask_inside(inside: &mut InsideChangedEvent) {
+    for sub in &mut inside.working {
+        mask_live(Some(&mut sub.state), sub.last_action.as_mut());
     }
 }
 
@@ -416,6 +434,7 @@ impl WorkspaceEventStore {
                 joined_reasoning: String::new(),
                 raw_log_bytes: Vec::new(),
                 progress: None,
+                inside: None,
             })
         } else if let Some(e) = guard.get_mut(&key) {
             e
@@ -464,7 +483,11 @@ impl WorkspaceEventStore {
             EphemeralPayload::TextSoFar { text } | EphemeralPayload::ReasoningSoFar { text } => {
                 mask_in_place(text);
             }
-            EphemeralPayload::InsideChanged { .. } | EphemeralPayload::ReplayDone => {}
+            EphemeralPayload::InsideChanged(inside) => {
+                mask_inside(inside);
+                e.inside = Some(inside.clone());
+            }
+            EphemeralPayload::ReplayDone => {}
         }
         let _ = self.ephemeral_tx.send(event);
         true
@@ -496,6 +519,7 @@ impl WorkspaceEventStore {
                     ..frame.clone()
                 }
             }),
+            inside: e.inside.clone(),
         });
         (snap, rx)
     }
@@ -1246,6 +1270,62 @@ mod tests {
             "{elapsed:?}"
         );
         assert_eq!(action.as_deref(), Some("Bash npm test"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_follow_catches_up_with_the_last_inside_picture_masked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{SubRunId, SubRunLive};
+
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        let picture = |active: u32, action: &str| {
+            EphemeralPayload::InsideChanged(InsideChangedEvent {
+                active_subagents: active,
+                working: vec![SubRunLive {
+                    sub_run_id: SubRunId::new("sub_1"),
+                    state: LiveWorkerState::Thinking,
+                    last_action: Some(action.to_owned()),
+                }],
+                processes_kept: Some(1),
+            })
+        };
+        store.publish_ephemeral(EphemeralEvent::new(1, "inv_in", picture(1, "Read a.rs")));
+        let key_action = "Bash echo sk-ant-api03-CatchUpKey0123456789";
+        store.publish_ephemeral(EphemeralEvent::new(2, "inv_in", picture(2, key_action)));
+        let snap = store
+            .follow_invocation("inv_in")
+            .0
+            .ok_or("no open stream")?;
+        let pictures: Vec<InsideChangedEvent> = snap
+            .catchup_events(3)
+            .into_iter()
+            .filter_map(|e| {
+                if let EphemeralPayload::InsideChanged(inside) = e.payload {
+                    (e.invocation_id == "inv_in" && e.seq == 0).then_some(inside)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // The newest picture only, masked as its frame was.
+        let [newest] = pictures.as_slice() else {
+            return Err(format!("expected one inside picture, got {pictures:?}").into());
+        };
+        assert_eq!(
+            (newest.active_subagents, newest.processes_kept),
+            (2, Some(1))
+        );
+        let action = newest
+            .working
+            .first()
+            .and_then(|w| w.last_action.as_deref());
+        assert!(
+            action.is_some_and(|a| a.starts_with("Bash echo") && !a.contains("CatchUpKey")),
+            "{action:?}"
+        );
         Ok(())
     }
 

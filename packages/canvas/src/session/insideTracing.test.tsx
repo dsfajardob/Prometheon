@@ -513,6 +513,14 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     expect(getWatchActive).toHaveBeenCalledTimes(1);
   });
 
+  it('says the header count covers the tiles shown when more agents are listed below, without following them', async () => {
+    await renderWall(13);
+    changed('inv_w1', 2, [sub('s1', 'Bash ls'), sub('s2', null)]);
+    expect(header()).toBe('13 agents at work, with 2 sub-agents in the 12 shown');
+    expect(screen.getByTestId('wall-row-inv_w13')).toBeTruthy();
+    expect([follows.size, follows.has('inv_w13')]).toEqual([12, false]);
+  });
+
   it('keeps the tile still as the lines come and go, in the design tokens only', async () => {
     await renderWall(1);
     send('inv_w1', { type: 'text_delta', text: 'step one\nstep two' });
@@ -527,6 +535,8 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     expect(screen.getByTestId('wall-tail-inv_w1')).toBe(tail);
     expect(tail.className.split(' ')).toEqual(expect.arrayContaining(['flex-col', 'justify-end']));
     expect(tail.textContent).toContain('step two');
+    // Each line keeps its height in the column: a short tile drops its oldest lines instead.
+    expect([...tail.children].map((line) => line.className.split(' ').includes('shrink-0'))).toEqual([true, true]);
     expect(slot.nextElementSibling).toBe(tail);
     expect(TOKEN_VIOLATION.test(screen.getByTestId('wall-tile-inv_w1').outerHTML)).toBe(false);
   });
