@@ -7,7 +7,8 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use flow_contracts::{
     CHANGE_SET_MAX_FILES, CHANGE_SET_PATH_MAX_CHARS, CardDiffFile, ChangeSetId, ChangeSetRecord,
-    DeliveryId, DeliveryRecord, DiffFileStat, DiffSummary, TurnId, session_runtime::OpenGate,
+    DeliveryId, DeliveryRecord, DiffFileStat, DiffSummary, SpecDiffLine, TurnId,
+    session_runtime::OpenGate,
 };
 
 use super::gates::sends_back;
@@ -51,9 +52,7 @@ pub struct MaskedFiles {
 }
 
 /// `files` with every path, hunk header and hunk line passed through `mask` before they are
-/// stored. A hunk's lines are joined with line breaks and masked as one text, so a value that
-/// spans lines (a private key block) is caught, then split again; when the mask gives back
-/// another number of lines, every line of that hunk becomes the mark. Paths are made one line
+/// stored, each hunk's lines as one text ([`mask_lines`]). Paths are made one line
 /// ([`one_line`], at most [`CHANGE_SET_PATH_MAX_CHARS`]). Line kinds, line numbers, hunk ranges,
 /// statuses and counts stay as Git gave them.
 #[must_use]
@@ -71,32 +70,42 @@ pub fn mask_change_files(
         }
         for hunk in file.hunks.iter_mut().flatten() {
             hunk.header = masked(&hunk.header, mask, &mut marks);
-            let joined = (hunk.lines.iter().map(|l| l.text.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let out = mask(&joined);
-            if out == joined {
-                continue;
-            }
-            let parts: Vec<&str> = out.split('\n').collect();
-            if parts.len() == hunk.lines.len() {
-                for (line, part) in hunk.lines.iter_mut().zip(parts) {
-                    if line.text != part {
-                        marks = marks.saturating_add(1);
-                        part.clone_into(&mut line.text);
-                    }
-                }
-            } else {
-                let count = u32::try_from(hunk.lines.len()).unwrap_or(u32::MAX);
-                marks = marks.saturating_add(count);
-                (hunk.lines.iter_mut()).for_each(|l| SECRET_REMOVED_MARK.clone_into(&mut l.text));
-            }
+            marks = marks.saturating_add(mask_lines(&mut hunk.lines, mask));
         }
     }
     MaskedFiles {
         files,
         secrets_removed: marks,
     }
+}
+
+/// `lines` (a hunk, or a window of a file's lines) passed through `mask` as one text: joined
+/// with line breaks, so a value that spans lines (a private key block) is caught, then split
+/// again; when the mask gives back another number of lines, every line becomes the mark. The
+/// marks put: one per line changed.
+pub fn mask_lines(lines: &mut [SpecDiffLine], mask: &dyn Fn(&str) -> Cow<'_, str>) -> u32 {
+    let joined = (lines.iter().map(|l| l.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let out = mask(&joined);
+    if out == joined {
+        return 0;
+    }
+    let parts: Vec<&str> = out.split('\n').collect();
+    if parts.len() != lines.len() {
+        lines
+            .iter_mut()
+            .for_each(|l| SECRET_REMOVED_MARK.clone_into(&mut l.text));
+        return u32::try_from(lines.len()).unwrap_or(u32::MAX);
+    }
+    let mut marks = 0u32;
+    for (line, part) in lines.iter_mut().zip(parts) {
+        if line.text != part {
+            marks = marks.saturating_add(1);
+            part.clone_into(&mut line.text);
+        }
+    }
+    marks
 }
 
 fn masked(text: &str, mask: &dyn Fn(&str) -> Cow<'_, str>, marks: &mut u32) -> String {
