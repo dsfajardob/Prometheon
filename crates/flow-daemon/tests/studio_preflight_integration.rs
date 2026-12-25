@@ -13,7 +13,13 @@
 
 mod support;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -31,16 +37,18 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Antigravity (makes pictures) and ClaudeCode (does not), installed at paths that do not exist.
-struct Nowhere;
+/// Antigravity (makes pictures; installed while `.0` holds) and ClaudeCode (does not), at
+/// paths that do not exist.
+struct Nowhere(Arc<AtomicBool>);
 
 #[async_trait]
 impl CliProviderDetector for Nowhere {
     async fn detect(&self) -> Vec<HarnessDetection> {
+        let agy = self.0.load(Ordering::SeqCst);
         (["Antigravity", "ClaudeCode"].into_iter())
             .map(|id| HarnessDetection {
                 harness_id: HarnessId::new(id),
-                installed: true,
+                installed: agy || id != "Antigravity",
                 version: None,
                 resolved_path: Some(format!("/nonexistent/prometheon-test/{id}").into()),
                 login: LoginState::Unknown,
@@ -73,16 +81,21 @@ async fn send(
     ))
 }
 
+type Booted = (RunningDaemon, String, [String; 3], Arc<AtomicBool>);
+
 /// A daemon with a project in `ws` and the agents `plain`, `pic` (makes pictures on a CLI that
-/// can) and `tool` (uses the Library tool `mcp-art`), by name.
-async fn boot(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, String, [String; 3])> {
+/// can) and `tool` (uses the Library tool `mcp-art`), by name; Antigravity is installed until
+/// the flag is cleared and the CLIs are detected again.
+async fn boot(data: &Path, ws: &Path) -> TestResult<Booted> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(Nowhere)).await?;
+    let agy = Arc::new(AtomicBool::new(true));
+    let detector = Arc::new(Nowhere(Arc::clone(&agy)));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
     let body = json!({ "name": "Art", "description": "", "root_path": ws });
     let (status, project) = send(&d, Method::POST, "/api/projects", body).await?;
     assert_eq!(status, StatusCode::CREATED, "{project}");
@@ -124,13 +137,17 @@ async fn boot(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, String, [Str
     }
     let pid = project["id"].as_str().unwrap_or_default().to_owned();
     let [plain, pic, tool] = <[String; 3]>::try_from(ids).map_err(|_| "three agents")?;
-    Ok((d, pid, [plain, pic, tool]))
+    Ok((d, pid, [plain, pic, tool], agy))
 }
 
 /// Saves `flw_way`: step Make routes `given.way` to `tpl` (plain) or `pic` (picture, run on a
-/// CLI that cannot make pictures), both defaults; step Review (`rev`, plain, and `tool`) takes
-/// either.
-async fn save_flow(d: &RunningDaemon, [plain, pic, tool]: &[String; 3]) -> TestResult {
+/// CLI that cannot make pictures when `plain_cli`), both defaults; step Review (`rev`, plain,
+/// and `tool`) takes either.
+async fn save_flow(
+    d: &RunningDaemon,
+    [plain, pic, tool]: &[String; 3],
+    plain_cli: bool,
+) -> TestResult {
     let way = |w: &str| json!({ "id": w, "label": w, "when": format!("given.way == '{w}' or given.way == 'all'"), "is_default": true });
     let agent = |node: &str, id: &str, step: &str| json!({ "node_id": node, "label": node, "agent_id": id, "turn_id": step, "position": { "x": 0, "y": 0 } });
     let link = |id: &str, (from, port): (&str, &str), (to, to_port): (&str, &str)| {
@@ -138,7 +155,9 @@ async fn save_flow(d: &RunningDaemon, [plain, pic, tool]: &[String; 3]) -> TestR
         "from_node": from, "from_port": port, "to_node": to, "to_port": to_port, "kind": "Forward", "interaction": "OutputHandoff" })
     };
     let mut pic_node = agent("pic", pic, "make");
-    pic_node["overrides"] = json!({ "provider": "ClaudeCode", "model": "claude-sonnet-4-6" });
+    if plain_cli {
+        pic_node["overrides"] = json!({ "provider": "ClaudeCode", "model": "claude-sonnet-4-6" });
+    }
     let step = |id: &str, i: u32| json!({ "id": id, "order_index": i, "title": id, "description": "", "output_kind": "Any" });
     let config: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_way", "name": "Way", "description": "", "is_template": false,
@@ -182,8 +201,8 @@ fn ids(list: &Value, key: &str) -> Vec<String> {
 async fn a_start_turns_off_what_cannot_work_here_refuses_a_way_to_it_alone_and_runs_the_rest()
 -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let (d, pid, agents) = boot(data.path(), ws.path()).await?;
-    save_flow(&d, &agents).await?;
+    let (d, pid, agents, _) = boot(data.path(), ws.path()).await?;
+    save_flow(&d, &agents, true).await?;
     let present = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness");
     let present = std::fs::canonicalize(present)?
         .to_string_lossy()
@@ -258,8 +277,8 @@ async fn a_start_turns_off_what_cannot_work_here_refuses_a_way_to_it_alone_and_r
 #[tokio::test]
 async fn given_values_that_hold_a_key_or_pass_the_bounds_are_refused() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let (d, pid, agents) = boot(data.path(), ws.path()).await?;
-    save_flow(&d, &agents).await?;
+    let (d, pid, agents, _) = boot(data.path(), ws.path()).await?;
+    save_flow(&d, &agents, true).await?;
     let many: serde_json::Map<String, Value> =
         (0..33).map(|i| (format!("k{i}"), json!("v"))).collect();
     let rows = [
@@ -298,5 +317,61 @@ async fn given_values_that_hold_a_key_or_pass_the_bounds_are_refused() -> TestRe
     )
     .await?;
     assert_eq!((status, sessions), (StatusCode::OK, json!([])));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_picture_worker_whose_cli_is_not_installed_here_is_turned_off_at_the_start() -> TestResult
+{
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, pid, agents, agy) = boot(data.path(), ws.path()).await?;
+    save_flow(&d, &agents, false).await?;
+    agy.store(false, Ordering::SeqCst);
+    let (status, body) = send(&d, Method::POST, "/api/harnesses/refresh", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, pre) = send(
+        &d,
+        Method::POST,
+        "/api/sessions/preflight",
+        start(&pid, json!({ "way": "all" })),
+    )
+    .await?;
+    let pic = &pre["report"]["auto_disabled_nodes"][0];
+    assert_eq!(
+        (&pic["node_id"], ids(&pic["reasons"], "")),
+        (&json!("pic"), vec!["no_picture_maker".to_owned()]),
+        "{pre}"
+    );
+    assert!(
+        pic["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("Antigravity")),
+        "{pic}"
+    );
+    // (the way given, the answer)
+    for (way, want) in [
+        ("pic", StatusCode::UNPROCESSABLE_ENTITY),
+        ("all", StatusCode::CREATED),
+    ] {
+        let (status, body) = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            start(&pid, json!({ "way": way })),
+        )
+        .await?;
+        assert_eq!(status, want, "{way}: {body}");
+        let off = ids(&body["launch_snapshot"]["disabled_node_ids"], "");
+        assert!(
+            status != StatusCode::CREATED || off.contains(&"pic".to_owned()),
+            "{body}"
+        );
+        let codes = ids(&body["fields"], "code");
+        assert!(
+            status == StatusCode::CREATED || codes.contains(&"routed_only_disabled".to_owned()),
+            "{body}"
+        );
+    }
     Ok(())
 }

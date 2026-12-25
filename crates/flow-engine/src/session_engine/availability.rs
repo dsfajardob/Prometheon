@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentOverride, AgentRuntimeConfig, AssetWay, AutoDisabledNode, FlowEdge, FlowGraph, FlowNode,
-    FolderPreflightStatus, GIVEN_ROOT, LibraryItemId, NodeId, NodeKind, OverrideLayer, PortId,
-    SessionPreflightCheck, StartNodeDisableReason, StepId,
+    FolderPreflightStatus, GIVEN_ROOT, HarnessCapabilities, HarnessId, LibraryItemId, NodeId,
+    NodeKind, OverrideLayer, PortId, SessionPreflightCheck, StartNodeDisableReason, StepId,
 };
 use serde_json::{Map, Value, json};
 
@@ -25,15 +25,17 @@ use crate::{
 };
 
 /// The asset workers of `graph` a start turns off because every way of theirs is blocked here
-/// ([`asset_way_blockers`]): their CLI cannot make pictures (`asset_generation`), or none of the
-/// Library tools they may use is in `available_library_tools` (on, set up and found on this
-/// computer). A node already off, or whose CLI is not known, is left to the other checks. The
-/// sentences name no flow and no agent.
+/// ([`asset_way_blockers`]): their CLI cannot make pictures (`asset_generation`) or, when it
+/// can, is not in `installed` (the CLIs detection found here; `None` while detection has not
+/// run, and then no CLI counts as missing), or none of the Library tools they may use is in
+/// `available_library_tools` (on, set up and found on this computer). A node already off, or
+/// whose CLI is not known, is left to the other checks. The sentences name no flow and no agent.
 #[must_use]
 pub fn evaluate_start_node_availability(
     graph: &FlowGraph,
     validation: &ValidationContext<'_>,
     available_library_tools: &BTreeSet<LibraryItemId>,
+    installed: Option<&BTreeSet<HarnessId>>,
 ) -> Vec<AutoDisabledNode> {
     use StartNodeDisableReason::{NoLibraryTool, NoPictureMaker};
     let on = (graph.nodes.iter()).filter(|n| !validation.disabled_nodes.contains(&n.id));
@@ -59,13 +61,28 @@ pub fn evaluate_start_node_availability(
         let layers: Vec<(OverrideLayer, &AgentOverride)> = (overrides.iter().chain(patch))
             .map(|o| (OverrideLayer::FlowNode, o))
             .collect();
-        let (harnesses, installed) = (validation.harnesses, validation.installed_harnesses);
-        let settings = resolve_agent_settings(profile, &layers, harnesses, installed);
-        let capabilities = &harnesses.get(&settings.provider)?.capabilities;
+        let harnesses = validation.harnesses;
+        let settings =
+            resolve_agent_settings(profile, &layers, harnesses, validation.installed_harnesses);
+        let cli = harnesses.get(&settings.provider)?;
+        // A CLI that makes pictures but is not here makes none.
+        let absent = cli.capabilities.asset_generation
+            && installed.is_some_and(|set| !set.contains(&settings.provider));
+        let capabilities = HarnessCapabilities {
+            asset_generation: cli.capabilities.asset_generation && !absent,
+            ..cli.capabilities
+        };
         let tools_on: Vec<LibraryItemId> = (settings.library_item_ids.into_iter())
             .filter(|t| available_library_tools.contains(t))
             .collect();
-        let blockers = asset_way_blockers(worker, capabilities, &tools_on);
+        let mut blockers = asset_way_blockers(worker, &capabilities, &tools_on);
+        let pictures = (blockers.iter_mut()).filter(|b| b.way == AssetWay::Picture && absent);
+        for b in pictures {
+            b.reason = format!(
+                "{}, the CLI that makes its pictures, is not installed here.",
+                cli.display_name
+            );
+        }
         if blockers.len() < worker.ways.iter().count() {
             return None;
         }
@@ -79,10 +96,14 @@ pub fn evaluate_start_node_availability(
         reasons.sort_unstable();
         reasons.dedup();
         let said: Vec<&str> = blockers.iter().map(|b| b.reason.as_str()).collect();
-        let fixes: Vec<&str> = (reasons.iter())
+        let fixes: Vec<String> = (reasons.iter())
             .map(|r| match r {
-                NoPictureMaker => "Choose a CLI that can make pictures for it.",
-                NoLibraryTool => "Turn on a Library tool it may use and set it up here.",
+                NoPictureMaker if absent => format!(
+                    "Install {}, or choose another CLI that can make pictures for it.",
+                    cli.display_name
+                ),
+                NoPictureMaker => "Choose a CLI that can make pictures for it.".to_owned(),
+                NoLibraryTool => "Turn on a Library tool it may use and set it up here.".to_owned(),
             })
             .collect();
         Some(AutoDisabledNode {
@@ -366,11 +387,14 @@ mod tests {
             installed_harnesses: &installed,
             disabled_nodes: &off,
         };
-        // (the Library tools ready here, the nodes turned off with their reasons)
+        // (the Library tools ready here, the CLIs found installed, the nodes turned off with
+        // their reasons)
         type Off<'a> = &'a [(&'a str, &'a [StartNodeDisableReason])];
-        let rows: [(&[&str], Off<'_>); 2] = [
+        type Row<'a> = (&'a [&'a str], Option<&'a [&'a str]>, Off<'a>);
+        let rows: [Row<'_>; 3] = [
             (
                 &[],
+                None,
                 &[
                     ("both", &[Pic, Lib]),
                     ("pic", &[Pic]),
@@ -380,19 +404,41 @@ mod tests {
             ),
             (
                 &["mcp-a"],
+                Some(&["h_plain", "h_art"]),
                 &[("both", &[Pic, Lib]), ("pic", &[Pic]), ("tool_b", &[Lib])],
             ),
+            (
+                &["mcp-a"],
+                Some(&["h_plain"]),
+                &[
+                    ("both", &[Pic, Lib]),
+                    ("pic", &[Pic]),
+                    ("pic_art", &[Pic]),
+                    ("tool_b", &[Lib]),
+                ],
+            ),
         ];
-        for (ready, want) in rows {
+        for (ready, found, want) in rows {
             let ready: BTreeSet<LibraryItemId> =
                 ready.iter().map(|t| LibraryItemId::from(*t)).collect();
-            let got = evaluate_start_node_availability(&graph, &ctx, &ready);
+            let found: Option<BTreeSet<HarnessId>> =
+                found.map(|f| f.iter().map(|h| HarnessId::new(*h)).collect());
+            let got = evaluate_start_node_availability(&graph, &ctx, &ready, found.as_ref());
+            if let Some(art) = got.iter().find(|n| n.node_id.as_str() == "pic_art") {
+                assert_eq!(
+                    (art.summary.as_str(), art.remediation.as_deref()),
+                    (
+                        "h_art, the CLI that makes its pictures, is not installed here. The session runs without it.",
+                        Some("Install h_art, or choose another CLI that can make pictures for it.")
+                    )
+                );
+            }
             let got_reasons: Vec<(&str, &[StartNodeDisableReason])> = (got.iter())
                 .map(|n| (n.node_id.as_str(), n.reasons.as_slice()))
                 .collect::<BTreeMap<_, _>>()
                 .into_iter()
                 .collect();
-            assert_eq!(got_reasons, want, "{ready:?}");
+            assert_eq!(got_reasons, want, "{ready:?} {found:?}");
             for node in &got {
                 let said = format!(
                     "{} {}",
@@ -506,7 +552,8 @@ mod tests {
                 installed_harnesses: &installed,
                 disabled_nodes: &person,
             };
-            let auto_off = evaluate_start_node_availability(&graph, &ctx, &BTreeSet::new());
+            let auto_off =
+                evaluate_start_node_availability(&graph, &ctx, &BTreeSet::new(), Some(&installed));
             let off: BTreeSet<NodeId> = (person.iter().cloned())
                 .chain(auto_off.iter().map(|a| a.node_id.clone()))
                 .collect();

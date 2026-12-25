@@ -1138,11 +1138,10 @@ async fn check_flow_launch(
         .into_iter()
         .map(|d| (d.harness_id.clone(), d))
         .collect();
-    let installed: BTreeSet<HarnessId> = state
-        .detection_cache
-        .get()
-        .await
-        .into_iter()
+    let detections = state.detection_cache.get().await;
+    // Detection lists every CLI it looked for, so an empty list means it has not run.
+    let detected = !detections.is_empty();
+    let installed: BTreeSet<HarnessId> = (detections.into_iter())
         .filter(|d| d.installed)
         .map(|d| d.harness_id)
         .collect();
@@ -1180,7 +1179,8 @@ async fn check_flow_launch(
         installed_harnesses: &installed,
         disabled_nodes: &disabled,
     };
-    let auto_off = evaluate_start_node_availability(&graph, &validation, &tools);
+    let found = detected.then_some(&installed);
+    let auto_off = evaluate_start_node_availability(&graph, &validation, &tools, found);
     let mut disabled = disabled.clone();
     disabled.extend(auto_off.iter().map(|a| a.node_id.clone()));
     validation.disabled_nodes = &disabled;
