@@ -213,6 +213,14 @@ async fn hand_over(
         .filter(|t| t.spec_unchecked == Some(true)))
     .map(|t| t.title.clone())
     .collect();
+    let at_limit = db.loops_at_their_limit(&child.id).await.map_err(said)?;
+    let loops: Vec<String> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }) && at_limit.contains(&n.id))
+        .map(|n| match n.label.trim() {
+            "" => n.id.to_string(),
+            label => label.to_owned(),
+        })
+        .collect();
     let input = HandoverNoteInput {
         flow_name: &snapshot.flow.name,
         status,
@@ -223,7 +231,7 @@ async fn hand_over(
         assets: &assets,
         open: &open,
         unchecked_steps: &unchecked,
-        loops_at_limit: &[],
+        loops_at_limit: &loops,
     };
     let (note, open_items) = (
         build_deterministic_handover_note(&input),
