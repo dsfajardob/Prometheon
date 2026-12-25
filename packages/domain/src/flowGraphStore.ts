@@ -361,6 +361,16 @@ export interface FlowGraphStoreState {
   readonly setValidationResponse: (response: ValidateFlowResponse) => void;
   readonly syncDraftValidation: (client: Pick<FlowApiClient, 'validateFlowDraft'>, flowIdOverride?: FlowId, graphSnapshot?: FlowGraph) => Promise<ValidateFlowResponse | null>;
   readonly selectNode: (nodeId: NodeId | null) => void;
+  /**
+   * The flow frames the person opened (`true`) or folded (`false`), per flow, kept across loads: the
+   * `openFrames` of `composeExpandedPipeline`.
+   */
+  readonly frameFoldsByFlowId: Readonly<Record<FlowId, Readonly<Record<string, boolean>>>>;
+  /** The frame the canvas puts at full strength, or `null` for the whole flow; a load clears it. */
+  readonly focusedFrameId: string | null;
+  /** Opens or folds frames of the loaded flow: one for its chevron, every frame for Open all and Fold all. */
+  readonly setFramesOpen: (frameIds: readonly string[], open: boolean) => void;
+  readonly focusFrame: (frameId: string | null) => void;
   readonly clearConnectionError: () => void;
   readonly toFlowGraph: () => FlowGraph;
 }
@@ -803,6 +813,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     isDirty: false,
     loadedRevision: null,
     revisionsByFlowId: {},
+    frameFoldsByFlowId: {},
+    focusedFrameId: null,
     undoStack: [],
     redoStack: [],
 
@@ -837,6 +849,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isDirty: false,
         revisionsByFlowId: nextRevisions,
         loadedRevision: nextRevisions[graph.id] ?? null,
+        focusedFrameId: null,
         undoStack: [],
         redoStack: [],
       });
@@ -3265,6 +3278,19 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
     selectNode(nodeId: NodeId | null): void {
       set({ selectedNodeId: nodeId });
+    },
+
+    setFramesOpen(frameIds: readonly string[], open: boolean): void {
+      set((state) => ({
+        frameFoldsByFlowId: {
+          ...state.frameFoldsByFlowId,
+          [state.flowId]: { ...state.frameFoldsByFlowId[state.flowId], ...Object.fromEntries(frameIds.map((id) => [id, open])) },
+        },
+      }));
+    },
+
+    focusFrame(frameId: string | null): void {
+      set({ focusedFrameId: frameId });
     },
 
     clearConnectionError(): void {
