@@ -45,6 +45,8 @@ describe('ProjectDashboardTab (PROJECTDASH-04, 1440x900)', () => {
     fireEvent.click(screen.getByTestId('dashboard-add-submit'));
     await waitFor(() => { expect(client.createProjectTile).toHaveBeenCalledWith('prj_1', { title: 'Done', source: { kind: 'measure', measure: 'cards_done' }, mode: 'line' }); });
 
+    expect(screen.getByTestId('dashboard-mode-tile_1-line').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('dashboard-remove-tile_1').getAttribute('aria-label')).toBe('Remove Coverage');
     fireEvent.click(screen.getByTestId('dashboard-mode-tile_1-table'));
     const table = await screen.findByTestId('dashboard-table-tile_1');
     const headers = within(table).getAllByRole('columnheader').map((h) => h.textContent);

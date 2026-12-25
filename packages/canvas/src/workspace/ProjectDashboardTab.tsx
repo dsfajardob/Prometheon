@@ -239,11 +239,11 @@ function Tile(props: {
         <h3 className="text-[13px] font-medium text-foreground">{view.tile.title}</h3>
         <div className="flex items-center gap-0.5">
           {MODES.map((m) => (
-            <Button key={m.id} variant="ghost" size="sm" testId={`dashboard-mode-${id}-${m.id}`} aria-pressed={view.tile.mode === m.id} onClick={() => { props.onMode(m.id); }}>
+            <Button key={m.id} variant="ghost" size="sm" testId={`dashboard-mode-${id}-${m.id}`} ariaPressed={view.tile.mode === m.id} onClick={() => { props.onMode(m.id); }}>
               {m.label}
             </Button>
           ))}
-          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} aria-label={`Remove ${view.tile.title}`} onClick={props.onRemove}><Trash2 /></Button>
+          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} ariaLabel={`Remove ${view.tile.title}`} onClick={props.onRemove}><Trash2 /></Button>
         </div>
       </div>
       <TileBody view={view} bucket={props.bucket} />
