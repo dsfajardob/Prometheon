@@ -348,6 +348,8 @@ async fn put_session_pins(
 // ─── PROJECT DASHBOARD (EPC-012 FTR-PROJECTDASH) ────────────────────────────
 
 const MAX_TILE_TITLE_BYTES: usize = 128;
+/// Every Dashboard read computes each tile over the window, so a project keeps at most this many.
+pub const MAX_PROJECT_TILES: usize = 24;
 const HOME_STRIP_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
 
@@ -534,6 +536,14 @@ async fn create_project_tile(
     check_source(&input.source)?;
     let store = project_store_rw(&state, &pid).await?;
     let existing = store.db().list_project_tiles(&pid).await?;
+    if existing.len() >= MAX_PROJECT_TILES {
+        let message =
+            format!("A Dashboard holds at most {MAX_PROJECT_TILES} tiles; remove one first.");
+        return Err(Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![field_err("tiles", "too_many", message)],
+        ));
+    }
     let next = existing
         .iter()
         .map(|t| t.position.saturating_add(1))
@@ -637,7 +647,7 @@ async fn get_home_strip(
             })
             .collect(),
     };
-    for r in &records {
+    for r in records.iter().filter(|r| !r.from_pin) {
         let day = usize::try_from((r.ended_at_utc_ms - first_day).div_euclid(DAY_MS)).ok();
         let slot = day.and_then(|d| strip.days.get_mut(d));
         match r.name.as_str() {

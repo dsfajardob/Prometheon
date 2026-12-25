@@ -1388,6 +1388,9 @@ pub struct ProjectTilePatch {
 pub struct SessionMeasureRecord {
     pub session_id: SessionId,
     pub name: String,
+    /// A pin's value rather than a built-in measure: the two never share a name's numbers.
+    #[serde(default)]
+    pub from_pin: bool,
     pub value_kind: crate::DashboardValueKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,

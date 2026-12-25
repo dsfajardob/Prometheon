@@ -24,7 +24,7 @@ function fakeClient(): DashboardClient & { readonly calls: ProjectDashboardFilte
   return {
     calls,
     getProjectDashboard: vi.fn((_id: string, filter: ProjectDashboardFilter) => { calls.push(filter); return Promise.resolve(answer(tile)); }),
-    projectDashboardCsvUrl: (id: string, filter: ProjectDashboardFilter) => `http://daemon.test/api/projects/${id}/dashboard/csv${filter.flow_id === undefined ? '' : `?flow_id=${filter.flow_id}`}`,
+    downloadProjectDashboardCsv: vi.fn((_id: string, _filter: ProjectDashboardFilter) => Promise.resolve(new Blob(['tile\r\n'], { type: 'text/csv' }))),
     createProjectTile: vi.fn(() => Promise.resolve(TILE)),
     updateProjectTile: vi.fn((_p: string, _t: string, patch: ProjectTilePatch) => { tile = { ...tile, mode: patch.mode ?? tile.mode }; return Promise.resolve(tile); }),
     deleteProjectTile: vi.fn(() => Promise.resolve()),
@@ -45,6 +45,8 @@ describe('ProjectDashboardTab (PROJECTDASH-04, 1440x900)', () => {
     fireEvent.click(screen.getByTestId('dashboard-add-submit'));
     await waitFor(() => { expect(client.createProjectTile).toHaveBeenCalledWith('prj_1', { title: 'Done', source: { kind: 'measure', measure: 'cards_done' }, mode: 'line' }); });
 
+    expect(screen.getByTestId('dashboard-mode-tile_1-line').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('dashboard-remove-tile_1').getAttribute('aria-label')).toBe('Remove Coverage');
     fireEvent.click(screen.getByTestId('dashboard-mode-tile_1-table'));
     const table = await screen.findByTestId('dashboard-table-tile_1');
     const headers = within(table).getAllByRole('columnheader').map((h) => h.textContent);
@@ -61,7 +63,12 @@ describe('ProjectDashboardTab (PROJECTDASH-04, 1440x900)', () => {
     await screen.findByTestId('dashboard-tile-tile_1');
     fireEvent.change(screen.getByTestId('dashboard-filter-flow'), { target: { value: 'flw_a' } });
     await waitFor(() => { expect(client.calls.at(-1)).toEqual({ flow_id: 'flw_a' }); });
-    expect(screen.getByTestId('dashboard-csv').getAttribute('href')).toBe('http://daemon.test/api/projects/prj_1/dashboard/csv?flow_id=flw_a');
+    const revoke = vi.fn();
+    URL.createObjectURL = vi.fn(() => 'blob:csv');
+    URL.revokeObjectURL = revoke;
+    fireEvent.click(screen.getByTestId('dashboard-csv'));
+    await waitFor(() => { expect(client.downloadProjectDashboardCsv).toHaveBeenCalledWith('prj_1', { flow_id: 'flw_a' }); });
+    await waitFor(() => { expect(revoke).toHaveBeenCalledWith('blob:csv'); });
   });
 
   it("shows the Home strip's numbers as the daemon gave them", async () => {

@@ -8390,6 +8390,8 @@ export type SessionLaunchSnapshot = {
 export type SessionMeasureRecord = {
 	session_id: SessionId,
 	name: string,
+	/**  A pin's value rather than a built-in measure: the two never share a name's numbers. */
+	from_pin?: boolean,
 	value_kind: DashboardValueKind,
 	unit?: string | null,
 	flow_id?: FlowId | null,

@@ -572,6 +572,7 @@ fn measure_from_row(row: &SqliteRow) -> Result<SessionMeasureRecord, DaemonError
     Ok(SessionMeasureRecord {
         session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
         name: row.try_get("name")?,
+        from_pin: row.try_get::<i64, _>("from_pin")? != 0,
         value_kind: dashboard_value_kind_from_str(&kind)?,
         unit: row.try_get("unit")?,
         flow_id: row
@@ -648,12 +649,13 @@ impl WorkspaceDb {
             .await?;
         for r in records {
             sqlx::query(
-                "INSERT INTO session_measures (session_id, name, value_kind, unit, flow_id,
+                "INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id,
                     flow_version_id, trigger_id, value, ended_at_utc_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )
             .bind(sid.as_str())
             .bind(&r.name)
+            .bind(r.from_pin)
             .bind(dashboard_value_kind_to_str(r.value_kind))
             .bind(r.unit.as_deref())
             .bind(r.flow_id.as_ref().map(FlowId::as_str))
@@ -676,12 +678,12 @@ impl WorkspaceDb {
         to_utc_ms: i64,
     ) -> Result<Vec<SessionMeasureRecord>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT session_id, name, value_kind, unit, flow_id, flow_version_id, trigger_id, value,
-                ended_at_utc_ms
+            "SELECT session_id, name, from_pin, value_kind, unit, flow_id, flow_version_id,
+                trigger_id, value, ended_at_utc_ms
              FROM session_measures
              WHERE ended_at_utc_ms BETWEEN ?1 AND ?2 AND (?3 IS NULL OR flow_id = ?3)
                 AND (?4 IS NULL OR trigger_id = ?4)
-             ORDER BY ended_at_utc_ms ASC, session_id ASC, name ASC",
+             ORDER BY ended_at_utc_ms ASC, session_id ASC, from_pin ASC, name ASC",
         )
         .bind(from_utc_ms)
         .bind(to_utc_ms)
