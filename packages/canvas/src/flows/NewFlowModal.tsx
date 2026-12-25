@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
-import type { FlowGraph, FlowId } from '@prometheon/contracts';
+import type { FlowConfigFile, FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { FlowApiError, Spec002ApiError, instantiateTemplateWithFallback } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
 import { Button, ErrorBanner, Input } from '@prometheon/ui';
-import { Plus, X } from 'lucide-react';
+import { Plus, Workflow, X } from 'lucide-react';
 import { FlowTemplateGallery } from './FlowTemplateGallery';
+import { FromFlowsWizardModal } from './FromFlowsWizardModal';
 
 export interface NewFlowModalProps {
   readonly isOpen: boolean;
@@ -14,6 +15,10 @@ export interface NewFlowModalProps {
   readonly onClose: () => void;
   readonly onCreateBlankFlow: (customName?: string) => void | Promise<void>;
   readonly onTemplateInstantiated: (result: InstantiateTemplateResponse) => void | Promise<void>;
+  /** The saved flows "From flows" offers. */
+  readonly flows?: readonly FlowSummary[] | undefined;
+  /** Opens a flow made of chosen flows, one step each; without it there is no "From flows". */
+  readonly onCreateFromFlows?: ((graph: FlowGraph) => void | Promise<void>) | undefined;
 }
 
 function extractErrorMessages(err: unknown): readonly string[] {
@@ -28,11 +33,12 @@ function extractErrorMessages(err: unknown): readonly string[] {
 }
 
 export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
-  const { isOpen, templates, harnessClient, onClose, onCreateBlankFlow, onTemplateInstantiated } = props;
+  const { isOpen, templates, harnessClient, onClose, onCreateBlankFlow, onTemplateInstantiated, flows = [], onCreateFromFlows } = props;
   const [flowName, setFlowName] = useState<string>('');
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
   const [isCreatingBlank, setIsCreatingBlank] = useState<boolean>(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
+  const [isFromFlowsOpen, setIsFromFlowsOpen] = useState<boolean>(false);
   const isBusy = pendingTemplateId !== null || isCreatingBlank;
 
   const handleClose = useCallback((): void => {
@@ -43,7 +49,8 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
   }, [isBusy, onClose]);
 
   useEffect(() => {
-    if (!isOpen) return undefined;
+    // The From flows dialog takes Escape back to here itself.
+    if (!isOpen || isFromFlowsOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -53,9 +60,26 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return (): void => { window.removeEventListener('keydown', onKeyDown, true); };
-  }, [isOpen, handleClose]);
+  }, [isOpen, isFromFlowsOpen, handleClose]);
 
   if (!isOpen) return null;
+
+  if (isFromFlowsOpen && onCreateFromFlows !== undefined) {
+    return (
+      <FromFlowsWizardModal
+        flows={flows}
+        flowName={flowName.trim()}
+        loadConfig={async (flowId): Promise<FlowConfigFile | undefined> => (await harnessClient?.getFlowConfigFile?.(flowId))?.config}
+        onBack={(): void => { setIsFromFlowsOpen(false); }}
+        onCreate={async (graph): Promise<void> => {
+          await onCreateFromFlows(graph);
+          setFlowName('');
+          setIsFromFlowsOpen(false);
+          onClose();
+        }}
+      />
+    );
+  }
 
   const handleStartBlank = async (): Promise<void> => {
     if (isBusy) return;
@@ -137,6 +161,19 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
               <span>{isCreatingBlank ? 'Creating…' : 'Start blank flow'}</span>
             </Button>
           </section>
+
+          {onCreateFromFlows !== undefined ? (
+            <section data-testid="new-flow-from-flows-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
+              <div className="min-w-0 space-y-0.5">
+                <h3 className="text-sm font-semibold tracking-tight text-card-foreground">From flows</h3>
+                <p className="text-xs text-muted-foreground">One step for each flow you choose, in order, wired by the default input.</p>
+              </div>
+              <Button variant="secondary" size="sm" disabled={isBusy || flows.length === 0} onClick={(): void => { setIsFromFlowsOpen(true); }} testId="new-flow-from-flows">
+                <Workflow aria-hidden="true" />
+                <span>Choose flows</span>
+              </Button>
+            </section>
+          ) : null}
 
           <section data-testid="new-flow-templates-section" aria-label="Starter templates" className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">

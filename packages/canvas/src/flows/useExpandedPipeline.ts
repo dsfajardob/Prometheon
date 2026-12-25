@@ -50,12 +50,12 @@ async function readFlow(ref: string, flowApi: Pick<FlowApiClient, 'getFlow'>, ve
   return parsed.graph;
 }
 
-/** Reads the flows the flow steps run, and theirs, down to `MAX_CHILD_DEPTH` levels; each once. */
-function useSubflowGraphs(graph: FlowGraph, flowApi: Pick<FlowApiClient, 'getFlow'>, versionsApi: Pick<VersionsApiClient, 'getVersion'>): ReadonlyMap<string, FlowGraph> {
+/** Reads the flows the flow steps run, and theirs, down to `MAX_CHILD_DEPTH` levels; each once, and again when `reads` changes. */
+function useSubflowGraphs(graph: FlowGraph, flowApi: Pick<FlowApiClient, 'getFlow'>, versionsApi: Pick<VersionsApiClient, 'getVersion'>, reads: number): ReadonlyMap<string, FlowGraph> {
   const [flows, setFlows] = useState<ReadonlyMap<string, FlowGraph>>(NO_FLOWS);
   const key = [...new Set(subflowRefs(graph))].sort().join('\n');
   useEffect(() => {
-    if (key === '') return undefined;
+    if (key === '' || reads < 0) return undefined;
     let live = true;
     const found = new Map<string, FlowGraph>();
     const visit = async (refs: readonly string[], depth: number): Promise<void> => {
@@ -68,13 +68,13 @@ function useSubflowGraphs(graph: FlowGraph, flowApi: Pick<FlowApiClient, 'getFlo
     };
     void visit(key.split('\n'), 1).then(() => { if (live) setFlows(found); });
     return (): void => { live = false; };
-  }, [flowApi, key, versionsApi]);
+  }, [flowApi, key, reads, versionsApi]);
   return flows;
 }
 
-/** `graph` with every flow its steps run, open or folded as the person left them. */
-export function useExpandedPipeline(graph: FlowGraph, flowApi: Pick<FlowApiClient, 'getFlow'>, versionsApi: Pick<VersionsApiClient, 'getVersion'>): ExpandedPipelineState {
-  const flows = useSubflowGraphs(graph, flowApi, versionsApi);
+/** `graph` with every flow its steps run, open or folded as the person left them; read again when `reads` changes. */
+export function useExpandedPipeline(graph: FlowGraph, flowApi: Pick<FlowApiClient, 'getFlow'>, versionsApi: Pick<VersionsApiClient, 'getVersion'>, reads = 0): ExpandedPipelineState {
+  const flows = useSubflowGraphs(graph, flowApi, versionsApi, reads);
   const openFrames = useFlowGraphStore((state) => state.frameFoldsByFlowId[graph.id]);
   return useMemo(() => {
     // A flow with nothing in it has no inside to draw: its step stays a card.

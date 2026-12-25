@@ -22,6 +22,7 @@ import type {
   FlowTurnDef,
   NodeId,
   NodeRuntimeState,
+  OutputKind,
   PluginRegistry,
   ProjectId,
   SubflowRulesFlow,
@@ -49,6 +50,7 @@ import type {
   BuilderApiClient,
   FlowApiClient,
   HandoversApiClient,
+  HarnessConfigApiClient,
   InvocationsApiClient,
   VersionsApiClient,
 } from '@prometheon/domain';
@@ -75,6 +77,7 @@ import { FlowInterfaceEditorDrawer, InterfaceBreakageDialog } from './FlowInterf
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { FlowValidationPanel } from './FlowValidationPanel';
+import { InPlaceSubFlowEditDrawer } from './InPlaceSubFlowEditDrawer';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import {
@@ -138,6 +141,8 @@ export interface DedicatedFlowGraphViewProps {
   readonly runWorkspace?: string | null | undefined;
   /** Reads the flows that run this one ("Used by"); a client of `apiBaseUrl` when left out. */
   readonly handoversClient?: Pick<HandoversApiClient, 'listFlowUsages'> | undefined;
+  /** Lets "Export" take along the flows this one runs, as one bundle. */
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
 /** What the flows that run `flowId` were read as, when it was opened. */
@@ -219,6 +224,7 @@ export function DedicatedFlowGraphView(
     invocationsClient,
     runWorkspace,
     handoversClient,
+    harnessClient,
   } = props;
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
@@ -234,6 +240,8 @@ export function DedicatedFlowGraphView(
   const [isInterfaceOpen, setIsInterfaceOpen] = useState<boolean>(false);
   const [usedBy, setUsedBy] = useState<UsedBy | null>(null);
   const [breakages, setBreakages] = useState<readonly FlowInterfaceBreakage[]>([]);
+  /** Counts the saves made inside frames, so the flows they run are read again. */
+  const [childSaves, setChildSaves] = useState<number>(0);
   const [trail, setTrail] = useState<{ readonly at: FlowId; readonly flows: BackTrail }>({ at: '', flows: NO_TRAIL });
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
     'run' | 'change' | null
@@ -468,10 +476,16 @@ export function DedicatedFlowGraphView(
   }, [flowApi, flowId, isDraftMode, usagesApi]);
 
   // The flows the steps run, drawn inside them; what each takes, for the steps' cards.
-  const expanded = useExpandedPipeline(currentGraph, flowApi, versionsApi);
+  const expanded = useExpandedPipeline(currentGraph, flowApi, versionsApi, childSaves);
   const frameIds = expanded.pipeline?.frameIds ?? [];
   const hasOpenFrames = expanded.pipeline?.nodes.some((node) => node.kind === 'frame') === true;
   const focusTrail = useMemo(() => frameTrail(expanded.pipeline, focusedFrameId), [expanded.pipeline, focusedFrameId]);
+  // The focused frame's flow, for its simple changes in place.
+  const focusedFlow = useMemo(() => {
+    const frame = expanded.pipeline?.nodes.find((node) => node.id === focusedFrameId);
+    if (frame?.childFlow == null || !('SubFlow' in frame.instance.node.kind)) return null;
+    return { frameId: frame.id, flow: frame.childFlow, pinned: frame.instance.node.kind.SubFlow.pinned_version ?? null, parentFlowId: frame.flowId };
+  }, [expanded.pipeline, focusedFrameId]);
 
   const subflowCard = useMemo<SubflowCardInfo>(
     () => ({ graph: { nodes: [...nodes], ui_meta: flowUiMeta }, snapshot: lastRunSnapshot(runNodes), takes: expanded.takes }),
@@ -516,6 +530,22 @@ export function DedicatedFlowGraphView(
       storeState.selectNode(createdNode.id);
     },
     [activeTurnFilter, registry],
+  );
+
+  // A flow chosen in the palette goes into the selected or shown step, returning what that step needs.
+  const paletteStep = orderedSteps.find((step) => step.id === (selectedStepId ?? activeTurnFilter)) ?? orderedSteps[0] ?? null;
+  const handleAddPaletteSubFlow = useCallback(
+    (flow: { readonly id: FlowId; readonly name: string }, outputKind: OutputKind): void => {
+      const storeState = useFlowGraphStore.getState();
+      const created = createPaletteFlowNode({
+        registry, existingNodes: storeState.nodes, kind: 'SubFlow', position: allocateNextPalettePosition(storeState.nodes.length),
+        turnId: paletteStep?.id ?? null, roundId: storeState.flowUiMeta?.active_round_id ?? null,
+      });
+      if (!('SubFlow' in created.kind)) return;
+      storeState.addNode({ ...created, label: flow.name, kind: { SubFlow: { ...created.kind.SubFlow, flow_id: flow.id, output_kind: outputKind } } });
+      storeState.selectNode(created.id);
+    },
+    [paletteStep, registry],
   );
 
   const handleAddPaletteAgent = useCallback(
@@ -855,6 +885,9 @@ export function DedicatedFlowGraphView(
             rosterAgents={rosterAgents}
             onAddNodeKind={handleAddPaletteNodeKind}
             onAddAgent={handleAddPaletteAgent}
+            flowClient={flowApi}
+            subflowStep={paletteStep}
+            onAddSubFlow={handleAddPaletteSubFlow}
           />
         ) : null}
 
@@ -1000,6 +1033,22 @@ export function DedicatedFlowGraphView(
               onRestored={handleFlowRestored}
             />
           </div>
+        ) : focusedFlow !== null ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+            <InPlaceSubFlowEditDrawer
+              key={focusedFlow.frameId}
+              flow={focusedFlow.flow}
+              pinnedVersion={focusedFlow.pinned}
+              parentFlowId={focusedFlow.parentFlowId}
+              agents={rosterAgents}
+              harnesses={harnesses}
+              flowClient={flowApi}
+              usagesClient={usagesApi}
+              onOpenFlow={(id): void => { handleOpenSubflow(id, null); }}
+              onSaved={(): void => { setChildSaves((count) => count + 1); }}
+              onClose={(): void => { useFlowGraphStore.getState().focusFrame(null); }}
+            />
+          </div>
         ) : inspectableNode !== null ? (
           <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <LazyInspectorHost
@@ -1040,6 +1089,7 @@ export function DedicatedFlowGraphView(
         <FlowConfigModal
           isOpen={isConfigModalOpen}
           graph={currentGraph}
+          harnessClient={harnessClient}
           onClose={(): void => {
             setIsConfigModalOpen(false);
           }}
