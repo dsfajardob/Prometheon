@@ -226,7 +226,7 @@ function hasValidPosition(node) {
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
-const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'given', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
 
@@ -1244,8 +1244,13 @@ function runSelfTest() {
     };
     const templateFile = 'asset-templates/bad.json';
     const agentFile = 'agents/agt_self_test.json';
+    const flowFile = 'flows/flw_single_agent.json';
+    const goodFlow = read(flowFile);
+    const when = (raw) => (f) => { f.connections[0].when = raw; };
     const cases = [
       ['good files', null, null, null],
+      ['a condition on a value the session is given', flowFile, when("given.way == 'all'"), null],
+      ['a condition on an unknown name', flowFile, when("secret.key == 'x'"), "uses unknown name 'secret'"],
       ['an id that differs from the file name', templateFile, (t) => { t.id = 'other'; }, "id must equal the file name 'bad'"],
       ['an unknown shape', templateFile, (t) => { t.shapes.push({ shape: 'image', x: 0 }); }, 'shape must be one of'],
       ['a param reference that does not resolve', templateFile, (t) => { t.shapes.push({ shape: 'circle', cx: 1, cy: 1, r: 1, style: { fill: { param: 'missing' } } }); }, 'names no colour param "missing"'],
@@ -1261,7 +1266,7 @@ function runSelfTest() {
       ['5 candidates', agentFile, (a) => { a.asset_worker.candidate_count = 5; }, 'candidate_count must be a whole number from 1 to 4'],
     ];
     for (const [label, badFile, spoil, expected] of cases) {
-      const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent) };
+      const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent), [flowFile]: structuredClone(goodFlow) };
       if (badFile !== null) spoil(files[badFile]);
       for (const [rel, value] of Object.entries(files)) fs.writeFileSync(path.join(tmp, rel), JSON.stringify(value, null, 2));
       const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--definitions-dir', tmp], {
@@ -1269,7 +1274,7 @@ function runSelfTest() {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30_000,
       });
-      const passed = badFile === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${String(badFile)}: `) && run.stderr.includes(expected);
+      const passed = expected === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${String(badFile)}: `) && run.stderr.includes(expected);
       if (!passed) failures.push(`${String(label)}: exit ${String(run.status)}\n${run.stderr.trim()}`);
     }
     if (failures.length > 0) console.error(`sync-definitions self-test failed:\n${failures.join('\n')}`);

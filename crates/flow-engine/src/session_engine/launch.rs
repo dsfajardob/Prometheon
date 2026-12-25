@@ -2,17 +2,18 @@
 //! defaults a prior session leaves, and the checks run before a session starts. Pure: the
 //! caller passes the clock, detected CLIs, held limits and folders in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    AgentOverride, AgentProfile, AgentRuntimeConfig, CardsBy, CreateSessionRequest,
-    DisabledImpactSeverity, FlowAgentBindingDef, FlowConfigFile, FlowGraph, FlowId, FlowRepeat,
-    FolderPreflightStatus, LocalServerProbe, NodeId, NodeKind, ProjectId, Session, SessionId,
-    SessionPreflightCheck, SessionPreflightReport, SessionTurn, StepId, StepSkipCondition,
-    TokenUsage, TurnAgentExecution, TurnId, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
+    AgentOverride, AgentProfile, AgentRuntimeConfig, AutoDisabledNode, CardsBy,
+    CreateSessionRequest, DisabledImpactSeverity, FlowAgentBindingDef, FlowConfigFile, FlowGraph,
+    FlowId, FlowRepeat, FolderPreflightStatus, LocalServerProbe, NodeId, NodeKind, ProjectId,
+    Session, SessionId, SessionPreflightCheck, SessionPreflightReport, SessionTurn, StepId,
+    StepSkipCondition, TokenUsage, TurnAgentExecution, TurnId, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus,
 };
 
-use super::rounds::round_plan;
+use super::{availability::evaluate_given_reachability, rounds::round_plan};
 use crate::{
     disabled_effects::{is_disabled, predict_disabled_node_effects},
     fallback::LimitHold,
@@ -301,7 +302,7 @@ pub struct PreflightFacts<'a> {
     pub repeat: Option<&'a FlowRepeat>,
 }
 
-fn check(
+pub(super) fn check(
     code: &str,
     status: FolderPreflightStatus,
     summary: String,
@@ -510,6 +511,32 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
         checks,
         auto_disabled_nodes: None,
     }
+}
+
+/// The checks of a start that turned `auto_off` off itself (`evaluate_start_node_availability`;
+/// they are in `f.validation.disabled_nodes`) and was `given` values: such a node is told by why
+/// it cannot run here, not warned of as one the person turned off, and the routes `given` takes
+/// must reach a node that is on in each step that runs ([`evaluate_given_reachability`]).
+#[must_use]
+pub fn evaluate_start_preflight(
+    f: &PreflightFacts<'_>,
+    auto_off: Vec<AutoDisabledNode>,
+    given: &BTreeMap<String, String>,
+) -> SessionPreflightReport {
+    let mut report = evaluate_session_preflight(f);
+    let turned_off =
+        |id: &str| (auto_off.iter()).any(|a| id == format!("node_turned_off:{}", a.node_id));
+    (report.checks).retain(|c| c.status == FolderPreflightStatus::Fail || !turned_off(&c.id));
+    report.checks.extend(evaluate_given_reachability(
+        f.graph,
+        given,
+        f.validation.disabled_nodes,
+        &auto_off,
+        f.skipped_step_ids,
+    ));
+    report.can_launch = !(report.checks.iter()).any(|c| c.status == FolderPreflightStatus::Fail);
+    report.auto_disabled_nodes = (!auto_off.is_empty()).then_some(auto_off);
+    report
 }
 
 #[cfg(test)]

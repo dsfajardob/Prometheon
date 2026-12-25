@@ -4,12 +4,13 @@
 //! version and unfinished-card deletion guard, step checks with their document lock, card and
 //! session estimates, the plan's card waves, owner routing along the flow's router edges, what a
 //! step takes of the values in its reach, the graph a session runs, the rounds a session
-//! repeats, the rules of a session tree, and the change sets a step without a card puts on the
-//! session branch (HC7, zero I/O).
+//! repeats, the rules of a session tree, the change sets a step without a card puts on the
+//! session branch, and the nodes a start turns off because they cannot work here (HC7, zero I/O).
 
 pub mod advice;
 pub mod appetite;
 pub mod appetite_plan;
+pub mod availability;
 pub mod breakpoints;
 pub mod card_loop;
 pub mod cards;
