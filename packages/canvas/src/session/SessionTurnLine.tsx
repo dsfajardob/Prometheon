@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { stepWaitsForMe } from '@prometheon/contracts';
-import type { GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
+import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
+import type { FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
@@ -18,9 +18,24 @@ export interface SessionTurnLineProps {
   readonly client?: Pick<Spec003ApiClient, 'getTurnLine'> | null | undefined;
 }
 
+/** The step of the launched flow that a turn runs, if it came from one. */
+export function launchedStep(session: Session, turn: SessionTurn): FlowTurnDef | undefined {
+  return session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+}
+
+/** When a step runs against the card rounds: once before them, in them, after each one or once at the end. */
+export type StepPlace = 'before' | 'main' | 'each_round' | 'session_end';
+
+/** Where a step runs; no step, no mark or a card step means with the rounds (`mixedFlowRules.ts`). */
+export function stepPlace(step: FlowTurnDef | undefined): StepPlace {
+  if (step === undefined || isCardWorkStep(step)) return 'main';
+  const segment = stepSegment(step);
+  return segment === 'after' ? (stepAfterCadence(step) ?? 'each_round') : segment;
+}
+
 /** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
 export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
-  const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+  const step = launchedStep(session, turn);
   if (step !== undefined && stepWaitsForMe(step)) return 'pre_turn_wait_for_me';
   return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
 }
@@ -187,8 +202,42 @@ function ProgressRing(props: { readonly done: number; readonly total: number; re
 }
 
 interface TurnGroup {
+  /** The round of the card line this group is; only such a group folds once a newer round runs. */
   readonly roundGroup: number | null;
+  readonly label: string | null;
   readonly entries: readonly { readonly turn: SessionTurn; readonly index: number }[];
+}
+
+const PLACE_ORDER: readonly StepPlace[] = ['before', 'main', 'each_round', 'session_end'];
+
+/** The group heading of each place; the rounds are headed by the session's round. */
+function placeLabel(place: StepPlace, round: number): string {
+  switch (place) {
+    case 'before':
+      return 'Before';
+    case 'main':
+      return `Round ${String(round)}`;
+    case 'each_round':
+      return 'After each round';
+    case 'session_end':
+      return 'At end';
+    default:
+      return place satisfies never;
+  }
+}
+
+/**
+ * The turns of a flow with steps marked before or after the card rounds, one group per place, in
+ * the order they run; `null` when the launched flow marks no step.
+ */
+function groupTurnsByPlace(session: Session): readonly TurnGroup[] | null {
+  const steps = session.launch_snapshot?.flow.turns ?? [];
+  if (!steps.some((step) => stepPlace(step) !== 'main')) return null;
+  const round = Math.max(1, session.current_round);
+  return PLACE_ORDER.flatMap((place) => {
+    const entries = session.turns.flatMap((turn, index) => (stepPlace(launchedStep(session, turn)) === place ? [{ turn, index }] : []));
+    return entries.length > 0 ? [{ roundGroup: null, label: placeLabel(place, round), entries }] : [];
+  });
 }
 
 /**
@@ -197,7 +246,7 @@ interface TurnGroup {
  */
 function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: number | null): readonly TurnGroup[] {
   if (repeatingRound !== null) {
-    return turns.length > 0 ? [{ roundGroup: repeatingRound, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
+    return turns.length > 0 ? [{ roundGroup: repeatingRound, label: `Round ${String(repeatingRound)}`, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
   }
   const maxRound = turns.reduce((acc, t) => Math.max(acc, t.round), 0);
   const roundCounts = new Map<number, number>();
@@ -207,7 +256,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
     }
   }
 
-  const groups: TurnGroup[] = [];
+  const groups: { roundGroup: number | null; entries: TurnGroup['entries'] }[] = [];
   for (let i = 0; i < turns.length; i += 1) {
     const turn = turns[i];
     if (turn === undefined) {
@@ -235,13 +284,13 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
       });
     }
   }
-  return groups;
+  return groups.map((group) => ({ ...group, label: group.roundGroup === null ? null : `Round ${String(group.roundGroup)}` }));
 }
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
   const repeating = sessionRepeat(session) !== null;
-  const groups = groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
+  const groups = groupTurnsByPlace(session) ?? groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
   const newestRound = groups.reduce((acc, g) => Math.max(acc, g.roundGroup ?? 0), 0);
   const [expandedRounds, setExpandedRounds] = useState<ReadonlySet<number>>(new Set());
   const line = useTurnLine(session, props.client);
@@ -322,10 +371,10 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           const prevTurn = groups[groupIndex - 1]?.entries.at(-1)?.turn;
           const lead = groupIndex > 0 && first !== undefined ? connector(prevTurn, first.turn) : null;
 
-          if (group.roundGroup !== null) {
+          if (group.label !== null) {
             const round = group.roundGroup;
-            const older = !repeating && round < newestRound;
-            if (older && !expandedRounds.has(round)) {
+            const older = round !== null && !repeating && round < newestRound;
+            if (round !== null && older && !expandedRounds.has(round)) {
               const holdsSelection = group.entries.some((e) => e.turn.id === selectedTurnId);
               return (
                 <div key={`grp-${String(groupIndex)}`} className="flex shrink-0 items-center">
@@ -346,15 +395,15 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 className="flex shrink-0 items-center"
               >
                 {lead}
-                <div className="flex items-center gap-1">
-                  {older ? (
+                <div role="group" aria-label={group.label} className="flex items-center gap-1">
+                  {round !== null && older ? (
                     <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="true" onClick={() => { toggleRound(round); }}
                       className="mr-1 shrink-0 rounded px-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
-                      Round {String(round)}
+                      {group.label}
                     </button>
                   ) : (
                     <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      Round {String(round)}
+                      {group.label}
                     </span>
                   )}
                   {group.entries.map((entry, innerIdx) => (

@@ -12,12 +12,13 @@
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId, session_runtime::GateId,
+    AfterCadence, BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId,
+    session_runtime::GateId,
 };
 
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
-    integration::{IntegrationEnd, integration_due},
+    integration::{IntegrationEnd, all_settled, integration_due},
     rounds::{after_round, go_on_after_failure},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
@@ -399,9 +400,13 @@ fn wait_before(
 }
 
 /// The first turn not completed this round, followed by the per-card turns that run in an
-/// unbroken line after it when it is per-card itself.
+/// unbroken line after it when it is per-card itself. A step after each round is left out of a
+/// round with nothing to report ([`nothing_to_report`]), a step at the session's end of every
+/// round that does not finish it ([`not_the_end`]).
 fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
-    let mut rest = state.turns.iter().skip_while(|t| state.is_completed(t));
+    let mut rest = (state.turns.iter()).skip_while(|t| {
+        state.is_completed(t) || nothing_to_report(state, t) || not_the_end(state, t)
+    });
     let Some(first) = rest.next() else {
         return Vec::new();
     };
@@ -410,6 +415,26 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
         open.extend(rest.take_while(|t| t.per_card()));
     }
     open
+}
+
+/// Whether `turn` runs after each round and has not started in this one, whose selected cards
+/// all settled with none going `Done`: it neither opens its gate nor completes this round.
+fn nothing_to_report(state: &SessionState, turn: &PlannedTurn) -> bool {
+    turn.step.effective_after_cadence() == Some(AfterCadence::EachRound)
+        && state.current_unit(&turn.turn_id, None).is_none()
+        && all_settled(state)
+        && integration_due(state).is_none()
+}
+
+/// Whether `turn` runs once when the session ends and has not started in this round, while the
+/// round would not finish the session ([`round_over`]): a card is left for another round, the
+/// round limit stops it or Blocked cards hold it. It neither opens its gate nor completes; once
+/// the session would finish as completed it is open as any step, in the round's own number,
+/// and a reopened session runs it again when its new round would finish it.
+fn not_the_end(state: &SessionState, turn: &PlannedTurn) -> bool {
+    turn.step.effective_after_cadence() == Some(AfterCadence::SessionEnd)
+        && state.current_unit(&turn.turn_id, None).is_none()
+        && round_over(state) != EngineCommand::FinishSession
 }
 
 /// Starts the units of `turn` that may run now: the whole step once, or each selected card
@@ -1476,6 +1501,236 @@ pub(super) mod tests {
                 "max {max_rounds}, late {late_card}"
             );
         }
+        Ok(())
+    }
+
+    /// A step after each round is left out of a round whose cards all settled with none going
+    /// Done: its gate does not open, it does not complete and the next round starts. Once a card
+    /// went Done it opens its gate; an unmarked step opens it in either round.
+    #[test]
+    fn an_after_each_round_step_is_skipped_when_no_card_went_done() -> Res<()> {
+        let wait = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_notes"),
+            kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
+        };
+        let next = EngineCommand::StartRound { round: 2 };
+        for (segment, approved, want) in [
+            (Some("after"), false, next),
+            (Some("after"), true, wait.clone()),
+            (None, false, wait),
+        ] {
+            let plan = vec![
+                turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn(
+                    "notes",
+                    2,
+                    json!({ "segment": segment, "wait_for_me": true }),
+                )?,
+            ];
+            let s = SessionState::new(plan, NonZeroU32::new(2).ok_or("rounds")?);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let k = key("build", Some("A"), 1)?;
+            let verdict = EngineEvent::VerdictGiven {
+                key: k.clone(),
+                approved,
+            };
+            let mut s = run(pass(s, &k)?, &[verdict])?;
+            for command in decide(&s) {
+                if let EngineCommand::MoveCard { card_id, to } = command {
+                    s = run(s, &[EngineEvent::CardMoved { card_id, to }])?;
+                }
+            }
+            let build = TurnId::new("trn_build");
+            let s = run(s, &[EngineEvent::TurnCompleted { turn_id: build }])?;
+            assert_eq!(decide(&s), [want], "{segment:?}, approved {approved}");
+        }
+        Ok(())
+    }
+
+    /// Applies every card move and turn completion `decide` asks for, until it asks none.
+    fn settle(mut s: SessionState) -> Res<SessionState> {
+        for _ in 0..4 {
+            let events: Vec<_> = (decide(&s).into_iter())
+                .filter_map(|c| {
+                    if let EngineCommand::MoveCard { card_id, to } = c {
+                        Some(EngineEvent::CardMoved { card_id, to })
+                    } else if let EngineCommand::CompleteTurn { turn_id } = c {
+                        Some(EngineEvent::TurnCompleted { turn_id })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            s = run(s, &events)?;
+        }
+        Ok(s)
+    }
+
+    /// A step `id` that runs once when the session ends.
+    fn at_end(id: &str, order: u32, extra: serde_json::Value) -> Res<PlannedTurn> {
+        let mut def = json!({ "segment": "after", "after_cadence": "session_end" });
+        if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
+            d.extend(e.clone());
+        }
+        turn(id, order, def)
+    }
+
+    /// A step at the session's end is not handed out while a card is left for another round,
+    /// nor when the round limit stops the session or a Blocked card holds it. Once the session
+    /// would finish it is: its "Wait for me" opens.
+    #[test]
+    fn a_session_end_step_waits_until_the_session_would_finish() -> Res<()> {
+        let wait = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_notes"),
+            kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
+        };
+        let held = EngineCommand::Hold {
+            turn_id: Some(TurnId::new("trn_build")),
+            reason: HoldReason::BlockedCards(vec!["B".to_owned()]),
+        };
+        let limit = EngineCommand::EndSession {
+            status: SessionStatus::StoppedAtLimit,
+        };
+        for (rounds, approved, blocked, want) in [
+            (2, false, false, EngineCommand::StartRound { round: 2 }),
+            (1, false, false, limit),
+            (2, true, true, held),
+            (2, true, false, wait),
+        ] {
+            let plan = vec![
+                turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+                at_end("notes", 2, json!({ "wait_for_me": true }))?,
+            ];
+            let s = SessionState::new(plan, NonZeroU32::new(rounds).ok_or("rounds")?);
+            let mut events = vec![card("A", &[]), EngineEvent::RoundStarted { round: 1 }];
+            if blocked {
+                let (card_id, to) = (CardId::new("crd_B"), BoardColumn::Blocked);
+                events.insert(1, card("B", &[]));
+                events.push(EngineEvent::CardMoved { card_id, to });
+            }
+            let k = key("build", Some("A"), 1)?;
+            let verdict = EngineEvent::VerdictGiven {
+                key: k.clone(),
+                approved,
+            };
+            let s = settle(run(pass(run(s, &events)?, &k)?, &[verdict])?)?;
+            let case = format!("{rounds} rounds, approved {approved}, blocked {blocked}");
+            assert_eq!(decide(&s), [want], "{case}");
+        }
+        Ok(())
+    }
+
+    /// Once the session would finish, its end steps run one after another in `order_index`
+    /// order, each at its own "Wait for me" and gate, and the session finishes after the last.
+    /// A stop at the wait ends the session and runs none.
+    #[test]
+    fn session_end_steps_run_in_order_at_their_gates_then_the_session_finishes() -> Res<()> {
+        let plan = vec![
+            at_end("close", 3, json!({ "gate": { "kind": "approve_output" } }))?,
+            turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+            at_end("notes", 2, json!({ "wait_for_me": true }))?,
+        ];
+        let s = SessionState::new(plan, NonZeroU32::new(2).ok_or("rounds")?);
+        let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+        let k = key("build", Some("A"), 1)?;
+        let reject = EngineEvent::VerdictGiven {
+            key: k.clone(),
+            approved: false,
+        };
+        // Round 1 leaves its card to round 2, the final one: no end step waits in round 1.
+        let s = settle(run(pass(s, &k)?, &[reject])?)?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 2 }])?;
+        let s = settle(pass(s, &key("build", Some("A"), 2)?)?)?;
+        assert_eq!(opens(&s), [GateKind::PreTurnWaitForMe]);
+        let s = run(s, &[opened("w", "notes", GateKind::PreTurnWaitForMe)?])?;
+        assert!(started(&decide(&s)).is_empty());
+        let stop = run(s.clone(), &[decided("w", 1, GateDecision::Stop)?])?;
+        let stopped = EngineCommand::EndSession {
+            status: SessionStatus::Stopped,
+        };
+        assert_eq!(decide(&stop), [stopped]);
+        let s = run(s, &[decided("w", 1, GateDecision::Approve)?])?;
+        assert_eq!(started(&decide(&s)), [("trn_notes".to_owned(), None, 1)]);
+        let s = settle(pass(s, &key("notes", None, 1)?)?)?;
+        assert_eq!(started(&decide(&s)), [("trn_close".to_owned(), None, 1)]);
+        let s = pass(s, &key("close", None, 1)?)?;
+        assert_eq!(opens(&s), [GateKind::ApproveOutput]);
+        let approve = decided("r", 1, GateDecision::Approve)?;
+        let s = run(
+            s,
+            &[opened("r", "close", GateKind::ApproveOutput)?, approve],
+        )?;
+        assert_eq!(decide(&settle(s)?), [EngineCommand::FinishSession]);
+        Ok(())
+    }
+
+    /// A restart cut the end step's run in round 2: rebuilt from the store, it runs again once
+    /// in that round and the session finishes. Reopened for one more round, it waits for that
+    /// round's card and then runs once more.
+    #[test]
+    fn a_session_end_step_runs_again_once_after_a_restart_and_in_a_reopened_round() -> Res<()> {
+        use super::super::{delivery::reopen_for_requeued, restore::checkpoint_unit};
+        use flow_contracts::{CardExecutionState, SessionCheckpoint, SessionId};
+        let plan = || -> Res<Vec<PlannedTurn>> {
+            let build = turn("build", 1, json!({ "step_mode": "per_card_loop" }))?;
+            Ok(vec![build, at_end("notes", 2, json!({}))?])
+        };
+        let rounds = NonZeroU32::new(3).ok_or("rounds")?;
+        let s = SessionState::new(plan()?, rounds);
+        let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+        let k = key("build", Some("A"), 1)?;
+        let reject = EngineEvent::VerdictGiven {
+            key: k.clone(),
+            approved: false,
+        };
+        let s = settle(run(pass(s, &k)?, &[reject])?)?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 2 }])?;
+        let s = settle(pass(s, &key("build", Some("A"), 2)?)?)?;
+        let notes = key("notes", None, 1)?;
+        let live = run(s, &[EngineEvent::TurnStarted { key: notes.clone() }])?;
+        let cut = SessionCheckpoint {
+            session_id: SessionId::new("ses_1"),
+            turn_id: notes.turn_id.clone(),
+            card_id: None,
+            attempt: notes.attempt,
+            state: CardExecutionState::Failed,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            ended_by: None,
+            round: Some(2),
+            base_sha: None,
+            updated_at_utc_ms: 0,
+        };
+        // What the store keeps: the round, the completions, the board and the checkpoints.
+        let mut s = SessionState::new(plan()?, rounds);
+        (s.round, s.completed, s.cards, s.units) =
+            (live.round, live.completed, live.cards, live.units);
+        s.units.insert(
+            (notes.turn_id.clone(), None),
+            checkpoint_unit(&cut, 9, false),
+        );
+        let retry = EngineEvent::TurnRetried {
+            turn_id: notes.turn_id,
+        };
+        let s = run(s, &[retry])?;
+        assert_eq!(started(&decide(&s)), [("trn_notes".to_owned(), None, 2)]);
+        let s = settle(pass(s, &key("notes", None, 2)?)?)?;
+        assert_eq!(decide(&s), [EngineCommand::FinishSession]);
+        let reopened = reopen_for_requeued(s).map_err(|e| format!("{e:?}"))?;
+        let (s, _) = reopened.ok_or("no round left")?;
+        let s = run(s, &[card("B", &[])])?;
+        let b = ("trn_build".to_owned(), Some("crd_B".to_owned()), 1);
+        assert_eq!(started(&decide(&s)), [b]);
+        let s = settle(pass(s, &key("build", Some("B"), 1)?)?)?;
+        assert_eq!(started(&decide(&s)), [("trn_notes".to_owned(), None, 3)]);
+        let s = settle(pass(s, &key("notes", None, 3)?)?)?;
+        assert_eq!(decide(&s), [EngineCommand::FinishSession]);
         Ok(())
     }
 

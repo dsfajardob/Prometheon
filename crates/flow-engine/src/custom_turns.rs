@@ -115,9 +115,14 @@ fn is_handoff(edge: &flow_contracts::FlowEdge) -> bool {
     edge.kind == EdgeKind::Forward && edge.interaction != Some(EdgeInteraction::Conversation)
 }
 
+fn is_next_round(edge: &flow_contracts::FlowEdge) -> bool {
+    edge.interaction == Some(EdgeInteraction::NextRound)
+}
+
 /// The nodes a step ends in: its enabled nodes that return a value (an agent, a code node, a
-/// CLI, a flow step) from which no forward edge inside the step leads on to another one, directly or
-/// through the step's routers and loops. What they returned is the step's output.
+/// CLI, a flow step) from which no forward edge inside the step leads on to another one, directly
+/// or through the step's routers and loops; a handoff to the next round leads nowhere this round.
+/// What they returned is the step's output.
 #[must_use]
 pub fn step_last_nodes<'a>(
     graph: &'a FlowGraph,
@@ -142,7 +147,7 @@ pub fn step_last_nodes<'a>(
     let leads_on = |start: &NodeId| {
         let (mut seen, mut todo) = (BTreeSet::from([start]), vec![start]);
         while let Some(from) = todo.pop() {
-            for edge in graph.edges.iter().filter(|e| is_handoff(e)) {
+            for edge in (graph.edges.iter()).filter(|e| is_handoff(e) && !is_next_round(e)) {
                 let next = &edge.target_node;
                 let inside = members.iter().any(|n| &n.id == next);
                 if &edge.source_node != from || !inside || !seen.insert(next) {
@@ -183,7 +188,7 @@ fn later_sources<'a>(
         return Vec::new();
     };
     let later: BTreeSet<&StepId> = (graph.edges.iter())
-        .filter(|e| is_handoff(e) && e.interaction != Some(EdgeInteraction::NextRound))
+        .filter(|e| is_handoff(e) && !is_next_round(e))
         .filter(|e| step_of(&e.target_node) == Some(step))
         .filter_map(|e| step_of(&e.source_node))
         .filter(|from| rank.get(from).is_some_and(|r| *r > own))
@@ -292,11 +297,12 @@ fn input_problems(
                 .iter()
                 .any(|n| &n.id == id && in_step(n, &step.id))
         };
+        // A handoff to the next round brings a value in reach, also one of the step's own.
         let in_reach = source == FLOW_INPUT_SOURCE
             || graph.edges.iter().any(|e| {
                 is_handoff(e)
                     && e.source_node.as_str() == source
-                    && !inside(&e.source_node)
+                    && (!inside(&e.source_node) || is_next_round(e))
                     && inside(&e.target_node)
             });
         if !in_reach {
@@ -570,6 +576,40 @@ mod tests {
             .map(|(code, _)| code)
             .collect();
         assert_eq!(off, ["turn_missing_active_node"]);
+        Ok(())
+    }
+
+    /// A handoff to the next round leads on to nothing this round, inside the step or from a
+    /// later one, and still brings its value in reach, also a value of the step's own.
+    #[test]
+    fn a_handoff_to_the_next_round_ends_no_step_and_is_in_reach() -> TestResult {
+        let next = |from: &str, to: &str| {
+            let mut e = edge(from, to, "Forward");
+            e["interaction"] = json!("NextRound");
+            e
+        };
+        let nodes = vec![agent("dev", "s"), agent("qa", "s"), agent("x", "t")];
+        let edges = vec![
+            edge("dev", "qa", "Forward"),
+            next("qa", "dev"),
+            next("qa", "qa"),
+            next("x", "dev"),
+        ];
+        let mut graph = flow(&[("s", "S"), ("t", "T")], nodes, edges)?;
+        let last: Vec<String> = step_last_nodes(&graph, &StepId::from("s"), &|_| false)
+            .into_iter()
+            .map(|n| n.id.0.clone())
+            .collect();
+        assert_eq!(last, ["qa"]);
+        let steps = &mut graph.ui_meta.as_mut().ok_or("no steps")?.turns;
+        steps.first_mut().ok_or("no step")?.inputs = serde_json::from_value(json!([
+            { "mode": "whole", "source": "qa" },
+            { "mode": "whole", "source": "x" },
+            { "mode": "whole", "source": "dev" },
+        ]))?;
+        // Only `dev`, handed on inside the round alone, is out of the step's reach.
+        let unused = [("step_input_unused".to_owned(), "s".to_owned())];
+        assert_eq!(codes(&graph, &[]), unused);
         Ok(())
     }
 

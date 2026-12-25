@@ -219,6 +219,8 @@ function hasValidPosition(node) {
 // whitelist of `crates/flow-engine/src/conditions.rs`.
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
+const STEP_SEGMENTS = new Set(['before', 'main', 'after']);
+const AFTER_CADENCES = new Set(['each_round', 'session_end']);
 const MAX_CONDITION_LEN = 512;
 const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
@@ -371,6 +373,12 @@ function validateStepTransitionFields(fileName, turns, connections, errors) {
     }
     if (turn.step_mode != null && !STEP_MODES.has(turn.step_mode)) {
       errors.push(`${fileName}: turn '${id}' step_mode must be standard or per_card_loop`);
+    }
+    if (turn.segment != null && !STEP_SEGMENTS.has(turn.segment)) {
+      errors.push(`${fileName}: turn '${id}' segment must be before, main or after`);
+    }
+    if (turn.after_cadence != null && !AFTER_CADENCES.has(turn.after_cadence)) {
+      errors.push(`${fileName}: turn '${id}' after_cadence must be each_round or session_end`);
     }
     const maxCards = turn.max_parallel_cards;
     if (maxCards != null && (!Number.isInteger(maxCards) || maxCards < 1 || maxCards > MAX_U32)) {
@@ -1056,6 +1064,19 @@ function validateDisclaimer(entry, errors) {
 }
 
 const errors = [];
+// `--self-test`: the step marks of `tests/fixtures/mixed-flow-cases.json` that Rust and the UI
+// read are read alike here, and an unknown one is refused.
+if (process.argv.includes('--self-test')) {
+  const cases = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'fixtures', 'mixed-flow-cases.json'), 'utf8'));
+  const wrong = cases.parse.filter(({ turn, ok }) => {
+    const found = [];
+    validateStepTransitionFields('case', [turn], [], found);
+    return (found.length === 0) !== ok;
+  });
+  for (const { turn } of wrong) console.error(`mixed-flow case read wrongly: ${JSON.stringify(turn)}`);
+  process.exit(wrong.length === 0 && cases.parse.length > 0 ? 0 : 1);
+}
+
 const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);

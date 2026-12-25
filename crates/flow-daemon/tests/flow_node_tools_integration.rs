@@ -435,6 +435,7 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
+        round_report: None,
         session_flow: None,
     };
     let started = daemon
@@ -651,6 +652,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
         session_flow: None,
+        round_report: None,
     };
     let started = (daemon.state().run_manager)
         .start_run(RunLaunch::Graph {

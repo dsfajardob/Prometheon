@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  FlowTurnDef,
   FlowSubFlowBindingDef,
   LinkedFolder,
   InvocationRecord,
@@ -46,6 +47,8 @@ import { ConversationThreadsPanel, buildConversationLabeler } from './Conversati
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
+import { launchedStep, stepPlace } from './SessionTurnLine';
+import type { StepPlace } from './SessionTurnLine';
 import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
 import {
   formatDateTimeStamp,
@@ -111,6 +114,43 @@ function getStatusPillClass(status: SessionTurn['status']): string {
       return unreachable;
     }
   }
+}
+
+/** When a step marked before or after runs, as the turn's metadata says it; `null` for a step of the rounds. */
+function placeText(place: StepPlace, round: number): string | null {
+  switch (place) {
+    case 'before':
+      return 'Once, before cards';
+    case 'main':
+      return null;
+    case 'each_round':
+      return `After each round · Round ${String(round)}`;
+    case 'session_end':
+      return 'Once, at session end';
+    default:
+      return place satisfies never;
+  }
+}
+
+/**
+ * The outputs of the steps marked before that hand their work to the turn's step (a handoff edge
+ * the step does not turn down), as `name · Kind`.
+ */
+function beforeOutputsFeeding(session: Session, turn: SessionTurn): string[] {
+  const flow = session.launch_snapshot?.flow;
+  const step = launchedStep(session, turn);
+  if (flow === undefined || step === undefined) return [];
+  const stepOf = new Map<string, string>();
+  for (const node of [...flow.agents, ...flow.loops, ...(flow.routers ?? []), ...(flow.code_nodes ?? [])]) {
+    if (node.turn_id != null) stepOf.set(node.node_id, node.turn_id);
+  }
+  const feeds = (from: FlowTurnDef): boolean =>
+    flow.connections.some((edge) => edge.kind === 'Forward' && edge.interaction !== 'Conversation'
+      && stepOf.get(edge.from_node) === from.id && stepOf.get(edge.to_node) === step.id
+      && step.inputs?.find((input) => input.source === edge.from_node)?.mode !== 'none');
+  return flow.turns
+    .filter((from) => from.id !== step.id && stepPlace(from) === 'before' && feeds(from))
+    .map((from) => [from.output_name?.trim() ?? '', from.output_kind ?? ''].filter((part) => part.length > 0).join(' · ') || from.title);
 }
 
 function canReviseSpecForTurn(session: Session, turn: SessionTurn): boolean {
@@ -403,6 +443,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   }, [reviewQueue, selectedReviewIndex, session.id]);
 
   const canReviseSpec = canReviseSpecForTurn(session, turn);
+  const place = stepPlace(launchedStep(session, turn));
+  const runsText = placeText(place, Math.max(1, session.current_round));
+  const fromBefore = beforeOutputsFeeding(session, turn);
 
   const { supportsCards: turnSupportsCards, producerName: resolvedCardProducerName } =
     useMemo<CardProducerResolution>(
@@ -715,9 +758,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-xs sm:grid-cols-4">
           <div>
-            <dt className="text-xs text-muted-foreground">Round</dt>
-            <dd className="mt-1 font-medium tabular-nums text-foreground">
-              {String(turn.round)}
+            <dt className="text-xs text-muted-foreground">{runsText === null ? 'Round' : 'Runs'}</dt>
+            <dd data-testid="turn-meta-runs" className="mt-1 font-medium tabular-nums text-foreground">
+              {runsText ?? String(turn.round)}
             </dd>
           </div>
           <div>
@@ -753,6 +796,20 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               {formatTurnOutputExpectation(turn.output_spec)}
             </dd>
           </div>
+          {fromBefore.length > 0 ? (
+            <div className="col-span-2">
+              <dt className="text-xs text-muted-foreground">Takes from before</dt>
+              <dd data-testid="turn-meta-from-before" className="mt-1 text-foreground">{fromBefore.join(', ')}</dd>
+            </div>
+          ) : null}
+          {place === 'each_round' || place === 'session_end' ? (
+            <div className="col-span-2">
+              <dt className="text-xs text-muted-foreground">Receives</dt>
+              <dd data-testid="turn-meta-receives" className="mt-1 text-foreground">
+                {place === 'each_round' ? 'The finished cards and deliveries of this round' : 'The finished cards and deliveries of the session'}
+              </dd>
+            </div>
+          ) : null}
         </dl>
       </div>
 

@@ -159,6 +159,8 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     const flowDefs = listBuiltInFlowConfigDefinitions('/tmp/custom-repo');
     expect(flowDefs.map((d) => d.flow_id)).toEqual([
       'tpl_software_factory',
+      'tpl_research_then_build',
+      'tpl_build_then_release_notes',
       'tpl_small_fix',
       'tpl_nano_banana_studio',
       'tpl_review_my_code',
@@ -637,7 +639,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
     expect(registry.listAgents()).toHaveLength(18);
-    expect(registry.listFlowTemplates()).toHaveLength(10);
+    expect(registry.listFlowTemplates()).toHaveLength(12);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
 
@@ -671,7 +673,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       { asTemplate: true },
     );
     expect(regTemplate.ok).toBe(true);
-    expect(registry.listFlowTemplates()).toHaveLength(11);
+    expect(registry.listFlowTemplates()).toHaveLength(13);
     expect(
       registry.listFlowTemplates().some((g) => g.id === 'tpl_custom_factory'),
     ).toBe(true);
@@ -737,7 +739,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // Reset restores built-in baseline cleanly
     registry.reset();
     expect(registry.listAgents()).toHaveLength(18);
-    expect(registry.listFlowTemplates()).toHaveLength(10);
+    expect(registry.listFlowTemplates()).toHaveLength(12);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
     expect(defaultDefinitionRegistry.listAgents()).toHaveLength(18);

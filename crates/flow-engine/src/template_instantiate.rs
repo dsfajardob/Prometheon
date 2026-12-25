@@ -500,6 +500,8 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,

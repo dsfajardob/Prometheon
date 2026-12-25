@@ -10,8 +10,9 @@
 //! the parent's base; the child's events carry its tree, its work folds onto the parent's branch
 //! and the user's `main` never moves. A restart, the resume and the step's new run find the same
 //! child. NESTED-04B: a pause, a stop now, a cancel and the emergency stop spread through the
-//! tree, and the parent's resume lifts only the pauses it spread. Real git with a sandboxed
-//! global config; only a fake CLI runs.
+//! tree, and the parent's resume lifts only the pauses it spread. A step before the cards or
+//! after the round may run a flow too, and its child stops with the tree (MIXED). Real git with
+//! a sandboxed global config; only a fake CLI runs.
 
 mod support;
 
@@ -1013,6 +1014,128 @@ async fn a_pause_that_comes_while_the_child_is_started_holds_the_child() -> Test
     assert_eq!(session(&d, kid.as_str()).await?["status"], "Paused");
     assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
     wait_status(&d, &top, "Completed").await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// MIXED with NESTED and TREE: a step before the cards and a step after the round that each
+/// run a flow. The before step's child runs once and completes before the cards are planned;
+/// the after step's child starts once the card is done, and a Stop decided at a gate of the
+/// after step ends the session and that child with it, leaving no CLI and no checkout.
+#[tokio::test]
+async fn before_and_after_steps_that_run_flows_run_their_children_and_stop_with_the_tree()
+-> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let r = root.display();
+    let card = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{card}';;\n*PRE_WORK*) echo x >> '{r}/pre'; echo pre;;\n*POST_WORK*)\n  echo $$ > slow.pid\n  mkdir -p '{r}/slow'\n  echo $$ > '{r}/slow/pid.tmp'\n  mv '{r}/slow/pid.tmp' '{r}/slow/pid'\n  i=0\n  while [ -f '{r}/hold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  echo post;;\n*) echo top;;\nesac\n"
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    let on = |node: &str, agent: &Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let one = |id: &str| json!([{"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"}]);
+    for (flow_id, prompt) in [("flw_pre", "PRE_WORK"), ("flw_post", "POST_WORK")] {
+        let worker = agent(&d, &prompt.to_lowercase(), prompt).await?;
+        let child = flow(
+            flow_id,
+            one("w"),
+            json!([on("w", &worker, "w")]),
+            json!([]),
+            &[("start", "out", "w")],
+        );
+        assert_eq!(save_flow(&d, child).await?.0, StatusCode::CREATED);
+    }
+    let step = |id: &str, n: u32, more: Value| {
+        let mut step = json!({"id": id, "order_index": n, "title": id, "description": "", "output_kind": "Any"});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            step[key] = value.clone();
+        }
+        step
+    };
+    let steps = json!([
+        step("pre", 1, json!({"segment": "before"})),
+        step("plan", 2, json!({"output_kind": "Cards"})),
+        step("build", 3, json!({"step_mode": "per_card_loop"})),
+        step("post", 4, json!({"segment": "after"})),
+    ]);
+    let (planner, builder) = (
+        agent(&d, "planner", "MAKE_CARDS").await?,
+        agent(&d, "builder", "BUILD").await?,
+    );
+    let mut review = on("rv", &builder, "post");
+    review["gate_role"] = json!("HumanReview");
+    let agents = json!([
+        on("pl", &planner, "plan"),
+        on("bd", &builder, "build"),
+        review
+    ]);
+    let sub = |node: &str, flow_id: &str, turn: &str| json!({"node_id": node, "label": node, "flow_id": flow_id, "output_kind": "Any", "turn_id": turn, "position": {"x": 2, "y": 0}});
+    let subs = json!([
+        sub("pre_sub", "flw_pre", "pre"),
+        sub("post_sub", "flw_post", "post")
+    ]);
+    let links = [
+        ("start", "out", "pre_sub"),
+        ("pre_sub", "text", "pl"),
+        ("pl", "text", "bd"),
+        ("bd", "text", "post_sub"),
+        ("bd", "text", "rv"),
+    ];
+    let mixed = flow("flw_mixed_tree", steps, agents, subs, &links);
+    let (status, body) = save_flow(&d, mixed).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let top = start_session(&d, &project, "flw_mixed_tree").await?;
+
+    // The after step's child holds its agent while the review beside it waits for the person.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut gate = None;
+    wait_for("the after step's review", async || {
+        let now = session(&d, top.as_str()).await?;
+        assert_ne!(now["status"], "Failed", "{now}");
+        let open = store.db().list_gates(Some(&top)).await?;
+        gate = (open.into_iter()).find_map(|(g, open)| (open && g.node_id.is_some()).then_some(g));
+        Ok(gate.is_some())
+    })
+    .await?;
+    let gate = gate.ok_or("no gate")?;
+    let pid = held_pid(&root).await?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("pre"))?.lines().count(),
+        1
+    );
+    let kids = started(&log(&d, &ws, &top).await?);
+    assert_eq!(kids.len(), 2, "{kids:?}");
+    let mut held = None;
+    for kid in &kids {
+        let child = session(&d, kid.as_str()).await?;
+        let checkouts = leases(&d, &ws, kid).await?;
+        if checkouts
+            .iter()
+            .any(|l| l.worktree_path.join("slow.pid").exists())
+        {
+            assert_eq!(child["child_of"]["parent_node_id"], "post_sub", "{child}");
+            held = Some((kid.clone(), checkouts));
+        } else {
+            assert_eq!(child["status"], "Completed", "{child}");
+        }
+    }
+    let (held, checkouts) = held.ok_or("no child at work")?;
+
+    // Stop at the review: the session ends, and the after step's child ends with it.
+    let uri = format!("/api/sessions/{top}/gates/{}/decide", gate.gate_id);
+    let stop = json!({"expected_version": gate.version, "decision": {"decision": "stop"}});
+    let (status, body) = send(&d, Method::POST, &uri, stop).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_status(&d, &top, "Stopped").await?;
+    wait_status(&d, &held, "Stopped").await?;
+    released(&pid, &checkouts, &d, &ws).await?;
+    std::fs::remove_file(root.join("hold"))?;
     d.shutdown().await;
     Ok(())
 }

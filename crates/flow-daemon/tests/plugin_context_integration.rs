@@ -229,6 +229,7 @@ fn apply(
         given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
+        round_report: None,
         session_flow: None,
     };
     let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });

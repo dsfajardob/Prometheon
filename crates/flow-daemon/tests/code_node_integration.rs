@@ -1079,6 +1079,8 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -1343,6 +1345,8 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         }],
         turns: vec![FlowTurnDef {
             wait_for_me: None,
+            segment: None,
+            after_cadence: None,
             inputs: None,
             allow_subflow: None,
             allow_off_round_consults: None,

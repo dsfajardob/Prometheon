@@ -1,6 +1,6 @@
 import {
-  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, repeatProblems,
-  repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW,
+  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName,
+  repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW,
   trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
@@ -80,6 +80,11 @@ function findForwardCycles(
   }
 
   return cycles;
+}
+
+/** Whether `edge` hands a value on within one round, so that it may close a cycle (twin of `validate_flow`). */
+function handsOnWithinRound(edge: FlowEdge): boolean {
+  return edge.kind === 'Forward' && (edge.interaction ?? 'OutputHandoff') === 'OutputHandoff';
 }
 
 export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
@@ -198,6 +203,8 @@ export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
 
     switch (edge.kind) {
       case 'Forward': {
+        // A talk line and a handoff to the next round (also to the node itself) close no cycle.
+        if (!handsOnWithinRound(edge)) break;
         const neighbors = forwardAdj.get(edge.source_node);
         if (neighbors !== undefined) {
           neighbors.push(edge.target_node);
@@ -269,7 +276,7 @@ function isErrorForProposedEdge(
   }
   if ('UnguardedCycle' in error) {
     return (
-      edge.kind === 'Forward' &&
+      handsOnWithinRound(edge) &&
       error.UnguardedCycle.nodes.includes(edge.source_node) &&
       error.UnguardedCycle.nodes.includes(edge.target_node)
     );
@@ -446,8 +453,9 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
       if (input.mode === 'selected_fields' && (input.fields.length === 0 || input.fields.some((f) => trimStepText(f).length === 0))) {
         report('error', 'step_input_no_fields', `Step '${name}' takes some fields of '${source}': name them`);
       }
+      // A handoff to the next round brings a value in reach, also one of the step's own.
       const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
-        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && !inside(e.source_node) && inside(e.target_node));
+        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && (!inside(e.source_node) || e.interaction === 'NextRound') && inside(e.target_node));
       if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`);
     }
     for (const later of laterSources(graph, step.id, disabled)) {
@@ -593,11 +601,14 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
-  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off), ...subflowNodeProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
+  // Then where a step marked before or after the card rounds stands (twin of `mixed_flow::mixed_step_problems`).
+  for (const d of [...stepProblems(graph, off), ...mixedStepProblems(turns), ...contextProblems(graph, agentMap, off), ...subflowNodeProblems(graph, agentMap, off)]) {
+    (d.severity === 'error' ? errors : warnings).push(d);
+  }
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
-    for (const p of repeatProblems(repeat, turns.some((t) => t.step_mode === 'per_card_loop'))) push('error', p.code, repeatProblemText(p));
+    for (const p of repeatProblems(repeat, flowHasCardSteps(turns))) push('error', p.code, repeatProblemText(p));
     for (const d of breakRuleProblems(repeat.rules ?? [], nodeContracts(graph, agentMap, off))) (d.severity === 'error' ? errors : warnings).push(d);
   }
   for (const turn of turns) {
