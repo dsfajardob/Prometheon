@@ -377,7 +377,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     // Directory view is separate from Graph view
@@ -557,7 +557,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
@@ -782,7 +782,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     // Click + New Flow -> transitions to DedicatedFlowGraphView
@@ -870,7 +870,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Wait for auto-seed to populate all 14 starter agents
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
     expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
 
@@ -879,7 +879,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const agentsPage = screen.getByTestId('page-agents');
     expect(
       within(agentsPage).getByTestId('agents-count-badge').textContent,
-    ).toBe('18 agents');
+    ).toBe('25 agents');
 
     // 6 raw CLI harnesses
     expect(
@@ -974,7 +974,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     fireEvent.click(
@@ -1164,7 +1164,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     fireEvent.click(
@@ -1275,7 +1275,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     fireEvent.click(
@@ -1397,7 +1397,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     // Export JSON directly from a template card in FlowsOverviewPage
@@ -1814,7 +1814,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     fireEvent.click(
@@ -2205,7 +2205,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
 
     fireEvent.click(screen.getByTestId('flows-create-new'));
@@ -2642,7 +2642,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
     fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
 
@@ -2707,7 +2707,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
     fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
     const baseGraph = useFlowGraphStore.getState().toFlowGraph();
@@ -3394,7 +3394,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
     });
     fireEvent.click(screen.getByTestId('flows-import-json-button'));
     const wbModal = screen.getByTestId('flow-import-json-modal');
