@@ -10019,29 +10019,24 @@ pub(crate) async fn last_outcomes(
 
 /// Deletes the session's app branches of the folder that are proven merged into its target
 /// and that the session no longer works on (until it has ended, completed, stopped or
-/// otherwise: its session branch and open cards), logs `BranchesTidied` and returns them.
+/// otherwise: its session branch and open cards), and those of every session inside it, each
+/// attempt's (a session inside is tidied with its top, never alone); logs `BranchesTidied` and
+/// returns them.
 async fn tidy_folder(
     db: &WorkspaceDb,
     delivery: &GitDeliveryDriver,
     session: &Session,
     folder: &DeliveryFolder,
 ) -> Result<Vec<String>, DaemonError> {
-    let open: Vec<&str> = (session.cards.iter())
-        .filter(|c| c.column != BoardColumn::Done)
-        .map(|c| c.code.as_str())
-        .collect();
-    let in_use = if is_ended(session.status) {
-        BTreeSet::new()
-    } else {
-        branches_in_use(&session.id, &open)
-    };
-    // An unfinished card the user keeps keeps its branch.
-    let kept =
-        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
-    let cards = session.cards.iter().filter(|c| !kept(c));
-    let names = std::iter::once(folder.session_branch.clone())
-        .chain(cards.filter_map(|c| c.branch_name.clone()));
-    let names: Vec<String> = names.filter(|n| !in_use.contains(n)).collect();
+    let mut names = tidy_names(session, folder.session_branch.clone());
+    for inside in db.session_tree(&session.id, None).await?.iter().skip(1) {
+        let binding = (inside.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
+        let own = binding.and_then(|b| b.session_branch.clone());
+        names.extend(tidy_names(
+            inside,
+            own.unwrap_or_else(|| session_branch_name(&inside.id)),
+        ));
+    }
     let deleted = delivery
         .tidy_branches(&folder.repo, &folder.target, &names)
         .await?;
@@ -10054,6 +10049,26 @@ async fn tidy_folder(
         db.event_store().append(new).await?;
     }
     Ok(deleted)
+}
+
+/// The app branches of `session` a tidy-up may delete in a folder: `own` (its session branch
+/// there) and its cards' branches, except those it still works on (until it has ended) and those
+/// of an unfinished card the user keeps.
+fn tidy_names(session: &Session, own: String) -> Vec<String> {
+    let open: Vec<&str> = (session.cards.iter())
+        .filter(|c| c.column != BoardColumn::Done)
+        .map(|c| c.code.as_str())
+        .collect();
+    let in_use = if is_ended(session.status) {
+        BTreeSet::new()
+    } else {
+        branches_in_use(&session.id, &open)
+    };
+    let kept =
+        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
+    let cards = session.cards.iter().filter(|c| !kept(c));
+    let names = std::iter::once(own).chain(cards.filter_map(|c| c.branch_name.clone()));
+    names.filter(|n| !in_use.contains(n)).collect()
 }
 
 /// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its

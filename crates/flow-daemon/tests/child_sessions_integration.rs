@@ -579,7 +579,10 @@ async fn a_retry_fails_at_once_on_a_cancelled_child_and_start_it_again_runs_atte
     }
     let second = SessionId::new(again["id"].as_str().ok_or("no id")?);
     wait_status(&d, &top, "Completed").await?;
-    assert_eq!(started(&log(&d, &ws, &top).await?), [kid, second.clone()]);
+    assert_eq!(
+        started(&log(&d, &ws, &top).await?),
+        [kid.clone(), second.clone()]
+    );
     let branch = flow_contracts::session_branch_name(&top);
     assert_eq!(git(&ws, &["show", &format!("{branch}:kid.txt")])?, "kid");
 
@@ -598,6 +601,29 @@ async fn a_retry_fails_at_once_on_a_cancelled_child_and_start_it_again_runs_atte
         let (status, body) = send(&d, Method::POST, &uri, json!({})).await?;
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
         assert!(body.to_string().contains(DELIVERED_BY_ITS_STEP), "{body}");
+    }
+
+    // Delivered, the top's tidy-up takes its children's branches with its own, each attempt's.
+    let mut names = Vec::new();
+    for sid in [&kid, &second] {
+        let child = session(&d, sid.as_str()).await?;
+        let name = child["folder_bindings"][0]["session_branch"].as_str();
+        let name = name.ok_or("no session branch")?.to_owned();
+        assert!(
+            !git(&ws, &["branch", "--list", &name])?.is_empty(),
+            "{name}"
+        );
+        names.push(name);
+    }
+    let uri = format!("/api/sessions/{top}");
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tidy = format!("{uri}/folders/{folder}/tidy");
+    let (status, tidied) = send(&d, Method::POST, &tidy, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{tidied}");
+    for name in names {
+        let left = git(&ws, &["branch", "--list", &name])?;
+        assert!(left.is_empty(), "{name} is left: {tidied}");
     }
     d.shutdown().await;
     Ok(())
