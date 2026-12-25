@@ -4817,12 +4817,16 @@ impl Driver {
                 ))
                 .await?;
                 let brief = flow_engine::review_comments::open_comments_brief(&reanchored);
-                let combined = match (note.trim().is_empty(), brief.is_empty()) {
-                    (_, true) => note,
-                    (true, false) => brief,
-                    (false, false) => format!("{}\n\n{brief}", note.trim()),
-                };
-                Some(combined)
+                Some(with_comments(note, brief))
+            }
+            // A step without a card hears its open comments of the round, as re-anchored when
+            // its last change set was recorded (CHANGES-04E).
+            (Some(note), Some(_), None) if unit_card_id.is_none() => {
+                let (turn_id, round) = (&key.turn_id, self.state.round);
+                let step = crate::sessions_db::CommentSubject::Step { turn_id, round };
+                let comments = self.store.db().list_review_comments(&self.sid, step);
+                let brief = flow_engine::review_comments::open_comments_brief(&comments.await?);
+                Some(with_comments(note, brief))
             }
             (feedback, _, _) => feedback,
         };
@@ -10257,6 +10261,15 @@ fn asset_kind(mime: &str) -> AssetKind {
 
 /// The note on a "Wait for me" gate closed because its step completed without it.
 const WAIT_CLOSED: &str = "Closed: the step had nothing left to run this round";
+
+/// A send back's note followed by the open comments' brief, either alone when the other is empty.
+fn with_comments(note: String, brief: String) -> String {
+    match (note.trim().is_empty(), brief.is_empty()) {
+        (_, true) => note,
+        (true, false) => brief,
+        (false, false) => format!("{}\n\n{brief}", note.trim()),
+    }
+}
 
 /// The fields `step` asks for of what the session was asked (`asked`) that it does not have.
 fn asked_missing(step: &FlowTurnDef, asked: String) -> Vec<String> {

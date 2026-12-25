@@ -9,8 +9,10 @@
 //! takes Draft comments on the commit one of them ends at, lists them as stored, edits, resolves
 //! and deletes them; a card's comments and another round's stay apart; a commit the step did not
 //! make there, a round without a change, the 201st comment and a key in the text are refused;
-//! deleting the session deletes them. No CLI runs: the session and its change sets are stored
-//! directly in the workspace store.
+//! deleting the session deletes them. No CLI runs there: the session and its change sets are
+//! stored directly in the workspace store. A step's gate then reads them (CHANGES-04E): a send
+//! back opens its drafts and its rerun hears them, its next change set re-anchors them, and
+//! Approve asks to confirm the open ones.
 
 mod support;
 
@@ -230,4 +232,265 @@ async fn comments(d: &RunningDaemon, ws: &Path) -> TestResult {
             .await?;
     assert_eq!(count, 0);
     Ok(())
+}
+
+/// A step's gate reads its comments (CHANGES-04E), over a fake Hermes that keeps every prompt it
+/// was handed and commits in a temporary repository: `a.txt` with four lines, then the same with
+/// two lines put on top and the last one gone, then nothing more there; `b.txt` grows each time.
+#[cfg(unix)]
+mod sent_back {
+    use std::{os::unix::fs::PermissionsExt, path::Path, path::PathBuf, sync::Arc, time::Duration};
+
+    use async_trait::async_trait;
+    use axum::http::Method;
+    use flow_contracts::{
+        CliProviderDetector, FlowConfigFile, FlowEngineBackend as _, HarnessDetection, HarnessId,
+        LoginState, ReviewComment, ReviewCommentAnchorStatus as At, ReviewCommentState, SessionId,
+        TurnId,
+    };
+    use flow_daemon::{
+        DaemonConfig, RunningDaemon, sessions_db::CommentSubject, start_daemon_with_detector,
+    };
+    use flow_engine::TurnRoundFlowEngine;
+    use serde_json::{Value, json};
+
+    use super::{TestResult, call, support};
+
+    struct FakeHermes(PathBuf);
+
+    #[async_trait]
+    impl CliProviderDetector for FakeHermes {
+        async fn detect(&self) -> Vec<HarnessDetection> {
+            vec![HarnessDetection {
+                harness_id: HarnessId::new("Hermes"),
+                version: Some("1.0.0-fake".to_owned()),
+                checked_versions: None,
+                checked_version_notice: None,
+                installed: true,
+                login: LoginState::SignedIn,
+                resolved_path: Some(self.0.clone()),
+            }]
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("git {args:?}: {out:?}").into());
+        }
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    /// The open gate of `sid` once it is not `seen` (its id and version).
+    async fn next_gate(d: &RunningDaemon, sid: &SessionId, seen: &Value) -> TestResult<Value> {
+        for _ in 0..600 {
+            let (_, items) = call(d, Method::GET, "/api/attention", Value::Null).await?;
+            let found = (items["items"].as_array().into_iter().flatten()).find(|i| {
+                let gate = &i["gate"];
+                i["session_id"] == json!(sid)
+                    && gate.is_object()
+                    && (&gate["gate_id"], &gate["version"]) != (&seen["gate_id"], &seen["version"])
+            });
+            if let Some(item) = found {
+                return Ok(item["gate"].clone());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("no gate opened".into())
+    }
+
+    async fn decide(
+        d: &RunningDaemon,
+        sid: &SessionId,
+        gate: &Value,
+        body: Value,
+    ) -> TestResult<(u16, Value)> {
+        let uri = format!(
+            "/api/sessions/{sid}/gates/{}/decide",
+            gate["gate_id"].as_str().unwrap_or("")
+        );
+        let mut req = json!({"expected_version": gate["version"]});
+        if let (Some(req), Some(body)) = (req.as_object_mut(), body.as_object()) {
+            req.extend(body.clone());
+        }
+        call(d, Method::POST, &uri, req).await
+    }
+
+    /// The prompt the fake CLI was handed that holds `part`.
+    fn prompt_with(prompts: &Path, part: &str) -> TestResult<String> {
+        for entry in std::fs::read_dir(prompts)? {
+            let text = std::fs::read_to_string(entry?.path())?;
+            if text.contains(part) {
+                return Ok(text);
+            }
+        }
+        Err(format!("no prompt holds {part:?}").into())
+    }
+
+    #[tokio::test]
+    async fn a_steps_gate_sends_its_comments_back_and_they_follow_their_lines() -> TestResult {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let (ws, prompts) = (root.join("ws"), root.join("prompts"));
+        for dir in [&ws, &prompts] {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(ws.join("README.md"), "hello\n")?;
+        git(&ws, &["init", "-q", "-b", "main"])?;
+        git(&ws, &["config", "user.name", "Repo Owner"])?;
+        git(&ws, &["config", "user.email", "owner@repo.invalid"])?;
+        git(&ws, &["add", "README.md"])?;
+        git(&ws, &["commit", "-q", "-m", "base"])?;
+        let cli = root.join("hermes");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s' \"$*\" > \"$(mktemp '{}/p.XXXXXX')\"\n\
+             if [ ! -f a.txt ]; then printf 'one\\ntwo\\nthree\\nfour\\n' > a.txt\n\
+             elif ! grep -q '^zero$' a.txt; then printf 'zero\\nhalf\\none\\ntwo\\nthree\\n' > a.txt\n\
+             fi\necho x >> b.txt\n\
+             git add a.txt b.txt && git -c commit.gpgsign=false commit -q --no-verify -m work\n\
+             echo done\n",
+            prompts.display()
+        );
+        std::fs::write(&cli, script)?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        let config = DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        let detector = Arc::new(FakeHermes(cli));
+        let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+        let outcome = gate(&d, &ws, &prompts).await;
+        d.shutdown().await;
+        outcome
+    }
+
+    async fn gate(d: &RunningDaemon, ws: &Path, prompts: &Path) -> TestResult {
+        let req = json!({"name": "P", "description": "", "root_path": ws});
+        let (_, project) = call(d, Method::POST, "/api/projects", req).await?;
+        let tools = json!({"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []});
+        let profile = json!({"project_id": null, "name": "Coder", "role": "Worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": "WORK", "tools": tools},
+            "output_contract": {"kind": "code"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+        let (_, agent) = call(d, Method::POST, "/api/agents", profile).await?;
+        let flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_gated", "name": "gated", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "work", "order_index": 1, "title": "Write it", "description": "", "output_kind": "Code", "gate": {"kind": "approve_output"}}],
+            "agents": [{"node_id": "n_work", "label": "n_work", "agent_id": agent["id"], "turn_id": "work", "output_kind": "Code", "position": {"x": 1, "y": 0}}],
+            "inputs": [], "loops": [],
+            "connections": [{"id": "c1", "from_node": "start", "from_port": "out", "to_node": "n_work", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+        }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+        let (status, saved) = call(d, Method::POST, "/api/flows", graph).await?;
+        assert!(status < 300, "{saved}");
+        let req = json!({"project_id": project["id"], "flow_id": "flw_gated", "title": "c", "brief": "Goal",
+            "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+        let (_, made) = call(d, Method::POST, "/api/sessions", req).await?;
+        let sid = SessionId::new(made["id"].as_str().ok_or("no session id")?);
+        let first = next_gate(d, &sid, &Value::Null).await?;
+
+        // Acceptance 1: no drafts, an empty note is refused with the present sentence.
+        let empty = json!({"decision": {"decision": "send_back", "note": ""}});
+        let (status, refused) = decide(d, &sid, &first, empty.clone()).await?;
+        let why =
+            "Add a note explaining what to change, or leave at least one inline draft comment.";
+        assert_eq!(
+            (status, refused["detail"].as_str()),
+            (422, Some(why)),
+            "{refused}"
+        );
+        let (_, sets) = call(
+            d,
+            Method::GET,
+            &format!("/api/sessions/{sid}/change-sets"),
+            Value::Null,
+        )
+        .await?;
+        let (head, turn) = (
+            &sets["change_sets"][0]["record"]["head_sha"],
+            &sets["change_sets"][0]["record"]["turn_id"],
+        );
+        let turn = TurnId::new(turn.as_str().ok_or("no change set")?);
+        let at = format!("/api/sessions/{sid}/turns/{turn}/comments?round=1");
+        for (start, end, text, body) in [(2, 3, "two\nthree", "Name A"), (4, 4, "four", "Drop B")] {
+            let new = json!({"commit_sha": head, "path": "a.txt", "side": "New", "start_line": start,
+                "end_line": end, "line_text": text, "body": body});
+            assert_eq!(call(d, Method::POST, &at, new).await?.0, 201);
+        }
+        // With drafts it is accepted, and the drafts are Open once the decision is answered.
+        assert_eq!(decide(d, &sid, &first, empty).await?.0, 202);
+        let store = d.state().workspaces.open(ws).await?;
+        let step = CommentSubject::Step {
+            turn_id: &turn,
+            round: 1,
+        };
+        let open = store.db().list_review_comments(&sid, step).await?;
+        assert!(open.len() == 2 && open.iter().all(|c| c.state == ReviewCommentState::Open));
+
+        // Acceptance 2 and 3: the rerun hears each open comment; its change set moved one and
+        // took the other's line away, and the GET answers what is stored.
+        let second = next_gate(d, &sid, &first).await?;
+        let rerun = prompt_with(prompts, "## Feedback from the person")?;
+        for part in [
+            "### a.txt:2-3\n> two\n> three\n\nName A",
+            "### a.txt:4\n> four\n\nDrop B",
+        ] {
+            assert!(rerun.contains(part), "{part:?} in {rerun}");
+        }
+        let (_, listed) = call(d, Method::GET, &at, Value::Null).await?;
+        let listed: Vec<ReviewComment> = serde_json::from_value(listed)?;
+        let stands = |body: &str| {
+            (listed.iter().find(|c| c.body == body))
+                .map(|c| (c.start_line, c.end_line, c.anchor_status))
+        };
+        assert_eq!(stands("Name A"), Some((4, 5, At::Anchored)), "{listed:?}");
+        assert_eq!(
+            stands("Drop B"),
+            Some((4, 4, At::LineChanged)),
+            "{listed:?}"
+        );
+        assert_eq!(listed, store.db().list_review_comments(&sid, step).await?);
+        let note = json!({"decision": {"decision": "send_back", "note": "Keep it short"}});
+        assert_eq!(decide(d, &sid, &second, note).await?.0, 202);
+        let third = next_gate(d, &sid, &second).await?;
+        let rerun = prompt_with(prompts, "Keep it short")?;
+        let parts = [
+            "### a.txt:4 (line changed)\n> four\n\nDrop B",
+            "### a.txt:4-5\n> two\n> three\n\nName A",
+        ];
+        for part in parts {
+            assert!(rerun.contains(part), "{part:?} in {rerun}");
+        }
+
+        // Acceptance 4: Approve asks to confirm the open comments, and goes on once confirmed.
+        let approve = json!({"decision": {"decision": "approve"}});
+        let (status, conflict) = decide(d, &sid, &third, approve).await?;
+        let asked =
+            "This step still has 2 open review comments; confirm approval to continue anyway.";
+        assert_eq!(
+            (status, &conflict["reason"], conflict["error"].as_str()),
+            (409, &json!("open_comments"), Some(asked))
+        );
+        let confirmed = json!({"decision": {"decision": "approve"}, "confirm_open_comments": true});
+        assert_eq!(decide(d, &sid, &third, confirmed).await?.0, 202);
+        for _ in 0..600 {
+            let (_, s) = call(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+            if s["status"] == "Completed" {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("the session did not go on to its end".into())
+    }
 }

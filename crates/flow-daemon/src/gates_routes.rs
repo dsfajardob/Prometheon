@@ -33,7 +33,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_driver::edit_session,
-    sessions_db::{finished_by_user, gate_closed_by, make_turn_activity_item},
+    sessions_db::{CommentSubject, finished_by_user, gate_closed_by, make_turn_activity_item},
     sessions_routes::{find_session_store_for_write, wake_driver},
 };
 
@@ -160,9 +160,9 @@ pub async fn decide_in_store(
 ///
 /// # Errors
 /// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate, the
-/// wrong kind of decision or open inline comments, 422 for an empty send-back note without drafts,
-/// an empty selection, a card not on the board or (for the user's choice) a card put off for later
-/// or waiting on a card that does not exist.
+/// wrong kind of decision or open inline comments (a card's or a step's), 422 for an empty
+/// send-back note without drafts, an empty selection, a card not on the board or (for the user's
+/// choice) a card put off for later or waiting on a card that does not exist.
 pub async fn decide_in_store_as(
     db: &WorkspaceDb,
     session: &Session,
@@ -212,17 +212,19 @@ async fn decide_in_store_as_inner(
         }));
     }
     check(&gate, open, version, &decision)?;
+    let comments = comment_subject(&gate, session);
     // The note reaches an agent's prompt: it is scanned like any other note before anything
-    // is written. An empty note is accepted on a card gate only when the card has draft comments.
+    // is written. An empty note is accepted on a card's or a step's gate only when it has draft
+    // comments.
     if let GateDecision::SendBack { note } = &decision {
         if let Err(mut err) = ensure_no_secret(note) {
             err.field = "decision.note".to_owned();
             return Err(Spec002ApiError::from(err).into());
         }
         if note.trim().is_empty() {
-            let has_drafts = match gate.card_id.as_ref() {
-                Some(card_id) => db
-                    .list_review_comments(&session.id, card_id)
+            let has_drafts = match comments {
+                Some(subject) => db
+                    .list_review_comments(&session.id, subject)
                     .await?
                     .iter()
                     .any(|c| c.state == ReviewCommentState::Draft),
@@ -245,18 +247,22 @@ async fn decide_in_store_as_inner(
     if matches!(decision, GateDecision::Approve)
         && by == Actor::User
         && !confirm_open_comments
-        && let Some(card_id) = gate.card_id.as_ref()
+        && let Some(subject) = comments
     {
-        let open_count = db.count_open_review_comments(&session.id, card_id).await?;
+        let open_count = db.count_open_review_comments(&session.id, subject).await?;
         if open_count > 0 {
             let plural = if open_count == 1 {
                 "comment"
             } else {
                 "comments"
             };
+            let what = match subject {
+                CommentSubject::Card(_) => "card",
+                CommentSubject::Step { .. } => "step",
+            };
             return Err(GateRouteError::Conflict(GateConflict {
                 error: format!(
-                    "This card still has {open_count} open review {plural}; confirm approval to continue anyway."
+                    "This {what} still has {open_count} open review {plural}; confirm approval to continue anyway."
                 ),
                 reason: GateConflictReason::OpenComments,
                 current_version: gate.version,
@@ -314,7 +320,10 @@ async fn decide_in_store_as_inner(
         }
         GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => Vec::new(),
     };
-    if let Some((now, open)) = db.decide_gate(&record, &pending).await? {
+    // A person's send back opens the step's drafts with the decision (a card's are found by
+    // the store from the gate's card).
+    let step_drafts = comments.filter(|s| matches!(s, CommentSubject::Step { .. }));
+    if let Some((now, open)) = db.decide_gate_with(&record, &pending, step_drafts).await? {
         check(&now, open, version, &decision)?;
         return Err(GateRouteError::Conflict(GateConflict {
             error: "The gate changed since you saw it".to_owned(),
@@ -484,6 +493,19 @@ async fn all_feeding_cards_done(
             .find(|c| &c.id == id)
             .is_some_and(|c| c.column == BoardColumn::Done)
     }))
+}
+
+/// Whose inline review comments `gate` reads: its card's, or, on a gate of a step without a
+/// card, the step's in the session's round (CHANGES-04E).
+fn comment_subject<'a>(gate: &'a OpenGate, session: &Session) -> Option<CommentSubject<'a>> {
+    match (gate.card_id.as_ref(), gate.turn_id.as_ref()) {
+        (Some(card_id), _) => Some(CommentSubject::Card(card_id)),
+        (None, Some(turn_id)) => Some(CommentSubject::Step {
+            turn_id,
+            round: session.current_round,
+        }),
+        (None, None) => None,
+    }
 }
 
 /// Whether `decision` may close `gate`, answered as a 409 body when it may not.

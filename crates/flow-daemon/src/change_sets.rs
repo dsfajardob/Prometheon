@@ -15,9 +15,12 @@
 //! row and its `ChangeSetRecorded` event are stored in one transaction, and the diff files past
 //! the session's newest `kept` change sets are removed (their rows stay). A diff that cannot be
 //! made keeps the row with `diff: unavailable` and one sentence; nothing here fails the step.
+//! Once the row is stored, the step's comments of the round in that folder are re-anchored
+//! against the new head and their positions stored (CHANGES-04E), so their GET reads no Git.
 
 use std::{
     borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     io::{Error, ErrorKind},
     path::{Path, PathBuf},
     time::Duration,
@@ -28,21 +31,25 @@ use flow_contracts::{
     CHANGE_SET_MAX_DIFF_BYTES, CHANGE_SET_MAX_DIFF_LINES, CHANGE_SET_MAX_FILE_PATCH_BYTES,
     CHANGE_SET_MAX_FILES, CHANGE_SET_TEXT_MAX_CHARS, CardDiffFile, CardDiffResponse, CardId,
     ChangeSetCommit, ChangeSetDiffState, ChangeSetId, ChangeSetRecord, ContractError, DiffSummary,
-    NodeId, RunId, SessionId, TurnId, WorkspacePaths, generate_prefixed_ulid, now_utc_ms,
+    NodeId, ReviewComment, ReviewCommentSide, RunId, SessionId, TurnId, WorkspacePaths,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
-    mask_secrets,
+    mask_secrets, reanchor_comments,
     session_engine::change_sets::{
         change_summary, fit_change_files, mask_change_files, one_line, review_base,
     },
 };
 use flow_git_cas::{
     GitDeliveryDriver,
-    diff::{DiffFrom, DiffLimits, card_diff_within},
+    diff::{DiffFrom, DiffLimits, card_diff_within, file_raw},
 };
 use tokio::io::AsyncWriteExt;
 
-use crate::{WorkspaceDb, error::DaemonError, storage_compat::create_private_dirs};
+use crate::{
+    WorkspaceDb, error::DaemonError, sessions_db::CommentSubject,
+    storage_compat::create_private_dirs,
+};
 
 /// The diff of a change set: a file of more than 1,000 changed lines or 256 KiB of patch is
 /// listed with its counts only.
@@ -165,6 +172,13 @@ pub(crate) async fn record_change_set(
     if !stored? {
         return Ok(None);
     }
+    match tokio::time::timeout(limit, reanchor_step_comments(db, &record, repo)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(session = %sid, error = %err, "step comments not re-anchored")
+        }
+        Err(_) => tracing::warn!(session = %sid, "re-anchoring step comments took too long"),
+    }
     // The new change set is the newest: the oldest past `kept` are all earlier ones.
     let past = (earlier.len().saturating_add(1)).saturating_sub(kept);
     for old in earlier.iter().take(past) {
@@ -173,6 +187,43 @@ pub(crate) async fn record_change_set(
         }
     }
     Ok(Some(record))
+}
+
+/// Moves each New-side comment of the step in `record`'s round and folder to where its quoted
+/// lines now stand at `record.head_sha`, or marks it line changed, and stores those that changed.
+/// A file Git cannot read (other than one gone, not a file or too large there) changes nothing.
+async fn reanchor_step_comments(
+    db: &WorkspaceDb,
+    record: &ChangeSetRecord,
+    repo: &Path,
+) -> Result<(), DaemonError> {
+    let (turn_id, round) = (&record.turn_id, record.round);
+    let step = CommentSubject::Step { turn_id, round };
+    let comments = db.list_review_comments(&record.session_id, step).await?;
+    let ours: Vec<ReviewComment> = (comments.into_iter())
+        .filter(|c| c.folder_id == record.folder_id && c.side == ReviewCommentSide::New)
+        .collect();
+    let paths: BTreeSet<&str> = ours.iter().map(|c| c.path.as_str()).collect();
+    let mut files = BTreeMap::new();
+    for path in paths {
+        match file_raw(repo, &record.head_sha, path).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let lines = text.split_terminator('\n').map(str::to_owned).collect();
+                files.insert(path.to_owned(), lines);
+            }
+            Err(ContractError::InvalidInput(_)) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let now = reanchor_comments(&ours, &files);
+    let moved: Vec<ReviewComment> = (now.into_iter().zip(&ours))
+        .filter_map(|(now, was)| (now != *was).then_some(now))
+        .collect();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    db.store_review_comment_anchors(&moved).await
 }
 
 /// Fills `record` from the diff Git gave (masked, cut, summed up) and answers the diff to store.
