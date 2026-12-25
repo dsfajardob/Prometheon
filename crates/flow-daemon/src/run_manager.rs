@@ -2470,6 +2470,14 @@ impl RunManager {
             let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
             read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
         }
+        // A run of a session's tree reads what its sessions inside handed over beside the code.
+        if let Some(top) = top_session_id.as_ref().or(session_id.as_ref()) {
+            for dir in crate::handover_assets::tree_handover_read_only(&workspace, top).await {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
