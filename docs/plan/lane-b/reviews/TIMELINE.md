@@ -18,3 +18,9 @@ Reviewed lane-b `10479acf..485da40b` by reading.
 9. `ReplayView.tsx:209` raw node ids and `CardDetailDrawer.tsx:250` raw agent ids although /turn-line returns `agent_names`; the drawer's card timeline is read once per open (stale on a live card).
 
 Checked clean: GETs read-only (`for_write=false`), no process, listed in the GET audit; no paths outside the store; timeline/replay text masked at rest; no unwrap/expect; domain imported only from canvas; DESIGN tokens, tabular-nums, 8px dots; no new shortcuts; tests use no real CLI.
+
+## Fix round (Line A, `fix/lane-b-timeline` d9ddb2b9 + b8c69e92) — Fable check: MERGE
+Findings 1, 2 and 6 fixed: all 79 `SessionEvent` variants are named in each of the three matches (turn line, session timeline, card timeline), behaviour unchanged; TimelineView reads through a hook (one in flight, one waiting, ≥1 s apart, cleared on unmount); pruned replay lines keyed by round with "Round N" once. `timeline::wire_name` unchanged. New follow-ups for Line B:
+- `timeline_replay.rs:303` (`_ if summarized…`) and `:333` (`EventPayload::Session(_) => continue`) in `project_replay` still ignore a new `SessionEvent` silently (same class as finding 1).
+- The API client's fetch has no timeout, so a timeline GET that never settles blocks later re-reads until unmount or a session change (`TimelineView.tsx:214-216`).
+- (Line A, INSIDE-08 ruling 2026-12-25) Replay shows sub-agents from the stored sub_runs (`GET /api/invocations/{id}/inside`), because `project_replay` drops `SubagentStarted`/`SubagentEnded` and `ReplayFrameKind` has no sub-agent kind. Follow-up for Line B: add sub-agent frame kinds (with an optional `sub_run`) to `project_replay` and `replayStateAt`, then Replay can switch to them.
