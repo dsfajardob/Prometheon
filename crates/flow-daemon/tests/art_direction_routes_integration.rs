@@ -14,12 +14,12 @@ mod support;
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ART_REFERENCE_PRODUCER, ApiErrorEnvelope, ArtDirection, ArtDirectionResponse, ArtReference,
-    ArtReferenceId, AssetHandle, AssetKind, Blake3Hash, HexColor, NodeId, PaletteColor,
-    PictureSize, Project, UsualSize,
+    ART_REFERENCE_MAX_BYTES, ART_REFERENCE_PRODUCER, ApiErrorEnvelope, ArtDirection,
+    ArtDirectionResponse, ArtReference, ArtReferenceId, AssetHandle, AssetKind, AssetStore,
+    Blake3Hash, HexColor, NodeId, PaletteColor, PictureSize, Project, UsualSize,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
 use serde::de::DeserializeOwned;
@@ -379,6 +379,431 @@ async fn stale_base_revision_returns_409_and_unknown_project_returns_404() -> Te
         let (st, _): (_, ApiErrorEnvelope) = send_json(&daemon, method, missing, payload).await?;
         assert_eq!(st, StatusCode::NOT_FOUND);
     }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+async fn send_bytes(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+) -> TestResult<(StatusCode, HeaderMap, Vec<u8>)> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin())
+        .body(Body::from(body))?;
+    let resp = daemon.router().oneshot(req).await?;
+    let (st, hdrs) = (resp.status(), resp.headers().clone());
+    Ok((
+        st,
+        hdrs,
+        to_bytes(resp.into_body(), 12 * 1024 * 1024).await?.to_vec(),
+    ))
+}
+
+fn png(tag: u8) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    out.push(tag);
+    out
+}
+
+fn oversized_png(tag: u8) -> TestResult<Vec<u8>> {
+    let mut out = png(tag);
+    out.resize(usize::try_from(ART_REFERENCE_MAX_BYTES)? + 1, 0);
+    Ok(out)
+}
+
+#[tokio::test]
+async fn upload_reference_stores_four_picture_types_cleans_label_and_enforces_limits() -> TestResult
+{
+    let (_tmp, daemon, project) = boot_with_project().await?;
+    let base = format!("/api/projects/{}/art-direction/references", project.id);
+    let pics: [(&str, Vec<u8>, &str, &str); 4] = [
+        (
+            "?name=../../x.png&note=clean%20lines",
+            png(1),
+            "image/png",
+            "x.png",
+        ),
+        (
+            "?name=hero.jpg",
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 1],
+            "image/jpeg",
+            "hero.jpg",
+        ),
+        (
+            "?name=anim.gif",
+            b"GIF89a\x01\0\x01\0".to_vec(),
+            "image/gif",
+            "anim.gif",
+        ),
+        (
+            "?name=badge.webp",
+            b"RIFF\x24\0\0\0WEBPVP8 ".to_vec(),
+            "image/webp",
+            "badge.webp",
+        ),
+    ];
+    for (idx, (q, bytes, mime, name)) in pics.iter().enumerate() {
+        let (st, _, raw) =
+            send_bytes(&daemon, Method::POST, &format!("{base}{q}"), bytes.clone()).await?;
+        let resp: ArtDirectionResponse = serde_json::from_slice(&raw)?;
+        let added = resp.art_direction.references.last().ok_or("missing ref")?;
+        assert_eq!(
+            (st, resp.art_direction.references.len()),
+            (StatusCode::CREATED, idx + 1)
+        );
+        assert_eq!(
+            (
+                added.file.mime.as_str(),
+                added.file.filename.as_str(),
+                added.file.producer_node.as_str()
+            ),
+            (*mime, *name, ART_REFERENCE_PRODUCER)
+        );
+        if idx == 0 {
+            assert_eq!(added.note.as_deref(), Some("clean lines"));
+            let (ds, _, dr) = send_bytes(
+                &daemon,
+                Method::POST,
+                &format!("{base}?name=o.png"),
+                bytes.clone(),
+            )
+            .await?;
+            let dup: ArtDirectionResponse = serde_json::from_slice(&dr)?;
+            assert_eq!(
+                (
+                    ds,
+                    dup.revision,
+                    dup.art_direction.references.len(),
+                    &dup.art_direction.references[0].id
+                ),
+                (StatusCode::OK, resp.revision, 1, &added.id)
+            );
+        }
+    }
+
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let h1 = Blake3Hash::new(blake3::hash(&png(1)).to_hex().to_string());
+    let meta = store
+        .db()
+        .get_asset_metadata(&h1)
+        .await?
+        .ok_or("asset row")?;
+    assert_eq!(meta.producer_node.as_str(), ART_REFERENCE_PRODUCER);
+    assert_eq!(
+        tokio::fs::read(store.asset_store().blob_path(&h1)?).await?,
+        png(1)
+    );
+    let n_art: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts")
+        .fetch_one(store.db().pool())
+        .await?;
+    let n_ev: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+        .fetch_one(store.db().pool())
+        .await?;
+    assert_eq!((n_art, n_ev), (0, 0));
+
+    for tag in [5_u8, 6] {
+        assert_eq!(
+            send_bytes(&daemon, Method::POST, &base, png(tag)).await?.0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        send_bytes(&daemon, Method::POST, &base, png(1)).await?.0,
+        StatusCode::OK
+    );
+
+    let (key, u422) = (
+        "sk-a1a1a1a1a1a1a1a1a1a1a1",
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    let bad = [
+        (
+            "over 10 MB",
+            base.clone(),
+            oversized_png(9)?,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+        ),
+        (
+            "svg",
+            base.clone(),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+            u422,
+            "unsupported_picture",
+        ),
+        (
+            "text",
+            base.clone(),
+            b"plain text".to_vec(),
+            u422,
+            "unsupported_picture",
+        ),
+        (
+            "empty",
+            base.clone(),
+            Vec::new(),
+            u422,
+            "unsupported_picture",
+        ),
+        (
+            "fake .png",
+            format!("{base}?name=fake.png"),
+            b"not a png".to_vec(),
+            u422,
+            "unsupported_picture",
+        ),
+        ("7th ref", base.clone(), png(7), u422, "too_many"),
+        (
+            "secret name",
+            format!("{base}?name={key}.png"),
+            png(8),
+            u422,
+            "forbidden_secret",
+        ),
+        (
+            "secret note",
+            format!("{base}?note={key}"),
+            png(8),
+            u422,
+            "forbidden_secret",
+        ),
+    ];
+    for (label, uri, bytes, want_st, want_code) in bad {
+        let (st, _, raw) = send_bytes(&daemon, Method::POST, &uri, bytes).await?;
+        let err: ApiErrorEnvelope = serde_json::from_slice(&raw)?;
+        assert_eq!(st, want_st, "{label}: {err:?}");
+        assert!(
+            err.fields.iter().any(|f| f.code == want_code),
+            "{label}: {:?}",
+            err.fields
+        );
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn from_asset_delete_and_content_serving_enforce_safety_and_isolation() -> TestResult {
+    let (tmp, daemon, project) = boot_with_project().await?;
+    let other_ws = tmp.path().join("other_ws");
+    tokio::fs::create_dir_all(&other_ws).await?;
+    let (_, other): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "Other", "description": "", "root_path": other_ws })),
+    )
+    .await?;
+
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let other_store = daemon.state().workspaces.open(&other.root_path).await?;
+    let node = NodeId::new("artist_1");
+    let png_h = store
+        .asset_store()
+        .put_bytes(&png(10), "orig.png", AssetKind::Image, "image/png", &node)
+        .await?;
+    let svg_h = store
+        .asset_store()
+        .put_bytes(
+            b"<svg></svg>",
+            "i.svg",
+            AssetKind::Image,
+            "image/svg+xml",
+            &node,
+        )
+        .await?;
+    let txt_h = store
+        .asset_store()
+        .put_bytes(b"hi", "a.txt", AssetKind::Text, "text/plain", &node)
+        .await?;
+    let big_h = store
+        .asset_store()
+        .put_bytes(
+            &oversized_png(11)?,
+            "h.png",
+            AssetKind::Image,
+            "image/png",
+            &node,
+        )
+        .await?;
+    let foreign = other_store
+        .asset_store()
+        .put_bytes(&png(12), "f.png", AssetKind::Image, "image/png", &node)
+        .await?;
+
+    let tmp_dir = store.paths().assets.join("tmp");
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+    let blob_path = store.asset_store().blob_path(&png_h.hash)?;
+    let before_mtime = tokio::fs::metadata(&blob_path).await?.modified()?;
+
+    let from_asset = format!(
+        "/api/projects/{}/art-direction/references/from-asset",
+        project.id
+    );
+    let body = json!({ "hash": png_h.hash, "name": "../dir/promoted.png", "note": "warm palette" });
+    let (st, promoted): (_, ArtDirectionResponse) =
+        send_json(&daemon, Method::POST, &from_asset, Some(body)).await?;
+    assert_eq!(
+        (
+            st,
+            promoted.revision,
+            promoted.art_direction.references.len()
+        ),
+        (StatusCode::CREATED, 1, 1)
+    );
+    assert!(!tmp_dir.exists(), "from-asset must not stage or copy bytes");
+    assert_eq!(
+        tokio::fs::metadata(&blob_path).await?.modified()?,
+        before_mtime
+    );
+    let ref_item = &promoted.art_direction.references[0];
+    assert_eq!(
+        (
+            &ref_item.file.hash,
+            ref_item.file.filename.as_str(),
+            ref_item.note.as_deref()
+        ),
+        (&png_h.hash, "promoted.png", Some("warm palette"))
+    );
+
+    let (st, again): (_, ArtDirectionResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &from_asset,
+        Some(json!({ "hash": png_h.hash })),
+    )
+    .await?;
+    assert_eq!((st, again), (StatusCode::OK, promoted.clone()));
+
+    let (key, u422, nf) = (
+        "sk-a1a1a1a1a1a1a1a1a1a1a1",
+        StatusCode::UNPROCESSABLE_ENTITY,
+        StatusCode::NOT_FOUND,
+    );
+    let bad = [
+        ("missing", json!({ "hash": "0".repeat(64) }), nf, None),
+        ("other project", json!({ "hash": foreign.hash }), nf, None),
+        (
+            "over 10 MB",
+            json!({ "hash": big_h.hash }),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Some("payload_too_large"),
+        ),
+        (
+            "svg",
+            json!({ "hash": svg_h.hash }),
+            u422,
+            Some("unsupported_picture"),
+        ),
+        (
+            "text",
+            json!({ "hash": txt_h.hash }),
+            u422,
+            Some("unsupported_picture"),
+        ),
+        (
+            "secret name",
+            json!({ "hash": png_h.hash, "name": key }),
+            u422,
+            Some("forbidden_secret"),
+        ),
+        (
+            "secret note",
+            json!({ "hash": png_h.hash, "note": key }),
+            u422,
+            Some("forbidden_secret"),
+        ),
+    ];
+    for (label, body, want_st, want_code) in bad {
+        let (st, err): (_, ApiErrorEnvelope) =
+            send_json(&daemon, Method::POST, &from_asset, Some(body)).await?;
+        assert_eq!(st, want_st, "{label}: {err:?}");
+        if let Some(code) = want_code {
+            assert!(
+                err.fields.iter().any(|f| f.code == code),
+                "{label}: {:?}",
+                err.fields
+            );
+        }
+    }
+
+    let mut tampered = promoted.art_direction.clone();
+    tampered.references[0].file.mime = "text/html".to_owned();
+    assert_eq!(store.db().save_art_direction(&tampered, Some(1)).await?, 2);
+    let content_uri = format!(
+        "/api/projects/{}/art-direction/references/{}/content",
+        project.id, ref_item.id
+    );
+    let (st, hdrs, bytes) = send_bytes(&daemon, Method::GET, &content_uri, Vec::new()).await?;
+    let hdr = |k: &str| hdrs.get(k).and_then(|v| v.to_str().ok());
+    assert_eq!((st, bytes), (StatusCode::OK, png(10)));
+    assert_eq!(
+        (
+            hdr("content-type"),
+            hdr("x-content-type-options"),
+            hdr("content-security-policy"),
+            hdr("cross-origin-resource-policy")
+        ),
+        (
+            Some("image/png"),
+            Some("nosniff"),
+            Some("sandbox"),
+            Some("same-origin")
+        )
+    );
+
+    for tag in 20_u8..25 {
+        let h = store
+            .asset_store()
+            .put_bytes(&png(tag), "e.png", AssetKind::Image, "image/png", &node)
+            .await?;
+        let (st, _): (_, ArtDirectionResponse) = send_json(
+            &daemon,
+            Method::POST,
+            &from_asset,
+            Some(json!({ "hash": h.hash })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let seventh = store
+        .asset_store()
+        .put_bytes(&png(26), "s.png", AssetKind::Image, "image/png", &node)
+        .await?;
+    let (st, err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &from_asset,
+        Some(json!({ "hash": seventh.hash })),
+    )
+    .await?;
+    assert_eq!(st, u422);
+    assert!(err.fields.iter().any(|f| f.code == "too_many"));
+
+    let del_uri = format!(
+        "/api/projects/{}/art-direction/references/{}",
+        project.id, ref_item.id
+    );
+    let (st, after_del): (_, ArtDirectionResponse) =
+        send_json(&daemon, Method::DELETE, &del_uri, None).await?;
+    assert_eq!(
+        (st, after_del.art_direction.references.len()),
+        (StatusCode::OK, 5)
+    );
+    assert_eq!(tokio::fs::read(&blob_path).await?, png(10));
+    let (st, _): (_, ApiErrorEnvelope) = send_json(&daemon, Method::DELETE, &del_uri, None).await?;
+    assert_eq!(st, nf);
+    assert_eq!(
+        send_bytes(&daemon, Method::GET, &content_uri, Vec::new())
+            .await?
+            .0,
+        nf
+    );
     daemon.shutdown().await;
     Ok(())
 }
