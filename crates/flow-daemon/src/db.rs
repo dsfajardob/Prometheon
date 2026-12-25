@@ -2912,7 +2912,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2985,7 +2985,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3032,7 +3032,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3071,7 +3071,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3136,7 +3136,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3489,7 +3489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_46_gains_the_child_session_columns_and_one_child_per_work()
+    async fn a_store_at_50_gains_the_child_session_columns_and_one_child_per_work()
     -> Result<(), Box<dyn std::error::Error>> {
         let commented = MIGRATION_EPC006_CHILD_SESSIONS.lines();
         assert!(
@@ -3516,7 +3516,7 @@ mod tests {
              ALTER TABLE sessions DROP COLUMN parent_run_key;
              ALTER TABLE sessions DROP COLUMN parent_attempt;
              ALTER TABLE sessions DROP COLUMN depth;
-             ALTER TABLE sessions DROP COLUMN session_path_json; PRAGMA user_version = 46",
+             ALTER TABLE sessions DROP COLUMN session_path_json; PRAGMA user_version = 50",
         )
         .execute(ws_db.pool())
         .await?;
@@ -3529,7 +3529,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3581,7 +3581,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_47_gains_the_handovers_table_keyed_by_child()
+    async fn a_store_at_51_gains_the_handovers_table_keyed_by_child()
     -> Result<(), Box<dyn std::error::Error>> {
         let commented = MIGRATION_EPC006_HANDOVERS.lines();
         assert!(
@@ -3593,7 +3593,7 @@ mod tests {
         let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
-        sqlx::raw_sql("DROP TABLE handovers; PRAGMA user_version = 47")
+        sqlx::raw_sql("DROP TABLE handovers; PRAGMA user_version = 51")
             .execute(ws_db.pool())
             .await?;
         ws_db.pool().close().await;
@@ -3606,7 +3606,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -3646,7 +3646,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_48_gains_the_change_sets_table() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_store_at_49_gains_the_change_sets_table() -> Result<(), Box<dyn std::error::Error>> {
         // `apply_additive_migration` splits on `;`, so no comment may hold one.
         let commented = MIGRATION_EPC006_CHANGE_SETS.lines();
         assert!(
@@ -3662,7 +3662,7 @@ mod tests {
         sqlx::raw_sql(
             "DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
              ALTER TABLE review_comments DROP COLUMN turn_id;
-             ALTER TABLE review_comments DROP COLUMN round; PRAGMA user_version = 48",
+             ALTER TABLE review_comments DROP COLUMN round; PRAGMA user_version = 49",
         )
         .execute(ws_db.pool())
         .await?;
@@ -3724,6 +3724,92 @@ mod tests {
             in_state_db, 0,
             "HC8: change sets live only in the workspace store"
         );
+        Ok(())
+    }
+
+    /// The tables and their columns in order, by name: a store's shape without the SQL text.
+    async fn store_shape(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
+        let names: Vec<(String, String)> = sqlx::query_as(
+            "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut shape = Vec::new();
+        for (kind, name) in names {
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+                    .bind(&name)
+                    .fetch_all(pool)
+                    .await?;
+            shape.push(format!("{kind} {name} ({})", columns.join(", ")));
+        }
+        Ok(shape)
+    }
+
+    #[tokio::test]
+    async fn a_store_at_49_from_dev_upgrades_through_the_epic_006_steps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        // The store as `dev` leaves it at step 49 (RESULTS 47, PREVIEW 48, PROJECTDASH 49): no
+        // change sets (50), no child sessions (51), no handovers (52); with rows of its own.
+        sqlx::raw_sql(
+            "DROP TABLE handovers;
+             DROP INDEX idx_sessions_parent_run_key; DROP INDEX idx_sessions_top_session;
+             ALTER TABLE sessions DROP COLUMN parent_session_id;
+             ALTER TABLE sessions DROP COLUMN top_session_id;
+             ALTER TABLE sessions DROP COLUMN parent_run_key;
+             ALTER TABLE sessions DROP COLUMN parent_attempt;
+             ALTER TABLE sessions DROP COLUMN depth;
+             ALTER TABLE sessions DROP COLUMN session_path_json;
+             DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
+             ALTER TABLE review_comments DROP COLUMN turn_id;
+             ALTER TABLE review_comments DROP COLUMN round;
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+                 VALUES ('ses_dev', 'Completed', '{}', 1, 2);
+             INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id,
+                 flow_version_id, trigger_id, value, ended_at_utc_ms)
+                 VALUES ('ses_dev', 'succeeded', 0, 'number', NULL, 'flw_a', NULL, NULL, 1.0, 2);
+             INSERT INTO project_tiles (id, project_id, title, source_json, mode, position)
+                 VALUES ('tile_1', 'prj_1', 'Tokens', '{}', 'sum', 0);
+             PRAGMA user_version = 49",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let at_49 = store_shape(ws_db.pool()).await?;
+        assert!(at_49.iter().all(|t| !t.contains("handovers") && !t.contains("change_sets")));
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (52, 52));
+        // The same shape as a new store, and a second pass changes nothing.
+        assert_eq!(store_shape(pool).await?, want);
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
+        // `dev`'s rows are read as they were; the session is a top session.
+        let session: (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT status, parent_session_id, top_session_id FROM sessions")
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(session, ("Completed".to_owned(), None, None));
+        let kept: (String, f64) = sqlx::query_as(
+            "SELECT session_id, value FROM session_measures WHERE name = 'succeeded'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(kept, ("ses_dev".to_owned(), 1.0));
+        let tiles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_tiles")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(tiles, 1);
         Ok(())
     }
 }
