@@ -747,3 +747,145 @@ async fn a_flow_step_per_card_runs_a_child_per_card_on_its_branch_without_the_sp
     d.shutdown().await;
     Ok(())
 }
+
+/// The fake CLI as `setup` writes it, but only the first child's agent to start holds (while
+/// `hold` is there, its pid in `slow/pid` and in `slow.pid` where it works); every other one
+/// finishes at once.
+fn hold_first_child(root: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let cards = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"},{"code":"K-2","title":"B","brief":"y","size":"S"}]"#;
+    let r = root.display();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}';;\n*CHILD*)\n  echo x >> '{r}/calls'\n  if mkdir '{r}/slow' 2>/dev/null; then\n    echo $$ > slow.pid\n    echo $$ > '{r}/slow/pid.tmp'\n    mv '{r}/slow/pid.tmp' '{r}/slow/pid'\n    i=0\n    while [ -f '{r}/hold' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n  fi\n  echo kid > kid-$$.txt\n  echo done;;\n*) echo top;;\nesac\n"
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// The pid of the held child's agent, once it started.
+async fn held_pid(root: &Path) -> TestResult<String> {
+    let file = root.join("slow").join("pid");
+    wait_for("the held agent", async || Ok(file.exists())).await?;
+    Ok(std::fs::read_to_string(file)?.trim().to_owned())
+}
+
+/// Whether a process of the group `pid` leads is still there.
+fn group_alive(pid: &str) -> TestResult<bool> {
+    let status = std::process::Command::new("sh")
+        .args(["-c", "kill -0 -- -\"$1\" 2>/dev/null", "sh", pid])
+        .stdin(Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
+/// The worktree leases the live runs of `sid` hold now.
+async fn leases(
+    d: &RunningDaemon,
+    ws: &Path,
+    sid: &SessionId,
+) -> TestResult<Vec<flow_git_cas::WorktreeLease>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut all = Vec::new();
+    for run in d.state().run_manager.session_runs(sid).await {
+        all.extend(flow_git_cas::list_leases_for_run(store.db().pool(), &run).await?);
+    }
+    Ok(all)
+}
+
+/// The process group, the leases and the worktrees of a session inside are gone.
+async fn released(
+    pid: &str,
+    held: &[flow_git_cas::WorktreeLease],
+    d: &RunningDaemon,
+    ws: &Path,
+) -> TestResult {
+    wait_for("the held agent's process group to go", async || {
+        Ok(!group_alive(pid)?)
+    })
+    .await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    for lease in held {
+        wait_for("the checkout to be released", async || {
+            let left = flow_git_cas::list_leases_for_run(store.db().pool(), &lease.run_id).await?;
+            Ok(left.is_empty() && !lease.worktree_path.exists())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_decided_at_another_cards_gate_stops_the_session_inside_with_no_cli_left()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    hold_first_child(&root)?;
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let steps = json!([
+        {"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any",
+            "step_mode": "per_card_loop", "max_parallel_cards": 2}
+    ]);
+    let agents = json!([
+        {"node_id": "pl", "label": "pl", "agent_id": planner, "turn_id": "plan", "position": {"x": 1, "y": 0}},
+        {"node_id": "rv", "label": "rv", "agent_id": planner, "turn_id": "build", "gate_role": "HumanReview", "position": {"x": 3, "y": 0}}
+    ]);
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_child", "output_kind": "Any", "turn_id": "build", "position": {"x": 2, "y": 0}}]);
+    let config = flow(
+        "flw_gate_stop",
+        steps,
+        agents,
+        sub,
+        &[
+            ("start", "out", "pl"),
+            ("pl", "text", "sub"),
+            ("sub", "text", "rv"),
+        ],
+    );
+    assert_eq!(save_flow(&d, config).await?.0, StatusCode::CREATED);
+    let top = start_session(&d, &project, "flw_gate_stop").await?;
+
+    // One card's child holds its agent; the other's finishes and its run waits at its review.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut gate = None;
+    wait_for("a card's gate", async || {
+        let open = store.db().list_gates(Some(&top)).await?;
+        gate = (open.into_iter()).find_map(|(g, open)| (open && g.node_id.is_some()).then_some(g));
+        Ok(gate.is_some())
+    })
+    .await?;
+    let gate = gate.ok_or("no gate")?;
+    let pid = held_pid(&root).await?;
+    let mut held = None;
+    for kid in started(&log(&d, &ws, &top).await?) {
+        let checkouts = leases(&d, &ws, &kid).await?;
+        if checkouts
+            .iter()
+            .any(|l| l.worktree_path.join("slow.pid").exists())
+        {
+            held = Some((kid, checkouts));
+        }
+    }
+    let (held, checkouts) = held.ok_or("no child at work")?;
+    assert!(!checkouts.is_empty());
+
+    // Stop at the review: the session ends, and the child still working ends with it.
+    let uri = format!("/api/sessions/{top}/gates/{}/decide", gate.gate_id);
+    let stop = json!({"expected_version": gate.version, "decision": {"decision": "stop"}});
+    let (status, body) = send(&d, Method::POST, &uri, stop).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_status(&d, &top, "Stopped").await?;
+    wait_status(&d, &held, "Stopped").await?;
+    released(&pid, &checkouts, &d, &ws).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    d.shutdown().await;
+    Ok(())
+}

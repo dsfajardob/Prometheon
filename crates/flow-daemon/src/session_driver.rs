@@ -691,6 +691,9 @@ struct Driver {
     rules: Vec<BreakRule>,
     /// Why a rule or a limit ends the session: written with its end.
     stop: Option<SessionStop>,
+    /// This pass ended the session as its flow decided (or failed): the sessions inside it
+    /// stop with it once the pass is over ([`Driver::stop_inside`]).
+    ends_tree: bool,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -799,6 +802,10 @@ async fn drive(
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
+    }
+    // Every end the driver makes passes here, once its own runs are cut and recorded.
+    if d.ends_tree || passed.is_err() {
+        Box::pin(d.stop_inside()).await;
     }
     passed.map(|()| (d.limit_held, d.wake_at))
 }
@@ -1906,6 +1913,16 @@ impl Driver {
 }
 
 impl Driver {
+    /// Stops the sessions inside this one, a level at a time, as the control route's stop
+    /// does: each stops, and its runs are cut and waited for, so no CLI of the tree goes on.
+    /// Nothing when no flow step can start a session inside (no sub-flow driver).
+    async fn stop_inside(&self) {
+        let Some(subflows) = self.runs.subflows.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        crate::sessions_routes::stop_inside(&subflows.state, &self.store, &self.sid).await;
+    }
+
     /// The engine state as the store has it: turn statuses, cards, the rounds of the event log
     /// and the latest checkpoint of each unit. A checkpoint left `running` by a stopped daemon
     /// counts as failed; a `pending` one is a retry asked for.
@@ -2351,6 +2368,7 @@ impl Driver {
             wake_at: None,
             rules,
             stop: None,
+            ends_tree: false,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -2942,7 +2960,7 @@ impl Driver {
             }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
-                    self.ended = Some(status);
+                    (self.ended, self.ends_tree) = (Some(status), true);
                     Box::pin(self.end_round(self.state.round)).await?;
                     let stop = (self.stop.take())
                         .or_else(|| session_stop(&self.state, status, now_utc_ms()));
@@ -2991,7 +3009,7 @@ impl Driver {
                     // finds the last round's dashboard points.
                     self.record_round_dashboard(self.state.round).await;
                     let status = SessionStatus::Completed;
-                    self.ended = Some(status);
+                    (self.ended, self.ends_tree) = (Some(status), true);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
                     self.edit(|s| {
                         let now = now_utc_ms();

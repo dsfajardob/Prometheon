@@ -3102,6 +3102,20 @@ async fn control_session_moved(
     Ok(moved)
 }
 
+/// The stop of a session its own driver ended (its flow stopped it, at a gate or a limit, it
+/// completed, or its pass failed), spread as the control route's stop is. Its future is named
+/// `Send` here: the driver that awaits it is started by the wakes this spread makes.
+pub(crate) fn stop_inside<'a>(
+    state: &'a AppState,
+    store: &'a Arc<WorkspaceStore>,
+    root: &'a SessionId,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let (control, reason) = (SessionControl::Stop, PauseReason::User);
+        Box::pin(control_inside(state, store, root, control, &reason)).await;
+    })
+}
+
 /// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
 /// from the top, each under its own control lock (never two at once). A resume goes down only
 /// through the sessions it resumed: what waits under a session paused alone stays as it is.
