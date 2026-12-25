@@ -21,10 +21,15 @@ use axum::{
     routing::{get, patch, put},
 };
 use flow_contracts::{
-    DashboardFilterOption, FieldValidationError, FlowId, HomeStripDay, HomeStripResponse,
-    PinDashboardMetricRequest, ProjectDashboardFilter, ProjectDashboardResponse, ProjectId,
-    ProjectTileDef, ProjectTileId, ProjectTileInput, ProjectTilePatch, ProjectTileSource,
-    SessionDashboardResponse, SessionId, now_utc_ms,
+    ActivityCalendarResponse, ActivityDayDetail, ActivityDaySession, DashboardFilterOption,
+    FieldValidationError, FlowId, HomeStripDay, HomeStripResponse, PinDashboardMetricRequest,
+    ProjectDashboardFilter, ProjectDashboardResponse, ProjectId, ProjectTileDef, ProjectTileId,
+    ProjectTileInput, ProjectTilePatch, ProjectTileSource, SessionDashboardResponse, SessionId,
+    now_utc_ms,
+};
+use flow_engine::activity_calendar::{
+    ActivityFact, ActivityFactKind, MAX_CALENDAR_MONTHS, activity_calendar, calendar_window,
+    day_sessions, parse_day_iso,
 };
 use flow_engine::{bucket_starts, dashboard_csv, tile_view};
 use serde::{Deserialize, Serialize};
@@ -681,4 +686,190 @@ async fn get_home_strip(
         }
     }
     Ok(Json(strip))
+}
+
+// ─── ACTIVITY CALENDAR (EPC-012 FTR-CALENDAR) ───────────────────────────────
+
+/// The widest offset from UTC a place has, in minutes (UTC+14).
+const MAX_OFFSET_MINUTES: i32 = 14 * 60;
+
+pub fn activity_calendar_router() -> Router<AppState> {
+    Router::new()
+        .route("/activity/calendar", get(get_activity_calendar))
+        .route("/activity/calendar/{day_iso}", get(get_activity_day))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalendarQuery {
+    #[serde(default)]
+    months: Option<u32>,
+    #[serde(default)]
+    offset_minutes: Option<i32>,
+}
+
+impl CalendarQuery {
+    fn offset(&self) -> i32 {
+        self.offset_minutes
+            .unwrap_or(0)
+            .clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES)
+    }
+}
+
+/// What happened in one workspace since `since_utc_ms`: sessions started, cards delivered and
+/// tokens of the runs, read from its stored rows.
+async fn workspace_facts(
+    store: &WorkspaceStore,
+    since_utc_ms: i64,
+) -> Result<Vec<ActivityFact>, Spec002ApiError> {
+    let pool = store.db().pool();
+    let map = |err: sqlx::Error| Spec002ApiError::from(crate::error::DaemonError::from(err));
+    let mut facts = Vec::new();
+    let started: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id, created_at_utc_ms FROM sessions WHERE created_at_utc_ms >= ?1")
+            .bind(since_utc_ms)
+            .fetch_all(pool)
+            .await
+            .map_err(map)?;
+    for (id, at) in started {
+        facts.push(ActivityFact {
+            session_id: SessionId::new(id),
+            at_utc_ms: at,
+            kind: ActivityFactKind::Started,
+        });
+    }
+    let delivered: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT session_id, delivered_at_utc_ms, COALESCE(json_array_length(record_json, '$.cards'), 0)
+         FROM deliveries WHERE session_id IS NOT NULL AND delivered_at_utc_ms >= ?1",
+    )
+    .bind(since_utc_ms)
+    .fetch_all(pool)
+    .await
+    .map_err(map)?;
+    for (id, at, cards) in delivered {
+        let cards = u32::try_from(cards).unwrap_or(0);
+        facts.push(ActivityFact {
+            session_id: SessionId::new(id),
+            at_utc_ms: at,
+            kind: ActivityFactKind::Delivered { cards },
+        });
+    }
+    let runs: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT session_id, started_at_utc_ms, input_tokens + output_tokens FROM invocations
+         WHERE session_id IS NOT NULL AND started_at_utc_ms >= ?1",
+    )
+    .bind(since_utc_ms)
+    .fetch_all(pool)
+    .await
+    .map_err(map)?;
+    for (id, at, tokens) in runs {
+        let tokens = u64::try_from(tokens).unwrap_or(0);
+        facts.push(ActivityFact {
+            session_id: SessionId::new(id),
+            at_utc_ms: at,
+            kind: ActivityFactKind::Tokens { tokens },
+        });
+    }
+    Ok(facts)
+}
+
+/// The facts of every known workspace that can be read now (none is opened for writing).
+async fn all_facts(
+    state: &AppState,
+    since_utc_ms: i64,
+) -> Result<
+    Vec<(
+        crate::projects_db::WorkspaceListEntry,
+        Arc<WorkspaceStore>,
+        Vec<ActivityFact>,
+    )>,
+    Spec002ApiError,
+> {
+    let mut out = Vec::new();
+    for entry in state.db.list_workspaces().await? {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            let facts = workspace_facts(&store, since_utc_ms).await?;
+            out.push((entry, store, facts));
+        }
+    }
+    Ok(out)
+}
+
+/// The first moment that can fall in the window, a day early for the offset.
+fn window_since(now: i64, months: u32, offset: i32) -> i64 {
+    let (first, _) = calendar_window(now, months, offset);
+    (first - 1) * 86_400_000
+}
+
+async fn get_activity_calendar(
+    State(state): State<AppState>,
+    Query(query): Query<CalendarQuery>,
+) -> Result<Json<ActivityCalendarResponse>, Spec002ApiError> {
+    let (now, months, offset) = (now_utc_ms(), query.months.unwrap_or(6), query.offset());
+    let facts: Vec<ActivityFact> = (all_facts(&state, window_since(now, months, offset)).await?)
+        .into_iter()
+        .flat_map(|(_, _, f)| f)
+        .collect();
+    Ok(Json(activity_calendar(&facts, now, months, offset)))
+}
+
+async fn get_activity_day(
+    State(state): State<AppState>,
+    AxumPath(day_iso): AxumPath<String>,
+    Query(query): Query<CalendarQuery>,
+) -> Result<Json<ActivityDayDetail>, Spec002ApiError> {
+    let Some(day) = parse_day_iso(&day_iso) else {
+        let message = "The day is a date written YYYY-MM-DD.".to_owned();
+        return Err(Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![field_err("day_iso", "invalid", message)],
+        ));
+    };
+    let (now, months, offset) = (now_utc_ms(), MAX_CALENDAR_MONTHS, query.offset());
+    let workspaces = all_facts(&state, window_since(now, months, offset)).await?;
+    let facts: Vec<ActivityFact> = workspaces
+        .iter()
+        .flat_map(|(_, _, f)| f.iter().cloned())
+        .collect();
+    let calendar = activity_calendar(&facts, now, months, offset);
+    let found = calendar
+        .days
+        .into_iter()
+        .find(|d| d.day_iso == day_iso && d.in_range);
+    let day_row = found.ok_or_else(|| {
+        Spec002ApiError::not_found(format!(
+            "{day_iso} is not in the last {MAX_CALENDAR_MONTHS} months"
+        ))
+    })?;
+    let mut sessions = Vec::new();
+    for (entry, store, facts) in &workspaces {
+        let numbers = day_sessions(facts, day, offset);
+        if numbers.is_empty() {
+            continue;
+        }
+        let listed = store
+            .db()
+            .list_sessions(Some((&entry.id, entry.name.as_str())))
+            .await?;
+        for session in listed {
+            if let Some((started, delivered_cards, tokens)) = numbers.get(&session.id) {
+                sessions.push(ActivityDaySession {
+                    session_id: session.id.clone(),
+                    title: session.title.clone(),
+                    project_name: session.project_name.clone(),
+                    status: session.status,
+                    started: *started,
+                    delivered_cards: *delivered_cards,
+                    tokens: *tokens,
+                });
+            }
+        }
+    }
+    sessions.sort_by(|a, b| {
+        (&a.project_name, &a.title, &a.session_id).cmp(&(&b.project_name, &b.title, &b.session_id))
+    });
+    Ok(Json(ActivityDayDetail {
+        day: day_row,
+        sessions,
+    }))
 }

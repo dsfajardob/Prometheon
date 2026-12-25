@@ -946,6 +946,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/activity/calendar",
+            "/api/activity/calendar?months=3".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar/{day_iso}",
+            format!(
+                "/api/activity/calendar/{}",
+                flow_engine::activity_calendar::day_iso(
+                    flow_contracts::now_utc_ms().div_euclid(86_400_000)
+                )
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/summary",
             format!("/api/sessions/{}/summary", session.id),
             StatusCode::OK,

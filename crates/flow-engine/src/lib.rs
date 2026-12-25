@@ -8,6 +8,7 @@
 //! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
 //! cyclic execution engine.
 
+pub mod activity_calendar;
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;

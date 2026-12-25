@@ -55,6 +55,8 @@ import {
   StatTile,
 } from '@prometheon/ui';
 import { formatSessionStop } from '../session/sessionFormatters';
+import { ActivityCalendarSection } from './ActivityCalendarSection';
+import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import {
   Folder,
   FolderOpen,
@@ -82,6 +84,8 @@ import {
 export interface HomeOverviewPageProps {
   /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
   readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
+  /** The daemon client of the activity calendar; without one no calendar is shown. */
+  readonly activityClient?: ActivityCalendarClient | undefined;
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
   readonly projects: readonly Project[];
@@ -240,6 +244,7 @@ function findLatestSessionForProject(
 export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
     dashboardClient,
+    activityClient,
     sessions,
     agents,
     projects,
@@ -1096,6 +1101,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               </div>
             </>
           )}
+          {activityClient?.getActivityCalendar !== undefined ? (
+            <ActivityCalendarSection client={activityClient} onOpenSession={(id) => { onOpenSession(id); }} />
+          ) : null}
         </section>
 
         {/* 4. Projects */}

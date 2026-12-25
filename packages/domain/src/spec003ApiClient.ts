@@ -1,4 +1,9 @@
 import type {
+  ActivityCalendarResponse,
+  ActivityDay,
+  ActivityDayDetail,
+  ActivityDaySession,
+  ActivityLevels,
   ActiveNodeState,
   Actor,
   InvocationRecord,
@@ -416,6 +421,10 @@ export interface Spec003ApiClient {
   getSessionReplay?: (sessionId: SessionId) => Promise<SessionReplayResponse>;
   /** The session's summary from stored records, with its sanitized Markdown (`GET /api/sessions/{id}/summary`). */
   getSessionSummary?: (sessionId: SessionId) => Promise<SessionSummaryResponse>;
+  /** Home's activity calendar (`GET /api/activity/calendar`), days local to `offsetMinutes` from UTC. */
+  getActivityCalendar?: (months: number, offsetMinutes: number) => Promise<ActivityCalendarResponse>;
+  /** One calendar day and the sessions behind its numbers (`GET /api/activity/calendar/{day}`). */
+  getActivityDay?: (dayIso: string, offsetMinutes: number) => Promise<ActivityDayDetail>;
   /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
   startRoundNow?: (sessionId: SessionId) => Promise<Session>;
   /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
@@ -2456,6 +2465,57 @@ export function parseShareableReportPreview(value: unknown, field: string = 'Sha
 }
 
 /** The answer to `GET /api/sessions/{id}/summary`. */
+function parseActivityLevels(rec: Record<string, unknown>, at: string): ActivityLevels {
+  return {
+    sessions: expectNumber(rec['sessions'], `${at}.sessions`),
+    delivered_cards: expectNumber(rec['delivered_cards'], `${at}.delivered_cards`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    plan_share: expectNumber(rec['plan_share'], `${at}.plan_share`),
+  };
+}
+
+function parseActivityDay(rec: Record<string, unknown>, at: string): ActivityDay {
+  const share = rec['plan_share_used'];
+  return {
+    day_iso: expectString(rec['day_iso'], `${at}.day_iso`),
+    in_range: expectBoolean(rec['in_range'], `${at}.in_range`),
+    sessions: expectNumber(rec['sessions'], `${at}.sessions`),
+    delivered_cards: expectNumber(rec['delivered_cards'], `${at}.delivered_cards`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    ...(share === undefined || share === null ? {} : { plan_share_used: expectNumber(share, `${at}.plan_share_used`) }),
+    levels: parseActivityLevels(expectRecord(rec['levels'], `${at}.levels`), `${at}.levels`),
+  };
+}
+
+/** Parses `GET /api/activity/calendar`. */
+export function parseActivityCalendarResponse(value: unknown, field: string = 'ActivityCalendarResponse'): ActivityCalendarResponse {
+  const rec = expectRecord(value, field);
+  return {
+    months: expectNumber(rec['months'], `${field}.months`),
+    offset_minutes: expectNumber(rec['offset_minutes'], `${field}.offset_minutes`),
+    from_day_iso: expectString(rec['from_day_iso'], `${field}.from_day_iso`),
+    to_day_iso: expectString(rec['to_day_iso'], `${field}.to_day_iso`),
+    days: listOf(rec['days'], `${field}.days`, parseActivityDay),
+  };
+}
+
+/** Parses `GET /api/activity/calendar/{day}`. */
+export function parseActivityDayDetail(value: unknown, field: string = 'ActivityDayDetail'): ActivityDayDetail {
+  const rec = expectRecord(value, field);
+  return {
+    day: parseActivityDay(expectRecord(rec['day'], `${field}.day`), `${field}.day`),
+    sessions: listOf(rec['sessions'], `${field}.sessions`, (s, at): ActivityDaySession => ({
+      session_id: expectString(s['session_id'], `${at}.session_id`),
+      title: expectString(s['title'], `${at}.title`),
+      project_name: expectString(s['project_name'], `${at}.project_name`),
+      status: parseSessionStatus(s['status'], `${at}.status`),
+      started: expectBoolean(s['started'], `${at}.started`),
+      delivered_cards: expectNumber(s['delivered_cards'], `${at}.delivered_cards`),
+      tokens: expectNumber(s['tokens'], `${at}.tokens`),
+    })),
+  };
+}
+
 export function parseSessionSummaryResponse(value: unknown, field: string = 'SessionSummaryResponse'): SessionSummaryResponse {
   const top = expectRecord(value, field);
   const rec = expectRecord(top['report'], `${field}.report`);
@@ -3027,6 +3087,16 @@ export function createSpec003ApiClient(
 
     getSessionTimeline(sessionId: SessionId): Promise<SessionTimelineResponse> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/timeline`, { method: 'GET' }, (raw) => parseSessionTimelineResponse(raw));
+    },
+
+    getActivityCalendar(months: number, offsetMinutes: number): Promise<ActivityCalendarResponse> {
+      const query = `?months=${String(months)}&offset_minutes=${String(offsetMinutes)}`;
+      return fetchJson(`${normalizedBase}/api/activity/calendar${query}`, { method: 'GET' }, (raw) => parseActivityCalendarResponse(raw));
+    },
+
+    getActivityDay(dayIso: string, offsetMinutes: number): Promise<ActivityDayDetail> {
+      const url = `${normalizedBase}/api/activity/calendar/${encodeURIComponent(dayIso)}?offset_minutes=${String(offsetMinutes)}`;
+      return fetchJson(url, { method: 'GET' }, (raw) => parseActivityDayDetail(raw));
     },
 
     getSessionSummary(sessionId: SessionId): Promise<SessionSummaryResponse> {

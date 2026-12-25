@@ -930,6 +930,79 @@ pub struct SessionSummaryResponse {
     pub markdown: String,
 }
 
+// ─── 4d. ACTIVITY CALENDAR (FTR-CALENDAR) ───────────────────────────────────
+
+/// What the Home activity calendar shades its days by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityMetric {
+    Sessions,
+    DeliveredCards,
+    Tokens,
+    PlanShare,
+}
+
+/// A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ActivityLevels {
+    pub sessions: u8,
+    pub delivered_cards: u8,
+    pub tokens: u8,
+    pub plan_share: u8,
+}
+
+/// One calendar day (local to the offset asked for). Days before the window's first day or
+/// after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDay {
+    /// `YYYY-MM-DD`.
+    pub day_iso: String,
+    pub in_range: bool,
+    /// Sessions started that day.
+    pub sessions: u32,
+    /// Cards delivered that day (taken-back deliveries count too: they were delivered).
+    pub delivered_cards: u32,
+    /// Tokens of the runs started that day.
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The share of a plan's window the CLIs reported using; none when no CLI reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_share_used: Option<f64>,
+    pub levels: ActivityLevels,
+}
+
+/// `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+/// covering the first day of the month `N - 1` months back up to today.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityCalendarResponse {
+    pub months: u32,
+    pub offset_minutes: i32,
+    pub from_day_iso: String,
+    pub to_day_iso: String,
+    pub days: Vec<ActivityDay>,
+}
+
+/// One session behind a calendar day's numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDaySession {
+    pub session_id: SessionId,
+    pub title: String,
+    pub project_name: String,
+    pub status: SessionStatus,
+    /// Whether the session started that day (it counts in `sessions`).
+    pub started: bool,
+    pub delivered_cards: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDayDetail {
+    pub day: ActivityDay,
+    pub sessions: Vec<ActivityDaySession>,
+}
+
 /// A part of the shareable report that the person may leave out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

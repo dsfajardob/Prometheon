@@ -190,9 +190,10 @@ pub use session_runtime::{
     WsClientCommand,
 };
 pub use sessions_turns::{
-    AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
-    CardExecutionState, CardFolderCommits, CardId, CardKind, CardSize, CardTimelineEntry,
-    CardTimelineEntryKind, CardTimelineIteration, CardTimelineResponse, CardsBy,
+    ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityDaySession, ActivityLevels,
+    ActivityMetric, AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn,
+    BrowseDirectoryResponse, CardExecutionState, CardFolderCommits, CardId, CardKind, CardSize,
+    CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration, CardTimelineResponse, CardsBy,
     CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, DashboardPointRecord, DeliveryPolicy,
