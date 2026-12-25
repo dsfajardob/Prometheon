@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ArtifactRecord,
+  AssetCatalogRecord,
   AssetKind,
   SessionAssetRecord,
   SessionViewProps,
+  TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, readAssetKind } from '@prometheon/contracts';
 import {
@@ -21,8 +23,11 @@ import {
   Type as TypeIcon,
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
-import { useSessionStore } from '@prometheon/domain';
+import { createAssetCatalogApiClient, useSessionStore } from '@prometheon/domain';
+import type { AssetCatalogApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
+import { resolveApiBaseUrl } from '../origin';
+import { AssetDetailPanel, assetFacts } from './AssetDetailPanel';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'agent';
@@ -58,20 +63,58 @@ function renderKindIcon(kind: AssetKind): ReactElement {
   }
 }
 
-interface AssetBucket {
+interface Bucket<T> {
   readonly label: string;
-  readonly items: readonly SessionAssetRecord[];
+  readonly items: readonly T[];
 }
 
-export function AssetsView(props: SessionViewProps): ReactElement {
-  const { session } = props;
+/** One bucket per key in first-seen order; no key: one bucket for the whole session. */
+function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null): readonly Bucket<T>[] {
+  if (items.length === 0) return [];
+  if (keyOf === null) return [{ label: 'Session flow', items }];
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const known = map.get(key);
+    if (known === undefined) map.set(key, [item]);
+    else known.push(item);
+  }
+  return Array.from(map, ([label, list]) => ({ label, items: list }));
+}
+
+/** The newest content of each place and path: the list has every version as a row. */
+function latestVersions(records: readonly AssetCatalogRecord[]): readonly AssetCatalogRecord[] {
+  const byPlace = new Map<string, AssetCatalogRecord>();
+  for (const record of records) {
+    const key = `${record.folder_id ?? ''}\u0000${record.relative_path.toLowerCase()}`;
+    const known = byPlace.get(key);
+    if (known === undefined || record.version > known.version) byPlace.set(key, record);
+  }
+  return [...byPlace.values()];
+}
+
+export interface AssetsViewProps extends SessionViewProps {
+  /** Reads the session's collected files; by default the daemon's, when the screen has one. */
+  readonly catalogClient?: AssetCatalogApiClient | undefined;
+}
+
+export function AssetsView(props: AssetsViewProps): ReactElement {
+  const { session, agents, catalogClient: catalogClientProp } = props;
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
   const artifactsClient = useSessionStore((state) => state.artifactsClient);
+  const sessionClient = useSessionStore((state) => state.client);
+  const stream = useSessionStore((state) => state.eventStreamClient);
   // Keyed by session so a switch shows an empty list until that session's own rows arrive.
   const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly list: readonly ArtifactRecord[] } | null>(null);
   const artifacts: readonly ArtifactRecord[] =
     artifactsClient !== null && loaded !== null && loaded.sessionId === session.id ? loaded.list : [];
+  const catalogClient = useMemo<AssetCatalogApiClient | null>(
+    () => catalogClientProp ?? (sessionClient !== null ? createAssetCatalogApiClient(resolveApiBaseUrl()) : null),
+    [catalogClientProp, sessionClient],
+  );
+  const [collected, setCollected] = useState<{ readonly sessionId: string; readonly list: readonly AssetCatalogRecord[] } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     if (artifactsClient === null) {
@@ -86,6 +129,34 @@ export function AssetsView(props: SessionViewProps): ReactElement {
     return (): void => { cancelled = true; };
   }, [artifactsClient, session.id]);
 
+  // The collected files, read again each time the session's stream says a node kept some.
+  useEffect(() => {
+    if (catalogClient === null) {
+      return undefined;
+    }
+    let cancelled = false;
+    let latestRead = 0;
+    const sessionId = session.id;
+    const read = (): void => {
+      latestRead += 1;
+      const thisRead = latestRead;
+      const keep = (list: readonly AssetCatalogRecord[]): void => {
+        if (!cancelled && thisRead === latestRead) setCollected({ sessionId, list });
+      };
+      catalogClient.listSessionAssets(sessionId).then((page) => { keep(latestVersions(page.assets)); }, () => { keep([]); });
+    };
+    read();
+    const handle = stream?.openSessionStream(sessionId, {
+      onEvent: (frame) => {
+        if (frame.stream === 'session' && frame.eventType === 'assets_collected' && frame.session_id === sessionId) read();
+      },
+    });
+    return (): void => {
+      cancelled = true;
+      handle?.close();
+    };
+  }, [catalogClient, stream, session.id]);
+
   const turnTitleById = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
     for (const turn of session.turns) {
@@ -93,43 +164,27 @@ export function AssetsView(props: SessionViewProps): ReactElement {
     }
     return map;
   }, [session.turns]);
+  const turnLabel = (turnId: TurnId | null | undefined): string =>
+    turnId !== null && turnId !== undefined ? (turnTitleById.get(turnId) ?? turnId) : 'Unassigned turn';
+  const agentName = (record: AssetCatalogRecord): string =>
+    agents.find((agent) => agent.id === record.agent_id)?.name ?? record.agent_id ?? record.node_id;
 
-  const filteredAssets = useMemo<readonly SessionAssetRecord[]>(() => {
-    if (kindFilter === 'ALL') {
-      return session.assets;
-    }
-    return session.assets.filter((asset) => asset.kind === kindFilter);
-  }, [session.assets, kindFilter]);
-
-  const groupedBuckets = useMemo<readonly AssetBucket[]>(() => {
-    if (filteredAssets.length === 0) {
-      return [];
-    }
-    if (groupMode === 'flow') {
-      return [{ label: 'Session flow', items: filteredAssets }];
-    }
-    const order: string[] = [];
-    const map = new Map<string, SessionAssetRecord[]>();
-    for (const asset of filteredAssets) {
-      const key =
-        groupMode === 'turn'
-          ? (asset.turn_id !== null && asset.turn_id !== undefined
-              ? (turnTitleById.get(asset.turn_id) ?? asset.turn_id)
-              : 'Unassigned turn')
-          : asset.producer_agent;
-      const existing = map.get(key);
-      if (existing === undefined) {
-        order.push(key);
-        map.set(key, [asset]);
-      } else {
-        existing.push(asset);
-      }
-    }
-    return order.map((label) => ({
-      label,
-      items: map.get(label) ?? [],
-    }));
-  }, [filteredAssets, groupMode, turnTitleById]);
+  const collectedList = catalogClient !== null && collected !== null && collected.sessionId === session.id ? collected.list : [];
+  const usesCollected = collectedList.length > 0;
+  const openRecord = collectedList.find((record) => record.id === openId) ?? null;
+  const shownCollected = kindFilter === 'ALL' ? collectedList : collectedList.filter((record) => record.file.kind === kindFilter);
+  const collectedBuckets = groupItems(
+    shownCollected,
+    groupMode === 'flow' ? null : groupMode === 'turn' ? (record) => turnLabel(record.turn_id) : agentName,
+  );
+  const filteredAssets = usesCollected
+    ? []
+    : kindFilter === 'ALL' ? session.assets : session.assets.filter((asset) => asset.kind === kindFilter);
+  const groupedBuckets = groupItems<SessionAssetRecord>(
+    filteredAssets,
+    groupMode === 'flow' ? null : groupMode === 'turn' ? (asset) => turnLabel(asset.turn_id) : (asset) => asset.producer_agent,
+  );
+  const shownCount = usesCollected ? shownCollected.length : filteredAssets.length;
 
   return (
     <div
@@ -182,7 +237,44 @@ export function AssetsView(props: SessionViewProps): ReactElement {
         />
       ) : null}
 
-      {filteredAssets.length === 0 && artifacts.length === 0 ? (
+      {openRecord !== null && catalogClient !== null ? (
+        <AssetDetailPanel sessionId={session.id} asset={openRecord} client={catalogClient} onClose={() => { setOpenId(null); }} />
+      ) : null}
+
+      {usesCollected ? (
+        <div data-testid="collected-assets" className="space-y-5">
+          {collectedBuckets.map((bucket) => (
+            <section key={bucket.label} className="space-y-2.5">
+              {groupMode !== 'flow' ? <SectionHeading title={bucket.label} count={bucket.items.length} /> : null}
+              <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+                {bucket.items.map((record) => (
+                  <li key={record.id}>
+                    <button
+                      type="button"
+                      data-testid={`collected-asset-${record.id}`}
+                      onClick={() => { setOpenId(record.id); }}
+                      className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-muted/50"
+                    >
+                      {renderKindIcon(record.file.kind)}
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-card-foreground" title={record.relative_path}>{record.relative_path}</span>
+                        {(record.description ?? '').length > 0 ? (
+                          <span className="block truncate text-muted-foreground">{record.description}</span>
+                        ) : null}
+                      </span>
+                      <span data-testid={`collected-asset-facts-${record.id}`} className="tabular-nums text-muted-foreground">
+                        {assetFacts(record)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : null}
+
+      {shownCount === 0 && artifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
           className="text-[13px] text-muted-foreground"

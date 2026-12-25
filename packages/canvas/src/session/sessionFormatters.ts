@@ -1,7 +1,10 @@
 import type {
   AgentAttribution,
   AgentDecisionRecord,
+  AssetInProject,
   AssetKind,
+  AssetMeasures,
+  AssetSource,
   BoardColumn,
   HarnessOverview,
   FlowRepeat,
@@ -464,6 +467,53 @@ export function formatAssetKindLabel(kind: AssetKind): string {
       return 'Data';
     default: {
       const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+/** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
+export function formatAssetMeasures(measures: AssetMeasures | null | undefined): string | null {
+  const parts: string[] = [];
+  const { width_px: width, height_px: height, duration_ms: ms, file_count: files } = measures ?? {};
+  if (typeof width === 'number' && typeof height === 'number') parts.push(`${String(width)} × ${String(height)}`);
+  if (typeof ms === 'number' && ms > 0) parts.push(formatLiveElapsed(Math.max(1_000, ms)));
+  if (typeof files === 'number') parts.push(files === 1 ? '1 file' : `${String(files)} files`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** How a kept file was made: its way, and what it was made from when that says more. */
+export function formatAssetSource(source: AssetSource): { readonly way: string; readonly from: string | null } {
+  switch (source.from) {
+    case 'template':
+      return { way: 'Template', from: source.template_id };
+    case 'picture':
+      return { way: "Its CLI's picture maker", from: source.prompt };
+    case 'by_hand':
+      return { way: 'By hand', from: null };
+    case 'code':
+      return { way: 'Code', from: null };
+    case 'tool':
+      return { way: 'A tool from the Library', from: null };
+    default: {
+      const unreachable: never = source;
+      return unreachable;
+    }
+  }
+}
+
+/** Whether the folder still holds what was kept, in words; null when there is nothing to say. */
+export function formatAssetInProject(state: AssetInProject): string | null {
+  switch (state) {
+    case 'changed':
+      return 'Changed in the folder since';
+    case 'not_there':
+      return 'Not in the folder now';
+    case 'same':
+    case 'not_checked':
+      return null;
+    default: {
+      const unreachable: never = state;
       return unreachable;
     }
   }
