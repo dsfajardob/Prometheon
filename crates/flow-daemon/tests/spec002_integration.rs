@@ -385,7 +385,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 10);
+    assert_eq!(flows.len(), 16);
     assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
     assert!(
         flows
@@ -1509,6 +1509,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "flw_single_agent",
             "tpl_parallel_fanout",
             "tpl_bounded_loop",
+            "tpl_image_assets",
+            "tpl_tool_assets",
+            "tpl_marketing",
+            "tpl_game_studio",
+            "tpl_game_studio_loop",
+            "tpl_game_dev",
         ]
     );
     let software_factory = templates
@@ -1560,8 +1566,13 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 10);
-    assert!(initial_flows.iter().all(|f| !f.ready_to_run));
+    assert_eq!(initial_flows.len(), 16);
+    // A flow made of flow steps only has no agent slot to bind.
+    let with_slots = initial_flows
+        .iter()
+        .filter(|f| !f.slot_readiness.is_empty());
+    assert!(with_slots.clone().all(|f| !f.ready_to_run));
+    assert_eq!(with_slots.count(), 14);
 
     // Create a Text agent and a Code agent
     let (_, text_agent): (StatusCode, AgentProfile) = send_json(

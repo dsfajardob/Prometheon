@@ -3034,7 +3034,7 @@ mod tests {
         let tmp = TempDir::new()?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(templates.len(), 10);
+        assert_eq!(templates.len(), 16);
         assert!(
             tmp.path()
                 .join(FLOW_TEMPLATES_SUBDIR)
@@ -3051,7 +3051,7 @@ mod tests {
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(remaining.len(), 9);
+        assert_eq!(remaining.len(), 15);
         assert!(
             !remaining
                 .iter()
@@ -3102,7 +3102,7 @@ mod tests {
 
         ensure_flow_templates_seeded(tmp.path()).await?;
         let migrated = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(migrated.len(), 9);
+        assert_eq!(migrated.len(), 15);
         assert!(
             !migrated
                 .iter()

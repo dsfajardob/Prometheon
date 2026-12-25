@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_game_studio_loop",
+  "sort_index": 88,
+  "name": "Game studio loop",
+  "description": "Runs the Game studio and, while its Game dev team leaves points open, runs it once more to finish them: at most two passes.",
+  "is_template": true,
+  "template_badge": "1 Step · Studio Passes",
+  "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "A project with a game folder and a site folder",
+    "At least one installed CLI harness"
+  ],
+  "interface": {
+    "takes": [
+      {
+        "name": "way",
+        "field_type": "text",
+        "required": false,
+        "description": "template, code or picture to run one maker; all, or nothing, runs the three side by side."
+      }
+    ]
+  },
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 800,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_passes",
+      "order_index": 1,
+      "title": "1 Studio passes",
+      "description": "The Game studio runs, and runs once more while points are left open",
+      "output_name": "studio",
+      "output_kind": "Data"
+    }
+  ],
+  "inputs": [],
+  "agents": [],
+  "loops": [
+    {
+      "node_id": "studio-loop",
+      "label": "Studio Passes",
+      "turn_id": "turn_1_passes",
+      "member_node_ids": [],
+      "policy": {
+        "max_iterations": 2,
+        "max_duration_ms": 7200000,
+        "max_loop_tokens": 2000000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": null
+      },
+      "position": {
+        "x": 300,
+        "y": 120
+      }
+    }
+  ],
+  "subflow_nodes": [
+    {
+      "node_id": "team-studio",
+      "label": "Game studio",
+      "flow_id": "tpl_game_studio",
+      "output_kind": "Data",
+      "given_bindings": [
+        {
+          "name": "way",
+          "value": {
+            "from": "context",
+            "source": "given.way"
+          }
+        }
+      ],
+      "turn_id": "turn_1_passes",
+      "parent_loop_id": "studio-loop",
+      "position": {
+        "x": 440,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-gl-start-loop",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "studio-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gl-start-studio",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "team-studio",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gl-loop-studio",
+      "from_node": "studio-loop",
+      "from_port": "continue",
+      "to_node": "team-studio",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gl-open-loopback",
+      "from_node": "team-studio",
+      "from_port": "result",
+      "to_node": "studio-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff",
+      "when": "output.open_points != []"
+    }
+  ]
+}

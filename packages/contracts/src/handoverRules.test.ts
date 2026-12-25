@@ -124,9 +124,13 @@ describe('team handover rules (twin of flow_engine::handover)', () => {
     });
     expect(checks).toEqual(['known', 'known', 'refused']);
     const returning = (name: string): SubflowRulesFlow => flowOf(`flw_${name}`, { interface: { returns: [{ name, source: 'input', field_type: 'list' }] } });
+    // A flow whose last step makes assets fills a place for code, as the engine's rule says.
+    const lastStep = (id: string, kind: OutputKind): SubflowRulesFlow => ({ ...flowOf(id, {}), turns: [{ id: 't1', order_index: 1, output_kind: kind }] });
+    const [assets, said] = [lastStep('flw_a', 'Asset'), lastStep('flw_t', 'Text')];
     const table: Array<readonly [SubflowRulesFlow, OutputKind, boolean]> = [
       [card, 'Data', true], [card, 'Code', true], [card, 'Verdict', false], [card, 'Cards', false],
       [returning('cards'), 'Cards', true], [returning('notes'), 'Data', true], [returning('notes'), 'Cards', false], [returning('notes'), 'Any', true],
+      [assets, 'Code', true], [assets, 'Asset', true], [assets, 'Text', false], [said, 'Code', false],
     ];
     expect(table.map(([flow, kind]) => returnKindOk(flow, kind))).toEqual(table.map(([, , ok]) => ok));
   });
