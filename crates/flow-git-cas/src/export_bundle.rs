@@ -1,9 +1,10 @@
 //! Scoped Git bundles for a session export (EPC-012 FTR-EXPORT).
 //!
-//! A bundle holds only what a session made: the whole history of a repository the session
-//! created, or, in a repository the user owns, the session's own refs (`prometheon/…` branches
-//! and `refs/flows/…` hidden refs) without any commit that one of the user's branches reaches.
-//! When that cannot be guaranteed the bundle is omitted with a reason, never widened.
+//! A bundle holds only the session's own refs (`prometheon/…` branches and `refs/flows/…` hidden
+//! refs), never another ref of the repository (a user branch, a tag, a stash, `HEAD`), and none
+//! of the commits that a user branch, a remote-tracking ref or a tag reaches. Only a repository
+//! the session created and that has no such ref gives the session refs' whole history. When the
+//! cut cannot be guaranteed the bundle is omitted with a reason, never widened.
 
 use std::path::Path;
 
@@ -22,7 +23,9 @@ pub struct ExportBundleRequest<'a> {
     /// The session's refs: `prometheon/…` branch names, `refs/heads/prometheon/…` or
     /// `refs/flows/…`. Anything else is refused.
     pub session_refs: &'a [String],
-    /// The session created this repository, so all its history is the session's.
+    /// The session created this repository: when no user branch, remote-tracking ref or tag
+    /// marks where the user's history ends, the session refs' whole history is the session's.
+    /// Only the session's refs are bundled either way.
     pub session_created_repo: bool,
     /// The bundle file to write; nothing is written when the outcome is `Omitted`.
     pub out_file: &'a Path,
@@ -129,9 +132,6 @@ pub async fn create_export_bundle(
         ));
     }
     let out = req.out_file.to_string_lossy().into_owned();
-    if req.session_created_repo {
-        return bundle(req.repo, &out, &["--all".to_owned()], false).await;
-    }
     let mut refs = Vec::new();
     for reference in req.session_refs {
         let full = full_ref(reference);
@@ -150,21 +150,43 @@ pub async fn create_export_bundle(
         ));
     }
     let user_branches = user_branches(req.repo).await;
-    if user_branches.is_empty() {
+    let cut = !user_branches.is_empty() || has_remote_or_tag(req.repo).await;
+    if !cut && !req.session_created_repo {
         return Ok(ExportBundleOutcome::Omitted(
             BundleOmitReason::UserRepositoryHistory,
         ));
     }
     let mut args = refs.clone();
-    args.push("--not".to_owned());
-    args.extend(user_branches);
-    match bundle(req.repo, &out, &args, true).await? {
-        ExportBundleOutcome::Bundled { .. } => Ok(ExportBundleOutcome::Bundled {
-            refs,
-            user_history_excluded: true,
-        }),
-        omitted @ ExportBundleOutcome::Omitted(_) => Ok(omitted),
+    if cut {
+        // Whatever the user's branches, remote-tracking refs or tags reach is theirs, also a
+        // commit the base branch no longer holds after an amend, a rebase or a delete.
+        args.push("--not".to_owned());
+        args.extend(user_branches);
+        args.extend(["--remotes".to_owned(), "--tags".to_owned()]);
     }
+    Ok(if bundle(req.repo, &out, &args).await? {
+        ExportBundleOutcome::Bundled {
+            refs,
+            user_history_excluded: cut,
+        }
+    } else {
+        ExportBundleOutcome::Omitted(BundleOmitReason::NoSessionCommits)
+    })
+}
+
+/// Whether `repo` has a remote-tracking ref or a tag; true when that cannot be read, so the
+/// cut is kept.
+async fn has_remote_or_tag(repo: &Path) -> bool {
+    let args = [
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "refs/remotes/",
+        "refs/tags/",
+    ];
+    run_git_probe(repo, &args)
+        .await
+        .is_none_or(|listed| !listed.trim().is_empty())
 }
 
 fn full_ref(reference: &str) -> String {
@@ -195,31 +217,13 @@ async fn user_branches(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Runs `git bundle create`; an empty selection is `NoSessionCommits`, not an error.
-async fn bundle(
-    repo: &Path,
-    out: &str,
-    revs: &[String],
-    cut: bool,
-) -> ContractResult<ExportBundleOutcome> {
+/// Runs `git bundle create`: false when the selection is empty (nothing written), not an error.
+async fn bundle(repo: &Path, out: &str, revs: &[String]) -> ContractResult<bool> {
     let mut args = vec!["bundle".to_owned(), "create".to_owned(), out.to_owned()];
     args.extend(revs.iter().cloned());
     match run_git(repo, &args).await {
-        Ok(_) => {
-            let listed = run_git_probe(repo, &["bundle", "list-heads", out]).await;
-            let refs = listed
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| l.split_once(' ').map(|(_, r)| r.trim().to_owned()))
-                .collect();
-            Ok(ExportBundleOutcome::Bundled {
-                refs,
-                user_history_excluded: cut,
-            })
-        }
-        Err(err) if err.to_string().contains("empty bundle") => Ok(ExportBundleOutcome::Omitted(
-            BundleOmitReason::NoSessionCommits,
-        )),
+        Ok(_) => Ok(true),
+        Err(err) if err.to_string().contains("empty bundle") => Ok(false),
         Err(err) => Err(err),
     }
 }

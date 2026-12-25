@@ -4,12 +4,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::{collections::BTreeMap, ffi::OsStr, net::TcpListener, process::Stdio, time::Duration};
 
-use crate::error::Spec002ApiError;
+use crate::{
+    env_policy::{EnvFor, workspace_process_env},
+    error::{DaemonError, Spec002ApiError},
+};
 use axum::http::StatusCode;
 use flow_contracts::{
-    CardId, ContractError, ContractResult, FieldValidationError, LinkedFolder, PreviewInstance,
-    PreviewLogResponse, PreviewMode, PreviewStatus, SessionId, StartPreviewRequest,
-    WORKSPACE_DIR_NAME, generate_prefixed_ulid, now_utc_ms,
+    CardId, ContractError, ContractResult, EnvCatalogFile, EnvScope, FieldValidationError,
+    LinkedFolder, PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, SessionId,
+    StartPreviewRequest, WORKSPACE_DIR_NAME, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     PreviewRefusal, PreviewStartDecision, build_loopback_preview_url, expired_preview_ids,
@@ -186,13 +189,16 @@ impl PreviewManager {
             logs,
         })
     }
-    /// Returns `(instance, record_first_start_warning)`.
+    /// Returns `(instance, record_first_start_warning)`. A preview command starts from an empty
+    /// environment and inherits only the daemon's variables named in `env` (what the project's
+    /// `preview` rules pass, [`preview_env`]), then `PORT` and `HOST`.
     pub async fn start(
         &self,
         folder: &LinkedFolder,
         req: &StartPreviewRequest,
         dir: PathBuf,
         key: String,
+        env: &[String],
     ) -> Result<(PreviewInstance, bool), Spec002ApiError> {
         let mut map = self.entries.lock().await;
         let snap: Vec<_> = map.values().map(|e| e.instance.clone()).collect();
@@ -250,6 +256,12 @@ impl PreviewManager {
                 }
                 cmd.current_dir(&dir).stdin(Stdio::null());
                 cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+                cmd.env_clear();
+                for name in env {
+                    if let Some(value) = std::env::var_os(name) {
+                        cmd.env(name, value);
+                    }
+                }
                 cmd.env("PORT", port.to_string()).env("HOST", "127.0.0.1");
                 configure_process_group(&mut cmd);
                 let mut child = cmd.spawn().map_err(io_err)?;
@@ -369,6 +381,27 @@ impl PreviewManager {
             }
         })
     }
+}
+
+/// The variable names a preview command of the project at `root` inherits: what its `preview`
+/// rules pass (`EnvScope::Preview`), with no CLI and no agent (EPC-018). Nothing is stored or
+/// logged; an unreadable project settings file refuses the start with the sentence naming it.
+pub(crate) async fn preview_env(
+    catalog: &EnvCatalogFile,
+    root: &Path,
+) -> Result<Vec<String>, Spec002ApiError> {
+    let target = EnvFor {
+        scope: EnvScope::Preview,
+        agent_id: None,
+        keep_names: &[],
+        own_names: &[],
+        harness: None,
+        only: None,
+    };
+    let audit = workspace_process_env(catalog, None, root, &target)
+        .await
+        .map_err(DaemonError::Unprocessable)?;
+    Ok(audit.passed)
 }
 
 async fn read_logs(stdout: Option<ChildStdout>, logs: Arc<StdMutex<Vec<u8>>>) {
@@ -498,7 +531,13 @@ mod tests {
         let manager = PreviewManager::new(Arc::new(RecordingPreviewOpener::default()));
         let f = folder(&site, None, Some("index.html"));
         let (inst, _) = manager
-            .start(&f, &req(true), site.clone(), "folder:fld_test".to_owned())
+            .start(
+                &f,
+                &req(true),
+                site.clone(),
+                "folder:fld_test".to_owned(),
+                &[],
+            )
             .await
             .map_err(|e| e.0.detail)?;
         let canonical = tokio::fs::canonicalize(site.join("index.html")).await?;
@@ -521,6 +560,7 @@ mod tests {
                     &req(true),
                     site.clone(),
                     "folder:fld_escape".to_owned(),
+                    &[],
                 )
                 .await
                 .err()
@@ -545,9 +585,16 @@ mod tests {
             "printf 'PORT=%s HOST=%s\\n' \"$PORT\" \"$HOST\"; sleep 30"
         };
         let f = folder(tmp.path(), Some(cmd), Some("/app"));
+        let path = ["PATH".to_owned()];
 
         let (first, _) = manager
-            .start(&f, &req(true), tmp.path().to_path_buf(), "wt-1".to_owned())
+            .start(
+                &f,
+                &req(true),
+                tmp.path().to_path_buf(),
+                "wt-1".to_owned(),
+                &path,
+            )
             .await
             .map_err(|e| e.0.detail)?;
         let port = first.port.ok_or("missing port")?;
@@ -567,7 +614,13 @@ mod tests {
         assert!(saw_port, "expected PORT={port} in preview logs");
 
         let same_wt = manager
-            .start(&f, &req(false), tmp.path().to_path_buf(), "wt-1".to_owned())
+            .start(
+                &f,
+                &req(false),
+                tmp.path().to_path_buf(),
+                "wt-1".to_owned(),
+                &path,
+            )
             .await
             .err()
             .ok_or("expected worktree cap error")?;
@@ -576,12 +629,24 @@ mod tests {
 
         for key in ["wt-2", "wt-3"] {
             manager
-                .start(&f, &req(false), tmp.path().to_path_buf(), key.to_owned())
+                .start(
+                    &f,
+                    &req(false),
+                    tmp.path().to_path_buf(),
+                    key.to_owned(),
+                    &path,
+                )
                 .await
                 .map_err(|e| e.0.detail)?;
         }
         let fourth = manager
-            .start(&f, &req(false), tmp.path().to_path_buf(), "wt-4".to_owned())
+            .start(
+                &f,
+                &req(false),
+                tmp.path().to_path_buf(),
+                "wt-4".to_owned(),
+                &path,
+            )
             .await
             .err()
             .ok_or("expected total cap error")?;
