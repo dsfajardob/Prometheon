@@ -930,6 +930,40 @@ pub struct SessionSummaryResponse {
     pub markdown: String,
 }
 
+/// A part of the shareable report that the person may leave out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareableReportPart {
+    Summary,
+    Documents,
+    Diffs,
+    Timeline,
+    Replay,
+    Screenshots,
+}
+
+/// One part of the shareable report with how much it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportSection {
+    pub part: ShareableReportPart,
+    pub items: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes: u64,
+}
+
+/// `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportPreview {
+    pub sections: Vec<ShareableReportSection>,
+}
+
+/// `POST /api/sessions/{id}/shareable-report`: the parts to leave out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportRequest {
+    #[serde(default)]
+    pub exclude: Vec<ShareableReportPart>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionAssetRecord {
     pub id: String,
