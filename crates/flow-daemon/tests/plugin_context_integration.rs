@@ -231,6 +231,7 @@ fn apply(
         key_scope: None,
         round_report: None,
         session_flow: None,
+        folder_bases: Default::default(),
     };
     let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });
     let mut flow: FlowGraph = serde_json::from_value(

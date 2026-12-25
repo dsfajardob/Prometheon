@@ -237,6 +237,24 @@ impl NodeExecutorRegistry for DefaultNodeExecutorRegistry {
     }
 }
 
+/// Another writable Git folder of the run's project (not the run's own folder): each agent node
+/// works on it in a run worktree of its own ([`flow_contracts::WorkspacePaths::run_folder_worktree`]),
+/// from the head an earlier node handed on in its snapshot's `folder_heads`, else from `base`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RunFolder {
+    /// The linked folder's id.
+    pub id: String,
+    /// One plain segment, unique in the run: its worktrees' and result branches' name.
+    pub slug: String,
+    /// The folder as linked.
+    pub repo: PathBuf,
+    /// Where the folder is inside its repository's checkout (empty at its top).
+    #[serde(default)]
+    pub prefix: PathBuf,
+    /// The session's (or card's) branch head there, else the folder's `HEAD`.
+    pub base: String,
+}
+
 /// Thin [`WorktreeDriver`] decorator tracking acquired `(run_id, node_id)` worktree paths and
 /// base commits so the coordinator can safely reuse worktrees across loop rounds, roll back on
 /// break/failure, and release every lease on run completion or cancellation.
@@ -378,13 +396,29 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         Ok(snap)
     }
 
+    /// Rolls back `worktree` and the node's worktrees of the run's other folders
+    /// ([`RunFolder`]), each checkpointed under the same hidden ref.
     async fn rollback(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<()> {
         self.inner.rollback(worktree, hidden_ref).await?;
-        let mut leases = self.leases.lock().await;
-        for lease in leases.values_mut() {
-            if lease.path == worktree {
-                lease.head_commit = None;
+        let folders: Vec<PathBuf> = {
+            let mut leases = self.leases.lock().await;
+            let owner = (leases.iter()).find(|(_, l)| l.path == worktree);
+            let folder_of = owner.map(|((run, node), _)| (run.clone(), format!("{node}@")));
+            let mut folders = Vec::new();
+            for ((run, node), lease) in leases.iter_mut() {
+                let of_node = (folder_of.as_ref())
+                    .is_some_and(|(r, at)| r == run && node.as_str().starts_with(at.as_str()));
+                if of_node {
+                    folders.push(lease.path.clone());
+                }
+                if of_node || lease.path == worktree {
+                    lease.head_commit = None;
+                }
             }
+            folders
+        };
+        for folder in folders {
+            self.inner.rollback(&folder, hidden_ref).await?;
         }
         Ok(())
     }

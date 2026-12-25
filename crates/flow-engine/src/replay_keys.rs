@@ -418,6 +418,7 @@ mod tests {
             commit_sha: sha.to_owned(),
             hidden_ref: format!("refs/flows/run_1/{sha}"),
             diff_asset: None,
+            folder_heads: None,
         })
     }
 

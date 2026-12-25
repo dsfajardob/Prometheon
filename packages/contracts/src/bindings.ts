@@ -4248,6 +4248,12 @@ export type GitSnapshot = {
 	commit_sha: string,
 	hidden_ref: string,
 	diff_asset?: AssetHandle | null,
+	/**
+	 *  The head of each other writable Git folder of the run (folder id → commit in that
+	 *  folder's repository), worked on in its own run worktree; `commit_sha` stays the
+	 *  primary folder's.
+	 */
+	folder_heads?: { [key in string]: string } | null,
 };
 
 /**
@@ -8230,6 +8236,8 @@ export type RunResultBranch = {
 	node_id: NodeId,
 	branch: string,
 	commit: string,
+	/**  The linked folder whose repository holds the branch; `None` for the primary folder. */
+	folder_id?: string | null,
 };
 
 export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled" | "Interrupted";

@@ -29,7 +29,7 @@ use flow_engine::{
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
-    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
+    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver, RunFolder},
     invocation_rules::may_consult,
     is_ask_user_enabled,
     overrides::RunAgentChanges,
@@ -545,6 +545,9 @@ pub struct SessionRunContext {
     /// What the round (or, at the session's end, the session) finished and delivered, told
     /// only to the agents of an after step; `None` for every other run.
     pub round_report: Option<ComposedPromptPart>,
+    /// The commit each other writable Git folder of the unit starts at (folder id → its card's
+    /// or session's branch head there): the folders its run works on in run worktrees.
+    pub folder_bases: BTreeMap<String, String>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -1268,11 +1271,17 @@ impl AgentExecutor {
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         event_sink: Arc<dyn RunEventSink>,
-        workspace: (bool, Option<String>, BTreeMap<NodeId, String>),
+        workspace: (
+            bool,
+            Option<String>,
+            BTreeMap<NodeId, String>,
+            Vec<RunFolder>,
+        ),
     ) -> Self {
-        let (is_git, git_head, output_subdirs) = workspace;
+        let (is_git, git_head, output_subdirs, folders) = workspace;
         let inner = EngineAgentExecutor::new(worktree_driver, asset_store, adapter, event_sink)
-            .with_workspace_config(is_git, git_head, output_subdirs);
+            .with_workspace_config(is_git, git_head, output_subdirs)
+            .with_folders(folders);
         Self { inner }
     }
 }

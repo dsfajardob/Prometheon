@@ -602,6 +602,7 @@ mod tests {
                     commit_sha: "c".to_owned(),
                     hidden_ref: "r".to_owned(),
                     diff_asset: None,
+                    folder_heads: None,
                 }),
                 false,
                 false,
@@ -649,6 +650,7 @@ mod tests {
             commit_sha: "c".to_owned(),
             hidden_ref: "r".to_owned(),
             diff_asset: None,
+            folder_heads: None,
         };
         let port = |id: &str| PortId::from(id);
         let outputs = manual_outputs(&node, &FlowValue::Text("t".to_owned()), Some(&snap));
