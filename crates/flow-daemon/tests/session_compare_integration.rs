@@ -85,6 +85,7 @@ fn flow(id: &str) -> TestResult<Value> {
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
         "turns": [{"id": "build", "order_index": 1, "title": "Build", "description": "", "output_kind": "Any"}],
         "inputs": [], "loops": [], "agents": [agent("dev"), agent("qa")],
+        "repeat": {"mode": {"kind": "rounds", "count": 3}},
         "connections": [
             {"id": "e1", "from_node": "start", "from_port": "out", "to_node": "dev", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
             {"id": "e2", "from_node": "dev", "from_port": "text", "to_node": "qa", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
@@ -136,9 +137,10 @@ async fn launch(
     project: &Project,
     flow_id: &str,
     overrides: Value,
+    delivery: &str,
 ) -> TestResult<Session> {
     let req = json!({"project_id": project.id, "flow_id": flow_id, "title": flow_id, "brief": "Goal", "yolo_enabled": false,
-        "turns": [], "max_rounds": 2, "node_overrides": overrides});
+        "turns": [], "node_overrides": overrides, "delivery_policy": delivery});
     let (st, body) = send(d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");
     Ok(serde_json::from_value(body)?)
@@ -148,15 +150,47 @@ async fn launch(
 async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, project) = boot(data.path(), ws.path()).await?;
-    let plain = launch(&d, &project, "flw_cmp", json!([])).await?;
+    let plain = launch(
+        &d,
+        &project,
+        "flw_cmp",
+        json!([]),
+        "AfterEachRoundIntegration",
+    )
+    .await?;
+    // A project-wide change no run of a step uses (the run path builds its command from the
+    // agent, the node and the session only) must not show as a difference.
+    let all = json!({"updates": [{"agent_id": null, "override_patch": {"model": "other-model"},
+        "expected_revision": null, "replace": false}]});
+    let uri = format!("/api/projects/{}/agent-overrides", project.id);
+    // The override write opens a deferred transaction that reads, then writes
+    // (`overrides_db.rs`), so a write the launch left running can answer SQLITE_BUSY at once;
+    // reported to Line A. Retried here so this test is about the snapshot only.
+    let mut put = send(&d, Method::PUT, &uri, all.clone()).await?;
+    for _ in 0..5 {
+        if put.0.is_success() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        put = send(&d, Method::PUT, &uri, all.clone()).await?;
+    }
+    assert!(put.0.is_success(), "{}: {}", put.0, put.1);
     let changed = launch(
         &d,
         &project,
         "flw_cmp",
         json!([{"node_id": "qa", "changes": {"main_prompt": "Check twice"}}]),
+        "Manual",
     )
     .await?;
-    let other = launch(&d, &project, "flw_other", json!([])).await?;
+    let other = launch(
+        &d,
+        &project,
+        "flw_other",
+        json!([]),
+        "AfterEachRoundIntegration",
+    )
+    .await?;
 
     let snapshot = plain
         .settings_snapshot
@@ -172,10 +206,19 @@ async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult
         (Some("Hermes"), Some("hermes-default"))
     );
     assert_eq!(dev.prompt.as_deref(), Some("Be careful.\n\nGo"));
+    // The flow repeats 3 rounds: its repeat plan counts the rounds, not the flow's max_rounds.
     assert_eq!(
         snapshot.flow_settings.get("max_rounds").map(String::as_str),
-        Some("2")
+        Some("3")
     );
+    let setting = |name: &str| snapshot.flow_settings.get(name).map(String::as_str);
+    assert_eq!(
+        setting("repeat"),
+        Some(r#"{"mode":{"kind":"rounds","count":3}}"#)
+    );
+    // The launch named no commit author: the session's default, as its own field holds.
+    assert_eq!(setting("commit_author"), Some(r#""KeepAgentName""#));
+    assert_eq!(setting("delivery"), Some(r#""AfterEachRoundIntegration""#));
 
     let uri = format!(
         "/api/sessions/compare?left={}&right={}",
@@ -192,8 +235,8 @@ async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult
         .collect();
     assert_eq!(
         keys,
-        ["agent.qa.prompt"],
-        "only the changed instructions differ"
+        ["agent.qa.prompt", "flow.delivery"],
+        "only the changed instructions and the launch's delivery differ"
     );
     let qa = cmp.setting_differences.first().ok_or("no difference")?;
     assert_eq!(qa.right.as_deref(), Some("Be careful.\n\nCheck twice"));
