@@ -11,6 +11,7 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod art_direction;
 pub mod artifact_rules;
 pub mod asset_collection;
 pub mod asset_measures;
