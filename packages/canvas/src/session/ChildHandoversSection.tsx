@@ -51,7 +51,7 @@ function hasFlowSteps(session: Session): boolean {
 }
 
 export function useSessionHandovers(session: Session, withTree: boolean): SessionHandovers {
-  const getTree = useSessionStore((s) => s.client?.getSessionTree);
+  const sessionClient = useSessionStore((s) => s.client);
   const stream = useSessionStore((s) => s.eventStreamClient);
   const client = useMemo(() => createHandoversApiClient(resolveApiBaseUrl()), []);
   const enabled = hasFlowSteps(session);
@@ -69,7 +69,7 @@ export function useSessionHandovers(session: Session, withTree: boolean): Sessio
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
-    const tree = withTree && getTree !== undefined ? getTree(session.id) : Promise.resolve(null);
+    const tree = withTree && sessionClient != null ? sessionClient.getSessionTree(session.id) : Promise.resolve(null);
     Promise.all([client.listHandovers(session.id), tree]).then(
       ([records, answer]) => {
         if (live) setLoaded({ sessionId: session.id, rows: answer?.rows ?? NO_ROWS, byChild: new Map(records.map((r) => [r.child_session_id, r])), error: null });
@@ -81,7 +81,7 @@ export function useSessionHandovers(session: Session, withTree: boolean): Sessio
     );
     return (): void => { live = false; };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again on each handover event and when the session changes state
-  }, [enabled, withTree, getTree, client, session.id, session.status, tick]);
+  }, [enabled, withTree, sessionClient, client, session.id, session.status, tick]);
 
   const current = loaded?.sessionId === session.id ? loaded : null;
   return {
