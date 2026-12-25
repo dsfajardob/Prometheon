@@ -23,6 +23,8 @@ function record(id: string, filename: string, textBytes: number, pinned: boolean
 }
 
 /** A daemon of one project in memory: the same 200 KB pin rule as the real one. */
+let uploadGate: Promise<void> = Promise.resolve();
+
 function fakeDaemon(): { files: ContextFilesApiClient; projects: Spec002ApiClient; sent: UpdateProjectRequest[]; uploads: string[] } {
   let rows: ContextFileRecord[] = [record('ctx_1', 'brief.md', 4096, true), record('ctx_2', 'scan.pdf', 0, false)];
   const failed = rows[1];
@@ -39,6 +41,8 @@ function fakeDaemon(): { files: ContextFilesApiClient; projects: Spec002ApiClien
   const files: ContextFilesApiClient = {
     list: vi.fn(() => Promise.resolve(listing())),
     upload: vi.fn(async (_p, file: Blob, filename: string) => {
+      await uploadGate;
+      if (filename.startsWith('keyed')) throw new Spec002ApiError(422, 'secret', [{ field: 'file', code: 'invalid', message: 'holds what looks like a secret' }]);
       uploads.push(filename);
       const added = record(`ctx_${String(rows.length + 1)}`, filename, (await file.text()).length, false);
       rows = [...rows, added];
@@ -71,7 +75,7 @@ beforeEach(() => { useProjectStore.getState().reset(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Context files in the Instruction tab (FILES-03)', () => {
-  it('lists files with type, size and text status, and attaches one through the single primary action', async () => {
+  it('lists files with type, size and text status, and attaches one through Attach file', async () => {
     const daemon = fakeDaemon();
     render(<InstructionTab project={project} onSaveInstruction={vi.fn()} contextFilesClient={daemon.files} spec002Client={daemon.projects} />);
     const table = await screen.findByTestId('context-files-table');
@@ -115,6 +119,24 @@ describe('Context files in the Instruction tab (FILES-03)', () => {
     await waitFor(() => { expect(screen.getByTestId('context-files-pinned-size').textContent).toBe('Pinned 0 KB / 200 KB'); });
     fireEvent.click(screen.getByTestId('context-file-ctx_3-pin'));
     await waitFor(() => { expect(screen.getByTestId('context-files-pinned-size').textContent).toBe('Pinned 199 KB / 200 KB'); });
+  });
+
+  it('reports every file of a pick that failed, says it is attaching, and attaches the rest', async () => {
+    const daemon = fakeDaemon();
+    render(<ContextFilesSection project={project} client={daemon.files} spec002Client={daemon.projects} />);
+    await screen.findByTestId('context-files-table');
+    let open = (): void => {};
+    uploadGate = new Promise((resolve) => { open = resolve; });
+    const pick = ['keyed-a.md', 'ok.md', 'keyed-b.md'].map((name) => new File(['x'], name));
+    fireEvent.change(screen.getByTestId('context-files-input'), { target: { files: pick } });
+    expect((await screen.findByText('Attaching 1 of 3…')).closest('button')).toHaveProperty('disabled', true);
+    open();
+    await waitFor(() => { expect(screen.getByTestId('context-files-attach').textContent).toBe('Attach file'); });
+    uploadGate = Promise.resolve();
+    const shown = screen.getByTestId('context-files-error').textContent ?? '';
+    expect(shown).toContain('keyed-a.md:');
+    expect(shown).toContain('keyed-b.md:');
+    expect(daemon.uploads).toEqual(['ok.md']);
   });
 
   it('removes a file from its menu and turns project specs as context off, keeping the other settings', async () => {
