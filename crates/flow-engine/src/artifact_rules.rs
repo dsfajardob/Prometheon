@@ -16,11 +16,19 @@ const SAFE_INLINE_MIMES: [&str; 6] = [
 ];
 
 /// Passive file types: they never run script when opened from the daemon's origin.
-const PASSIVE_MIMES: [&str; 9] = [
+const PASSIVE_MIMES: [&str; 17] = [
     "image/png",
     "image/jpeg",
     "image/gif",
     "image/webp",
+    "audio/wav",
+    "audio/ogg",
+    "audio/mpeg",
+    "audio/flac",
+    "audio/mp4",
+    "video/mp4",
+    "video/quicktime",
+    "video/webm",
     "application/pdf",
     "text/plain",
     "text/markdown",
@@ -116,6 +124,14 @@ mod tests {
         }
         let passive = [
             ("IMAGE/GIF", Some("image/gif")),
+            ("audio/wav", Some("audio/wav")),
+            ("AUDIO/OGG; codecs=opus", Some("audio/ogg")),
+            ("audio/mpeg", Some("audio/mpeg")),
+            ("audio/flac", Some("audio/flac")),
+            ("audio/mp4", Some("audio/mp4")),
+            ("video/mp4", Some("video/mp4")),
+            ("video/quicktime", Some("video/quicktime")),
+            ("VIDEO/WEBM", Some("video/webm")),
             ("application/pdf", Some("application/pdf")),
             ("text/csv; charset=utf-8", Some("text/csv")),
             ("text/html", None),
