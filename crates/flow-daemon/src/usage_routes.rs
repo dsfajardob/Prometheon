@@ -17,8 +17,8 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    EventFilter, EventPayload, EventStore as _, SessionEvent, SessionId, SessionUsageReport,
-    UsageGroupBy, UsageResponse, UsageTotals, now_utc_ms,
+    SessionEvent, SessionId, SessionUsageReport, UsageGroupBy, UsageResponse, UsageTotals,
+    now_utc_ms,
 };
 use flow_engine::usage_rules::{add_totals, column_durations, gate_waits, reported_sum};
 use serde::Deserialize;
@@ -33,7 +33,6 @@ use crate::{
 
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
-const EVENT_PAGE: u32 = 1000;
 const TOP_CARDS: u32 = 10;
 
 pub fn usage_router() -> Router<AppState> {
@@ -47,10 +46,19 @@ struct UsageQuery {
     session_id: Option<String>,
     flow_id: Option<String>,
     group_by: Option<String>,
+    /// Records started at or after this time.
+    since_utc_ms: Option<i64>,
+    /// Records started before this time.
+    until_utc_ms: Option<i64>,
+    /// How many groups are listed (default 200); the rest are summed as one row.
+    limit: Option<u32>,
 }
 
+/// How many groups a read lists unless it asks for another number.
+const DEFAULT_GROUP_LIMIT: u32 = 200;
+
 /// `group_by` as the query gives it: `agent`, `provider` (or `harness`), `card`, `turn`,
-/// `round`, `session` or `flow`.
+/// `round`, `session`, `flow` or `source`.
 fn group_of(word: &str) -> Option<UsageGroupBy> {
     match word {
         "agent" => Some(UsageGroupBy::Agent),
@@ -65,12 +73,24 @@ fn group_of(word: &str) -> Option<UsageGroupBy> {
     }
 }
 
-fn by_tokens(groups: impl IntoIterator<Item = UsageTotals>) -> Vec<UsageTotals> {
+/// The groups most tokens first, `limit` of them, and the rest summed as one row.
+fn cut(
+    groups: impl IntoIterator<Item = UsageTotals>,
+    limit: usize,
+) -> (Vec<UsageTotals>, Option<UsageTotals>) {
     let mut out: Vec<UsageTotals> = groups.into_iter().collect();
     out.sort_by(|a, b| {
         (reported_sum(&b.tokens).cmp(&reported_sum(&a.tokens))).then_with(|| a.key.cmp(&b.key))
     });
-    out
+    let left = out.split_off(limit.min(out.len()));
+    let rest = (!left.is_empty()).then(|| {
+        let mut rest = UsageTotals::default();
+        for group in &left {
+            add_totals(&mut rest, group);
+        }
+        rest
+    });
+    (out, rest)
 }
 
 async fn get_usage(
@@ -88,7 +108,10 @@ async fn get_usage(
     let filter = UsageFilter {
         session_id: q.session_id.filter(|s| !s.is_empty()).map(SessionId::new),
         flow_id: q.flow_id.filter(|f| !f.is_empty()),
+        since_utc_ms: q.since_utc_ms,
+        until_utc_ms: q.until_utc_ms,
     };
+    let limit = usize::try_from(q.limit.unwrap_or(DEFAULT_GROUP_LIMIT)).unwrap_or(usize::MAX);
     let mut totals = UsageTotals::default();
     let mut groups: BTreeMap<Option<String>, UsageTotals> = BTreeMap::new();
     for entry in state.db.list_workspaces().await? {
@@ -100,27 +123,36 @@ async fn get_usage(
             | WorkspaceLookup::Uninitialized(_) => continue,
         };
         let pool = store.db().pool();
-        let found = usage_db::totals(pool, &filter)
-            .await
+        let Some(group) = group_by else {
+            let found = (usage_db::totals(pool, &filter).await).map_err(DaemonError::from)?;
+            add_totals(&mut totals, &found);
+            continue;
+        };
+        // Every group of each store: one group can be large in one store and small in another,
+        // so the limit is applied once all are summed.
+        let found = (usage_db::groups(pool, &filter, group, None, false).await)
             .map_err(DaemonError::from)?;
-        add_totals(&mut totals, &found);
-        if let Some(group) = group_by {
-            let rows =
-                (usage_db::groups(pool, &filter, group, None).await).map_err(DaemonError::from)?;
-            for row in rows {
-                let key = row.key.clone();
-                let into = groups.entry(key.clone()).or_insert_with(|| UsageTotals {
-                    key,
-                    ..UsageTotals::default()
-                });
-                add_totals(into, &row);
-            }
+        for row in found.kept {
+            let key = row.key.clone();
+            let into = groups.entry(key.clone()).or_insert_with(|| UsageTotals {
+                key,
+                ..UsageTotals::default()
+            });
+            add_totals(into, &row);
         }
     }
+    if group_by.is_some() {
+        // The totals are those of the group rows, so the two never disagree.
+        for group in groups.values() {
+            add_totals(&mut totals, group);
+        }
+    }
+    let (groups, rest) = cut(groups.into_values(), limit);
     Ok(Json(UsageResponse {
         group_by,
         totals,
-        groups: by_tokens(groups.into_values()),
+        groups,
+        rest,
     }))
 }
 
@@ -133,9 +165,12 @@ async fn get_session_usage(
     let pool = store.db().pool();
     let filter = UsageFilter {
         session_id: Some(sid.clone()),
-        flow_id: None,
+        ..UsageFilter::default()
     };
-    let group = |g| usage_db::groups(pool, &filter, g, None);
+    let by = &filter;
+    let group = |g| async move {
+        Ok::<_, sqlx::Error>(usage_db::groups(pool, by, g, None, false).await?.kept)
+    };
     let report = async {
         Ok::<_, sqlx::Error>(SessionUsageReport {
             session_id: sid.clone(),
@@ -145,42 +180,20 @@ async fn get_session_usage(
             by_harness: group(UsageGroupBy::Harness).await?,
             by_turn: group(UsageGroupBy::Turn).await?,
             by_round: group(UsageGroupBy::Round).await?,
-            top_cards: usage_db::groups(pool, &filter, UsageGroupBy::Card, Some(TOP_CARDS)).await?,
+            top_cards: (usage_db::groups(pool, &filter, UsageGroupBy::Card, Some(TOP_CARDS), true)
+                .await?)
+                .kept,
             consults: usage_db::consults(pool, &sid).await?,
             column_durations: Vec::new(),
             gate_waits: Vec::new(),
         })
     };
     let mut report = report.await.map_err(DaemonError::from)?;
-    // Column and gate times come from the session's events.
-    let filter = EventFilter {
-        session_id: Some(sid.clone()),
-        run_id: None,
-    };
-    let (mut events, mut since) = (Vec::new(), 0_u64);
-    loop {
-        let page = (store.db().event_store())
-            .replay(&filter, since, EVENT_PAGE)
-            .await
-            .map_err(DaemonError::from)?;
-        let full = page.len() == usize::try_from(EVENT_PAGE).unwrap_or(usize::MAX);
-        let Some(last) = page.last() else { break };
-        since = last.seq;
-        events.extend(page.into_iter().filter_map(|e| {
-            let EventPayload::Session(
-                event @ (SessionEvent::CardMoved { .. }
-                | SessionEvent::GateOpened { .. }
-                | SessionEvent::GateResolved { .. }),
-            ) = e.payload
-            else {
-                return None;
-            };
-            Some((e.ts_utc_ms, event))
-        }));
-        if !full {
-            break;
-        }
-    }
+    // Column and gate times come from the session's card moves and gates.
+    let events = (store.db().event_store())
+        .board_and_gate_events(&sid)
+        .await
+        .map_err(DaemonError::from)?;
     let now = now_utc_ms();
     let moves: Vec<_> = (events.iter())
         .filter_map(|(ts, e)| {
@@ -208,5 +221,24 @@ mod tests {
         assert_eq!(group_of("provider"), Some(UsageGroupBy::Harness));
         assert_eq!(group_of("card"), Some(UsageGroupBy::Card));
         assert_eq!(group_of("model"), None);
+    }
+
+    #[test]
+    fn groups_past_the_limit_are_summed_as_one_row() {
+        let group = |key: &str, input: u64| UsageTotals {
+            key: Some(key.to_owned()),
+            invocations: 1,
+            tokens: flow_contracts::ReportedTokens {
+                input_tokens: Some(input),
+                ..Default::default()
+            },
+            ..UsageTotals::default()
+        };
+        let (kept, rest) = cut([group("a", 1), group("b", 30), group("c", 20)], 1);
+        let keys: Vec<_> = kept.iter().filter_map(|g| g.key.as_deref()).collect();
+        assert_eq!(keys, ["b"]);
+        let rest = rest.unwrap_or_default();
+        assert_eq!((rest.invocations, rest.tokens.input_tokens), (2, Some(21)));
+        assert_eq!(cut([group("a", 1)], 5).1, None);
     }
 }

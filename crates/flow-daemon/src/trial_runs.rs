@@ -20,9 +20,10 @@ use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, AssetKind, AssetStore,
     ContractError, EnvAuditSummary, EnvScope, FieldValidationError, FlowValue, GitEvidence,
     InvocationRecord, NodeExecutionSnapshot, NodeId, NodeRunStatus, OutputCheckContext,
-    OutputContract, OutputEvidence, OutputKind, PortId, QuotaStatus, RunId, RunStatus,
-    StartRunResponse, StartTrialRunRequest, StructuredCardDraft, TokenUsage, TrialRunSummary,
-    TrialRunView, ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
+    OutputContract, OutputEvidence, OutputKind, PortId, QuotaStatus, ReportedTokens, RunId,
+    RunStatus, StartRunResponse, StartTrialRunRequest, StructuredCardDraft, TokenUsage,
+    TrialRunSummary, TrialRunView, ValidationError, WorkspacePaths, is_safe_relative_path,
+    now_utc_ms, ports,
 };
 use flow_engine::{
     LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID,
@@ -128,7 +129,7 @@ fn mask_trial_value(value: Value) -> Value {
 }
 
 /// The invocation row of a custom program's trial, with the names of the variables it was given
-/// and held back.
+/// and held back, and its usage record, in one transaction.
 async fn insert_invocation_record(
     db: &WorkspaceDb,
     inv: &InvocationRecord,
@@ -142,7 +143,9 @@ async fn insert_invocation_record(
         .ok()
         .map(|raw| mask_json_text(&raw).into_owned());
     let reasoning = inv.reasoning_text.as_deref().map(mask_secrets);
-    if let Err(e) = sqlx::query(
+    let write = async {
+        let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
         "INSERT INTO invocations (id,run_id,node_id,agent_id,iteration,is_demo,succeeded,started_at_utc_ms,duration_ms,input_tokens,output_tokens,cost_usd,incomplete_metrics,reasoning_text,reported_tool_calls_json,custom_kpis_json,env_audit_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
     )
     .bind(&inv.id).bind(inv.run_id.as_str()).bind(inv.node_id.as_str()).bind(inv.agent_id.as_str())
@@ -150,12 +153,12 @@ async fn insert_invocation_record(
     .bind(inv.started_at_utc_ms).bind(i64::try_from(inv.duration_ms).unwrap_or(i64::MAX))
     .bind(i64::try_from(inv.input_tokens).unwrap_or(i64::MAX)).bind(i64::try_from(inv.output_tokens).unwrap_or(i64::MAX))
     .bind(inv.cost_usd).bind(i64::from(inv.incomplete_metrics)).bind(reasoning.as_deref())
-    .bind(tools.as_ref()).bind(kpis.as_ref()).bind(audit).execute(db.pool()).await
-    {
+    .bind(tools.as_ref()).bind(kpis.as_ref()).bind(audit).execute(&mut *tx).await?;
+        crate::usage_db::insert_trial_record(&mut tx, inv, &kpis).await?;
+        tx.commit().await
+    };
+    if let Err(e) = write.await {
         tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record invocation");
-    }
-    if let Err(e) = crate::usage_db::insert_trial_record(db.pool(), inv, &kpis).await {
-        tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record usage");
     }
 }
 
@@ -325,6 +328,7 @@ async fn start_custom_program_trial(
             turn_id: None,
             card_id: None,
             sub_agent_count: None,
+            reported_tokens: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {
@@ -350,6 +354,11 @@ async fn start_custom_program_trial(
                             inv.output_tokens = p.output_tokens;
                             inv.cost_usd = p.cost_usd;
                             inv.incomplete_metrics = p.incomplete_metrics;
+                            inv.reported_tokens = Some(ReportedTokens {
+                                input_tokens: p.reported_input_tokens,
+                                output_tokens: p.reported_output_tokens,
+                                cached_tokens: None,
+                            });
                             inv.reasoning_text = p.reasoning.map(|r| mask_secrets(&r).into_owned());
                             inv.reported_tool_calls = p.tool_calls;
                             inv.custom_kpis = p.kpis;

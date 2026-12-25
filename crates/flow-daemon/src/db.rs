@@ -1511,9 +1511,15 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     crate::search_db::install(pool).await?;
     // A project's context files (EPC-010 FTR-FILES, step 55; written as 51 on the feature).
     apply_additive_migration(pool, MIGRATION_EPC010_CONTEXT_FILES).await?;
-    // One usage record per finished invocation and the totals of each group (EPC-013
-    // FTR-USAGE, step 56; written as 55 on the task).
+    // One usage record per finished invocation (EPC-013 FTR-USAGE, step 56; written as 55 on
+    // the task). A store from before it gets the records of its invocations once.
+    let before: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
     apply_additive_migration(pool, MIGRATION_EPC013_USAGE_RECORDS).await?;
+    if before < 56 {
+        crate::usage_db::backfill_from_invocations(pool).await?;
+    }
     // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
     apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
     sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;

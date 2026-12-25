@@ -167,24 +167,9 @@ impl UsageGroupBy {
         Self::Flow,
         Self::Source,
     ];
-
-    /// The view that holds these totals.
-    #[must_use]
-    pub const fn view(self) -> &'static str {
-        match self {
-            Self::Agent => "usage_by_agent",
-            Self::Harness => "usage_by_harness",
-            Self::Card => "usage_by_card",
-            Self::Turn => "usage_by_turn",
-            Self::Round => "usage_by_round",
-            Self::Session => "usage_by_session",
-            Self::Flow => "usage_by_flow",
-            Self::Source => "usage_by_source",
-        }
-    }
 }
 
-/// One row of a `usage_by_<group>` view. A sum is `None` when no record of the group reported
+/// The totals of one group of usage records. A sum is `None` when no record of the group reported
 /// that count; the `*_not_reported` counts say how many records left it out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UsageTotals {
@@ -216,6 +201,9 @@ pub struct UsageResponse {
     pub group_by: Option<UsageGroupBy>,
     pub totals: UsageTotals,
     pub groups: Vec<UsageTotals>,
+    /// The groups past the read's limit, summed as one row; absent when none were left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<UsageTotals>,
 }
 
 /// One cell of a session's consult matrix: the consults one agent asked of another.

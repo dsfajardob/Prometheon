@@ -110,6 +110,8 @@ async fn old_store(root: &Path, key: &str, kept: Option<&str>) -> TestResult<Fix
                 insert.bind(1_i64)
             } else if name == "value_kind" {
                 insert.bind("text")
+            } else if let Some(word) = checked_word(table, name) {
+                insert.bind(word)
             } else if *pk > 0 || name == "id" || name.ends_with("_id") {
                 insert.bind(format!("{table}-{name}"))
             } else {
@@ -357,10 +359,11 @@ async fn events(store: &Path) -> TestResult<Vec<Value>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// The event: numbers only. 30 records are the 24 key rows and the six that named a blob; three
-/// files are masked (a log, a round file, a handed file).
+/// The event: numbers only. 32 records are the 25 key rows, the six that named a blob and the
+/// usage record step 56 filled from the key row of `invocations`; three files are masked (a log,
+/// a round file, a handed file).
 fn cleaned(finished: bool) -> Value {
-    let (records, logs) = if finished { (30, 3) } else { (0, 0) };
+    let (records, logs) = if finished { (32, 3) } else { (0, 0) };
     json!({ "stream": "session", "event": { "type": "old_texts_cleaned",
         "records_changed": records, "logs_changed": logs, "logs_removed": 3, "blobs_removed": 10,
         "finished": finished } })
@@ -373,6 +376,19 @@ fn copies(paths: &WorkspacePaths) -> TestResult<usize> {
         .count())
 }
 
+/// A text column whose CHECK takes only some words, or that a trigger keeps as it is: a valid
+/// value, never the key.
+fn checked_word(table: &str, column: &str) -> Option<&'static str> {
+    match (table, column) {
+        ("usage_records", "source") => Some("run"),
+        ("usage_records", "cost_source") => Some("catalog"),
+        ("usage_records", "billing_class") => Some("plan"),
+        // A set cost is frozen (step 57): its date is always a date, never a text to mask.
+        ("usage_records", "price_date") => Some("2027-01-01"),
+        _ => None,
+    }
+}
+
 #[tokio::test]
 async fn an_old_store_is_cleaned_once_at_its_write_open_and_never_by_a_get() -> TestResult {
     let (key, other) = keys()?;
@@ -383,7 +399,10 @@ async fn an_old_store_is_cleaned_once_at_its_write_open_and_never_by_a_get() -> 
     std::fs::write(root.join("notes.txt"), &key)?;
     std::fs::write(data.join("settings.json"), &key)?;
     let paths = WorkspacePaths::of(&root);
-    let kept_rows = |dump: BTreeMap<String, Vec<String>>| -> Vec<String> {
+    // The usage records step 56 adds for the old invocations are new rows, not kept ones (their
+    // filling is tested in usage_records_integration).
+    let kept_rows = |mut dump: BTreeMap<String, Vec<String>>| -> Vec<String> {
+        dump.remove("usage_records");
         let rows = dump.into_values().flatten();
         rows.filter(|r| r.contains("_clean'") || r.contains("_kept"))
             .collect()

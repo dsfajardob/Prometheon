@@ -5037,6 +5037,11 @@ export type InvocationDetailResponse = {
 	output_tokens: number,
 	cost_usd?: number | null,
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, from the usage record (see
+	 *  [`crate::InvocationRecord::reported_tokens`]).
+	 */
+	reported_tokens?: ReportedTokens | null,
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
@@ -5245,6 +5250,12 @@ export type InvocationRecord = {
 	output_tokens: number,
 	cost_usd?: number | null,
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, each `None` when not reported (FTR-USAGE), from the
+	 *  invocation's usage record. Absent when it has none: `input_tokens` and `output_tokens`
+	 *  are then the only counts.
+	 */
+	reported_tokens?: ReportedTokens | null,
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
@@ -11374,6 +11385,8 @@ export type UsageResponse = {
 	group_by?: UsageGroupBy | null,
 	totals: UsageTotals,
 	groups: UsageTotals[],
+	/**  The groups past the read's limit, summed as one row; absent when none were left out. */
+	rest?: UsageTotals | null,
 };
 
 /**
@@ -11390,7 +11403,7 @@ export type UsageSource =
 "trial";
 
 /**
- *  One row of a `usage_by_<group>` view. A sum is `None` when no record of the group reported
+ *  The totals of one group of usage records. A sum is `None` when no record of the group reported
  *  that count; the `*_not_reported` counts say how many records left it out.
  */
 export type UsageTotals = {
