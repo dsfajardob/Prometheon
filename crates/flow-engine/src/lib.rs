@@ -56,6 +56,7 @@ pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
 pub mod preview_policy;
+pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
@@ -212,6 +213,9 @@ pub use preview_policy::{
     MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
     PreviewStartDecision, accept_proposed_preview_command, build_loopback_preview_url,
     expired_preview_ids, is_preview_active, validate_preview_start,
+};
+pub use project_dashboard::{
+    MeasureSources, bucket_starts, dashboard_csv, session_measures, split_series, tile_view,
 };
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
