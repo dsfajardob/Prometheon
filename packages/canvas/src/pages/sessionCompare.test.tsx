@@ -1,0 +1,80 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SessionCompareResponse } from '@prometheon/contracts';
+import { makeSession } from '@prometheon/domain/testing';
+import { SessionComparePage } from './SessionComparePage';
+
+const SESSIONS = [
+  makeSession({ id: 'ses_a', title: 'First', flow_id: 'flw_1', created_at_utc_ms: 3 }),
+  makeSession({ id: 'ses_b', title: 'Second', flow_id: 'flw_1', created_at_utc_ms: 2 }),
+  makeSession({ id: 'ses_c', title: 'Other flow', flow_id: 'flw_2', created_at_utc_ms: 1 }),
+  makeSession({ id: 'ses_d', title: 'No flow', flow_id: null }),
+];
+
+const side = (id: string, title: string) => ({ session_id: id, title, status: 'Completed' as const, created_at_utc_ms: 0, duration_ms: 90_000, tokens: 1_500, turns: 2, cards_done: 1 });
+const turnSide = (id: string, status: 'Done' | 'Failed', verdict: string) => ({ turn_id: id, title: 'QA', status, duration_ms: 4_000, tokens: 200, verdicts: [verdict], outputs: [] });
+const ANSWER: SessionCompareResponse = {
+  flow_id: 'flw_1',
+  left: side('ses_a', 'First'),
+  right: side('ses_b', 'Second'),
+  setting_differences: [{ key: 'agent.qa.model', label: 'qa · Model', left: 'sonnet', right: 'haiku' }],
+  turns: [
+    { key: 'build', round: 1, left: { ...turnSide('t1', 'Done', 'ok'), title: 'Build', verdicts: [] }, right: { ...turnSide('u1', 'Done', 'ok'), title: 'Build', verdicts: [] }, differs: false },
+    { key: 'qa', round: 1, left: turnSide('t2', 'Failed', 'fail'), right: turnSide('u2', 'Done', 'pass'), differs: true },
+    { key: 'build', round: 2, left: { ...turnSide('t3', 'Done', 'ok'), title: 'Build', verdicts: [] }, differs: true },
+  ],
+};
+
+const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
+
+afterEach(cleanup);
+
+describe('SessionComparePage (COMPARE-03, 1440x900)', () => {
+  it('lists only flow sessions, keeps other flows out of reach, and shows settings first', async () => {
+    const compareSessions = vi.fn(() => Promise.resolve(ANSWER));
+    render(<SessionComparePage client={{ compareSessions }} sessions={SESSIONS} />);
+    const left = screen.getByTestId('compare-left');
+    const leftValues = within(left).getAllByRole('option').map((o) => o.getAttribute('value'));
+    expect(leftValues).not.toContain('ses_d');
+    fireEvent.change(left, { target: { value: 'ses_a' } });
+
+    const right = screen.getByTestId('compare-right');
+    const options = within(right).getAllByRole('option').filter((o) => o.getAttribute('value') !== '');
+    expect(options.map((o) => [o.getAttribute('value'), o.hasAttribute('disabled')])).toEqual([['ses_b', false], ['ses_c', true]]);
+    fireEvent.change(right, { target: { value: 'ses_b' } });
+    await waitFor(() => { expect(compareSessions).toHaveBeenCalledWith('ses_a', 'ses_b'); });
+
+    const settings = await screen.findByTestId('compare-settings');
+    const row = within(settings).getByTestId('compare-setting-agent.qa.model');
+    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['sonnet', 'haiku']);
+    const page = screen.getByTestId('page-compare');
+    const order = [...page.querySelectorAll('section')].map((s) => s.getAttribute('data-testid'));
+    expect(order).toEqual(['compare-settings', 'compare-turns']);
+
+    expect(screen.getByTestId('compare-turn-1').getAttribute('data-differs')).toBe('true');
+    expect(screen.getByTestId('compare-turn-1-left').textContent).toContain('Verdict: fail');
+    expect(screen.getByTestId('compare-turn-1-right').textContent).toContain('Verdict: pass');
+    expect(screen.getByTestId('compare-turn-2-right').textContent).toBe('Not run');
+    expect(screen.getByTestId('compare-totals').textContent).toContain('1 min 30 s · 1.5k tokens');
+  });
+
+  it('moves between turn rows with the arrow keys', async () => {
+    render(<SessionComparePage client={{ compareSessions: () => Promise.resolve(ANSWER) }} sessions={SESSIONS} />);
+    fireEvent.change(screen.getByTestId('compare-left'), { target: { value: 'ses_a' } });
+    fireEvent.change(screen.getByTestId('compare-right'), { target: { value: 'ses_b' } });
+    const first = await screen.findByTestId('compare-turn-0');
+    first.focus();
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByTestId('compare-turn-1'));
+    fireEvent.keyDown(screen.getByTestId('compare-turn-1'), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('uses only theme tokens', async () => {
+    render(<SessionComparePage client={{ compareSessions: () => Promise.resolve(ANSWER) }} sessions={SESSIONS} />);
+    fireEvent.change(screen.getByTestId('compare-left'), { target: { value: 'ses_a' } });
+    fireEvent.change(screen.getByTestId('compare-right'), { target: { value: 'ses_b' } });
+    await screen.findByTestId('compare-turns');
+    expect(screen.getByTestId('page-compare').innerHTML).not.toMatch(FORBIDDEN_CLASSES);
+  });
+});

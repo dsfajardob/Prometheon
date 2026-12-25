@@ -10,7 +10,9 @@ export type AppPage =
   | 'library'
   | 'flows'
   | 'builder'
-  | 'settings';
+  | 'settings'
+  /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
+  | 'compare';
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',
