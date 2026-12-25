@@ -3,13 +3,10 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **2026-12-24 (single Opus agent, no sub-agents, user directive):** `dev` synced into `lane-b` (`666266de`; RESULTS/PREVIEW migrations renumbered to workspace steps **47, 48** above dev's 46; test-results check command now inherits only the check-scope env via `workspace_hook_env`).
-- **B5: `FTR-EXPORT` done** (4/4), merged into `lane-b` (`ad7071ad`); per RULES.md review levels (2026-12-24) the full gate and review run once at the H5 epic gate (EXPORT + SUMMARY), not per feature.
-- **B5: `FTR-TIMELINE` done** (5/5), merged into `lane-b` (`485da40b`): read-only `turn-line`/`timeline`/`replay`/card `timeline` GETs (in the GET audit), turn line, card detail drawer, timeline arrows/markers, stored-event replay. `spec003ApiClient.ts` took the new reads (outside 03-05 briefs).
-- **Next: `FTR-SUMMARY`** (SUMMARY-01..04), then the H5 epic gate (EXPORT + TIMELINE + SUMMARY).
-- **Line A takes the B4 + EXPORT fix round** on `fix/lane-b-review` (preview_manager, test_results_db, session_export, export_bundle): Line B does not edit those four files until the next dev sync; `find_session_ro` keeps its signature (used by `timeline_routes.rs`).
-- **Rulings taken (for Line A review):** export is `POST /api/sessions/{id}/export` (writing the bundle runs `git`; a GET never starts a process); no new crate: a stored-zip writer with CRC32 in `session_export.rs`; env values redacted = the daemon's own environment values (>= 6 chars), held in memory per request.
-- **Resumed 2026-12-24 21:05:** no 5-hour Claude limit applies (user, 2026-12-24); pace on CPU load only. One agent, no sub-agents.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`, `TIMELINE`, `SUMMARY` done on `lane-b`; next: sync `dev` (`ca1bf954`, round 1 merged: RESULTS + PREVIEW + EXPORT + Line A fix `614de7ce`) into `lane-b`, then `PROJECTDASH`.
+- **`FTR-SUMMARY` done** (4/4, `1f4aed38`): pure `summarize_session` + Markdown; `GET /summary` (in the GET audit), `POST /shareable-report{,/preview}` writes one zero-network HTML file to `sessions/<id>/reports/`; Summary sections, screenshot gallery (also in the card drawer), auto-switch on finish, `ShareableReportModal`.
+- **Rulings (for review):** the summary's diff stats come from stored `code_diff` artifacts (a GET runs no git); report redaction is local to `session_summary_routes.rs` (home dirs, daemon env values >= 6 chars in memory, key shapes, defanged URLs).
+- **Line A holds** `timeline.rs`, `timeline_replay.rs`, `TimelineView.tsx`, `ReplayView.tsx` (TIMELINE fix `fix/lane-b-timeline`, then dev round 2) until the next dev sync.
 
 ## Done on lane-b
 - `B0` (9/9) + `B1 EPC-010` (16/16) + `B2 EPC-018` (`ORPHANS`, `BACKUP`, 7/7) + `B3 EPC-012` (`PINS`, 4/4): merged on `dev` (`M1` `a1bccaea` + `910e0dce`); reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.
@@ -26,7 +23,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
-- `coordinator_chat_integration`: 4-7 of 27 fail on `lane-b` right after the dev sync (`666266de`), same in EXPORT-03's gate; check on `dev`.
+- `coordinator_chat_integration`: 4-7 of 27 fail on `lane-b` after `666266de`; check on `dev`.
+- After the dev sync: `reviews/{B4-merge,EXPORT,TIMELINE}.md` follow-ups (UTF-16 attachments unredacted, also in the summary report; uncapped event reads; ...).
 - `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
 - `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
 - `{CardReviewPanel,TurnView}.tsx` & `test_results_db.rs`: live iteration dep, pending-turn skip, pre-run JUnit mtime snapshot (`reviews/RESULTS.md`).
@@ -41,7 +39,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
-| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 9 | 36% | EXPORT, TIMELINE on `lane-b`; SUMMARY next | H3 | 2026-12-24 |
+| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 13 | 52% | EXPORT, TIMELINE, SUMMARY on `lane-b`; PROJECTDASH next | H3 | 2026-12-25 |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
 | B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
@@ -58,8 +56,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | EXPORT-01..04 | B | feature on `lane-b` (`ad7071ad`) | PASS (`--fast`; 03 only pre-existing coordinator failures) | Line A: 3 blocking, fixed by Line A | feature/EPC-012-EXPORT | 2026-12-24 |
-| TIMELINE-01..05 | B | feature on `lane-b` (`485da40b`) | PASS (`--fast` each; 01 split in two for the size cap) | epic gate | feature/EPC-012-TIMELINE | 2026-12-24 |
+| TIMELINE-01..05 | B | feature on `lane-b` (`485da40b`) | PASS (`--fast` each) | Line A: 1 blocking, fixed by Line A | feature/EPC-012-TIMELINE | 2026-12-24 |
+| SUMMARY-01..04 | B | feature on `lane-b` (`1f4aed38`) | PASS (`--fast` each) | epic gate | feature/EPC-012-SUMMARY | 2026-12-25 |
 
 ## Ledger
-- Quota 2026-12-24 15:00: Claude 5h 17% left, weekly 55% left (one Opus agent, ~80 points of 5h for dev sync + EXPORT-01..04).
 - Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).
