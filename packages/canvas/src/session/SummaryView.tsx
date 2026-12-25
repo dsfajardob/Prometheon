@@ -35,7 +35,6 @@ import {
   formatFirstVersionMilestone,
   formatQuestionAnswerText,
   formatSummaryAgentUsage,
-  formatSummaryChanges,
   formatSummaryFallback,
   isDecidedForYouQuestion,
   isSessionEnded,
@@ -279,10 +278,6 @@ function ServerFacts(props: { readonly report: SessionSummaryReport; readonly co
   return (
     <>
       <FactList title="What each turn returned" testId="summary-outputs" lines={report.outputs.filter((o) => o.summary.length > 0).map((o, i) => ({ key: String(i), text: `${o.turn_title} · ${o.label}: ${o.summary}` }))} />
-      <FactList title="What changed" testId="summary-changes" lines={report.changes.files.length === 0 ? [] : [
-        { key: 'total', text: formatSummaryChanges(report.changes) },
-        ...report.changes.files.map((f) => ({ key: f.path, text: `${f.path} · +${String(f.insertions)} −${String(f.deletions)}` })),
-      ]} />
       <FactList title="Where agents disagreed" testId="summary-disagreements" lines={report.disagreements.map((d) => ({
         key: d.card_code,
         text: `${d.card_code}: approved by ${d.approved_by.join(', ')}; not by ${d.objections.map((o) => (o.finding != null ? `${o.agent_label} (${o.finding})` : o.agent_label)).join(', ')}`,

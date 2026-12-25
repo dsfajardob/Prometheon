@@ -59,7 +59,6 @@ describe('SummaryView (SUMMARY-03, 1440x900)', () => {
     render(<SummaryView {...props(SESSION)} />);
     const sections: readonly (readonly [string, string])[] = [
       ['summary-outputs', 'Build · spec: Two forms checked'],
-      ['summary-changes', 'src/a.rs · +2 −1'],
       ['summary-disagreements', 'C1: approved by Dev; not by QA (no test)'],
       ['summary-send-backs', 'C1 in round 2: add a test'],
       ['summary-fallbacks', 'Dev: meant claude · m1, ran codex · m2 (rate limit)'],
@@ -67,7 +66,9 @@ describe('SummaryView (SUMMARY-03, 1440x900)', () => {
       ['summary-deliveries', 'main at abc123def456'],
     ];
     for (const [id, text] of sections) expect((await screen.findByTestId(id)).textContent).toContain(text);
-    expect(screen.getByTestId('summary-changes').textContent).toContain('1 file, +2 −1');
+    // No "What changed" from saved code_diff artifacts, even from a daemon that still fills it.
+    expect(screen.queryByTestId('summary-changes')).toBeNull();
+    expect(screen.queryByText('What changed')).toBeNull();
 
     fireEvent.click(screen.getByTestId('summary-shot-art_img'));
     expect(screen.getByTestId('summary-shot-open').querySelector('img')?.getAttribute('src')).toBe('http://daemon.test/api/artifacts/art_img/content');
@@ -98,13 +99,13 @@ describe('SummaryView (SUMMARY-03, 1440x900)', () => {
 
   it('lists the report parts, leaves the unticked ones out, downloads and closes on Escape', async () => {
     const preview = vi.fn(() => Promise.resolve({ sections: [
-      { part: 'summary' as const, items: 1, bytes: 900 }, { part: 'diffs' as const, items: 2, bytes: 4096 }, { part: 'replay' as const, items: 7, bytes: 2048 },
+      { part: 'summary' as const, items: 1, bytes: 900 }, { part: 'documents' as const, items: 2, bytes: 4096 }, { part: 'replay' as const, items: 7, bytes: 2048 },
     ] }));
     const write = vi.fn(() => Promise.resolve(new Blob(['<!DOCTYPE html>'], { type: 'text/html' })));
     const onSaved = vi.fn();
     const onClose = vi.fn();
     render(<ShareableReportModal open sessionId="ses_sum" preview={preview} write={write} onClose={onClose} onSaved={onSaved} />);
-    expect((await screen.findByTestId('shareable-report-part-diffs')).closest('label')?.textContent).toContain('2 · 4');
+    expect((await screen.findByTestId('shareable-report-part-documents')).closest('label')?.textContent).toContain('2 · 4');
     fireEvent.click(screen.getByTestId('shareable-report-part-replay'));
     fireEvent.click(screen.getByTestId('shareable-report-download'));
     await waitFor(() => { expect(onSaved).toHaveBeenCalledWith('report-ses_sum.html'); });
