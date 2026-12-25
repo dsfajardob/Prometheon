@@ -418,7 +418,6 @@ async fn turned_off(b: &Bench, req: &Value) -> TestResult<Vec<(String, Vec<Strin
 /// pictures (the session moves it to Claude) or is not installed here, the start turns it off,
 /// refuses `way = picture` and runs the other two ways on `way = all`.
 #[tokio::test]
-#[ignore = "STUDIO-05B: the shipped Image assets fails its Make step: the files its asset workers kept never reach the step's Asset output check (no `asset` port without output_globs)"]
 async fn image_assets_makes_three_ways_side_by_side_and_refuses_a_way_no_cli_here_can_make()
 -> TestResult {
     const FLOW: &str = "tpl_image_assets";
