@@ -78,6 +78,9 @@ The Mac has 16 cores; both lines, their gates and their Antigravity runs build o
 - **If builds still pile up** (the 1-minute load stays above 24 for five minutes while a gate runs), Line A drops to 3 Antigravity sessions until it does not.
 - **Line B's checkpoint M1** is reviewed in the tab 3 session, not by Line A's orchestrator session; the rest of Line B starts after it.
 
+## Art and asset rows go to Antigravity (user directive 2026-12-24)
+Antigravity's quota is free again (2026-12-24 22:40: Gemini weekly and 5-hour 100%, Claude/GPT weekly 46%). The rows of the art and asset features (`ART`, `MEDIA`, `STUDIO`, and what is left of `ASSET`) are implemented by `agy` through `dispatch.sh <task> --note …` (tier from the row, the quota guard on, up to 4 sessions, a daemon row with `--timeout 2400`); the orchestrator reruns the fast gate on every delivery and merges. Contract rows stay with the orchestrator's Opus agents. Every other Line A row stays on Opus (the section below). Fable reviews Line B's work before it merges into `dev`.
+
 ## Who implements in Line A (user directive 2026-12-16 08:45, still in force for Line A)
 Line A does not use Antigravity: every Line A task is implemented by an **Opus sub-agent** (the `Agent` tool with `model: opus`) working in its task worktree from the brief `brief.py` prints; Fable orchestrates, writes contracts, applies fixes under 25 lines and merges. Worktrees come from `scripts/orchestration/wt-new.sh <task> task/<task> <feature branch>`; `dispatch.sh` and `agy-run.sh` are not called. Reviews stay as below (a different Opus agent reviews a feature than the ones that built it). The routing table that follows is kept for the record.
 
