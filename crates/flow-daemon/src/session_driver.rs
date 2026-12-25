@@ -4976,7 +4976,7 @@ impl Driver {
                     outputs,
                     &files,
                     &deliveries,
-                    stored_reason,
+                    round_report_text,
                 );
                 // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
                 let delivery_after = scope.is_none()
@@ -9825,6 +9825,13 @@ fn stored_reason(text: &str) -> String {
     masked.chars().take(STOP_REASON_MAX_CHARS).collect()
 }
 
+/// A text of an after step's round report (a card's title or summary, a file name): what
+/// [`flow_engine::mask_secrets`] leaves of it, cut at [`STOP_REASON_MAX_CHARS`] characters.
+fn round_report_text(text: &str) -> String {
+    let masked = flow_engine::mask_secrets(text);
+    masked.chars().take(STOP_REASON_MAX_CHARS).collect()
+}
+
 fn settle_running(session: &mut Session) {
     let now = now_utc_ms();
     let running = session
@@ -13174,6 +13181,14 @@ mod rules_and_limits_tests {
         for (text, stored) in cases {
             assert_eq!(stored_reason(&text), stored);
         }
+        // A round report's text is masked as every run's text is: a token after `Bearer` goes,
+        // the words around it stay, and it is cut as a reason is.
+        let token = format!("{}{}", "a1B2", "c3D4".repeat(4));
+        let said = format!("Called the API with Bearer {token} once");
+        let want = "Called the API with Bearer [secret removed] once";
+        assert_eq!(round_report_text(&said), want);
+        let long = "y".repeat(STOP_REASON_MAX_CHARS + 5);
+        assert_eq!(round_report_text(&long), "y".repeat(STOP_REASON_MAX_CHARS));
         let rule = json!({"when": "round >= 2", "ends": "session"});
         let plans = [
             (json!({"mode": {"kind": "rounds", "count": 2}}), false),

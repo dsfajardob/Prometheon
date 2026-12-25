@@ -15,7 +15,8 @@
 // - build writes card-<code>.txt (its session and round) in its working folder and commits it
 //   (placeholder identity, no global or system Git configuration).
 // - qa rejects in round 1 a card whose prompt holds SEND_BACK_IN_ROUND_1 and approves the rest.
-// - notes answers NOTES-OF-ROUND-<round>; wrap answers WRAPPED.
+// - notes answers NOTES-OF-ROUND-<round>; with COMMIT_NOTES in its prompt it first writes
+//   notes-r<round>.txt in its working folder and commits it. wrap answers WRAPPED.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
@@ -42,9 +43,8 @@ function emitClaude(text) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function build(card, session, round) {
-  const file = `card-${card}.txt`;
-  fs.writeFileSync(file, `${session} ${round}\n`, 'utf8');
+function commit(file, text, message) {
+  fs.writeFileSync(file, text, 'utf8');
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -52,7 +52,12 @@ function build(card, session, round) {
       timeout: 30_000,
     });
   git('add', '-A');
-  git('commit', '-q', '-m', `Build ${card}`);
+  git('commit', '-q', '-m', message);
+}
+
+function build(card, session, round) {
+  const file = `card-${card}.txt`;
+  commit(file, `${session} ${round}\n`, `Build ${card}`);
   return `built ${file}`;
 }
 
@@ -74,6 +79,7 @@ function answer(role, prompt, card, session, round) {
         ? `rejected: ${card} needs another round`
         : `approved: ${card} passes QA`;
     case 'notes':
+      if (prompt.includes('COMMIT_NOTES')) commit(`notes-r${round}.txt`, `${session} ${round}\n`, `Notes of round ${round}`);
       return `NOTES-OF-ROUND-${round}`;
     case 'wrap':
       return 'WRAPPED';

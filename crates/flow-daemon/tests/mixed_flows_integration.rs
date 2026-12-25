@@ -145,17 +145,10 @@ async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value)> {
         ("notes", "s_notes", hold + "{{prompt}}\n{{feedback}}"),
         ("wrap", "s_wrap", "{{prompt}}".to_owned()),
     ];
-    let log = root.join("calls.jsonl");
     let mut agents = Vec::new();
     for (i, (role, step, rest)) in roles.into_iter().enumerate() {
-        let prompt = format!("MIXED_ROLE {role} LOG_CALLS {}\n{rest}", log.display());
-        let tools = json!({"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []});
-        let profile = json!({"project_id": null, "name": format!("Mixed {role}"), "role": "Worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-opus-4-6", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
-            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 90, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
-        let (status, body) = send(&d, Method::POST, "/api/agents", profile).await?;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        let mut agent = json!({"node_id": format!("n_{role}"), "label": role, "agent_id": body["id"], "turn_id": step, "position": {"x": i + 1, "y": 0}});
+        let id = role_agent(&d, root, role, &format!("Mixed {role}"), &rest).await?;
+        let mut agent = json!({"node_id": format!("n_{role}"), "label": role, "agent_id": id, "turn_id": step, "position": {"x": i + 1, "y": 0}});
         if role == "qa" {
             agent["output_kind"] = json!("Verdict");
         }
@@ -197,16 +190,47 @@ async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value)> {
     Ok((d, project))
 }
 
+/// A global agent named `name` on the fake that plays `role`, logs its calls to
+/// `root/calls.jsonl` and then reads `rest`; its id.
+async fn role_agent(
+    d: &RunningDaemon,
+    root: &Path,
+    role: &str,
+    name: &str,
+    rest: &str,
+) -> TestResult<Value> {
+    let log = root.join("calls.jsonl");
+    let prompt = format!("MIXED_ROLE {role} LOG_CALLS {}\n{rest}", log.display());
+    let tools =
+        json!({"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []});
+    let profile = json!({"project_id": null, "name": name, "role": "Worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-opus-4-6", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 90, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+    let (status, body) = send(d, Method::POST, "/api/agents", profile).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok(body["id"].clone())
+}
+
 async fn launch(
     d: &RunningDaemon,
     project: &Value,
     rounds: u32,
     delivery: &str,
 ) -> TestResult<SessionId> {
+    launch_flow(d, project, "flw_mixed", rounds, delivery).await
+}
+
+async fn launch_flow(
+    d: &RunningDaemon,
+    project: &Value,
+    flow_id: &str,
+    rounds: u32,
+    delivery: &str,
+) -> TestResult<SessionId> {
     let yolo = json!({"auto_resolve_gates": ["approve_output", "select_items", "approve_card", "approve_fix",
         "confirm_delivery", "limit_decision", "pre_turn_wait_for_me", "node_human_review"],
         "auto_answer_questions": true});
-    let req = json!({"project_id": project["id"], "flow_id": "flw_mixed", "title": "mixed", "brief": "Ship short notes",
+    let req = json!({"project_id": project["id"], "flow_id": flow_id, "title": "mixed", "brief": "Ship short notes",
         "yolo_enabled": true, "yolo": yolo, "turns": [], "max_rounds": rounds,
         "delivery_policy": delivery});
     let (status, body) = send(d, Method::POST, "/api/sessions", req).await?;
@@ -445,6 +469,81 @@ async fn before_runs_once_after_steps_follow_each_delivered_round_and_the_sessio
         .list_session_deliveries(&last)
         .await?;
     assert_eq!(deliveries.len(), 1, "{deliveries:?}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// An after step's own work reaches the target too: in the session's last round Notes commits a
+/// file once the round's cards were delivered, and the session's end delivers that change set.
+#[tokio::test]
+async fn the_last_rounds_after_step_has_its_own_file_delivered() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project) = boot(&root).await?;
+    let plan = role_agent(&d, &root, "plan", "Files plan", "{{prompt}}").await?;
+    let build = role_agent(
+        &d,
+        &root,
+        "build",
+        "Files build",
+        "CARD {{card.code}}\n{{prompt}}",
+    );
+    let build = build.await?;
+    let notes = role_agent(
+        &d,
+        &root,
+        "notes",
+        "Files notes",
+        "COMMIT_NOTES\n{{prompt}}",
+    );
+    let notes = notes.await?;
+    let node = |id: &str, agent: &Value, step: &str| json!({"node_id": id, "label": id, "agent_id": agent, "turn_id": step, "position": {"x": 1, "y": 0}});
+    let hand = |from: &str, to: &str| json!({"id": format!("{from}-{to}"), "from_node": from, "from_port": if from == "start" { "out" } else { "text" }, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_after_files", "name": "after files", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s_plan", "order_index": 1, "title": "Planning", "description": "", "output_kind": "Cards"},
+            {"id": "s_build", "order_index": 2, "title": "Build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"},
+            {"id": "s_notes", "order_index": 3, "title": "Notes", "description": "", "output_kind": "Text", "segment": "after"}],
+        "agents": [node("n_plan", &plan, "s_plan"), node("n_build", &build, "s_build"), node("n_notes", &notes, "s_notes")],
+        "inputs": [], "loops": [],
+        "connections": [hand("start", "n_plan"), hand("n_plan", "n_build"), hand("n_build", "n_notes")],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    let (status, body) = send(&d, Method::POST, "/api/flows", graph).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let sid = launch_flow(
+        &d,
+        &project,
+        "flw_after_files",
+        1,
+        "AfterEachRoundIntegration",
+    )
+    .await?;
+    let s = driven_out(&d, &sid).await?;
+    assert_eq!(s.status, SessionStatus::Completed, "{:?}", s.turns);
+    // The cards went before Notes ran; Notes' own file went at the session's end.
+    let deliveries = store(&d, &root)
+        .await?
+        .db()
+        .list_session_deliveries(&sid)
+        .await?;
+    let brought: Vec<_> = (deliveries.iter())
+        .map(|r| {
+            (
+                r.cards.as_ref().map_or(0, Vec::len),
+                r.change_sets.as_ref().map_or(0, Vec::len),
+            )
+        })
+        .collect();
+    assert_eq!(brought, [(2, 0), (0, 1)], "{deliveries:?}");
+    let ws = root.join("ws");
+    for file in ["card-K-1.txt", "card-K-2.txt", "notes-r1.txt"] {
+        git(&ws, &["cat-file", "-e", &format!("main:{file}")])?;
+    }
     d.shutdown().await;
     Ok(())
 }
