@@ -221,6 +221,21 @@ export function resolveContextRef(name: ContextRef, snapshot: FlowContextSnapsho
           return name.part === 'findings' ? value.findings.join('\n') : undefined;
         case 'text':
           return name.part === 'text' ? value.text : undefined;
+        case 'changes':
+          switch (name.part) {
+            case 'text':
+              return value.text ?? undefined;
+            case 'summary':
+              return value.summary;
+            case 'files':
+              return value.files;
+            case 'lines':
+              return value.lines;
+            case 'commit':
+              return value.commit;
+            default:
+              return undefined;
+          }
         default:
           return value satisfies never;
       }

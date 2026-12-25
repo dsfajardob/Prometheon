@@ -3780,7 +3780,11 @@ mod tests {
         .execute(ws_db.pool())
         .await?;
         let at_49 = store_shape(ws_db.pool()).await?;
-        assert!(at_49.iter().all(|t| !t.contains("handovers") && !t.contains("change_sets")));
+        assert!(
+            at_49
+                .iter()
+                .all(|t| !t.contains("handovers") && !t.contains("change_sets"))
+        );
         ws_db.pool().close().await;
         drop(ws_db);
 

@@ -93,6 +93,17 @@ function nodeValue(value: unknown): ContextNodeValue {
       return { kind: 'verdict', passed: item['passed'] === true, findings: list(item['findings']).map(text) };
     case 'text':
       return { kind: 'text', text: text(item['text']) };
+    case 'changes': {
+      const said = item['text'];
+      return {
+        kind: 'changes',
+        summary: text(item['summary']),
+        files: list(item['files']).map(text),
+        lines: Number(item['lines']),
+        commit: text(item['commit']),
+        ...(typeof said === 'string' ? { text: said } : {}),
+      };
+    }
     default:
       throw new Error(`no such value in the fixture: ${JSON.stringify(item)}`);
   }
