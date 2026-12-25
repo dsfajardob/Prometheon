@@ -447,7 +447,8 @@ const SMALL_PNG = Buffer.from(
 // the `prometheon-tool` helper on PATH, as an agent would, and what it answered is appended to
 // `<file>.out` as one JSON line per run: [{ command, code, out }, ...]. The pair
 // ["write-png", { path, mark }] instead writes a small PNG at `path` in the working folder, as
-// an agent's own code would.
+// an agent's own code would; ["write-file", { path, text | hex | size | link }] writes the text,
+// the bytes in hex, `size` zero bytes, or a link to `link`.
 function callToolsThroughHelper() {
   const file = process.env.FAKE_CLI_HELPER_CALLS_FILE;
   if (!file || !fs.existsSync(file)) {
@@ -458,6 +459,18 @@ function callToolsThroughHelper() {
     if (command === 'write-png') {
       fs.mkdirSync(path.dirname(args.path), { recursive: true });
       fs.writeFileSync(args.path, Buffer.concat([SMALL_PNG, Buffer.from(String(args.mark ?? ''))]));
+      return { command, code: 0, out: 'written' };
+    }
+    if (command === 'write-file') {
+      fs.mkdirSync(path.dirname(args.path), { recursive: true });
+      fs.rmSync(args.path, { force: true });
+      if (args.link !== undefined) {
+        fs.symlinkSync(args.link, args.path);
+      } else if (args.hex !== undefined) {
+        fs.writeFileSync(args.path, Buffer.from(args.hex, 'hex'));
+      } else {
+        fs.writeFileSync(args.path, args.size !== undefined ? Buffer.alloc(args.size) : String(args.text ?? ''));
+      }
       return { command, code: 0, out: 'written' };
     }
     const run = spawnSync('prometheon-tool', [command, JSON.stringify(args ?? {})], {
