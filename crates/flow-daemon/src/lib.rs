@@ -112,6 +112,7 @@ pub mod round_outputs;
 pub mod rounds_db;
 pub mod routes;
 pub mod run_manager;
+pub mod scene_routes;
 pub mod secret_scan;
 pub mod security;
 pub mod session_driver;

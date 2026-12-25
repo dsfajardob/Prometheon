@@ -66,7 +66,10 @@ struct PageQuery {
 }
 
 /// The store of the session `sid`, opened read-only: 404 for an unknown session.
-async fn session_store(state: &AppState, sid: &SessionId) -> ApiResult<Arc<WorkspaceStore>> {
+pub(crate) async fn session_store(
+    state: &AppState,
+    sid: &SessionId,
+) -> ApiResult<Arc<WorkspaceStore>> {
     let found = state
         .workspaces
         .search(&state.db, false, |entry, store| {
@@ -83,7 +86,7 @@ async fn session_store(state: &AppState, sid: &SessionId) -> ApiResult<Arc<Works
 
 /// The kept file `aid` of the session `sid` with its scene's files: 404 for an unknown one or
 /// one of another session.
-async fn asset_of(
+pub(crate) async fn asset_of(
     store: &WorkspaceStore,
     sid: &SessionId,
     aid: &str,
