@@ -27,6 +27,7 @@ import {
   Plus,
   Repeat,
   Search,
+  Workflow,
 } from 'lucide-react';
 import { groupPluginAgents } from './paletteHelpers';
 
@@ -190,6 +191,13 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
         aria-hidden="true"
       />
     ),
+  },
+  {
+    kind: 'SubFlow',
+    label: 'Flow',
+    subtitle: 'Run another flow as one step',
+    testId: 'palette-add-flow',
+    icon: <Workflow className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'AutoGate',

@@ -6,6 +6,7 @@ import { inputNodePlugin } from './inputNodePlugin';
 import { loopControllerNodePlugin } from './loopControllerNodePlugin';
 import { routerNodePlugin } from './routerNodePlugin';
 import { startNodePlugin } from './startNodePlugin';
+import { subflowNodePlugin } from './subflowNodePlugin';
 
 export {
   NodeCardShell,
@@ -33,6 +34,7 @@ export type { FlowStepsProviderProps } from './agentNodePlugin';
 export { codeNodePlugin } from './codeNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
 export { routerNodePlugin } from './routerNodePlugin';
+export { subflowNodePlugin } from './subflowNodePlugin';
 
 export {
   extractQuotaUiProps,
@@ -50,6 +52,7 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
   codeNodePlugin,
   loopControllerNodePlugin,
   routerNodePlugin,
+  subflowNodePlugin,
 ];
 
 export { AgentCard } from './AgentCard';
