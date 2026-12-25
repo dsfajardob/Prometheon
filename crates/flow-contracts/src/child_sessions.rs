@@ -211,6 +211,9 @@ pub struct SubFlowRunRequest {
     pub skip_spec_if_card_is_spec: Option<bool>,
     /// The work the step was handed: the child's branches start at these commits.
     pub workspace_inputs: Vec<(NodeId, GitSnapshot)>,
+    /// What a loop handed back on the step's feedback port, from its second pass on: a text as
+    /// it is, anything else as compact JSON. Told to the child after its brief.
+    pub feedback: Option<String>,
 }
 
 /// How the wait for a child session ended.

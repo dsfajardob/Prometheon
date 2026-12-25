@@ -723,7 +723,8 @@ async fn deliveries(
 
 /// The child's brief: the step's `input_template` with the round's value of each name filled in
 /// (fenced), or with no text of its own the default brief, then the text a node of its own step
-/// handed it (in a loop, the step before it). The step's own brief when the round cannot be read.
+/// handed it (in a loop, the step before it), then what the loop's check handed back. The step's
+/// own brief when the round cannot be read.
 async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest) -> String {
     let graph = parent.launch_snapshot.as_ref().map(session_run_graph);
     let context = round_context(db, &parent.id, req.run_key.scope.round).await;
@@ -747,7 +748,8 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
         | NodeKind::Router { .. } => None,
     });
     if let Some(template) = template.filter(|t| !t.trim().is_empty()) {
-        return render_subflow_input_template(template, &context);
+        let brief = render_subflow_input_template(template, &context);
+        return with_feedback(brief, req.feedback.as_deref());
     }
     let mut brief = build_default_subflow_input(&graph, &req.node_id, &context, &|_| false);
     let own = step_of(&req.node_id);
@@ -759,7 +761,22 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
     if own.is_some() && in_step && !handed.is_empty() && handed != context.input.trim() {
         brief.push_str(&format!("\n\nHanded on in this step:\n{}", fenced(handed)));
     }
-    brief.chars().take(SUBFLOW_INPUT_MAX_CHARS).collect()
+    with_feedback(brief, req.feedback.as_deref())
+}
+
+/// `brief`, then what the loop's check handed back (fenced, under the heading an agent sees
+/// it under), at most [`SUBFLOW_INPUT_MAX_CHARS`] characters: the brief gives way first.
+fn with_feedback(brief: String, feedback: Option<&str>) -> String {
+    let Some(found) = feedback.map(str::trim).filter(|f| !f.is_empty()) else {
+        return brief.chars().take(SUBFLOW_INPUT_MAX_CHARS).collect();
+    };
+    let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
+    let tail: String = format!("\n\n{heading}\n{}", fenced(found))
+        .chars()
+        .take(SUBFLOW_INPUT_MAX_CHARS)
+        .collect();
+    let room = SUBFLOW_INPUT_MAX_CHARS.saturating_sub(tail.chars().count());
+    brief.chars().take(room).chain(tail.chars()).collect()
 }
 
 /// The values of `round` of the session `session_id` so far, which a flow step's brief and
@@ -781,4 +798,24 @@ pub(crate) async fn round_context(
     let mut context = context_snapshot(&session.brief, number, &now, &before);
     context.given = (session.launch_snapshot.as_ref()).and_then(|s| s.given_values.clone());
     Some(context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_loop_found_follows_the_brief_and_the_brief_gives_way() {
+        assert_eq!(with_feedback("Draw it".to_owned(), None), "Draw it");
+        let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
+        let told = with_feedback("Draw it".to_owned(), Some(" too dark "));
+        assert_eq!(
+            told,
+            format!("Draw it\n\n{heading}\n{}", fenced("too dark"))
+        );
+        let long = "x".repeat(SUBFLOW_INPUT_MAX_CHARS);
+        let told = with_feedback(long, Some("too dark"));
+        assert_eq!(told.chars().count(), SUBFLOW_INPUT_MAX_CHARS);
+        assert!(told.ends_with(&fenced("too dark")), "{told}");
+    }
 }

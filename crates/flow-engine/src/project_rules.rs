@@ -469,7 +469,7 @@ pub fn node_prompt_variables<'a>(
 /// back on ([`crate::agent_binding::with_handed_back_slots`]).
 pub(crate) const HANDED_BACK_SLOT: &str = "handed_back.";
 /// The heading a handed-back value is shown under.
-pub(crate) const HANDED_BACK_HEADING: &str = "## What the check of the last round found";
+pub const HANDED_BACK_HEADING: &str = "## What the check of the last round found";
 
 /// A node's prompt from its template, without the line breaks an empty value leaves at its
 /// ends (indents and spaces stay); an empty render falls back to the prompt input. A slot for
