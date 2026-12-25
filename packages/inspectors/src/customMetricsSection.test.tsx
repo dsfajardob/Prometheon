@@ -4,7 +4,7 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type { FlowNode, InvocationRecord, NodeKind } from '@prometheon/contracts';
 import { CustomMetricsSection, TrialRunPanel } from './index';
 import type { PluginTraceEntry } from './index';
-import { NodeInspectorDrawer } from './NodeInspectorDrawer';
+import { NodeInspectorDrawer, invocationFacts } from './NodeInspectorDrawer';
 
 afterEach(() => {
   cleanup();
@@ -224,5 +224,12 @@ describe('CustomMetricsSection', () => {
     expect(
       screen.getByTestId('inspector-tab-logs').getAttribute('aria-selected'),
     ).toBe('true');
+  });
+
+  it('states one invocation\'s own time and tokens, never a 0 for counts not reported (USAGE-04)', () => {
+    expect([
+      invocationFacts(makeInvocation({ input_tokens: 1200, output_tokens: 30 })),
+      invocationFacts(makeInvocation({ incomplete_metrics: true })),
+    ]).toEqual(['This run: 2.4 s · 1,200 in · 30 out', 'This run: 2.4 s · tokens not reported']);
   });
 });

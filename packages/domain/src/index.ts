@@ -59,6 +59,7 @@ export * from './gitDeliveryApiClient';
 export * from './changeSetsApiClient';
 export * from './modelPrices';
 export * from './estimateApiClient';
+export * from './usageApiClient';
 export * from './labApiClient';
 export * from './storageApiClient';
 export * from './cardKinds';
