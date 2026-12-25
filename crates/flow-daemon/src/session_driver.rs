@@ -9482,10 +9482,12 @@ pub(crate) async fn commit_session_event(
     }
     if let EventPayload::Session(SessionEvent::SessionFinished { status }) = &stored.payload {
         // The project dashboard keeps this session's numbers (again, if it finished before).
+        // Boxed: every event of the driver comes through here, and a debug build keeps a copy
+        // of this future in each caller's frame (WORK-10).
         let ended = stored.ts_utc_ms;
-        if let Err(err) =
-            crate::dashboard_db::record_session_measures(store.db(), sid, *status, ended).await
-        {
+        let measured =
+            crate::dashboard_db::record_session_measures(store.db(), sid, *status, ended);
+        if let Err(err) = Box::pin(measured).await {
             tracing::warn!(session = %sid, error = %err, "session measures not kept");
         }
         let earlier: Result<i64, _> = sqlx::query_scalar(

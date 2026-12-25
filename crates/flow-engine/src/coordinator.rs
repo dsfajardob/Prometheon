@@ -6991,9 +6991,11 @@ mod tests {
             let art = NodeId::from("art");
             match end {
                 RunEnd::Finished(report) if !paused => {
+                    // A session's run publishes no branch (CHANGES-06B): the record names the
+                    // child's head only, and the session puts it on its own branch.
                     let want = RunResultBranch {
                         node_id: art,
-                        branch: "prometheon/run-run-step".to_owned(),
+                        branch: String::new(),
                         commit: "child_head".to_owned(),
                     };
                     assert_eq!(report.result_branches, [want]);
