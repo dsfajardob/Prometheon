@@ -558,6 +558,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         created_at_utc_ms: 1,
     };
     assert!(seed_db.insert_handover_with_event(&handover, None).await?);
+    // That child as a session inside the top one, so /tree and /pipeline walk a tree (TREE-01E).
+    let mut child = session.clone();
+    child.id = handover.child_session_id.clone();
+    child.child_of = Some(flow_contracts::ChildSessionLink {
+        parent_session_id: session.id.clone(),
+        top_session_id: session.id.clone(),
+        parent_node_id: NodeId::from("sub"),
+        parent_run_key: "key-audit".to_owned(),
+        attempt: std::num::NonZeroU32::MIN,
+        depth: std::num::NonZeroU32::MIN,
+        session_path: vec![session.id.clone()],
+        start_commits: BTreeMap::new(),
+        card_code: None,
+        paused_with_parent: None,
+        given_values: None,
+    });
+    seed_db.create_session(&child).await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -926,6 +943,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/pipeline",
             format!("/api/sessions/{}/pipeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/pipeline",
+            "/api/sessions/ses_audit_child/pipeline".to_owned(),
             StatusCode::OK,
         ),
         (
