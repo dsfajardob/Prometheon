@@ -582,6 +582,128 @@ pub struct SessionTimelineSpan {
     pub override_audit: Option<RunOverrideAudit>,
 }
 
+// ─── 4b. TIMELINE PROJECTIONS (FTR-TIMELINE) ────────────────────────────────
+//
+// Computed from stored events and invocations on every read; nothing here is stored.
+
+/// A turn's progress: `done` of `total` (`flow_engine::progress_of`, the one definition).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnProgressFigure {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// One circle of the turn line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnLineEntry {
+    pub turn_id: TurnId,
+    pub order_index: u32,
+    pub round: u32,
+    pub title: String,
+    pub status: TurnStatus,
+    pub human_gate: bool,
+    /// The session waits at this turn's gate now (the diamond shows amber).
+    pub gate_waiting: bool,
+    pub progress: TurnProgressFigure,
+    /// Short facts made by the server ("3 cards", "1 failed"). Duration and tokens are the
+    /// numbers below, formatted by the web app.
+    pub facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub started_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub ended_at_utc_ms: Option<i64>,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// The answer to `GET /api/sessions/{id}/turn-line`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnLineResponse {
+    pub turns: Vec<TurnLineEntry>,
+    /// The turn that is live now; "Back to live" returns to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_turn_id: Option<TurnId>,
+    /// The last event the line was computed from.
+    #[specta(type = specta_typescript::Number)]
+    pub last_seq: u64,
+    /// Node id to agent name.
+    pub agent_names: BTreeMap<NodeId, String>,
+}
+
+/// One bar on a lane of the session timeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineLaneSpan {
+    pub kind: TimelineSpanKind,
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub start_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub end_utc_ms: i64,
+    /// Still going when the timeline was read: `end_utc_ms` is the time of the read.
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_code: Option<String>,
+    /// The run a click opens (`GET /api/invocations/{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+}
+
+/// One agent's lane, or the person's lane for gates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineLane {
+    pub name: String,
+    pub spans: Vec<TimelineLaneSpan>,
+}
+
+/// A question one agent asked another: an arrow between two lanes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineArrow {
+    pub thread_id: String,
+    pub from_lane: String,
+    pub to_lane: String,
+    #[specta(type = specta_typescript::Number)]
+    pub asked_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub answered_at_utc_ms: Option<i64>,
+    pub preview: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum TimelineMarkKind {
+    Delivery,
+    Limit,
+    Round,
+}
+
+/// A moment on the timeline: a delivery, a limit, the start of a round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineMark {
+    pub kind: TimelineMarkKind,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    pub label: String,
+    /// Whether the moment succeeded, where that applies (a delivery).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub succeeded: Option<bool>,
+}
+
+/// The answer to `GET /api/sessions/{id}/timeline`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTimelineResponse {
+    pub lanes: Vec<TimelineLane>,
+    pub arrows: Vec<TimelineArrow>,
+    pub marks: Vec<TimelineMark>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionAssetRecord {
     pub id: String,

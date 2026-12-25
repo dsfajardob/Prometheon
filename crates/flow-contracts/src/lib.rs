@@ -198,12 +198,14 @@ pub use sessions_turns::{
     SessionCheckpoint, SessionDashboardPin, SessionDashboardResponse, SessionFolderBinding,
     SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
     SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TestCaseEntry, TestCaseState,
-    TestIterationDelta, TestResultsResponse, TestRunReport, TestRunnerFormat, TimelineSpanKind,
-    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineResponse, SessionTimelineSpan,
+    SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TestCaseEntry,
+    TestCaseState, TestIterationDelta, TestResultsResponse, TestRunReport, TestRunnerFormat,
+    TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
+    TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{

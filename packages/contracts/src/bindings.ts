@@ -8380,6 +8380,13 @@ export type SessionTemplateTurnDef = {
 	agent_ids?: AgentId[],
 };
 
+/**  The answer to `GET /api/sessions/{id}/timeline`. */
+export type SessionTimelineResponse = {
+	lanes: TimelineLane[],
+	arrows: TimelineArrow[],
+	marks: TimelineMark[],
+};
+
 export type SessionTimelineSpan = {
 	id: string,
 	agent_name: string,
@@ -9196,6 +9203,48 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
+/**  A question one agent asked another: an arrow between two lanes. */
+export type TimelineArrow = {
+	thread_id: string,
+	from_lane: string,
+	to_lane: string,
+	asked_at_utc_ms: number,
+	answered_at_utc_ms?: number | null,
+	preview: string,
+};
+
+/**  One agent's lane, or the person's lane for gates. */
+export type TimelineLane = {
+	name: string,
+	spans: TimelineLaneSpan[],
+};
+
+/**  One bar on a lane of the session timeline. */
+export type TimelineLaneSpan = {
+	kind: TimelineSpanKind,
+	label: string,
+	start_utc_ms: number,
+	end_utc_ms: number,
+	/**  Still going when the timeline was read: `end_utc_ms` is the time of the read. */
+	open: boolean,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	card_code?: string | null,
+	/**  The run a click opens (`GET /api/invocations/{id}`). */
+	invocation_id?: string | null,
+};
+
+/**  A moment on the timeline: a delivery, a limit, the start of a round. */
+export type TimelineMark = {
+	kind: TimelineMarkKind,
+	at_utc_ms: number,
+	label: string,
+	/**  Whether the moment succeeded, where that applies (a delivery). */
+	succeeded?: boolean | null,
+};
+
+export type TimelineMarkKind = "Delivery" | "Limit" | "Round";
+
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
 "QueueWait";
@@ -9499,6 +9548,39 @@ export type TurnConversationItem = {
 
 export type TurnId = string;
 
+/**  One circle of the turn line. */
+export type TurnLineEntry = {
+	turn_id: TurnId,
+	order_index: number,
+	round: number,
+	title: string,
+	status: TurnStatus,
+	human_gate: boolean,
+	/**  The session waits at this turn's gate now (the diamond shows amber). */
+	gate_waiting: boolean,
+	progress: TurnProgressFigure,
+	/**
+	 *  Short facts made by the server ("3 cards", "1 failed"). Duration and tokens are the
+	 *  numbers below, formatted by the web app.
+	 */
+	facts: string[],
+	started_at_utc_ms?: number | null,
+	ended_at_utc_ms?: number | null,
+	duration_ms: number,
+	tokens: number,
+};
+
+/**  The answer to `GET /api/sessions/{id}/turn-line`. */
+export type TurnLineResponse = {
+	turns: TurnLineEntry[],
+	/**  The turn that is live now; "Back to live" returns to it. */
+	live_turn_id?: TurnId | null,
+	/**  The last event the line was computed from. */
+	last_seq: number,
+	/**  Node id to agent name. */
+	agent_names: { [key in NodeId]: string },
+};
+
 export type TurnOutputRecord = {
 	id: string,
 	label: string,
@@ -9521,6 +9603,12 @@ export type TurnOutputSpec = {
 	requirement: TurnOutputRequirement,
 	expected_kind?: OutputKind | null,
 	description: string,
+};
+
+/**  A turn's progress: `done` of `total` (`flow_engine::progress_of`, the one definition). */
+export type TurnProgressFigure = {
+	done: number,
+	total: number,
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
