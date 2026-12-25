@@ -6,8 +6,8 @@ import { WatchWallPage, wallColumns } from './WatchWallPage';
 
 vi.mock('@prometheon/inspectors', () => ({
   loadInvocationInspectorDrawer: () => Promise.resolve({
-    default: (props: { readonly invocationId?: string | null }) => (
-      <div data-testid="invocation-inspector-drawer">{props.invocationId}</div>
+    default: (props: { readonly invocationId?: string | null; readonly live?: { readonly agentName?: string | null; readonly stateLabel: string | null } | null }) => (
+      <div data-testid="invocation-inspector-drawer" data-live={props.live == null ? '' : `${props.live.agentName ?? ''} · ${props.live.stateLabel ?? ''}`}>{props.invocationId}</div>
     ),
   }),
 }));
@@ -20,7 +20,7 @@ const agent = (n: number): WatchActiveInvocation => ({
   agent_name: `Agent ${String(n)}`,
   active_card_code: n === 0 ? 'C-7' : null,
   active_card_title: n === 0 ? 'Wire the login' : null,
-  state: { kind: 'writing' },
+  state: n === 1 ? { kind: 'stuck' } : { kind: 'writing' },
   elapsed_ms: 65_000,
   tightest_limit_ratio: n === 0 ? 0.9 : null,
   tightest_limit: n === 0 ? 'time' : null,
@@ -61,12 +61,21 @@ describe('WatchWallPage (WALL-02, 1440x900)', () => {
     expect(first.textContent).toContain('C-7 · Wire the login');
     expect(screen.getByTestId('wall-ring-inv_00')).toBeTruthy();
     expect([wallColumns(1), wallColumns(3), wallColumns(7)]).toEqual([1, 2, 3]);
+    // Only work pulses; a stuck agent shows the error colour.
+    expect(screen.getByTestId('wall-dot-inv_00').className).toContain('animate-pulse');
+    expect(screen.getByTestId('wall-dot-inv_01').className).toContain('bg-status-error');
+    expect(screen.getByTestId('wall-dot-inv_01').className).not.toContain('animate-pulse');
   });
 
   it('opens the inspector of a tile or of a listed agent on the wall itself', async () => {
     wall(13);
     fireEvent.click(await screen.findByTestId('wall-tile-inv_02'));
-    expect((await screen.findByTestId('invocation-inspector-drawer')).textContent).toBe('inv_02');
+    const drawer = await screen.findByTestId('invocation-inspector-drawer');
+    expect(drawer.textContent).toBe('inv_02');
+    // It slides over the wall, and shows the running agent from the wall's live picture.
+    expect(drawer.parentElement?.className).toContain('fixed inset-y-0 right-0 z-40 flex');
+    expect(drawer.getAttribute('data-live')).toBe('Agent 2 · Writing');
+    expect(screen.getByTestId('wall-grid')).toBeTruthy();
     fireEvent.click(screen.getByTestId('wall-row-inv_12'));
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toBe('inv_12'); });
     expect(screen.getByTestId('page-watch')).toBeTruthy();

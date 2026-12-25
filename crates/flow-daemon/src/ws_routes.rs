@@ -21,7 +21,8 @@ use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::{Router, response::Response, routing::get};
 use flow_contracts::{
     AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EphemeralPayload, EventFilter,
-    EventPayload, EventStore, SessionEvent, SessionId, StoredEvent, WsClientCommand, now_utc_ms,
+    EventPayload, EventStore, ProjectId, SessionEvent, SessionId, StoredEvent, WsClientCommand,
+    now_utc_ms,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -49,7 +50,7 @@ const LAGGED_REASON: &str = "subscriber lagged beyond 10000 events";
 const GLOBAL_SESSION_KINDS: &str = "session_started,settings_changed,session_pausing,\
 session_paused,session_resumed,session_finished,session_reopened,round_started,turn_started,\
 turn_finished,turn_held,turn_skipped,turn_progress,gate_opened,gate_resolved,limit_reached,\
-limit_hit,limit_cleared";
+limit_hit,limit_cleared,invocation_started,invocation_finished";
 /// The stored session events that can change "Needs you" and poke its watch (never a run
 /// event, progress or output).
 const ATTENTION_KINDS: &str = "session_started,session_paused,session_resumed,session_finished,\
@@ -95,6 +96,9 @@ async fn watch_active(
         };
         let running = store.db().event_store().watch_running();
         let mut sessions: HashMap<SessionId, Option<flow_contracts::Session>> = HashMap::new();
+        // A project's own agents, read once per project rather than once per running agent.
+        let mut project_agents: HashMap<ProjectId, Vec<flow_contracts::AgentProfile>> =
+            HashMap::new();
         for (sid, run, frame) in running {
             if !sessions.contains_key(&sid) {
                 let found = store.db().get_session(&sid, None).await.ok().flatten();
@@ -106,9 +110,20 @@ async fn watch_active(
             let mut profiles = agents.iter();
             let profile = profiles.find(|a| a.id == run.agent_id);
             let project_profile = match (profile, &session.project_id) {
-                (None, Some(pid)) => (store.db().list_project_agents(pid).await)
-                    .ok()
-                    .and_then(|list| list.into_iter().find(|a| a.id == run.agent_id)),
+                (None, Some(pid)) => {
+                    if !project_agents.contains_key(pid) {
+                        let list = store
+                            .db()
+                            .list_project_agents(pid)
+                            .await
+                            .unwrap_or_default();
+                        project_agents.insert(pid.clone(), list);
+                    }
+                    project_agents
+                        .get(pid)
+                        .and_then(|list| list.iter().find(|a| a.id == run.agent_id))
+                        .cloned()
+                }
                 (Some(_) | None, _) => None,
             };
             invocations.push(watch_entry(
@@ -190,7 +205,8 @@ const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
     watermark.saturating_sub(since_seq) > MAX_SUBSCRIBER_LAG_EVENTS
 }
 
-/// Pure predicate selecting session-level status, turn, gate, and limit events for `/ws/global`.
+/// Pure predicate selecting session-level status, turn, gate, limit and invocation start/end
+/// events for `/ws/global` (the start and end carry ids only, no text).
 #[must_use]
 pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
     has_session_kind(stored, GLOBAL_SESSION_KINDS)
