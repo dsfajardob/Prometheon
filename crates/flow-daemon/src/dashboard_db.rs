@@ -703,8 +703,8 @@ impl WorkspaceDb {
 /// its runs and cards, and each pin's last value (so a pin removed later still counts). Lines
 /// changed are left out until the per-card change sets exist (a saved `code_diff` is only the
 /// patch of a run that was reset, not the session's work). A session inside a tree keeps its
-/// numbers under its own id, filed under its top session's flow, version and trigger, so they
-/// add into that tree's totals.
+/// numbers under its own id and flow, marked with its top session: they add into the totals and
+/// count as no session.
 pub async fn record_session_measures(
     db: &WorkspaceDb,
     sid: &SessionId,
@@ -715,12 +715,6 @@ pub async fn record_session_measures(
         return Ok(());
     };
     session.status = status;
-    let top = if let Some(link) = &session.child_of {
-        db.get_session(&link.top_session_id, None).await?
-    } else {
-        None
-    };
-    let filed = top.as_ref().unwrap_or(&session);
     let invocations = crate::invocations_routes::read_invocations(
         db,
         crate::invocations_routes::InvocationScope::Session,
@@ -731,14 +725,14 @@ pub async fn record_session_measures(
     let trigger: Option<String> = sqlx::query_scalar(
         "SELECT trigger_id FROM trigger_runs WHERE session_id = ?1 ORDER BY fired_at_utc_ms LIMIT 1",
     )
-    .bind(filed.id.as_str())
+    .bind(sid.as_str())
     .fetch_optional(db.pool())
     .await?;
     let trigger = trigger.map(TriggerId);
-    let version = (filed.launch_snapshot.as_ref())
+    let version = (session.launch_snapshot.as_ref())
         .and_then(|snap| snap.flow.definition_version)
         .map(|v| format!("v{v}"));
-    let mut records = flow_engine::session_measures(&flow_engine::MeasureSources {
+    let records = flow_engine::session_measures(&flow_engine::MeasureSources {
         session: &session,
         invocations: &invocations,
         diff: None,
@@ -747,8 +741,5 @@ pub async fn record_session_measures(
         trigger_id: trigger.as_ref(),
         ended_at_utc_ms,
     });
-    for r in &mut records {
-        r.flow_id.clone_from(&filed.flow_id);
-    }
     db.replace_session_measures(sid, &records).await
 }

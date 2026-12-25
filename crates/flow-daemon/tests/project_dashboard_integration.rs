@@ -323,7 +323,7 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
 }
 
 /// A session inside a tree counts as no session on the Dashboard, the Home strip and the
-/// calendar, and its runs' tokens and time add into the totals, filed under its top session.
+/// calendar, and its runs' tokens and time add into the totals, kept under its own flow.
 #[tokio::test]
 async fn a_session_inside_adds_its_work_and_counts_as_no_session() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
@@ -372,14 +372,17 @@ async fn a_session_inside_adds_its_work_and_counts_as_no_session() -> TestResult
         )
         .await?;
     }
-    // The child keeps its numbers under its own id, filed under its top session.
+    // The child keeps its numbers under its own id and flow, marked with its top session.
     let kept: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT top_session_id, flow_id FROM session_measures WHERE session_id = ?1 AND name = 'tokens'",
     )
     .bind(kid.id.as_str())
     .fetch_all(store.db().pool())
     .await?;
-    assert_eq!(kept, [(Some(top.id.to_string()), None)]);
+    assert_eq!(
+        kept,
+        [(Some(top.id.to_string()), Some("flw_child".to_owned()))]
+    );
 
     let strip: HomeStripResponse = serde_json::from_value(
         json_of(&d, Method::GET, "/api/dashboard/home-strip", Value::Null).await?,
@@ -405,7 +408,8 @@ async fn a_session_inside_adds_its_work_and_counts_as_no_session() -> TestResult
         })
         .collect();
     assert_eq!(shown, [vec![(Some(1.0), 1)], vec![(Some(140.0), 1)]]);
-    assert!(dashboard.flows.is_empty(), "{:?}", dashboard.flows);
+    let flows: Vec<&str> = dashboard.flows.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(flows, ["flw_child"]);
 
     let calendar: ActivityCalendarResponse = serde_json::from_value(
         json_of(

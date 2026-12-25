@@ -8950,8 +8950,8 @@ export type SessionMeasureRecord = {
 	ended_at_utc_ms: number,
 	/**
 	 *  The top session of the tree this session ran inside; `None` for a top session. A session
-	 *  inside counts as no session: its tokens, time and cost add into the totals, filed under
-	 *  its top session's flow, version and trigger.
+	 *  inside counts as no session: its tokens, time and cost add into the totals, kept under
+	 *  its own flow.
 	 */
 	top_session_id?: SessionId | null,
 };
