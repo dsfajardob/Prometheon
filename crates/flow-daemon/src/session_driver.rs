@@ -3020,7 +3020,7 @@ impl Driver {
         } else {
             Vec::new()
         };
-        let (refused, merges, merged_pairs) = self.merge_before_done(card_id).await?;
+        let (refused, merges, merged_pairs) = Box::pin(self.merge_before_done(card_id)).await?;
         if let Some(refusal) = refused {
             let retry_used = (self.session().await?.cards.iter())
                 .find(|c| &c.id == card_id)
@@ -5028,10 +5028,12 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let started = (self
-                    .runs
-                    .start_run_picking_up(launch, pick_up, base, external_talk)
-                    .await)
+                let started =
+                    Box::pin(
+                        self.runs
+                            .start_run_picking_up(launch, pick_up, base, external_talk),
+                    )
+                    .await
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
