@@ -3,9 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 and B6 `SEARCH` on `dev`; B7 `FILES` (3/3) merged on `lane-b` after two Line A rounds (MERGE WITH FOLLOW-UPS, `reviews/FILES.md` on `dev`); B8 `USAGE` (4/4) built on `feature/EPC-013-USAGE` `6ea31be6` (full gate PASS, dev `1e6d5a8a` synced), in Line A's Fable review; `PRICING-01` next, from the USAGE feature.
-- **`FTR-FILES` done** (3/3): `context_files` in the workspace store (step 55; `filename` UNIQUE NOCASE, `text_body` last), bytes in `.prometheon/documents/context/` written through no link (temp file, rename); UTF-8 + bounded PDF reader (flate2); 1 MB text kept, 20 MB file, 200 KB pinned (422); key scan of text and name (422, linear scanner); pins open worker prompts cut at 96 KB (24 KB Windows), never trials or knowledge-off agents/nodes (`knowledge_enabled` on the agent profile, resolved per node); `open_context`; Instruction tab section.
-- **`FTR-USAGE`** (4/4): `usage_records` step 56 (NULL = not reported, demos never summed, `source` run/trial), written in the invocation's transaction; `GET /api/usage` (known workspaces, group_by incl. source, 400 on unknown) and `GET /api/sessions/{id}/usage` (read-only); Usage view, turn KPIs, inspector facts. Agent test runs count (Line A ruling); session reports leave them out.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5, B6 on `dev`; B7 `FILES` on `lane-b` (reviewed, `reviews/FILES.md`); B8 `USAGE` (4/4) on `feature/EPC-013-USAGE` `b28151ac`: Line A's review BLOCKed (`reviews/USAGE.md` on `dev`), fix round merged (full gate PASS), Fable fix check asked. `PRICING-01` merged on `feature/EPC-013-PRICING`; next: USAGE into PRICING, then `PRICING-02`.
+- **`FTR-USAGE`** (4/4): `usage_records` step 56 (NULL = not reported, demos never summed, `source` run/trial; old invocations filled once, scrubbed), written in the invocation's transaction; `GET /api/usage` (window, group limit + `rest`) and `GET /api/sessions/{id}/usage` (read-only); Usage view, turn KPIs, inspector facts. Agent test runs count (Line A ruling).
 
 ## Done on lane-b
 - `B0` (9/9) + `B1 EPC-010` (16/16) + `B2 EPC-018` (`ORPHANS`, `BACKUP`, 7/7) + `B3 EPC-012` (`PINS`, 4/4): merged on `dev` (`M1` `a1bccaea` + `910e0dce`); reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.
@@ -13,12 +12,13 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - `PREVIEW` (`79e0a8c7`, schema `37`): folder preview settings, pure `preview_policy`, `PreviewManager` (ephemeral port, teardown, idle reaper) + routes, `PreviewControlsPanel` (`reviews/PREVIEW.md`).
 
 ## Ready for Line A review
-- `FTR-USAGE` at `6ea31be6` (sent 2026-12-25).
+- `FTR-USAGE` fix check: `6ea31be6..b28151ac` (sent 2026-12-25).
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
+- USAGE (`reviews/USAGE.md` 9-14, 16): `is_demo` never written; times note unused, `queued_at` never written, `usage_rules` has no caller; limit hits and tokens on fallback; column/gate times run to now for ended sessions; skipped stores unnamed, a failing store fails the read; consults of an unfinished asker missing; fallback table shows 0 while the report loads.
 - FILES (`reviews/FILES.md`): bound the whole argv prompt for codex, agy and opencode on Linux and Windows (first); large allocation before the 1 MB cap; rename before commit and stray temp files; `open_context` labels a cut file pinned; NOCASE folds ASCII only; one extension list with the daemon; PDF dict matching, token-cap accounting, `locate()` via search; UI edges.
 - `ws_routes.rs:208-209` comment says ids only; `output_summary` is allowed. Other WALL follow-ups in `reviews/WALL.md`. INSIDE (incl. 08C) is on `dev`: WatchWallPage is no longer frozen; at the next dev sync, pick up 08C's tile changes (sub-agent count, three-line slot, tail at the bottom, "in the 12 shown"); USAGE reads the masked `inside_changed` frames.
 - SEARCH: `sessionStore` reads sessions whole (paging later); search page hits are not grouped by month (ranked).
@@ -43,7 +43,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 25 | 100% | on `dev` (`74ea0678`) | H3 | 2026-12-25 |
 | B6 | 011 | SEARCH | 5 | 5 | 100% | on `dev` | H4 | 2026-12-25 |
 | B7 | 010 | FILES | 3 | 3 | 100% | on `lane-b`, reviewed | H4 | 2026-12-25 |
-| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 4 | 20% | USAGE in review; PRICING next | H6 | |
+| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 5 | 25% | USAGE fix check; PRICING 1/5 | H6 | 2026-12-25 |
 | B9 | 016 | SHELL, HOME, ACCESS, HELP | 14 | 0 | 0% | waiting | A4, B8, B2 | |
 | B10 | 018 | RETENTION | 7 | 0 | 0% | waiting | H8 | |
 | B11 | 021 | SEEN | 3 | 0 | 0% | waiting | B7, B8 | |
@@ -57,7 +57,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | FILES-01..03 | B | on `lane-b` | PASS (`--fast` each + feature) | MERGE WITH FOLLOW-UPS | — | 2026-12-25 |
-| USAGE-01..04 | B | feature | PASS (full, synced) | Fable review asked | feature/EPC-013-USAGE | 2026-12-25 |
+| USAGE-01..04 | B | feature | PASS (full, fix round) | BLOCK → fix check asked | feature/EPC-013-USAGE | 2026-12-25 |
+| PRICING-01 | B | feature | PASS (full) | — | feature/EPC-013-PRICING | 2026-12-25 |
 
 ## Ledger
 - Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).
