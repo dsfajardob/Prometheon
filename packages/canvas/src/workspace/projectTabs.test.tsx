@@ -1853,6 +1853,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       'agents',
       'specs',
       'instruction',
+      'art-direction',
       'folders',
       'settings',
     ]);
@@ -1866,6 +1867,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       'Agents',
       'Specs',
       'Instruction',
+      'Art direction',
       'Folders',
       'Settings',
     ]);
