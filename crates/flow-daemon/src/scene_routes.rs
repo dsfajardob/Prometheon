@@ -12,8 +12,11 @@
 //! so the scene's folder in the project is never read. Every response carries a policy under
 //! which the page runs script without an origin of its own (it cannot read the app's storage,
 //! and every write it tries fails the origin check), loads only files of this daemon, and can
-//! call, post or send nothing. A GET: the store is opened read-only, nothing is locked, started
-//! or written.
+//! call, post or send nothing. Having no origin, the page loads its own files as another site
+//! would: the origin boundary lets a GET or HEAD of a scene's file through (`routes.rs`
+//! `is_scene_path`), the resource policy is `cross-origin`, and no CORS header is ever sent, so
+//! no other page can read the bytes. A GET: the store is opened read-only, nothing is locked,
+//! started or written.
 
 use axum::{
     Router,
@@ -65,7 +68,7 @@ async fn scene_headers(mut response: Response) -> Response {
     );
     headers.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("cross-origin"),
     );
     response
 }

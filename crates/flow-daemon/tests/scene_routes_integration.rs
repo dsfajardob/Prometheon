@@ -43,20 +43,23 @@ struct Http {
 
 type Answer = (StatusCode, HeaderMap, Vec<u8>);
 
+/// A request with the headers `with` (an `Origin`, a `Sec-Fetch-Site`) beside the host.
 async fn send_to(
     daemon: &RunningDaemon,
     method: Method,
     uri: &str,
-    origin: &str,
+    with: &[(&str, &str)],
     body: Value,
 ) -> TestResult<Answer> {
-    let req = Request::builder()
+    let mut req = Request::builder()
         .method(method)
         .uri(uri)
         .header(header::HOST, daemon.addr().to_string())
-        .header(header::ORIGIN, origin)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&body)?))?;
+        .header(header::CONTENT_TYPE, "application/json");
+    for (name, value) in with {
+        req = req.header(*name, *value);
+    }
+    let req = req.body(Body::from(serde_json::to_vec(&body)?))?;
     let resp = daemon.router().oneshot(req).await?;
     let (status, headers) = (resp.status(), resp.headers().clone());
     Ok((
@@ -70,14 +73,15 @@ async fn send(
     h: &Http,
     method: Method,
     uri: &str,
-    origin: &str,
+    with: &[(&str, &str)],
     body: Value,
 ) -> TestResult<Answer> {
-    send_to(&h.daemon, method, uri, origin, body).await
+    send_to(&h.daemon, method, uri, with, body).await
 }
 
 async fn get(h: &Http, uri: &str) -> TestResult<Answer> {
-    send(h, Method::GET, uri, &h.daemon.origin(), Value::Null).await
+    let origin = h.daemon.origin();
+    send(h, Method::GET, uri, &[("origin", &origin)], Value::Null).await
 }
 
 async fn boot() -> TestResult<Http> {
@@ -93,12 +97,26 @@ async fn boot() -> TestResult<Http> {
     .await?;
     let origin = daemon.origin();
     let body = json!({ "name": "Scenes", "description": "", "root_path": dir });
-    let (_, _, raw) = send_to(&daemon, Method::POST, "/api/projects", &origin, body).await?;
+    let (_, _, raw) = send_to(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        &[("origin", &origin)],
+        body,
+    )
+    .await?;
     let project: Value = serde_json::from_slice(&raw)?;
     let root = PathBuf::from(project["root_path"].as_str().ok_or("no root")?);
     let body = json!({ "project_id": project["id"], "title": "S", "brief": "B",
         "yolo_enabled": false, "turns": [] });
-    let (_, _, raw) = send_to(&daemon, Method::POST, "/api/sessions", &origin, body).await?;
+    let (_, _, raw) = send_to(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        &[("origin", &origin)],
+        body,
+    )
+    .await?;
     let session: Value = serde_json::from_slice(&raw)?;
     let sid = SessionId::new(session["id"].as_str().ok_or("no session")?);
     Ok(Http {
@@ -187,7 +205,7 @@ fn assert_sandboxed(headers: &HeaderMap, what: &str) {
     assert_eq!(value("referrer-policy"), "no-referrer", "{what}");
     assert_eq!(
         value("cross-origin-resource-policy"),
-        "same-origin",
+        "cross-origin",
         "{what}"
     );
     assert_eq!(value("content-disposition"), "", "{what}: opens in its tab");
@@ -275,17 +293,43 @@ async fn what_is_not_a_plain_listed_file_of_a_scene_is_404_and_nothing_else_is_r
 }
 
 #[tokio::test]
-async fn a_write_with_the_origin_of_a_sandboxed_page_is_refused() -> TestResult {
+async fn the_scenes_own_page_reads_its_files_and_can_write_nothing_nor_read_elsewhere() -> TestResult
+{
     let h = boot().await?;
+    let scene = keep(
+        &h,
+        AssetKind::Scene,
+        true,
+        &[("index.html", "text/html", b"<p>")],
+    )
+    .await?;
+    let page = format!("{scene}/index.html");
     let session = format!("/api/sessions/{}", h.sid);
-    for (method, uri) in [
-        (Method::POST, "/api/sessions".to_owned()),
-        (Method::PATCH, session.clone()),
-        (Method::DELETE, session.clone()),
-    ] {
+    let elsewhere = [scene.replace("/scene", "/content"), session.clone()];
+    // What a sandboxed page sends: an opaque origin, in no-cors and in CORS mode.
+    let opaque: [&[(&str, &str)]; 2] = [
+        &[("sec-fetch-site", "cross-site")],
+        &[("origin", "null"), ("sec-fetch-site", "cross-site")],
+    ];
+    for with in opaque {
+        for method in [Method::GET, Method::HEAD] {
+            let (status, headers, _) = send(&h, method.clone(), &page, with, Value::Null).await?;
+            assert_eq!(status, StatusCode::OK, "{method} {with:?}");
+            assert_sandboxed(&headers, &page);
+            let cors = headers.get("access-control-allow-origin");
+            assert!(cors.is_none(), "{method} {with:?}: readable by {cors:?}");
+        }
         let body = json!({ "title": "Taken" });
-        let (status, _, _) = send(&h, method.clone(), &uri, "null", body).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        for method in [Method::POST, Method::PATCH, Method::DELETE] {
+            for uri in [&page, &session, &"/api/sessions".to_owned()] {
+                let (status, _, _) = send(&h, method.clone(), uri, with, body.clone()).await?;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri} {with:?}");
+            }
+        }
+        for uri in &elsewhere {
+            let (status, _, _) = send(&h, Method::GET, uri, with, Value::Null).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "GET {uri} {with:?}");
+        }
     }
     let (status, _, raw) = get(&h, &session).await?;
     let still: Value = serde_json::from_slice(&raw)?;
