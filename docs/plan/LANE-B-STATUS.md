@@ -3,10 +3,9 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 all on `dev` (WALL `74ea0678`); B6 `SEARCH` (5/5) merged on `lane-b`, ready for Line A review; next: B7 `FILES`.
-- **`FTR-SEARCH` done** (5/5): FTS5 `search_index` from store triggers, rebuildable (HC8), `GET /api/search` + `POST /api/search/rebuild`; 50-row pages on `/api/sessions` (opt-in: no cursor/limit keeps the array), `/api/runs`, `/api/events`, trigger runs capped at 50; 5,000-session benchmark (1.65 s); Cmd-K palette, `?` shortcuts, Search page, `VirtualList`, Home "All sessions".
-- **Rulings (Line A):** no `months` on `SearchResponse` (ranked hits are not in date order); search migration is provisional step 50, becomes **54** at the first sync after epic 006; `sessions_db` writes use `BEGIN IMMEDIATE`; COMPARE snapshot moves to `node_agent_layers` in Line A's epic 006 merge.
-- Earlier B5 notes: PROJECTDASH lines changed and SUMMARY "What changed" wait for EPC-006 CHANGES; summary/report redaction local to `session_summary_routes.rs`.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 and B6 `SEARCH` on `dev`; B7 `FILES` (3/3) merged on `lane-b` after two Line A rounds (MERGE WITH FOLLOW-UPS, `reviews/FILES.md` on `dev`); B8 `USAGE` started (USAGE-01 on `task/USAGE-01`).
+- **`FTR-FILES` done** (3/3): `context_files` in the workspace store (step 55; `filename` UNIQUE NOCASE, `text_body` last), bytes in `.prometheon/documents/context/` written through no link (temp file, rename); UTF-8 + bounded PDF reader (flate2); 1 MB text kept, 20 MB file, 200 KB pinned (422); key scan of text and name (422, linear scanner); pins open worker prompts cut at 96 KB (24 KB Windows), never trials or knowledge-off agents/nodes (`knowledge_enabled` on the agent profile, resolved per node); `open_context`; Instruction tab section.
+- **USAGE-01:** `usage_records` is store step 56 after FILES' 55 (written as 55 on the feature); `TokenUsage` keeps its shape (117 literals), counts as reported live in `ReportedTokens`.
 
 ## Done on lane-b
 - `B0` (9/9) + `B1 EPC-010` (16/16) + `B2 EPC-018` (`ORPHANS`, `BACKUP`, 7/7) + `B3 EPC-012` (`PINS`, 4/4): merged on `dev` (`M1` `a1bccaea` + `910e0dce`); reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.
@@ -14,12 +13,13 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - `PREVIEW` (`79e0a8c7`, schema `37`): folder preview settings, pure `preview_policy`, `PreviewManager` (ephemeral port, teardown, idle reaper) + routes, `PreviewControlsPanel` (`reviews/PREVIEW.md`).
 
 ## Ready for Line A review
-- `SEARCH` (feature `feature/EPC-011-SEARCH`) on `lane-b`.
+- (none: FILES reviewed; USAGE-01 next.)
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
+- FILES (`reviews/FILES.md`): bound the whole argv prompt for codex, agy and opencode on Linux and Windows (first); large allocation before the 1 MB cap; rename before commit and stray temp files; `open_context` labels a cut file pinned; NOCASE folds ASCII only; one extension list with the daemon; PDF dict matching, token-cap accounting, `locate()` via search; UI edges.
 - `ws_routes.rs:208-209` comment says ids only; `output_summary` is allowed. Other WALL follow-ups in `reviews/WALL.md`. INSIDE (incl. 08C) is on `dev`: WatchWallPage is no longer frozen; at the next dev sync, pick up 08C's tile changes (sub-agent count, three-line slot, tail at the bottom, "in the 12 shown"); USAGE reads the masked `inside_changed` frames.
 - SEARCH: `sessionStore` reads sessions whole (paging later); search page hits are not grouped by month (ranked).
 - `coordinator_chat_integration`: 4-7 of 27 fail on `lane-b` after `666266de`; check on `dev`.
@@ -41,9 +41,9 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 25 | 100% | on `dev` (`74ea0678`) | H3 | 2026-12-25 |
-| B6 | 011 | SEARCH | 5 | 5 | 100% | on `lane-b`, Line A review | H4 | 2026-12-25 |
-| B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
-| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
+| B6 | 011 | SEARCH | 5 | 5 | 100% | on `dev` | H4 | 2026-12-25 |
+| B7 | 010 | FILES | 3 | 3 | 100% | on `lane-b`, reviewed | H4 | 2026-12-25 |
+| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | USAGE-01 in progress | H6 | |
 | B9 | 016 | SHELL, HOME, ACCESS, HELP | 14 | 0 | 0% | waiting | A4, B8, B2 | |
 | B10 | 018 | RETENTION | 7 | 0 | 0% | waiting | H8 | |
 | B11 | 021 | SEEN | 3 | 0 | 0% | waiting | B7, B8 | |
@@ -56,8 +56,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| B5 (25 tasks) | B | on `dev` | PASS (full, Line A) | MERGE (follow-ups in `reviews/`) | — | 2026-12-25 |
-| SEARCH-01..05 | B | feature on `lane-b` | PASS (`--fast` each + feature) | Line A | feature/EPC-011-SEARCH | 2026-12-25 |
+| FILES-01..03 | B | on `lane-b` | PASS (`--fast` each + feature) | MERGE WITH FOLLOW-UPS | — | 2026-12-25 |
+| USAGE-01 | B | task | pending | — | task/USAGE-01 | 2026-12-25 |
 
 ## Ledger
 - Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).

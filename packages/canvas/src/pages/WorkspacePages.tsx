@@ -34,6 +34,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
+  createContextFilesApiClient,
   createSearchApiClient,
   createSettingsApiClient,
   computeLast30DaysOverview,
@@ -206,6 +207,7 @@ function HomePage(props: {
   } = props;
 
   const projects = useProjectStore((state) => state.projects);
+  const contextFilesClient = useMemo(() => createContextFilesApiClient(resolveApiBaseUrl()), []);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
@@ -444,6 +446,7 @@ function HomePage(props: {
           apiClient={apiClient}
           spec003Client={spec003Client}
           dashboardClient={spec002Client}
+          contextFilesClient={contextFilesClient}
           identityClient={identityClient}
           estimateClient={estimateClient}
           harnessClient={harnessClient}

@@ -1124,6 +1124,7 @@ dependencies = [
  "axum",
  "blake3",
  "clap",
+ "flate2",
  "flow-contracts",
  "flow-daemon",
  "flow-engine",

@@ -132,24 +132,58 @@ fn consume_line_break(bytes: &[u8], pos: usize) -> Option<usize> {
     }
 }
 
-fn is_secret_value_run(bytes: &[u8], start: usize) -> bool {
-    let (mut len, mut has_digit) = (0usize, false);
-    for &b in &bytes[start..] {
-        if !is_value_byte(b) {
-            break;
+/// The last run of bytes of one kind a scan walked: where it started, where it ends and its last
+/// digit. Every byte from `start` to `end` is of the kind, so a run asked for from inside it ends
+/// at the same place: each occurrence inside a run already walked is answered at once, and a scan
+/// stays linear however often a name or prefix repeats inside one long run.
+#[derive(Default)]
+struct RunMemo {
+    start: usize,
+    end: usize,
+    last_digit: Option<usize>,
+}
+
+impl RunMemo {
+    /// The length of the run of `part` bytes from `from`, and whether it holds a digit.
+    fn run(&mut self, bytes: &[u8], from: usize, part: impl Fn(u8) -> bool) -> (usize, bool) {
+        if !(self.start <= from && from < self.end) {
+            let (mut end, mut last_digit) = (from, None);
+            while let Some(&b) = bytes.get(end) {
+                if !part(b) {
+                    break;
+                }
+                if b.is_ascii_digit() {
+                    last_digit = Some(end);
+                }
+                end += 1;
+            }
+            if end == from {
+                return (0, false);
+            }
+            *self = Self {
+                start: from,
+                end,
+                last_digit,
+            };
         }
-        len += 1;
-        has_digit |= b.is_ascii_digit();
+        let has_digit = self.last_digit.is_some_and(|d| d >= from);
+        (self.end - from, has_digit)
     }
+}
+
+fn is_secret_value_run(bytes: &[u8], start: usize, memo: &mut RunMemo) -> bool {
+    let (len, has_digit) = memo.run(bytes, start, is_value_byte);
     len >= MIN_VARIABLE_VALUE_LEN && has_digit
 }
 
-fn has_secret_value_at(bytes: &[u8], start: usize) -> bool {
+/// `memos` hold the runs of the value on the same line and on the next one apart, so the two
+/// never undo each other's memo.
+fn has_secret_value_at(bytes: &[u8], start: usize, memos: &mut [RunMemo; 2]) -> bool {
     let pos = skip_hspace(
         bytes,
         consume_optional_quote(bytes, skip_hspace(bytes, start)),
     );
-    if is_secret_value_run(bytes, pos) {
+    if is_secret_value_run(bytes, pos, &mut memos[0]) {
         return true;
     }
     let Some(next_line) = consume_line_break(bytes, pos) else {
@@ -159,7 +193,7 @@ fn has_secret_value_at(bytes: &[u8], start: usize) -> bool {
         bytes,
         consume_optional_quote(bytes, skip_hspace(bytes, next_line)),
     );
-    is_secret_value_run(bytes, next)
+    is_secret_value_run(bytes, next, &mut memos[1])
 }
 
 fn consume_matching_key_close_quote(bytes: &[u8], start: usize, end: usize) -> usize {
@@ -183,20 +217,15 @@ fn matches_key_shape(text: &str, shape: &KeyShape) -> bool {
     let bytes = text.as_bytes();
     let step = shape.prefix.chars().next().map_or(1, char::len_utf8);
     let mut offset = 0usize;
+    let mut memo = RunMemo::default();
     while let Some(rel) = text[offset..].find(&shape.prefix) {
         let start = offset + rel;
         offset = start + step;
         if !is_word_start(bytes, start) {
             continue;
         }
-        let (mut len, mut has_digit) = (0usize, false);
-        for &b in &bytes[start + shape.prefix.len()..] {
-            if !matches_charset(b, shape.charset) {
-                break;
-            }
-            len += 1;
-            has_digit |= b.is_ascii_digit();
-        }
+        let from = start + shape.prefix.len();
+        let (len, has_digit) = memo.run(bytes, from, |b| matches_charset(b, shape.charset));
         if len >= shape.min_length && (!shape.requires_digit || has_digit) {
             return true;
         }
@@ -217,6 +246,7 @@ fn matches_line_marker(text: &str, marker: &LineMarker) -> bool {
 fn has_assigned_variable(text: &str, name: &str) -> bool {
     let bytes = text.as_bytes();
     let mut offset = 0usize;
+    let mut memos = [RunMemo::default(), RunMemo::default()];
     while let Some(rel) = text[offset..].find(name) {
         let (start, end) = (offset + rel, offset + rel + name.len());
         offset = end;
@@ -225,7 +255,7 @@ fn has_assigned_variable(text: &str, name: &str) -> bool {
         }
         let sep_pos = skip_hspace(bytes, consume_matching_key_close_quote(bytes, start, end));
         if bytes.get(sep_pos).is_some_and(|b| matches!(b, b'=' | b':'))
-            && has_secret_value_at(bytes, sep_pos + 1)
+            && has_secret_value_at(bytes, sep_pos + 1, &mut memos)
         {
             return true;
         }
@@ -305,9 +335,9 @@ fn find_secret_in_json<'a>(
                     format!("{path}.{key}")
                 };
                 if let Some(var_name) = defs.key_variables.iter().find(|n| n.as_str() == key)
-                    && val
-                        .as_str()
-                        .is_some_and(|s| has_secret_value_at(s.as_bytes(), 0))
+                    && val.as_str().is_some_and(|s| {
+                        has_secret_value_at(s.as_bytes(), 0, &mut Default::default())
+                    })
                 {
                     return Some((child, var_name.as_str()));
                 }
@@ -355,6 +385,27 @@ pub fn ensure_no_secret<T: serde::Serialize>(value: &T) -> Result<(), FieldValid
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_megabyte_of_repeated_names_and_prefixes_scans_in_linear_time() {
+        // Each occurrence used to walk the rest of the run again: n² on these (FILES review 1).
+        for unit in ["OPENAI_API_KEY=/", "sk-", "ghp_ ANTHROPIC_API_KEY: "] {
+            let text = unit.repeat(1024 * 1024 / unit.len());
+            let started = std::time::Instant::now();
+            assert_eq!(detect_secret_pattern(&text), None, "{unit}");
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_millis(500),
+                "{unit}: {took:?}"
+            );
+        }
+        // And a real key after a long run is still found.
+        let late = format!(
+            "{}OPENAI_API_KEY=sk1234567890abcdefghij",
+            "OPENAI_API_KEY=/".repeat(4096)
+        );
+        assert!(detect_secret_pattern(&late).is_some());
+    }
 
     const SHARED_CASES_JSON: &str = include_str!("../../../tests/fixtures/secret-scan-cases.json");
 
