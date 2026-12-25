@@ -338,6 +338,9 @@ pub struct PermitGatedHarness {
     pub inner: Arc<dyn HarnessAdapter>,
     pub pool: Arc<dyn ExecutionPermitPool>,
     pub session_id: Option<SessionId>,
+    /// The top session of the tree a child session's run is in: its agents wait in line as
+    /// the tree's (`None` for a top session and a plain run).
+    pub top_session_id: Option<SessionId>,
     /// Set for a run that never waits in line (a trial the user is watching).
     pub bypass: Option<PermitBypassReason>,
     pub nodes: BTreeMap<NodeId, NodePermitFacts>,
@@ -358,7 +361,7 @@ impl HarnessAdapter for PermitGatedHarness {
             run_id: req.run_id.clone(),
             node_id: req.node_id.clone(),
             session_id: self.session_id.clone(),
-            top_session_id: None,
+            top_session_id: self.top_session_id.clone(),
             harness_id: req.harness_id.clone().unwrap_or_else(|| HarnessId::new("")),
             local_model: facts.local_model,
             lane: facts.lane,
@@ -6514,6 +6517,7 @@ mod tests {
             inner: waiting_harness(tx, Arc::clone(&release), 7),
             pool: Arc::new(OnePlacePool(Arc::new(Semaphore::new(1)))),
             session_id: None,
+            top_session_id: None,
             bypass: None,
             nodes: BTreeMap::new(),
             waits: Arc::clone(&waits),
@@ -7054,6 +7058,7 @@ mod tests {
             inner,
             pool: Arc::new(SlowPool(Duration::from_millis(150))),
             session_id: None,
+            top_session_id: None,
             bypass: None,
             nodes: BTreeMap::new(),
             waits: Arc::clone(&waits),

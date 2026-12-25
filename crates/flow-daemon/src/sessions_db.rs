@@ -525,7 +525,7 @@ const NOT_ENDED: &str =
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
     /// binding names one already, and returns the name the binding holds. The binding keeps
-    /// the target it was launched with: the one branch its deliveries go to.
+    /// the target it was launched with: the one branch its deliveries go to (none when empty).
     pub async fn bind_session_branch(
         &self,
         session_id: &SessionId,
@@ -542,11 +542,51 @@ impl WorkspaceDb {
         )
         .bind(session_id.as_str())
         .bind(folder_id)
-        .bind(target)
+        .bind(Some(target).filter(|t| !t.is_empty()))
         .bind(branch)
         .fetch_one(self.pool())
         .await?;
         Ok(held)
+    }
+
+    /// The latest attempt of the child session `parent`'s flow step started for its work
+    /// `run_key` (`RunKey::to_string()`), and how many children `parent` started in all.
+    pub async fn find_child_session(
+        &self,
+        parent: &SessionId,
+        run_key: &str,
+    ) -> Result<(Option<Session>, u32), DaemonError> {
+        let (id, count): (Option<String>, i64) = sqlx::query_as(
+            "SELECT (SELECT id FROM sessions WHERE parent_session_id = ?1 AND parent_run_key = ?2
+             ORDER BY parent_attempt DESC LIMIT 1),
+             (SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?1)",
+        )
+        .bind(parent.as_str())
+        .bind(run_key)
+        .fetch_one(self.pool())
+        .await?;
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        match id {
+            Some(id) => Ok((self.get_session(&SessionId::new(id), None).await?, count)),
+            None => Ok((None, count)),
+        }
+    }
+
+    /// Whether `parent`'s log already tells that its child `child` ended.
+    pub async fn child_end_logged(
+        &self,
+        parent: &SessionId,
+        child: &SessionId,
+    ) -> Result<bool, DaemonError> {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1
+             AND kind = 'session.child_session_ended' AND instr(payload_json, ?2) > 0)",
+        )
+        .bind(parent.as_str())
+        .bind(format!("\"{}\"", child.as_str()))
+        .fetch_one(self.pool())
+        .await?;
+        Ok(found != 0)
     }
 
     /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
@@ -804,12 +844,19 @@ impl WorkspaceDb {
             .map(serde_json::to_string)
             .transpose()?
             .map(|raw| mask_json_text(&raw).into_owned());
+        // A child's link, repeated in columns: its events' path runs from the top to it.
+        let link = session.child_of.as_ref();
+        let path = link
+            .map(|l| serde_json::to_string(&l.session_path))
+            .transpose()?;
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, spec_id, spec_version, created_at_utc_ms,
-                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json, card_code_high
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json, card_code_high,
+                parent_session_id, top_session_id, parent_run_key, parent_attempt, depth,
+                session_path_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         )
         .bind(session.id.as_str())
         .bind(session_status_to_str(session.status))
@@ -822,6 +869,12 @@ impl WorkspaceDb {
         .bind(session.flow_id.as_ref().map(flow_contracts::FlowId::as_str))
         .bind(snapshot_json)
         .bind(i64::from(highest_card_code(&session.cards)))
+        .bind(link.map(|l| l.parent_session_id.as_str()))
+        .bind(link.map(|l| l.top_session_id.as_str()))
+        .bind(link.map(|l| l.parent_run_key.as_str()))
+        .bind(link.map(|l| i64::from(l.attempt.get())))
+        .bind(link.map(|l| i64::from(l.depth.get())))
+        .bind(path)
         .execute(&mut *tx)
         .await?;
 
