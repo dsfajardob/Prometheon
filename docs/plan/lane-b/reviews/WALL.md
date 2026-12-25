@@ -16,3 +16,11 @@ Reviewed lane-b `a13dd37e..fb740631` by reading. Line B takes the fix round.
 9. `ws_routes.rs:108-113` runs `list_project_agents` once per running invocation; `watchWallStore.ts:65-67` blanks card code and title on a card change with no re-read.
 
 Passed: the GET is read-only (`lookup` takes no lock, upgrades or creates nothing; `watch_running` takes two std mutexes one after the other, never nested or across an await) and is in the GET audit; tail text masked by `StreamMask` before broadcast, progress by `mask_progress`; subscriptions capped at 12, dropped on tile change and unmount, no double-subscribe on reconnect; no unwrap/expect/wildcard; boundaries untouched; tokens, tabular-nums, `ariaPressed`, native buttons with a focus ring; no CLI started in tests.
+
+## Fix round (Line B, lane-b 78fc6a29; fixes 0c0ddc32, 91a0aa77) — Fable check: MERGE
+Blocking 1-5 and follow-ups 6-9 fixed (global kinds + a real two-step fake-CLI test; live drawer from the wall's picture, the row is written before the agent leaves the running list so no 404; fixed host; throttled reads; ended set — invocation ids are new per run). Only attentionStore and sessionStore listen on `/ws/global`; older clients only refresh more often (coalesced). New follow-ups (Line B):
+- `watchWallStore.ts:205, 217-221` — `connectedOnce` swallows the first `connected` even when the wall mounted while the socket was down; if that first GET failed nothing re-reads until an agent starts.
+- **Ruling:** `invocation_finished` carries `output_summary` (≤240 chars, secret-masked) on `/ws/global` — accepted (local daemon, masked, bounded); fix the comment at `ws_routes.rs:208-209` ("ids only, no text").
+- Live view is thinner than the session views': no reasoning, tool calls are the last frame's window (not merged as `liveProgress.ts:205`), tokens not gated by telemetry (`liveProgress.ts:198`) — reuse liveProgress; a 13th+ agent's drawer has no follow (frozen state) — follow it while its drawer is open.
+- The new daemon test omits `d.shutdown().await`.
+- A tile stays if the end event fails to store (`invocation_runner.rs:1807, 1902, 1921`) until the next start or reconnect.
