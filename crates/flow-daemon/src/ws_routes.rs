@@ -73,6 +73,112 @@ fn query_flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error>
     Ok(matches!(String::deserialize(de)?.as_str(), "1" | "true"))
 }
 
+/// `GET /api/watch/active` (mounted under `/api` by `routes.rs`).
+pub fn watch_router() -> Router<AppState> {
+    Router::new().route("/watch/active", get(watch_active))
+}
+
+/// Every agent at work now across the known workspaces, the longest running first. Reads what
+/// the daemon holds in memory and each store read-only; a store that cannot be read is skipped.
+async fn watch_active(
+    State(state): State<AppState>,
+) -> Result<axum::Json<flow_contracts::WatchActiveResponse>, Spec002ApiError> {
+    let now = now_utc_ms();
+    let agents = state.db.list_agents().await.unwrap_or_default();
+    let workspaces = (state.db.list_workspaces().await)
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
+    let mut invocations = Vec::new();
+    for entry in workspaces {
+        let Ok(WorkspaceLookup::Open(store)) = state.workspaces.lookup(&entry.root_path).await
+        else {
+            continue;
+        };
+        let running = store.db().event_store().watch_running();
+        let mut sessions: HashMap<SessionId, Option<flow_contracts::Session>> = HashMap::new();
+        for (sid, run, frame) in running {
+            if !sessions.contains_key(&sid) {
+                let found = store.db().get_session(&sid, None).await.ok().flatten();
+                sessions.insert(sid.clone(), found);
+            }
+            let Some(Some(session)) = sessions.get(&sid) else {
+                continue;
+            };
+            let mut profiles = agents.iter();
+            let profile = profiles.find(|a| a.id == run.agent_id);
+            let project_profile = match (profile, &session.project_id) {
+                (None, Some(pid)) => (store.db().list_project_agents(pid).await)
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|a| a.id == run.agent_id)),
+                (Some(_) | None, _) => None,
+            };
+            invocations.push(watch_entry(
+                session,
+                run,
+                frame,
+                profile.or(project_profile.as_ref()),
+                now,
+            ));
+        }
+    }
+    sort_watch(&mut invocations);
+    Ok(axum::Json(flow_contracts::WatchActiveResponse {
+        invocations,
+    }))
+}
+
+/// The longest running first, then by invocation id so the order is stable.
+fn sort_watch(list: &mut [flow_contracts::WatchActiveInvocation]) {
+    list.sort_by(|a, b| {
+        (a.running.started_at_utc_ms, &a.running.invocation_id)
+            .cmp(&(b.running.started_at_utc_ms, &b.running.invocation_id))
+    });
+}
+
+/// One Watch wall entry from the session, the running invocation and its last live frame.
+fn watch_entry(
+    session: &flow_contracts::Session,
+    run: flow_contracts::LiveRunningInvocation,
+    frame: Option<flow_contracts::InvocationProgressEvent>,
+    profile: Option<&flow_contracts::AgentProfile>,
+    now_utc_ms: i64,
+) -> flow_contracts::WatchActiveInvocation {
+    let card_id = (frame.as_ref().and_then(|f| f.active_card_id.clone())).or(run.card_id.clone());
+    let card = (card_id.as_ref()).and_then(|id| session.cards.iter().find(|c| &c.id == id));
+    let harness_id = profile.and_then(|p| match &p.runtime {
+        flow_contracts::AgentRuntimeConfig::CliHarness { provider, .. } => {
+            Some(provider.as_str().to_owned())
+        }
+        flow_contracts::AgentRuntimeConfig::CustomProgram { .. } => None,
+    });
+    let since_start = u64::try_from(now_utc_ms.saturating_sub(run.started_at_utc_ms)).unwrap_or(0);
+    let (state, last_action, elapsed_ms, ratio, limit) = match frame {
+        Some(f) => (
+            f.state,
+            f.last_action,
+            f.elapsed_ms,
+            f.tightest_limit_ratio,
+            f.tightest_limit,
+        ),
+        None => (None, None, since_start, None, None),
+    };
+    flow_contracts::WatchActiveInvocation {
+        session_id: session.id.clone(),
+        session_title: session.title.clone(),
+        project_name: session.project_name.clone(),
+        agent_name: profile.map_or_else(|| run.agent_id.as_str().to_owned(), |p| p.name.clone()),
+        harness_id,
+        active_card_code: card.map(|c| c.code.clone()),
+        active_card_title: card.map(|c| c.title.clone()),
+        active_card_id: card_id,
+        running: run,
+        state,
+        last_action,
+        elapsed_ms,
+        tightest_limit_ratio: ratio,
+        tightest_limit: limit,
+    }
+}
+
 pub fn ws_router() -> Router<AppState> {
     Router::new()
         .route("/ws/sessions/{id}", get(ws_session_events))
