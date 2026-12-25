@@ -1540,7 +1540,7 @@ async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    create_session_as(state, req, None).await
+    Box::pin(create_session_as(state, req, None)).await
 }
 
 /// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
