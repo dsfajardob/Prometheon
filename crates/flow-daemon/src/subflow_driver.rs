@@ -13,10 +13,10 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     CardExecutionState, ChildSessionLink, ContractError, ContractResult, CreateSessionRequest,
-    DeliveryPolicy, EventStore, FlowContextSnapshot, FlowValue, FolderAccessMode, GitSnapshot,
-    LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, PortId, Session,
-    SessionEvent, SessionFolderBinding, SessionId, StoredEvent, SubFlowFolderAccess,
-    SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus,
+    DeliveryPolicy, EventPayload, EventStore, FlowContextSnapshot, FlowValue, FolderAccessMode,
+    GitSnapshot, LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, PortId,
+    Session, SessionEvent, SessionFolderBinding, SessionId, SessionStatus, StoredEvent,
+    SubFlowFolderAccess, SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus,
 };
 use flow_engine::{
     custom_turns::step_last_nodes,
@@ -77,7 +77,19 @@ impl SubFlowRunner for RunSubFlows {
         if tree::subflow_terminal_action(child.status, None).is_none() {
             wake_driver(&driver.state, &store, &child.id).await;
         }
-        let child = wait_ended(&db, &child.id, &mut events, &cancel).await?;
+        let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
+        let attempt = (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt);
+        if tree::subflow_terminal_action(child.status, None).is_none() {
+            // Paused while its parent pauses: the step leaves the line and finds it on resume.
+            return Ok(SubFlowRunOutcome {
+                child_session_id: child.id,
+                attempt,
+                status: child.status,
+                reason: None,
+                outputs: BTreeMap::new(),
+                heads: Vec::new(),
+            });
+        }
         let reason = child.stop.as_ref().map(|s| s.reason.clone());
         if !(db.child_end_logged(&parent_id, &child.id).await).map_err(said)? {
             let ended = SessionEvent::ChildSessionEnded {
@@ -92,7 +104,7 @@ impl SubFlowRunner for RunSubFlows {
         let folders = session_folders(&store, &child).await.map_err(said)?;
         Ok(SubFlowRunOutcome {
             child_session_id: child.id.clone(),
-            attempt: (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt),
+            attempt,
             status: child.status,
             reason,
             outputs: final_outputs(&db, &child).await?,
@@ -101,9 +113,12 @@ impl SubFlowRunner for RunSubFlows {
     }
 }
 
-/// The child once it ended, read again on each of its events (or every [`RECHECK`]).
-async fn wait_ended(
+/// The child once it ended, or once it is paused while its parent pauses (the parent's run
+/// drains, so its step leaves the line); read again on each event of the child, on each session
+/// event of the parent (or every [`RECHECK`]).
+async fn wait_settled(
     db: &WorkspaceDb,
+    parent_id: &SessionId,
     child_id: &SessionId,
     events: &mut Receiver<StoredEvent>,
     cancel: &CancellationToken,
@@ -112,7 +127,9 @@ async fn wait_ended(
         let child = db.get_session(child_id, None).await.map_err(said)?;
         let child =
             child.ok_or_else(|| said(format!("The session inside ({child_id}) is gone.")))?;
-        if tree::subflow_terminal_action(child.status, None).is_some() {
+        if tree::subflow_terminal_action(child.status, None).is_some()
+            || (child.status == SessionStatus::Paused && parent_pauses(db, parent_id).await?)
+        {
             return Ok(child);
         }
         let sleep = tokio::time::sleep(RECHECK);
@@ -123,13 +140,25 @@ async fn wait_ended(
                 () = cancel.cancelled() => return Err(ContractError::Cancelled),
                 () = &mut sleep => break,
                 got = events.recv() => match got {
-                    Ok(ev) if ev.session_id.as_ref() != Some(child_id) => {}
-                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(child_id) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(parent_id)
+                        && matches!(ev.payload, EventPayload::Session(_)) => break,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return Err(ContractError::Cancelled),
                 },
             }
         }
     }
+}
+
+/// Whether the parent is pausing or paused for a reason: a pause drains its runs.
+async fn parent_pauses(db: &WorkspaceDb, parent_id: &SessionId) -> ContractResult<bool> {
+    let parent = db.get_session(parent_id, None).await.map_err(said)?;
+    Ok(parent.is_some_and(|p| {
+        matches!(p.status, SessionStatus::Pausing | SessionStatus::Paused)
+            && p.pause_reason.is_some()
+    }))
 }
 
 impl SubFlowDriver {
