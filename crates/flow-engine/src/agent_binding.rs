@@ -12,7 +12,10 @@ use flow_contracts::{
 };
 use serde::Deserialize;
 
-use crate::project_rules::{HANDED_BACK_SLOT, render_template_with_lookup};
+use crate::{
+    overrides::RunAgentChanges,
+    project_rules::{HANDED_BACK_SLOT, render_template_with_lookup},
+};
 
 /// The program a harness runs as: the absolute path detection found for it, and only when
 /// detection says it is installed. The one rule for every CLI the daemon starts (flow nodes,
@@ -256,6 +259,7 @@ pub fn with_handed_text_slot(
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
         | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. }
         | NodeKind::End {} => false,
     };
     // A run keeps the last value delivered on a port, by the order of the forward edges.
@@ -362,6 +366,29 @@ pub fn bind_agent_nodes(
     project_system_prompt: Option<&str>,
     static_vars: &BTreeMap<String, String>,
 ) -> Result<FlowGraph, Vec<ValidationError>> {
+    let (prompt, vars) = (project_system_prompt, static_vars);
+    bind_agent_nodes_under(
+        graph,
+        agents,
+        registry,
+        binaries,
+        prompt,
+        vars,
+        RunAgentChanges::default(),
+    )
+}
+
+/// [`bind_agent_nodes`], each agent resolved from its node's change with `changes` (the
+/// project's and the session's) laid over it ([`RunAgentChanges::layers`]).
+pub fn bind_agent_nodes_under(
+    graph: &FlowGraph,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    registry: &dyn HarnessRegistry,
+    binaries: &BTreeMap<HarnessId, PathBuf>,
+    project_system_prompt: Option<&str>,
+    static_vars: &BTreeMap<String, String>,
+    changes: RunAgentChanges<'_>,
+) -> Result<FlowGraph, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut bound_nodes = Vec::with_capacity(graph.nodes.len());
     let trimmed_project_sys = project_system_prompt
@@ -420,10 +447,7 @@ pub fn bind_agent_nodes(
                     continue;
                 }
 
-                let mut layers: Vec<(OverrideLayer, &AgentOverride)> = Vec::new();
-                if let Some(node_ov) = overrides.as_ref() {
-                    layers.push((OverrideLayer::FlowNode, node_ov));
-                }
+                let layers = changes.layers(&node.id, Some(chosen_id), overrides.as_ref());
                 let resolved = resolve_agent(profile, &layers);
 
                 let Some(harness) = registry.get(&resolved.harness_id) else {
@@ -484,7 +508,7 @@ pub fn bind_agent_nodes(
                     stdin_prompt: None,
                     workspace_root: None,
                     sub_agents: invocation_sub_agents(
-                        overrides.as_ref().and_then(|ov| ov.sub_agents),
+                        layers.iter().rev().find_map(|(_, ov)| ov.sub_agents),
                         harness.harness_capabilities().sub_agents,
                     ),
                 };
@@ -535,7 +559,8 @@ pub fn bind_agent_nodes(
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {
                 bound_nodes.push(node.clone());
             }
         }
@@ -612,7 +637,8 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {}
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
     graph
@@ -1696,7 +1722,8 @@ mod tests {
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => panic!("expected bound Harness kind"),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => panic!("expected bound Harness kind"),
         }
 
         // Passing a raw Harness node into bind_agent_nodes fails with RawCommandNode.

@@ -545,6 +545,10 @@ pub struct SessionCheckpoint {
     /// The session round the attempt ran in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
+    /// While its run goes on a branch: the commit id that branch stood at when the run started,
+    /// so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -923,11 +927,40 @@ pub struct SessionSummaryReport {
     pub images: Vec<SummaryImage>,
 }
 
+/// One sub-agent of a run as the summary names it: the names from the top sub-agent down to it
+/// (`…` first when its starter was not kept) and where it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummarySubAgentLine {
+    pub path: Vec<String>,
+    pub state: crate::SubRunState,
+}
+
+/// A process a run left running that nothing ended, named by its kind and program name only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryLeftRunningProcess {
+    pub kind: crate::ProcessKind,
+    pub program: String,
+}
+
+/// What ran inside one run of the session that started sub-agents or left a process running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryRunInside {
+    pub invocation_id: String,
+    pub agent_name: String,
+    /// In the order of the tree: a sub-agent, then the ones it started.
+    pub sub_agents: Vec<SummarySubAgentLine>,
+    pub left_running: Vec<SummaryLeftRunningProcess>,
+}
+
 /// The summary with its Markdown, both sanitized.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SessionSummaryResponse {
     pub report: SessionSummaryReport,
     pub markdown: String,
+    /// The runs that started sub-agents or left a process running, in the order they started;
+    /// absent when none did, sanitized like the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<Vec<SummaryRunInside>>,
 }
 
 // ─── 4d. ACTIVITY CALENDAR (FTR-CALENDAR) ───────────────────────────────────
@@ -1276,6 +1309,13 @@ pub struct SessionLaunchSnapshot {
     /// later with none logged uses these. Absent on sessions launched before it was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_yolo: Option<YoloConfig>,
+    /// Every flow the top session's flow steps run, at any depth, as it was when the top session
+    /// started. Set on the top session only; a child takes its flow from its top's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_flows: Option<Vec<crate::FrozenTreeFlow>>,
+    /// The values the flow takes, by name (`given.<name>`), as the session was given them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -1429,6 +1469,9 @@ pub struct Session {
     /// Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<SessionStop>,
+    /// The session whose flow step started this one; missing on a top session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_of: Option<crate::ChildSessionLink>,
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
@@ -1531,6 +1574,15 @@ pub struct AttentionItem {
     /// The flow to open for `UnreadCodeNode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<FlowId>,
+    /// For a row of a session inside another (`Session.child_of`): the top session of its
+    /// tree. Missing for a top session and for a row of no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+    /// For a row of a session inside another: the titles of the sessions above it, the top
+    /// first and its parent last (`ChildSessionLink::session_path`), so "Needs you" names the
+    /// path to it. A session above that the list was not given (it ended) reads `…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path_titles: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1604,6 +1656,9 @@ pub struct CreateSessionRequest {
     /// How much work the session is held to; missing means `Auto` (the team sizes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<AppetiteChoice>,
+    /// Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1839,13 +1894,20 @@ pub enum ReviewCommentAnchorStatus {
     LineChanged,
 }
 
-/// A line-anchored comment left on a card's diff during review, stored per workspace in
-/// `review_comments`.
+/// A line-anchored comment left during review on a card's diff, or on the change a step made
+/// in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+/// (`card_id`), or a step in a round (`turn_id` and `round`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ReviewComment {
     pub id: ReviewCommentId,
     pub session_id: SessionId,
-    pub card_id: CardId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The step whose change in `round` the comment is on, for a comment without a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
     pub folder_id: String,
     pub commit_sha: String,
     pub path: String,
@@ -2318,8 +2380,11 @@ mod tests {
         )?;
         assert_eq!(whole_step.card_id, None);
         assert_eq!(whole_step.state, CardExecutionState::Running);
+        // A checkpoint written before the start commit was kept reads without one.
+        assert_eq!(whole_step.base_sha, None);
         let per_card = SessionCheckpoint {
             card_id: Some(CardId::new("crd_1")),
+            base_sha: Some("a".repeat(40)),
             attempt: NonZeroU32::MIN.saturating_add(1),
             state: CardExecutionState::Failed,
             run_id: Some(RunId::from("run_1")),
@@ -2557,7 +2622,9 @@ mod tests {
         let comment = ReviewComment {
             id,
             session_id: SessionId::new("ses_1"),
-            card_id: CardId::new("crd_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "abc1234".to_owned(),
             path: "src/lib.rs".to_owned(),
@@ -2574,7 +2641,17 @@ mod tests {
         };
         let wire = serde_json::to_string(&comment)?;
         assert!(!wire.contains("developer_answer"));
+        assert!(!wire.contains("turn_id") && !wire.contains("\"round\""));
         assert_eq!(serde_json::from_str::<ReviewComment>(&wire)?, comment);
+        let on_step = ReviewComment {
+            card_id: None,
+            turn_id: Some(TurnId::new("trn_1")),
+            round: Some(2),
+            ..comment.clone()
+        };
+        let step_wire = serde_json::to_string(&on_step)?;
+        assert!(!step_wire.contains("card_id"));
+        assert_eq!(serde_json::from_str::<ReviewComment>(&step_wire)?, on_step);
 
         let answered = ReviewComment {
             state: ReviewCommentState::Open,

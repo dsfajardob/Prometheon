@@ -100,6 +100,15 @@ impl RunKeyScope {
         }
     }
 
+    /// The round a key's text names (`RunKey::to_string()`, which starts
+    /// `s=<session>/r=<round>/`); `None` for a text of another shape.
+    #[must_use]
+    pub fn round_in_key_text(text: &str) -> Option<u32> {
+        let mut parts = text.split('/');
+        parts.next().filter(|s| s.starts_with("s="))?;
+        parts.next()?.strip_prefix("r=")?.parse().ok()
+    }
+
     /// The key of the node `node_id` at `iteration` in this scope.
     #[must_use]
     pub fn node_key(&self, node_id: &NodeId, iteration: u32) -> RunKey {
@@ -179,6 +188,7 @@ mod tests {
             verdict_approved: None,
             ended_by: None,
             round: Some(round),
+            base_sha: None,
             updated_at_utc_ms: 0,
         })
     }
@@ -250,6 +260,15 @@ mod tests {
         let mine = scope("t", None, 1)?;
         let key = mine.node_key(&node, 1).to_string();
         assert_eq!(key, "s=ses_1/r=1/t=t/v=1/n=a%2Fb%25/i=1");
+        assert_eq!(RunKeyScope::round_in_key_text(&key), Some(1));
+        let odd = RunKeyScope {
+            session_id: SessionId::new("ses/r=9"),
+            round: 4,
+            ..mine.clone()
+        };
+        let text = odd.node_key(&node, 1).to_string();
+        assert_eq!(RunKeyScope::round_in_key_text(&text), Some(4));
+        assert_eq!(RunKeyScope::round_in_key_text("key-ses_kid"), None);
         let inside = |s: &RunKeyScope, key: &str| {
             let (from, before) = s.key_range();
             from.as_str() <= key && key < before.as_str()

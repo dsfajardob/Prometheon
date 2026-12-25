@@ -3,6 +3,8 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  ArchiveFlowResponse,
+  BundledFlowImportResponse,
   DefinitionUpdate,
   DefinitionUpdates,
   DeliveryPolicy,
@@ -15,6 +17,7 @@ import type {
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowConnectionDef,
+  FlowConsumerRef,
   FlowEndpointNodeDef,
   FlowGraph,
   FlowTemplateListEntry,
@@ -23,6 +26,9 @@ import type {
   FlowLoopBindingDef,
   FlowRouterBindingDef,
   FlowSettings,
+  FlowSubFlowBindingDef,
+  FlowTreeBundle,
+  FlowUseCountsEntry,
   HarnessCapabilities,
   HarnessCommandReport,
   HarnessCommandSpec,
@@ -56,6 +62,7 @@ import {
   parseFlowInputMediaKind,
   parseFlowNodeTurnTask,
   parseFlowRoundDef,
+  parseFlowInterfaceDef,
   parseFlowTalkLineDef,
   parseFlowTurnDef,
   parseFlowValue,
@@ -66,6 +73,7 @@ import {
   parsePluginOverrides,
   parseQuestionAskingPolicy,
   parseRouterBranchRule,
+  parseSubFlowFields,
   parseYoloConfig,
 } from './apiClient';
 import {
@@ -159,6 +167,14 @@ export interface HarnessConfigApiClient {
     flowId: FlowId,
     isTemplate?: boolean,
   ) => Promise<FlowConfigFile>;
+  /** `GET /api/flows/use-counts`: per flow, the flows it runs and the flows that run it. */
+  readonly getFlowUseCounts?: () => Promise<FlowUseCountsEntry[]>;
+  /** Archives a created flow (or brings it back); `used_by` names the flows that still run it. */
+  readonly archiveFlow?: (flowId: FlowId, archived: boolean) => Promise<ArchiveFlowResponse>;
+  /** The flow with every flow it runs, as one file (`export?bundle=true`). */
+  readonly exportFlowTreeBundle?: (flowId: FlowId) => Promise<FlowTreeBundle>;
+  /** Imports a bundle: every flow of it, or none. */
+  readonly importFlowTreeBundle?: (bundle: FlowTreeBundle) => Promise<BundledFlowImportResponse>;
   readonly importAgentConfig?: (config: AgentConfigFile) => Promise<AgentProfile>;
   readonly exportAgentConfig?: (agentId: AgentId) => Promise<AgentConfigFile>;
   /** Shipped flow templates and agents newer than the user's copy; an empty list is the normal case. */
@@ -935,6 +951,23 @@ function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBinding
   };
 }
 
+function parseFlowSubFlowBindingDef(value: unknown, field: string): FlowSubFlowBindingDef {
+  const rec = expectRecord(value, field);
+  const enabled = rec['enabled'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    ...parseSubFlowFields(rec, field),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
+    ...(rec['parent_loop_id'] !== undefined
+      ? { parent_loop_id: expectNullableString(rec['parent_loop_id'], `${field}.parent_loop_id`) }
+      : {}),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+    ...(enabled !== undefined ? { enabled: enabled === null ? null : expectBoolean(enabled, `${field}.enabled`) } : {}),
+  };
+}
+
 /** The UI's type holds an appetite only with all four numbers (the daemon fills a missing one). */
 function parseFlowFileAppetite(value: unknown, field: string): FlowAppetitePolicy {
   const rec = expectRecord(value, field);
@@ -959,7 +992,9 @@ export function parseFlowConfigFile(
   const rawAppetite = rec['appetite'];
   const rawDefaultPins = rec['default_pins'];
   const rawRepeat = rec['repeat'];
+  const rawInterface = rec['interface'];
   const rawCodeNodes = rec['code_nodes'];
+  const rawSubflowNodes = rec['subflow_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -1005,6 +1040,16 @@ export function parseFlowConfigFile(
               ? null
               : expectArray(rawCodeNodes, `${field}.code_nodes`).map((item, idx) =>
                   parseFlowCodeBindingDef(item, `${field}.code_nodes[${String(idx)}]`),
+                ),
+        }
+      : {}),
+    ...(rawSubflowNodes !== undefined
+      ? {
+          subflow_nodes:
+            rawSubflowNodes === null
+              ? null
+              : expectArray(rawSubflowNodes, `${field}.subflow_nodes`).map((item, idx) =>
+                  parseFlowSubFlowBindingDef(item, `${field}.subflow_nodes[${String(idx)}]`),
                 ),
         }
       : {}),
@@ -1056,6 +1101,12 @@ export function parseFlowConfigFile(
       : {}),
     ...(rawRepeat !== undefined
       ? { repeat: rawRepeat === null ? null : parseFlowRepeat(rawRepeat, `${field}.repeat`) }
+      : {}),
+    ...(rawInterface !== undefined
+      ? { interface: rawInterface === null ? null : parseFlowInterfaceDef(rawInterface, `${field}.interface`) }
+      : {}),
+    ...(rec['archived_at_utc_ms'] !== undefined
+      ? { archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], `${field}.archived_at_utc_ms`) }
       : {}),
   };
 }
@@ -1114,6 +1165,13 @@ export function scanFlowConfigExportWarnings(
   }
   for (const code of config.code_nodes ?? []) {
     collectSecretWarningsForText(`code_nodes.${code.node_id}.script`, code.script, warnings);
+  }
+  for (const sub of config.subflow_nodes ?? []) {
+    collectSecretWarningsForText(`subflow_nodes.${sub.node_id}.input_template`, sub.input_template, warnings);
+    for (const given of sub.given_bindings ?? []) {
+      const text = given.value.from === 'text' ? given.value.text : null;
+      collectSecretWarningsForText(`subflow_nodes.${sub.node_id}.given_bindings.${given.name}`, text, warnings);
+    }
   }
   for (const conn of config.connections) {
     collectSecretWarningsForText(`connections.${conn.id}.when`, conn.when, warnings);
@@ -1189,6 +1247,49 @@ function parseImportQuarantineReport(value: unknown, field: string): ImportQuara
     ...(rawUnresolved !== undefined && rawUnresolved !== null
       ? { unresolved_agent_names: expectStringArray(rawUnresolved, `${field}.unresolved_agent_names`) }
       : {}),
+  };
+}
+
+function parseFlowConsumerRefs(value: unknown, field: string): FlowConsumerRef[] {
+  return expectArray(value, field).map((item, idx) => {
+    const rec = expectRecord(item, `${field}[${String(idx)}]`);
+    return {
+      flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+      name: expectString(rec['name'], `${field}.name`),
+      is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
+      direct: expectBoolean(rec['direct'], `${field}.direct`),
+    };
+  });
+}
+
+function parseFlowTreeBundle(value: unknown, field: string): FlowTreeBundle {
+  const rec = expectRecord(value, field);
+  const rawWarnings = rec['secret_warnings'];
+  return {
+    schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
+    root_flow_id: expectString(rec['root_flow_id'], `${field}.root_flow_id`),
+    flows: expectArray(rec['flows'], `${field}.flows`).map((item, idx) => parseFlowConfigFile(item, `${field}.flows[${String(idx)}]`)),
+    secret_warnings: rawWarnings === undefined || rawWarnings === null ? [] : expectArray(rawWarnings, `${field}.secret_warnings`).map((item, idx) => parseExportSecretWarning(item, `${field}.secret_warnings[${String(idx)}]`)),
+  };
+}
+
+function parseBundledFlowImportResponse(value: unknown, field: string): BundledFlowImportResponse {
+  const rec = expectRecord(value, field);
+  return {
+    flow: parseFlowGraph(rec['flow'], `${field}.flow`),
+    flows: expectArray(rec['flows'], `${field}.flows`).map((item, idx) => {
+      const at = `${field}.flows[${String(idx)}]`;
+      const entry = expectRecord(item, at);
+      const remap = entry['remap'];
+      return {
+        flow_id: expectString(entry['flow_id'], `${at}.flow_id`),
+        name: expectString(entry['name'], `${at}.name`),
+        quarantine: parseImportQuarantineReport(entry['quarantine'], `${at}.quarantine`),
+        ...(isRecord(remap)
+          ? { remap: { from_flow_id: expectString(remap['from_flow_id'], `${at}.remap.from_flow_id`), to_flow_id: expectString(remap['to_flow_id'], `${at}.remap.to_flow_id`), from_name: expectString(remap['from_name'], `${at}.remap.from_name`), to_name: expectString(remap['to_name'], `${at}.remap.to_name`) } }
+          : {}),
+      };
+    }),
   };
 }
 
@@ -1455,6 +1556,51 @@ export function createHarnessConfigApiClient(
           : `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/config-file`;
       return fetchJson(endpoint, { method: 'GET' }, (raw) =>
         parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument').config,
+      );
+    },
+
+    getFlowUseCounts(): Promise<FlowUseCountsEntry[]> {
+      return fetchJson(`${normalizedBase}/api/flows/use-counts`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'FlowUseCountsEntry[]').map((item, idx) => {
+          const field = `FlowUseCountsEntry[${String(idx)}]`;
+          const rec = expectRecord(item, field);
+          return {
+            flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+            uses: parseFlowConsumerRefs(rec['uses'], `${field}.uses`),
+            used_by: parseFlowConsumerRefs(rec['used_by'], `${field}.used_by`),
+          };
+        }),
+      );
+    },
+
+    archiveFlow(flowId: FlowId, archived: boolean): Promise<ArchiveFlowResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/archive`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }) },
+        (raw) => {
+          const rec = expectRecord(raw, 'ArchiveFlowResponse');
+          return {
+            flow_id: expectString(rec['flow_id'], 'ArchiveFlowResponse.flow_id'),
+            archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], 'ArchiveFlowResponse.archived_at_utc_ms'),
+            used_by: parseFlowConsumerRefs(rec['used_by'], 'ArchiveFlowResponse.used_by'),
+          };
+        },
+      );
+    },
+
+    exportFlowTreeBundle(flowId: FlowId): Promise<FlowTreeBundle> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/export?bundle=true`,
+        { method: 'GET' },
+        (raw) => parseFlowTreeBundle(raw, 'FlowTreeBundle'),
+      );
+    },
+
+    importFlowTreeBundle(bundle: FlowTreeBundle): Promise<BundledFlowImportResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/import`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bundle) },
+        (raw) => parseBundledFlowImportResponse(raw, 'BundledFlowImportResponse'),
       );
     },
 

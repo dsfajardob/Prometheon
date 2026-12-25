@@ -271,7 +271,8 @@ async fn test_run_code_node(
             | NodeKind::Agent { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {
                 return Err(DaemonError::BadRequest(format!(
                     "node '{node_id}' is not a Code node"
                 )));
@@ -299,7 +300,8 @@ async fn test_run_code_node(
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     });
 
     let resolved = resolve_test_run(&flow_id, &node_id, stored, flow_ws_root, override_req)?;
@@ -580,7 +582,8 @@ async fn review_code_node(
         | NodeKind::Agent { .. }
         | NodeKind::Harness { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => {
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => {
             return Err(DaemonError::BadRequest(format!(
                 "node '{node_id}' is not a Code node"
             )));

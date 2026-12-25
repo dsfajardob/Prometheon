@@ -21,9 +21,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
-    LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent, RunId, SessionEvent,
-    SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InsideChangedEvent,
+    InvocationProgressEvent, LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent,
+    RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -85,6 +85,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::QuestionAsked { .. } => "session.question_asked",
             SessionEvent::QuestionRouted { .. } => "session.question_routed",
             SessionEvent::QuestionAnswered { .. } => "session.question_answered",
+            SessionEvent::ChangeSetRecorded { .. } => "session.change_set_recorded",
             SessionEvent::DeliveryStarted { .. } => "session.delivery_started",
             SessionEvent::DeliveryFinished { .. } => "session.delivery_finished",
             SessionEvent::DeliveryTakeBackStarted { .. } => "session.delivery_take_back_started",
@@ -129,6 +130,9 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
+            SessionEvent::ChildSessionStarted { .. } => "session.child_session_started",
+            SessionEvent::ChildSessionEnded { .. } => "session.child_session_ended",
+            SessionEvent::HandoverMade { .. } => "session.handover_made",
             SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
             SessionEvent::ProposalMade { .. } => "session.proposal_made",
@@ -210,6 +214,8 @@ pub struct InvocationDeltaSnapshot {
     /// The last progress frame sent, the whole live picture (FTR-LIVE), with its `elapsed_ms`
     /// counted on to the moment of the follow.
     pub progress: Option<InvocationProgressEvent>,
+    /// The last `inside_changed` picture sent: a wall opened mid-run counts sub-agents at once.
+    pub inside: Option<InsideChangedEvent>,
 }
 
 impl InvocationDeltaSnapshot {
@@ -223,7 +229,8 @@ impl InvocationDeltaSnapshot {
             text: self.joined_text.clone(),
         });
         let p = self.progress.clone().map(EphemeralPayload::Progress);
-        [r, t, p]
+        let i = self.inside.clone().map(EphemeralPayload::InsideChanged);
+        [r, t, i, p]
             .into_iter()
             .flatten()
             .map(|payload| EphemeralEvent {
@@ -265,6 +272,8 @@ struct ActiveInvocationStream {
     raw_log_bytes: Vec<u8>,
     /// The last progress frame sent, and when: a catch-up counts its time on to now.
     progress: Option<(InvocationProgressEvent, std::time::Instant)>,
+    /// The last inside picture sent, masked, for a catch-up.
+    inside: Option<InsideChangedEvent>,
 }
 
 fn mask_in_place(s: &mut String) {
@@ -281,19 +290,32 @@ fn mask_opt_id<T>(opt: &mut Option<T>, as_str: impl Fn(&T) -> &str, make: impl F
     }
 }
 
-fn mask_progress(progress: &mut InvocationProgressEvent) {
-    if let Some(LiveWorkerState::ToolCall { tool_name }) = &mut progress.state {
+/// A worker's state and last action, which carry a CLI's tool name and input, masked.
+fn mask_live(state: Option<&mut LiveWorkerState>, last_action: Option<&mut String>) {
+    if let Some(LiveWorkerState::ToolCall { tool_name }) = state {
         mask_in_place(tool_name);
     }
-    if let Some(action) = &mut progress.last_action {
+    if let Some(action) = last_action {
         mask_in_place(action);
     }
+}
+
+fn mask_progress(progress: &mut InvocationProgressEvent) {
+    mask_live(progress.state.as_mut(), progress.last_action.as_mut());
     mask_opt_id(&mut progress.active_card_id, CardId::as_str, CardId::new);
     for call in &mut progress.recent_tool_calls {
         mask_in_place(&mut call.name);
         if let Some(summary) = &mut call.summary {
             mask_in_place(summary);
         }
+    }
+}
+
+/// The sub-agents' live picture masked as a parent's progress frame is: their tool names and
+/// last actions; the rest of the frame is counts and ids the daemon made.
+fn mask_inside(inside: &mut InsideChangedEvent) {
+    for sub in &mut inside.working {
+        mask_live(Some(&mut sub.state), sub.last_action.as_mut());
     }
 }
 
@@ -416,6 +438,7 @@ impl WorkspaceEventStore {
                 joined_reasoning: String::new(),
                 raw_log_bytes: Vec::new(),
                 progress: None,
+                inside: None,
             })
         } else if let Some(e) = guard.get_mut(&key) {
             e
@@ -464,7 +487,11 @@ impl WorkspaceEventStore {
             EphemeralPayload::TextSoFar { text } | EphemeralPayload::ReasoningSoFar { text } => {
                 mask_in_place(text);
             }
-            EphemeralPayload::InsideChanged { .. } | EphemeralPayload::ReplayDone => {}
+            EphemeralPayload::InsideChanged(inside) => {
+                mask_inside(inside);
+                e.inside = Some(inside.clone());
+            }
+            EphemeralPayload::ReplayDone => {}
         }
         let _ = self.ephemeral_tx.send(event);
         true
@@ -496,6 +523,7 @@ impl WorkspaceEventStore {
                     ..frame.clone()
                 }
             }),
+            inside: e.inside.clone(),
         });
         (snap, rx)
     }
@@ -841,10 +869,17 @@ impl WorkspaceEventStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
-        let res = sqlx::query(
+        // An event of a child session carries its tree, read from the session's own row in the
+        // same statement: a read before the insert would make the transaction a reader that
+        // cannot become the writer once another connection has written.
+        let (row_id, top, path): (i64, Option<String>, Option<String>) = sqlx::query_as(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
              invocation_id, top_session_id, session_path_json, kind, payload_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+             COALESCE(?8, (SELECT top_session_id FROM sessions WHERE id = ?2)), \
+             COALESCE(?9, (SELECT json_insert(COALESCE(session_path_json, '[]'), '$[#]', id) \
+                           FROM sessions WHERE id = ?2 AND top_session_id IS NOT NULL)), \
+             ?10, ?11) RETURNING seq, top_session_id, session_path_json",
         )
         .bind(stored.ts_utc_ms)
         .bind(stored.session_id.as_ref().map(SessionId::as_str))
@@ -857,10 +892,13 @@ impl WorkspaceEventStore {
         .bind(path_json.as_deref())
         .bind(event_kind_label(&stored.payload))
         .bind(&payload_json)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|err| ContractError::Database(err.to_string()))?;
-        let row_id = res.last_insert_rowid();
+        stored.top_session_id = top.map(SessionId::new);
+        stored.session_path = (path.as_deref().map(serde_json::from_str))
+            .transpose()
+            .map_err(|e| ContractError::Database(format!("invalid session path: {e}")))?;
         stored.seq = u64::try_from(row_id).map_err(|err| {
             ContractError::Database(format!("invalid event seq '{row_id}': {err}"))
         })?;
@@ -1250,6 +1288,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_sessions_events_carry_its_tree_and_its_parent_hears_of_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::num::NonZeroU32;
+
+        use flow_contracts::SessionStatus;
+
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        for (id, top, path) in [
+            ("ses_top", None, None),
+            ("ses_kid", Some("ses_top"), Some(r#"["ses_top"]"#)),
+            (
+                "ses_grand",
+                Some("ses_top"),
+                Some(r#"["ses_top","ses_kid"]"#),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, \
+                 updated_at_utc_ms, top_session_id, session_path_json) \
+                 VALUES (?1, 'Running', '{}', 1, 1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(top)
+            .bind(path)
+            .execute(ws_db.pool())
+            .await?;
+        }
+        let (top, kid) = (SessionId::from("ses_top"), SessionId::from("ses_kid"));
+        let started = SessionEvent::ChildSessionStarted {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            run_key: "s=ses_top/r=1/t=trn_1/v=1/n=art/i=0".to_owned(),
+            attempt: NonZeroU32::MIN,
+        };
+        let ended = SessionEvent::ChildSessionEnded {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            status: SessionStatus::Completed,
+            reason: None,
+        };
+        let made = SessionEvent::HandoverMade {
+            node_id: NodeId::from("art"),
+            child_session_id: kid.clone(),
+            status: flow_contracts::ChildHandoverStatus::Stopped,
+        };
+        let path = |ids: &[&str]| Some(ids.iter().map(|id| SessionId::from(*id)).collect());
+        // (session, event, kind, top session and path it is stored with)
+        let cases = [
+            (&top, started, "session.child_session_started", None, None),
+            (&top, ended, "session.child_session_ended", None, None),
+            (&top, made, "session.handover_made", None, None),
+            (
+                &kid,
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                Some(top.clone()),
+                path(&["ses_top", "ses_kid"]),
+            ),
+            (
+                &SessionId::from("ses_grand"),
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                Some(top.clone()),
+                path(&["ses_top", "ses_kid", "ses_grand"]),
+            ),
+            (
+                &SessionId::from("ses_gone"),
+                SessionEvent::RoundStarted { round: 1 },
+                "session.round_started",
+                None,
+                None,
+            ),
+        ];
+        let mut written = Vec::new();
+        for (session, event, kind, top_session, session_path) in cases {
+            let stored = store
+                .append(NewEvent::session(session.clone(), None, event))
+                .await?;
+            assert_eq!(
+                (&stored.top_session_id, &stored.session_path),
+                (&top_session, &session_path)
+            );
+            let row: String = sqlx::query_scalar("SELECT kind FROM events WHERE seq = ?1")
+                .bind(i64::try_from(stored.seq)?)
+                .fetch_one(ws_db.pool())
+                .await?;
+            assert_eq!(row, kind);
+            written.push(stored);
+        }
+        assert_eq!(store.replay(&EventFilter::default(), 0, 10).await?, written);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_follow_catches_up_with_the_last_inside_picture_masked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{SubRunId, SubRunLive};
+
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store().clone();
+        let picture = |active: u32, action: &str| {
+            EphemeralPayload::InsideChanged(InsideChangedEvent {
+                active_subagents: active,
+                working: vec![SubRunLive {
+                    sub_run_id: SubRunId::new("sub_1"),
+                    state: LiveWorkerState::Thinking,
+                    last_action: Some(action.to_owned()),
+                }],
+                processes_kept: Some(1),
+            })
+        };
+        store.publish_ephemeral(EphemeralEvent::new(1, "inv_in", picture(1, "Read a.rs")));
+        let key_action = "Bash echo sk-ant-api03-CatchUpKey0123456789";
+        store.publish_ephemeral(EphemeralEvent::new(2, "inv_in", picture(2, key_action)));
+        let snap = store
+            .follow_invocation("inv_in")
+            .0
+            .ok_or("no open stream")?;
+        let pictures: Vec<InsideChangedEvent> = snap
+            .catchup_events(3)
+            .into_iter()
+            .filter_map(|e| {
+                if let EphemeralPayload::InsideChanged(inside) = e.payload {
+                    (e.invocation_id == "inv_in" && e.seq == 0).then_some(inside)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // The newest picture only, masked as its frame was.
+        let [newest] = pictures.as_slice() else {
+            return Err(format!("expected one inside picture, got {pictures:?}").into());
+        };
+        assert_eq!(
+            (newest.active_subagents, newest.processes_kept),
+            (2, Some(1))
+        );
+        let action = newest
+            .working
+            .first()
+            .and_then(|w| w.last_action.as_deref());
+        assert!(
+            action.is_some_and(|a| a.starts_with("Bash echo") && !a.contains("CatchUpKey")),
+            "{action:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn round_events_keep_their_kinds_and_come_back_as_written()
     -> Result<(), Box<dyn std::error::Error>> {
         use flow_contracts::{Actor, RoundEnding, StopWhen};
@@ -1323,6 +1513,17 @@ mod tests {
                     finding: "failed".to_owned(),
                 },
                 "session.card_became_regression",
+            ),
+            (
+                SessionEvent::ChangeSetRecorded {
+                    change_set_id: flow_contracts::ChangeSetId::new("chs_1"),
+                    turn_id: TurnId::new("trn_build"),
+                    folder_id: "fld_1".to_owned(),
+                    files: 1,
+                    insertions: 2,
+                    deletions: 0,
+                },
+                "session.change_set_recorded",
             ),
         ];
         for (event, want) in cases {

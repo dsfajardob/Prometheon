@@ -40,9 +40,11 @@ pub mod flow_context;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
+pub mod flow_tree_bundle;
 pub mod flow_validation;
 pub mod folder_rules;
 pub mod git_identity;
+pub mod handover;
 pub mod invocation_rules;
 pub mod lab_scoring;
 pub mod library_inject;
@@ -75,6 +77,7 @@ pub mod session_summary;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod sub_runs;
+pub mod subflow_validation;
 pub mod template_instantiate;
 pub mod test_results;
 pub mod timeline;
@@ -168,7 +171,13 @@ pub use flow_portability::{
     collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
     quarantine_imported_flow, quarantine_imported_graph,
 };
-pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
+pub use flow_tree_bundle::{
+    BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,
+    plan_bundled_flow_import,
+};
+pub use flow_validation::{
+    ValidationContext, validate_flow_diagnostics, validate_step_diagnostics,
+};
 pub use folder_rules::{
     EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
     PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
@@ -201,7 +210,9 @@ pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
-pub use overrides::resolve_agent_settings;
+pub use overrides::{
+    ProjectAgentChanges, RunAgentChanges, node_agent_layers, resolve_agent_settings,
+};
 pub use plugin_enablement::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,
     resolve_effective_plugins,

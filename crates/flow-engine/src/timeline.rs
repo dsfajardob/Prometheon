@@ -230,7 +230,11 @@ pub fn project_turn_line(
                 | SessionEvent::ProposalMade { .. }
                 | SessionEvent::ProposalSettled { .. }
                 | SessionEvent::ChatMessage { .. }
-                | SessionEvent::OldTextsCleaned { .. },
+                | SessionEvent::OldTextsCleaned { .. }
+                | SessionEvent::ChangeSetRecorded { .. }
+                | SessionEvent::ChildSessionStarted { .. }
+                | SessionEvent::ChildSessionEnded { .. }
+                | SessionEvent::HandoverMade { .. },
             ) => {}
         }
     }
@@ -493,7 +497,11 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 | SessionEvent::ProposalMade { .. }
                 | SessionEvent::ProposalSettled { .. }
                 | SessionEvent::ChatMessage { .. }
-                | SessionEvent::OldTextsCleaned { .. } => {}
+                | SessionEvent::OldTextsCleaned { .. }
+                | SessionEvent::ChangeSetRecorded { .. }
+                | SessionEvent::ChildSessionStarted { .. }
+                | SessionEvent::ChildSessionEnded { .. }
+                | SessionEvent::HandoverMade { .. } => {}
             },
         }
     }

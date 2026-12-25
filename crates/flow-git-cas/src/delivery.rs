@@ -23,10 +23,10 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::delivery::card_branch_prefix_of_session_branch;
 use flow_contracts::{
-    APP_BRANCH_PREFIX, CardWorktree, CommitAuthorMode, ContractError, ContractResult,
-    DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading, GitSnapshot,
-    MergeCardRequest, MergeOutcome, SessionBranch, SessionId, TakeBackOutcome, TakeBackPreview,
-    TakeBackRequest, WorktreeDriver, session_branch_name,
+    APP_BRANCH_PREFIX, CardWorktree, ChangeSetCommit, CommitAuthorMode, ContractError,
+    ContractResult, DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary,
+    GitIdentityReading, GitSnapshot, MergeCardRequest, MergeOutcome, SessionBranch, SessionId,
+    TakeBackOutcome, TakeBackPreview, TakeBackRequest, WorktreeDriver, session_branch_name,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -246,6 +246,23 @@ impl GitDeliveryDriver {
         }))
     }
 
+    /// Whether a delivery that moved a target branch from `previous` to `delivered` brought
+    /// `commit` (the head a change set put on the session branch): `delivered` holds it and
+    /// `previous` did not. Each must be a full commit id. Reads only, as [`read_only_git`].
+    ///
+    /// # Errors
+    /// An id that is not a full commit id, or Git failing.
+    pub async fn brought_commit(
+        &self,
+        repo: &Path,
+        commit: &str,
+        previous: &str,
+        delivered: &str,
+    ) -> ContractResult<bool> {
+        require_commit_ids(repo, &[commit, previous, delivered]).await?;
+        Ok(holds(repo, delivered, commit).await? && !holds(repo, previous, commit).await?)
+    }
+
     /// The head of each app branch whose name starts with `card_prefix` (a session's
     /// `prometheon/card-<8hex>-`) and of each of `branches` that exists, by short name, from
     /// one `git for-each-ref`. Reads only.
@@ -301,6 +318,66 @@ impl GitDeliveryDriver {
         let args = ["rev-list", "--count", card_head, "--not"].into_iter();
         let count = git(repo, args.chain(not.iter().map(String::as_str))).await?;
         (count.trim().parse::<u32>()).map_err(|e| ContractError::Git(e.to_string()))
+    }
+
+    /// The commits after `base` up to `head` (`base..head`), newest first, at most `max` of
+    /// them, and how many there are in all. A subject and an author's name are text as Git has
+    /// them (one line, cut at [`COMMIT_TEXT_COLUMNS`] columns): the caller masks and cuts them.
+    /// Both must be full commit ids. Reads only, as [`read_only_git`].
+    ///
+    /// # Errors
+    /// An id that is not a full commit id; Git failing, taking too long or printing more than
+    /// [`COMMIT_READ_BYTES`] for a commit.
+    pub async fn commits_between(
+        &self,
+        repo: &Path,
+        base: &str,
+        head: &str,
+        max: usize,
+    ) -> ContractResult<(Vec<ChangeSetCommit>, u32)> {
+        require_commit_ids(repo, &[base, head]).await?;
+        let range = format!("{base}..{head}");
+        let count = ["rev-list", "--count", "--end-of-options", &range, "--"];
+        let count = String::from_utf8_lossy(&read_only_git(repo, &count, 64).await?).into_owned();
+        let count = (count.trim().parse::<u32>()).map_err(|e| ContractError::Git(e.to_string()))?;
+        let shown = max.min(usize::try_from(count).unwrap_or(usize::MAX));
+        if shown == 0 {
+            return Ok((Vec::new(), count));
+        }
+        let text = format!("%<({COMMIT_TEXT_COLUMNS},trunc)");
+        let format = format!("--format=%H%x00%ct%x00{text}%an%x00{text}%s");
+        let limit = format!("--max-count={shown}");
+        let log = [
+            "log",
+            "--no-color",
+            "--no-use-mailmap",
+            "--encoding=UTF-8",
+            "-z",
+            &limit,
+            &format,
+            "--end-of-options",
+            &range,
+            "--",
+        ];
+        let log = read_only_git(repo, &log, shown.saturating_mul(COMMIT_READ_BYTES)).await?;
+        let log = String::from_utf8_lossy(&log);
+        let malformed = || ContractError::Git("git log answered in an unexpected form".to_owned());
+        let fields: Vec<&str> = log.strip_suffix('\0').unwrap_or(&log).split('\0').collect();
+        // Every field is a field: Git keeps no NUL in a message or a name, and `%s` is one line.
+        let commits = fields.chunks(4).map(|commit| match commit {
+            [sha, time, author, subject] if is_full_hex(sha) => Ok(ChangeSetCommit {
+                sha: (*sha).to_owned(),
+                // `%<(n,trunc)` pads with spaces; neither field ends with one of its own.
+                subject: subject.trim_end_matches(' ').to_owned(),
+                author: author.trim_end_matches(' ').to_owned(),
+                committed_at_utc_ms: time
+                    .parse::<i64>()
+                    .map_err(|_| malformed())?
+                    .saturating_mul(1000),
+            }),
+            _ => Err(malformed()),
+        });
+        Ok((commits.collect::<ContractResult<Vec<_>>>()?, count))
     }
 
     /// The head of the app branch `card_branch` and how many of its commits none of the
@@ -935,9 +1012,133 @@ pub(crate) async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<
     })
 }
 
+/// `commit` when it is the full lowercase id of a commit in `repo` (`<id>^{commit}` is itself),
+/// else a sentence: never a branch, a symbolic ref, a short id, a tag or an option.
+async fn commit_in(repo: &Path, commit: &str) -> ContractResult<String> {
+    let full_id = matches!(commit.len(), 40 | 64)
+        && commit
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !full_id {
+        return Err(ContractError::InvalidInput(
+            "a session inside starts at the full id of a commit, not at a branch or a name"
+                .to_owned(),
+        ));
+    }
+    let spec = format!("{commit}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
+    let found = git_bytes_capped(repo, args, &[], 128).await?;
+    match found {
+        Some(out)
+            if out.code == Some(0) && String::from_utf8_lossy(&out.stdout).trim() == commit =>
+        {
+            Ok(commit.to_owned())
+        }
+        Some(_) | None => Err(ContractError::InvalidInput(format!(
+            "commit {commit} is not in this repository"
+        ))),
+    }
+}
+
 async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bool> {
     let out = git_raw(repo, ["merge-base", "--is-ancestor", ancestor, of]).await?;
     Ok(out.code == Some(0))
+}
+
+/// The columns of a commit's subject or author's name [`GitDeliveryDriver::commits_between`]
+/// reads: far more than a record keeps, so a secret near the start is masked whole before it is
+/// cut.
+const COMMIT_TEXT_COLUMNS: usize = 1_000;
+
+/// The most bytes [`GitDeliveryDriver::commits_between`] reads for one commit.
+const COMMIT_READ_BYTES: usize = 16 * 1024;
+
+fn is_full_hex(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A git that only reads objects of `repo`, the way [`crate::diff`] runs its gits:
+/// `core.fsmonitor` off, no config from the daemon's environment, no replaced objects, no
+/// signature checked, no remote reachable (a missing object is never fetched), at most `cap`
+/// bytes of output. A non-zero exit is an answer for the caller to read.
+async fn read_only_raw(repo: &Path, args: &[&str], cap: usize) -> ContractResult<GitBytes> {
+    let lead = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "log.showSignature=false",
+    ];
+    let env = [
+        ("GIT_CONFIG_PARAMETERS", None),
+        ("GIT_CONFIG_COUNT", None),
+        ("GIT_NO_LAZY_FETCH", Some(OsStr::new("1"))),
+        ("GIT_NO_REPLACE_OBJECTS", Some(OsStr::new("1"))),
+        ("GIT_ALLOW_PROTOCOL", Some(OsStr::new("none"))),
+    ];
+    let all = [&lead[..], args].concat();
+    let what = args.first().copied().unwrap_or_default();
+    (git_bytes_capped(repo, &all, &env, cap).await?)
+        .ok_or_else(|| ContractError::Git(format!("git {what} printed more than {cap} bytes")))
+}
+
+/// [`read_only_raw`] that answers its output when git exits 0, an error otherwise.
+async fn read_only_git(repo: &Path, args: &[&str], cap: usize) -> ContractResult<Vec<u8>> {
+    let out = read_only_raw(repo, args, cap).await?;
+    if out.code == Some(0) {
+        return Ok(out.stdout);
+    }
+    let what = args.first().copied().unwrap_or_default();
+    Err(ContractError::Git(format!(
+        "git {what} in '{}' failed (status {:?}): {}",
+        repo.display(),
+        out.code,
+        out.stderr
+    )))
+}
+
+/// Refuses unless each of `ids` is a full hexadecimal id (40 or 64 characters) of a commit of
+/// `repo`: a malformed one before Git starts, a tree, blob or tag id like a malformed one.
+async fn require_commit_ids(repo: &Path, ids: &[&str]) -> ContractResult<()> {
+    let refused =
+        || ContractError::InvalidInput("That commit id is not a full commit id.".to_owned());
+    if !ids.iter().all(|id| is_full_hex(id)) {
+        return Err(refused());
+    }
+    let peeled: Vec<String> = ids.iter().map(|id| format!("{id}^{{commit}}")).collect();
+    // `--revs-only`: a name that is not a commit is left out, never looked up as a file.
+    let args = [
+        &["rev-parse", "--revs-only"][..],
+        &peeled.iter().map(String::as_str).collect::<Vec<_>>(),
+    ]
+    .concat();
+    let out = read_only_raw(repo, &args, 1024).await?;
+    let found = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = found.lines().collect();
+    let same = lines.len() == ids.len()
+        && lines
+            .iter()
+            .zip(ids)
+            .all(|(line, id)| line.eq_ignore_ascii_case(id));
+    if out.code == Some(0) && same {
+        return Ok(());
+    }
+    Err(refused())
+}
+
+/// Whether `tip` holds `commit` (it is `tip` or one of its ancestors), read as
+/// [`read_only_raw`]; Git failing is an error, never a no.
+async fn holds(repo: &Path, tip: &str, commit: &str) -> ContractResult<bool> {
+    let args = ["merge-base", "--is-ancestor", commit, tip];
+    let out = read_only_raw(repo, &args, 1024).await?;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        code => Err(ContractError::Git(format!(
+            "git merge-base in '{}' failed (status {code:?}): {}",
+            repo.display(),
+            out.stderr
+        ))),
+    }
 }
 
 /// The NUL-separated paths git printed with `-z`.
@@ -1376,6 +1577,43 @@ impl DeliveryDriver for GitDeliveryDriver {
             head_commit,
             base_branch,
         })
+    }
+
+    /// A child session has no branch of the user to start from or deliver to: `base_branch` is
+    /// empty, which `deliver` and `bring_target_in` refuse as a branch name.
+    async fn ensure_session_branch_at(
+        &self,
+        repo: &Path,
+        session_id: &SessionId,
+        base_commit: &str,
+        known: Option<&str>,
+    ) -> ContractResult<SessionBranch> {
+        let name = session_branch_name(session_id);
+        let full = validate_branch_ref(&name)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+
+        let base = commit_in(repo, base_commit).await?;
+        refuse_symbolic(repo, &full).await?;
+        let branch = |head_commit: String| SessionBranch {
+            name: name.clone(),
+            head_commit,
+            base_branch: String::new(),
+        };
+        if let Some(head_commit) = ref_head(repo, &full).await? {
+            // Its folder binding names it, or a start that stopped before writing the binding
+            // made it and it holds nothing yet.
+            if known.map(str::trim) == Some(name.as_str()) || head_commit == base {
+                return Ok(branch(head_commit));
+            }
+            return Err(ContractError::InvalidInput(format!(
+                "branch {name} already exists at another commit and is not this session's; \
+                 delete it to start again"
+            )));
+        }
+        // An empty old value makes Git refuse when the branch appeared meanwhile.
+        git(repo, ["update-ref", "--no-deref", &full, &base, ""]).await?;
+        Ok(branch(base))
     }
 
     async fn card_worktree(

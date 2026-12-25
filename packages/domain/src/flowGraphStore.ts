@@ -21,6 +21,7 @@ import type {
   FlowGraph,
   FlowGraphUiMeta,
   FlowId,
+  FlowInterfaceDef,
   FlowNode,
   FlowNodeTurnTask,
   FlowRepeat,
@@ -45,7 +46,7 @@ import type {
   ValidationDiagnostic,
   ValidationError,
 } from '@prometheon/contracts';
-import type { FlowApiClient } from './apiClient';
+import type { FlowApiClient, SubFlowFields } from './apiClient';
 import {
   deriveDefaultStepOutputName,
   turnRoundFlowEngine,
@@ -110,7 +111,12 @@ export interface FlowStepPatch {
   readonly wait_for_me?: boolean | null | undefined;
   /** How much the step takes of each value in its reach; empty or `null` means all of each. */
   readonly inputs?: readonly StepInputDef[] | null | undefined;
+  /** Whether a flow step may sit in this step; only `false` is kept, `true` or `null` removes the key (yes). */
+  readonly allow_subflow?: boolean | null | undefined;
 }
+
+/** What one change of a flow step node sets; a field left out keeps its value. */
+export type SubFlowNodePatch = Partial<SubFlowFields> & { readonly label?: string };
 
 /** What one Save of the flow's session defaults changes: a field left out keeps its value, `null` removes its key. */
 export interface FlowSessionDefaultsPatch {
@@ -255,6 +261,8 @@ export interface FlowGraphStoreState {
   readonly setSessionDefaults: (patch: FlowSessionDefaultsPatch) => void;
   /** Sets how the flow repeats (`ui_meta.repeat`); `null`, or once with nothing else set, removes it. Undo puts it back. */
   readonly setFlowRepeat: (repeat: FlowRepeat | null) => void;
+  /** Sets what the flow takes and returns (`ui_meta.interface`); `null`, or one with neither, removes it. Undo puts it back. */
+  readonly setFlowInterface: (def: FlowInterfaceDef | null) => void;
   /** Adds a step at the end; a name the rule refuses or another step has gives the next free "n Step n". */
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   /** Renames a step, never its id; a refused name changes nothing and its sentence is returned. */
@@ -286,6 +294,10 @@ export interface FlowGraphStoreState {
     agent?: AgentProfile,
   ) => FlowNode | null;
   readonly addNode: (node: FlowNode) => void;
+  /** Adds a flow step that runs `flow` (returning Any) in step `turnId`, as one undo step. */
+  readonly addSubFlowNode: (flow: { readonly flow_id: FlowId; readonly name: string }, position: NodePosition, turnId?: StepId | null) => FlowNode;
+  /** Changes a flow step node as one undo step; another flow drops the pinned version unless the patch names one. */
+  readonly updateSubFlowNode: (nodeId: NodeId, patch: SubFlowNodePatch) => void;
   readonly updateNode: (updated: FlowNode) => void;
   readonly setNodeEnabled: (nodeId: NodeId, enabled: boolean) => void;
   readonly setNodeStopsYolo: (nodeId: NodeId, stops: boolean) => void;
@@ -349,6 +361,16 @@ export interface FlowGraphStoreState {
   readonly setValidationResponse: (response: ValidateFlowResponse) => void;
   readonly syncDraftValidation: (client: Pick<FlowApiClient, 'validateFlowDraft'>, flowIdOverride?: FlowId, graphSnapshot?: FlowGraph) => Promise<ValidateFlowResponse | null>;
   readonly selectNode: (nodeId: NodeId | null) => void;
+  /**
+   * The flow frames the person opened (`true`) or folded (`false`), per flow, kept across loads: the
+   * `openFrames` of `composeExpandedPipeline`.
+   */
+  readonly frameFoldsByFlowId: Readonly<Record<FlowId, Readonly<Record<string, boolean>>>>;
+  /** The frame the canvas puts at full strength, or `null` for the whole flow; a load clears it. */
+  readonly focusedFrameId: string | null;
+  /** Opens or folds frames of the loaded flow: one for its chevron, every frame for Open all and Fold all. */
+  readonly setFramesOpen: (frameIds: readonly string[], open: boolean) => void;
+  readonly focusFrame: (frameId: string | null) => void;
   readonly clearConnectionError: () => void;
   readonly toFlowGraph: () => FlowGraph;
 }
@@ -791,6 +813,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     isDirty: false,
     loadedRevision: null,
     revisionsByFlowId: {},
+    frameFoldsByFlowId: {},
+    focusedFrameId: null,
     undoStack: [],
     redoStack: [],
 
@@ -825,6 +849,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isDirty: false,
         revisionsByFlowId: nextRevisions,
         loadedRevision: nextRevisions[graph.id] ?? null,
+        focusedFrameId: null,
         undoStack: [],
         redoStack: [],
       });
@@ -868,6 +893,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const nextMeta: FlowGraphUiMeta = repeat === null || repeatSaysNothing(repeat)
         ? rest
         : { ...rest, repeat: { ...repeat, mode: { ...repeat.mode }, ...(repeat.rules != null ? { rules: repeat.rules.map((rule) => ({ ...rule })) } : {}) } };
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
+    setFlowInterface(def: FlowInterfaceDef | null): void {
+      const state = get();
+      const snapshot = buildFlowGraph(state);
+      const base: FlowGraphUiMeta = cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null };
+      const { interface: _old, ...rest } = base;
+      const [takes, returns] = [def?.takes ?? [], def?.returns ?? []];
+      const nextMeta: FlowGraphUiMeta = takes.length === 0 && returns.length === 0
+        ? rest
+        : { ...rest, interface: { takes: takes.map((t) => ({ ...t })), returns: returns.map((r) => ({ ...r })) } };
       set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
     },
 
@@ -1029,6 +1066,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           patch.step_mode !== undefined
             ? patch.step_mode
             : (existing.step_mode ?? null);
+        const nextAllowSubflow = patch.allow_subflow !== undefined ? (patch.allow_subflow === false ? false : null) : (existing.allow_subflow ?? null);
 
         if (
           nextWait === (existing.wait_for_me ?? null) &&
@@ -1042,6 +1080,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             patch.conversations_allowed === (existing.conversations_allowed ?? null)) &&
           sameStepGate(nextGate, existing.gate) &&
           nextStepMode === (existing.step_mode ?? null) &&
+          (nextAllowSubflow === false) === (existing.allow_subflow === false) &&
           (patch.question_policy === undefined || patch.question_policy === (existing.question_policy ?? null))
         ) {
           return state;
@@ -1068,6 +1107,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   ...(patch.step_mode !== undefined
                     ? { step_mode: nextStepMode }
                     : {}),
+                  ...(patch.allow_subflow !== undefined ? { allow_subflow: nextAllowSubflow } : {}),
                 }, patch.question_policy)
               : turn,
           ),
@@ -1593,7 +1633,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       } else if ('LoopController' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.LOOP_EXIT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_FEEDBACK;
-      } else if ('Agent' in sourceNode.kind || 'Code' in sourceNode.kind || 'Harness' in sourceNode.kind) {
+      } else if ('Agent' in sourceNode.kind || 'Code' in sourceNode.kind || 'Harness' in sourceNode.kind || 'SubFlow' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.HARNESS_OUT_TEXT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
       } else if ('Router' in sourceNode.kind) {
@@ -1697,6 +1737,40 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
         };
+      });
+    },
+
+    addSubFlowNode(flow: { readonly flow_id: FlowId; readonly name: string }, position: NodePosition, turnId?: StepId | null): FlowNode {
+      const state = get();
+      const kind: NodeKind = { SubFlow: { flow_id: flow.flow_id, output_kind: 'Any' } };
+      const ports = createDefaultPortsForKind(kind);
+      const node: FlowNode = {
+        id: generateUniqueNodeId(state.nodes, 'flow-step'),
+        label: trimStepText(flow.name) || flow.flow_id,
+        position: { x: snapToGrid(position.x), y: snapToGrid(position.y) },
+        kind,
+        inputs: ports.inputs,
+        outputs: ports.outputs,
+        ui_meta: { turn_id: turnId ?? null, round_id: state.flowUiMeta?.active_round_id ?? null, parent_loop_id: null },
+      };
+      set(commitNodeGraphMutation(state, [...state.nodes, node], buildFlowGraph(state), node.id));
+      return node;
+    },
+
+    updateSubFlowNode(nodeId: NodeId, patch: SubFlowNodePatch): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (target === undefined || !('SubFlow' in target.kind)) return state;
+        const { label, ...fields } = patch;
+        const own = target.kind.SubFlow;
+        const otherFlow = fields.flow_id !== undefined && fields.flow_id !== own.flow_id && fields.pinned_version === undefined;
+        const next: FlowNode = {
+          ...target,
+          label: label ?? target.label,
+          kind: { SubFlow: { ...own, ...fields, ...(otherFlow ? { pinned_version: null } : {}) } },
+        };
+        if (JSON.stringify(next) === JSON.stringify(target)) return state;
+        return commitNodeGraphMutation(state, state.nodes.map((node) => (node.id === nodeId ? next : node)), buildFlowGraph(state));
       });
     },
 
@@ -3204,6 +3278,19 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
     selectNode(nodeId: NodeId | null): void {
       set({ selectedNodeId: nodeId });
+    },
+
+    setFramesOpen(frameIds: readonly string[], open: boolean): void {
+      set((state) => ({
+        frameFoldsByFlowId: {
+          ...state.frameFoldsByFlowId,
+          [state.flowId]: { ...state.frameFoldsByFlowId[state.flowId], ...Object.fromEntries(frameIds.map((id) => [id, open])) },
+        },
+      }));
+    },
+
+    focusFrame(frameId: string | null): void {
+      set({ focusedFrameId: frameId });
     },
 
     clearConnectionError(): void {

@@ -1403,6 +1403,11 @@ pub struct SessionMeasureRecord {
     pub value: f64,
     #[specta(type = specta_typescript::Number)]
     pub ended_at_utc_ms: i64,
+    /// The top session of the tree this session ran inside; `None` for a top session. A session
+    /// inside counts as no session: its tokens, time and cost add into the totals, kept under
+    /// its own flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
 }
 
 /// How long one time bucket of the Dashboard is.

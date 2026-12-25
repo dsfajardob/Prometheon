@@ -91,6 +91,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Loop';
     case 'Router':
       return 'Router';
+    case 'SubFlow':
+      return 'Flow';
     default:
       return tag satisfies never;
   }

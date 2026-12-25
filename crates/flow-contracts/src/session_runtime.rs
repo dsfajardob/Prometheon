@@ -17,10 +17,10 @@ use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
-    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle,
-    CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection, EffortId, FlowId,
-    FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
-    InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
+    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ChangeSetId,
+    ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection,
+    EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId,
+    InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
     OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
     RoundEnding, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StopWhen,
     StructuredCardDraft, TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
@@ -1298,6 +1298,17 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<Box<crate::questions::UserQuestion>>,
     },
+    /// A step without a card moved the session branch of a folder: its change set is kept in
+    /// the workspace store, its diff beside it. The counts are those of the change set's
+    /// summary.
+    ChangeSetRecorded {
+        change_set_id: ChangeSetId,
+        turn_id: TurnId,
+        folder_id: String,
+        files: u32,
+        insertions: u32,
+        deletions: u32,
+    },
     DeliveryStarted {
         delivery_id: DeliveryId,
         /// The linked folder being delivered to (`LinkedFolder::id`).
@@ -1673,6 +1684,31 @@ pub enum SessionEvent {
         /// The sub-agent as it ended, without prompt and result.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sub_run: Option<Box<crate::inside::SubRunRecord>>,
+    },
+    /// A flow step of this session started its child session, or found the one of its work
+    /// (`Session.child_of` links them). Logged in the parent.
+    ChildSessionStarted {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        /// The text of the flow step's `RunKey`.
+        run_key: String,
+        attempt: NonZeroU32,
+    },
+    /// The child session of a flow step ended; logged in the parent.
+    ChildSessionEnded {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: SessionStatus,
+        /// Why it stopped or failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// The child session of a flow step handed its work over ([`crate::HandoverRecord`]);
+    /// logged in the parent, in the transaction that stores the record.
+    HandoverMade {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: crate::ChildHandoverStatus,
     },
     /// A process that ran below the invocation's CLI was still alive when the run ended.
     ProcessLeftRunning {

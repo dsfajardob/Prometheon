@@ -103,6 +103,11 @@ describe('the nodes a step ends in (twin of step_last_nodes)', () => {
     const nodes = [agent('a'), router('r'), agent('b'), agent('c'), agent('x', 'other')];
     expect(last(nodes, [edge('a', 'r'), edge('r', 'b'), edge('r', 'c'), edge('c', 'x')])).toEqual(['b', 'c']);
   });
+
+  it('ends a step in a flow step after an agent, as a node that returns a value', () => {
+    const sub = node('f', { SubFlow: { flow_id: 'child', output_kind: 'Text' } });
+    expect(last([agent('a'), sub], [edge('a', 'f')])).toEqual(['f']);
+  });
 });
 
 describe('Wait for me (twin of FlowTurnDef::waits_for_me)', () => {

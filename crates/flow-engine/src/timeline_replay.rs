@@ -251,7 +251,11 @@ pub fn project_card_timeline(
             | SessionEvent::ProposalMade { .. }
             | SessionEvent::ProposalSettled { .. }
             | SessionEvent::ChatMessage { .. }
-            | SessionEvent::OldTextsCleaned { .. } => continue,
+            | SessionEvent::OldTextsCleaned { .. }
+            | SessionEvent::ChangeSetRecorded { .. }
+            | SessionEvent::ChildSessionStarted { .. }
+            | SessionEvent::ChildSessionEnded { .. }
+            | SessionEvent::HandoverMade { .. } => continue,
         };
         iterations.entry(iteration).or_default().push(item);
     }

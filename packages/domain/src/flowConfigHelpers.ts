@@ -8,11 +8,13 @@ import type {
   FlowDefaultPinDef,
   FlowEdge,
   FlowGraphUiMeta,
+  FlowInterfaceDef,
   FlowNode,
   FlowNodeTurnTask,
   FlowNodeUiMeta,
   FlowRepeat,
   FlowRouterBindingDef,
+  FlowSubFlowBindingDef,
   FlowTalkLineDef,
   FlowTurnDef,
   FlowValue,
@@ -250,6 +252,42 @@ export function compileRouterBindingToNode(routerDef: FlowRouterBindingDef, empt
   };
 }
 
+/** A flow step's entry in `subflow_nodes`: the fields of its kind and where it sits. */
+export function extractSubFlowBindingDef(node: FlowNode): FlowSubFlowBindingDef {
+  if (!('SubFlow' in node.kind)) throw new Error(`Expected SubFlow node: ${node.id}`);
+  return {
+    node_id: node.id,
+    label: node.label,
+    ...structuredClone(node.kind.SubFlow),
+    turn_id: node.ui_meta?.turn_id ?? null,
+    round_id: node.ui_meta?.round_id ?? null,
+    parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+    position: { ...node.position },
+    enabled: node.ui_meta?.enabled ?? null,
+  };
+}
+
+export function compileSubFlowBindingToNode(def: FlowSubFlowBindingDef, emptyUiMeta: FlowNodeUiMeta): FlowNode {
+  const { node_id: id, label, turn_id, round_id, parent_loop_id, position, enabled, ...fields } = def;
+  const kind: NodeKind = { SubFlow: structuredClone(fields) };
+  const ports = createDefaultPortsForKind(kind);
+  return {
+    id,
+    label,
+    position: { ...position },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+    ui_meta: {
+      ...emptyUiMeta,
+      turn_id: turn_id ?? null,
+      round_id: round_id ?? null,
+      parent_loop_id: parent_loop_id ?? null,
+      enabled: enabled ?? null,
+    },
+  };
+}
+
 export function extractConnectionDef(edge: FlowEdge): FlowConnectionDef {
   const interaction: EdgeInteraction = edge.interaction ?? 'OutputHandoff';
   return {
@@ -307,9 +345,18 @@ function cloneFlowRepeat(repeat: FlowRepeat | null): FlowRepeat | null {
   };
 }
 
+/** A copy of what a flow takes and returns that shares nothing with it. */
+function cloneFlowInterface(def: FlowInterfaceDef | null): FlowInterfaceDef | null {
+  if (def === null) return null;
+  return {
+    ...(def.takes !== undefined ? { takes: def.takes.map((take) => ({ ...take })) } : {}),
+    ...(def.returns !== undefined ? { returns: def.returns.map((value) => ({ ...value })) } : {}),
+  };
+}
+
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface' | 'archived_at_utc_ms'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -325,12 +372,14 @@ export function extractGraphMetaExtras(
     ...(uiMeta?.question_policy !== undefined ? { question_policy: uiMeta.question_policy } : {}),
     ...(uiMeta?.max_questions_per_asking !== undefined ? { max_questions_per_asking: uiMeta.max_questions_per_asking } : {}),
     ...(uiMeta?.repeat !== undefined ? { repeat: cloneFlowRepeat(uiMeta.repeat) } : {}),
+    ...(uiMeta?.interface !== undefined ? { interface: cloneFlowInterface(uiMeta.interface) } : {}),
+    ...(uiMeta?.archived_at_utc_ms !== undefined ? { archived_at_utc_ms: uiMeta.archived_at_utc_ms } : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id' | 'question_policy' | 'max_questions_per_asking' | 'repeat' | 'interface' | 'archived_at_utc_ms'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -346,5 +395,7 @@ export function compileConfigMetaExtras(
     ...(config.question_policy !== undefined ? { question_policy: config.question_policy } : {}),
     ...(config.max_questions_per_asking !== undefined ? { max_questions_per_asking: config.max_questions_per_asking } : {}),
     ...(config.repeat !== undefined ? { repeat: cloneFlowRepeat(config.repeat) } : {}),
+    ...(config.interface !== undefined ? { interface: cloneFlowInterface(config.interface) } : {}),
+    ...(config.archived_at_utc_ms !== undefined ? { archived_at_utc_ms: config.archived_at_utc_ms } : {}),
   };
 }

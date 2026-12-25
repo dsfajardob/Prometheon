@@ -11,6 +11,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
+import { PROCESS_KIND_WORDS, SUB_RUN_STATE_WORDS } from '@prometheon/domain';
+import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Archive, Copy, Download, FileText, Share2, X } from 'lucide-react';
 import {
@@ -45,6 +47,7 @@ import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
+import { ChildFlowsPanel, useNestedSummaryFold } from './ChildFlowsPanel';
 import { ShareableReportModal } from './ShareableReportModal';
 
 const STRINGS = {
@@ -272,6 +275,18 @@ function FactList(props: { readonly title: string; readonly testId: string; read
   );
 }
 
+/** "Agent > reader > checker: Done" and "Agent > server (vite): Left running", as the report says them. */
+function insideLines(runs: readonly SummaryRunInside[]): { readonly key: string; readonly text: string }[] {
+  return runs.flatMap((run) => [
+    ...run.sub_agents.map((s, i) => ({ key: `${run.invocation_id}-s${String(i)}`, text: `${run.agent_name} > ${s.path.join(' > ')}: ${SUB_RUN_STATE_WORDS[s.state]}` })),
+    ...run.left_running.map((p, i) => {
+      const kind = PROCESS_KIND_WORDS[p.kind];
+      const named = p.program.length === 0 || p.program === kind ? kind : `${kind} (${p.program})`;
+      return { key: `${run.invocation_id}-p${String(i)}`, text: `${run.agent_name} > ${named}: Left running` };
+    }),
+  ]);
+}
+
 /** The facts the daemon computed from the stored records, in its fixed order. */
 function ServerFacts(props: { readonly report: SessionSummaryReport; readonly contentUrl: ((id: string) => string) | null }): ReactElement {
   const { report, contentUrl } = props;
@@ -407,8 +422,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback(notice);
   };
 
-  // The daemon's Markdown is sanitized; the local one is only for a view with no daemon.
-  const summaryMarkdown = (): string => server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra);
+  // The daemon's Markdown is sanitized; the local one is only for a view with no daemon. The
+  // sessions inside are folded in under their parents.
+  const foldInside = useNestedSummaryFold(session);
+  const summaryMarkdown = (): string => foldInside(server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra));
 
   const handleSaveAsFile = (): void => {
     const markdown = summaryMarkdown();
@@ -662,7 +679,9 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         )}
       </section>
 
+      <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
+      <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
 
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">

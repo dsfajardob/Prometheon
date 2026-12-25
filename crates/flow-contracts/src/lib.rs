@@ -9,7 +9,9 @@ pub mod agent_cards;
 pub mod attention;
 pub mod builder;
 pub mod catalog;
+pub mod change_sets;
 pub mod chat;
+pub mod child_sessions;
 pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
@@ -17,6 +19,8 @@ pub mod environment;
 pub mod export;
 mod flow_context;
 pub mod flow_schema;
+pub mod flow_tree;
+pub mod handovers;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
@@ -58,12 +62,14 @@ pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice, SubAgentTokenAccounting,
 };
+pub use change_sets::*;
 pub use chat::{
     CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
     ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
     ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
     DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
 };
+pub use child_sessions::*;
 pub use coordinator::{
     AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
     CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
@@ -96,6 +102,8 @@ pub use flow_schema::{
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
     TalkDirection, TalkLineStepOverride,
 };
+pub use flow_tree::*;
+pub use handovers::*;
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
@@ -213,12 +221,13 @@ pub use sessions_turns::{
     SessionTurn, SettingDifference, ShareableReportPart, ShareableReportPreview,
     ShareableReportRequest, ShareableReportSection, SpecCheckAttempt, StructuredCardDraft,
     SummaryAgentUsage, SummaryCardLine, SummaryChanges, SummaryDelivery, SummaryDisagreement,
-    SummaryFallback, SummaryImage, SummaryObjection, SummaryOutputLine, SummarySendBack,
-    SyncTurnCardsRequest, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
-    TestRunReport, TestRunnerFormat, TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark,
-    TimelineMarkKind, TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
-    TurnId, TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    SummaryFallback, SummaryImage, SummaryLeftRunningProcess, SummaryObjection, SummaryOutputLine,
+    SummaryRunInside, SummarySendBack, SummarySubAgentLine, SyncTurnCardsRequest, TestCaseEntry,
+    TestCaseState, TestIterationDelta, TestResultsResponse, TestRunReport, TestRunnerFormat,
+    TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
+    TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
@@ -647,6 +656,32 @@ pub enum NodeKind {
         #[serde(default)]
         routes: Vec<RouterBranchRule>,
     },
+    /// A step node that runs another flow as a child session and returns what it returned
+    /// (`child_sessions`). Not runnable until its executor is registered.
+    SubFlow {
+        flow_id: FlowId,
+        /// The saved version of `flow_id` to run; `None` means the version at the top
+        /// session's start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_version: Option<NonZeroU32>,
+        output_kind: OutputKind,
+        /// What the child is asked; its `{...}` places are names of the flow context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        given_bindings: Option<Vec<SubFlowGiven>>,
+        /// The parent's folders the child may use; `None` means all of them, as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_access: Option<Vec<SubFlowFolderAccess>>,
+        /// `None` means `SubFlowYolo::AsSession`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        yolo: Option<SubFlowYolo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<session_runtime::SessionGuardLimits>,
+        /// In a per-card step: leave out the child's spec step when the card is a spec.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_spec_if_card_is_spec: Option<bool>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1024,6 +1059,13 @@ pub struct FlowGraphUiMeta {
     /// editor saves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes and returns (`FlowConfigFile::interface`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1252,6 +1294,9 @@ pub struct FlowConfigFile {
     pub routers: Option<Vec<FlowRouterBindingDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_nodes: Option<Vec<FlowCodeBindingDef>>,
+    /// Step nodes that run another flow (`NodeKind::SubFlow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_nodes: Option<Vec<FlowSubFlowBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
     #[serde(
         default,
@@ -1293,6 +1338,15 @@ pub struct FlowConfigFile {
     /// How a session of this flow repeats its steps; missing means once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes (`given.<name>`) and returns to a flow step that runs it; missing
+    /// means it takes nothing and returns what its last step's last nodes return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived; missing means it is not. An archived flow is left out of
+    /// lists to start from, and the flow steps that run it keep running it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -1601,6 +1655,10 @@ pub struct FlowSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub last_run_at_utc_ms: Option<u64>,
+    /// `FlowConfigFile::archived_at_utc_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1929,7 +1987,10 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 }],
             )
         }
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. } => (
+        NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::SubFlow { .. } => (
             vec![
                 PortSpec {
                     id: PortId::from(ports::HARNESS_IN_WORKSPACE),
@@ -2249,6 +2310,8 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2439,6 +2502,7 @@ mod tests {
             settings: None,
             sort_index: Some(10),
             code_nodes: None,
+            subflow_nodes: None,
         };
 
         let json = serde_json::to_string_pretty(&config)?;

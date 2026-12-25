@@ -137,7 +137,8 @@ impl BreakpointPlan {
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => String::new(),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => String::new(),
         };
         let contract = self.output_contracts.get(&node.id);
         let expected_output_kind = match (contract, &node.kind) {
@@ -343,7 +344,8 @@ fn static_vars(node: &FlowNode) -> Option<&BTreeMap<String, String>> {
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 

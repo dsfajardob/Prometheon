@@ -3911,6 +3911,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        child_of: None,
         round_team: None,
         first_estimate: None,
         current_estimate: None,

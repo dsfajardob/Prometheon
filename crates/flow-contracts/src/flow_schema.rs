@@ -204,4 +204,8 @@ pub struct FlowOverviewResponse {
     pub loop_node_ids: Vec<NodeId>,
     pub router_node_ids: Vec<NodeId>,
     pub talk_lines: Vec<FlowTalkLineDef>,
+    /// The flow's flow steps and what the flows they run take and return; missing when it has
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_nodes: Option<Vec<crate::FlowOverviewSubFlowSummary>>,
 }

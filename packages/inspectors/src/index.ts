@@ -6,6 +6,7 @@ import type {
 import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 import type { CardDiffViewerProps } from './diff/CardDiffViewer';
 import type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
+import type { HandoverDrawerProps } from './HandoverDrawer';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
@@ -14,6 +15,15 @@ export const codeNodeInspectorPlugin: InspectorPlugin = {
   loadComponent: (): Promise<{
     readonly default: ComponentType<InspectorPanelProps>;
   }> => import('./CodeNodeInspector'),
+};
+
+export const subflowNodeInspectorPlugin: InspectorPlugin = {
+  id: 'prometheon-subflow-node-inspector',
+  label: 'Flow Step Inspector',
+  supports: (node): boolean => 'SubFlow' in node.kind,
+  loadComponent: (): Promise<{
+    readonly default: ComponentType<InspectorPanelProps>;
+  }> => import('./SubFlowNodeInspector'),
 };
 
 export const nodeInspectorPlugin: InspectorPlugin = {
@@ -27,6 +37,7 @@ export const nodeInspectorPlugin: InspectorPlugin = {
 
 export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
   codeNodeInspectorPlugin,
+  subflowNodeInspectorPlugin,
   nodeInspectorPlugin,
 ];
 
@@ -108,3 +119,10 @@ export type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer
 export const loadInvocationInspectorDrawer = (): Promise<{
   readonly default: ComponentType<InvocationInspectorDrawerProps>;
 }> => import('./InvocationInspectorDrawer');
+
+export type { HandoverDrawerProps } from './HandoverDrawer';
+
+/** The handover drawer, loaded only when a flow step's handover opens. */
+export const loadHandoverDrawer = (): Promise<{
+  readonly default: ComponentType<HandoverDrawerProps>;
+}> => import('./HandoverDrawer');

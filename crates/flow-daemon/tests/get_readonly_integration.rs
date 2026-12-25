@@ -536,6 +536,45 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     seed_db
         .insert_trial_run(&started.run_id, &agent.id, "Audit trial")
         .await?;
+    // A child's handover, so the handover GETs read a row (HANDOVER-03C).
+    let handover = flow_contracts::HandoverRecord {
+        child_session_id: flow_contracts::SessionId::new("ses_audit_child"),
+        parent_session_id: session.id.clone(),
+        top_session_id: session.id.clone(),
+        parent_node_id: NodeId::from("sub"),
+        parent_round: 1,
+        parent_iteration: 1,
+        attempt: std::num::NonZeroU32::MIN,
+        flow_id: FlowId::from("flw_get_audit"),
+        status: flow_contracts::ChildHandoverStatus::Completed,
+        reason: None,
+        values: BTreeMap::new(),
+        deliveries: Vec::new(),
+        assets: Vec::new(),
+        deterministic_note: "Done.".to_owned(),
+        open_items: Vec::new(),
+        note_text: None,
+        note_attribution: None,
+        created_at_utc_ms: 1,
+    };
+    assert!(seed_db.insert_handover_with_event(&handover, None).await?);
+    // That child as a session inside the top one, so /tree and /pipeline walk a tree (TREE-01E).
+    let mut child = session.clone();
+    child.id = handover.child_session_id.clone();
+    child.child_of = Some(flow_contracts::ChildSessionLink {
+        parent_session_id: session.id.clone(),
+        top_session_id: session.id.clone(),
+        parent_node_id: NodeId::from("sub"),
+        parent_run_key: "key-audit".to_owned(),
+        attempt: std::num::NonZeroU32::MIN,
+        depth: std::num::NonZeroU32::MIN,
+        session_path: vec![session.id.clone()],
+        start_commits: BTreeMap::new(),
+        card_code: None,
+        paused_with_parent: None,
+        given_values: None,
+    });
+    seed_db.create_session(&child).await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -570,8 +609,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/used-by",
+            "/api/flows/flw_get_audit/used-by".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/export",
             "/api/flows/flw_get_audit/export".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/{id}/export",
+            "/api/flows/flw_get_audit/export?bundle=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/use-counts",
+            "/api/flows/use-counts".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -887,8 +941,38 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/sessions", "/api/sessions".to_owned(), StatusCode::OK),
         (
+            "/api/sessions",
+            "/api/sessions?top=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/tree",
+            format!("/api/sessions/{}/tree", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/pipeline",
+            format!("/api/sessions/{}/pipeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/pipeline",
+            "/api/sessions/ses_audit_child/pipeline".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/handovers",
+            format!("/api/sessions/{}/handovers", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/handover",
+            "/api/sessions/ses_audit_child/handover".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -1021,18 +1105,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/documents", session.id),
             StatusCode::OK,
         ),
-        // An unknown card is answered before Git is read.
+        (
+            "/api/sessions/{id}/change-sets",
+            format!("/api/sessions/{}/change-sets", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/change-sets/{change_set_id}/diff",
+            format!("/api/sessions/{}/change-sets/chs_none/diff", session.id),
+            StatusCode::NOT_FOUND,
+        ),
+        // An unknown card is answered before anything else is read; more lines of a file are a
+        // POST (CHANGES-06).
         (
             "/api/sessions/{id}/cards/{card_id}/diff",
             format!("/api/sessions/{}/cards/crd_none/diff", session.id),
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "/api/sessions/{id}/cards/{card_id}/diff/lines",
-            format!(
-                "/api/sessions/{}/cards/crd_none/diff/lines?path=a&commit=b&start=1",
-                session.id
-            ),
             StatusCode::NOT_FOUND,
         ),
         (
@@ -1062,6 +1149,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/sessions/{id}/turns/{turn_id}/comments",
+            format!("/api/sessions/{}/turns/trn_x/comments?round=1", session.id),
+            StatusCode::OK,
         ),
         (
             "/api/sessions/{id}/ws",

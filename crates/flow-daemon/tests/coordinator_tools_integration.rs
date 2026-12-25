@@ -1335,6 +1335,49 @@ exec node '{fixture}' --provider 'claude' "$@" < "$r.stdin"
         Ok(())
     }
 
+    /// The cards run takes its node's layers as a step run does: the project's change turns
+    /// the CLI's own sub-agents off.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn request_cards_step_takes_the_projects_agent_changes() -> TestResult {
+        let cf = cli_fixture().await?;
+        let f = &cf.f;
+        let placeholder_note = None;
+        let cards_agent =
+            create_agent(f, "Zebra", OutputContract::Cards { placeholder_note }).await?;
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let flow = flow_json(
+            json!([{ "id": "s_cards", "order_index": 1, "title": "Cards", "description": "" }]),
+            json!([{ "node_id": "n_cards", "label": "Cards", "agent_id": cards_agent, "turn_id": "s_cards", "position": at, "enabled": true }]),
+        );
+        attach_session_flow_id(f, flow).await?;
+        let pid = session(f).await?["project_id"].clone();
+        let pid = pid.as_str().ok_or("no project")?.to_owned();
+        let updates = json!({"updates": [{"agent_id": null, "override_patch": {"sub_agents": false},
+            "expected_revision": 0, "replace": false}]});
+        let uri = format!("/api/projects/{pid}/agent-overrides");
+        let (status, body) = send_method(f, Method::PUT, &uri, updates).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let payload = json!([{ "title": "Add health check", "brief": "Expose /healthz" }]);
+        cf.script(&[("FAKE_CLI_RESULT_TEXT", payload.to_string())])?;
+        let t: RunTicket = coordinator(f, &[Kind::RequestCardsStep])?;
+        let asked = tool(f, &t, "request_cards_step", json!({ "request": "health" })).await?;
+        assert!(!asked.1, "{}", asked.0);
+        let started = Instant::now();
+        while session_invocations(f).await?.is_empty() || !cf.rec.join("claude.rec").exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "the cards run never ran"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let rec = std::fs::read_to_string(cf.rec.join("claude.rec"))?;
+        let args: Vec<&str> = rec.lines().filter_map(|l| l.strip_prefix("ARG ")).collect();
+        let tools = args.windows(2).find(|w| w[0] == "--tools").map(|w| w[1]);
+        let tools = tools.ok_or("no --tools")?;
+        assert!(tools.contains("Read") && !tools.contains("Task"), "{rec}");
+        Ok(())
+    }
+
     /// Acceptance 1 & 3: a concurrent `request_cards_step` on the same session is refused so
     /// parallel calls cannot double-create cards, and stopping the session cuts the live CLI
     /// process group immediately, adds no cards, and posts one plain `System` note.

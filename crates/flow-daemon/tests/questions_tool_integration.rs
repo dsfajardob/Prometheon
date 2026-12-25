@@ -979,8 +979,10 @@ fn session_ctx(
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: BTreeSet::new(),
+        given: None,
         node_kinds: BTreeMap::new(),
         key_scope: None,
+        session_flow: None,
     }
 }
 

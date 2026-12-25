@@ -1126,6 +1126,8 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
         }),
     };
 
@@ -1310,6 +1312,8 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         question_policy: None,
         max_questions_per_asking: None,
         repeat: None,
+        interface: None,
+        archived_at_utc_ms: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,
@@ -1398,6 +1402,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             position: NodePosition { x: 280.0, y: 120.0 },
             enabled: Some(true),
         }]),
+        subflow_nodes: None,
         connections: vec![flow_contracts::FlowConnectionDef {
             id: "e1".to_owned(),
             from_node: NodeId::from("start"),

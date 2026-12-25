@@ -4,9 +4,12 @@ import type {
   AgentProfile,
   AssetHandle,
   BreakReason,
+  EntityVersionSummary,
   FlowEdge,
   FlowGraph,
+  FlowId,
   FlowNode,
+  FlowSummary,
   FlowValue,
   GuardWarningEvent,
   HarnessCommandReport,
@@ -14,6 +17,7 @@ import type {
   HarnessDescriptor,
   HarnessDetection,
   InvocationRecord,
+  LinkedFolder,
   LogStream,
   NodeId,
   NodeKind,
@@ -41,7 +45,8 @@ export type NodeKindTag =
   | 'Agent'
   | 'Code'
   | 'LoopController'
-  | 'Router';
+  | 'Router'
+  | 'SubFlow';
 
 export interface PortSchema extends PortSpec {
   readonly description?: string;
@@ -124,6 +129,15 @@ export interface InspectorPanelProps {
   readonly showBrainWriteGrant?: boolean | undefined;
   /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
   readonly showKnowledgeGrant?: boolean | undefined;
+  /** The flows a flow step may run, for its picker; injected by the canvas. */
+  readonly availableFlows?: readonly FlowSummary[] | undefined;
+  /** Reads a flow's saved versions, newest first; null fetches nothing. */
+  readonly loadFlowVersions?:
+    | ((flowId: FlowId) => Promise<readonly EntityVersionSummary[]>)
+    | null
+    | undefined;
+  /** The project's linked folders, for a flow step's folder narrowing. */
+  readonly projectFolders?: readonly LinkedFolder[] | undefined;
 }
 
 export interface InspectorPlugin {
@@ -365,6 +379,9 @@ export function getNodeKindTag(kind: NodeKind): NodeKindTag {
   if ('Router' in kind) {
     return 'Router';
   }
+  if ('SubFlow' in kind) {
+    return 'SubFlow';
+  }
   return kind satisfies never;
 }
 
@@ -452,7 +469,7 @@ export function createDefaultPortsForKind(kind: NodeKind): {
       ],
     };
   }
-  if ('Agent' in kind || 'Code' in kind || 'Harness' in kind) {
+  if ('Agent' in kind || 'Code' in kind || 'Harness' in kind || 'SubFlow' in kind) {
     return {
       inputs: [
         {
@@ -607,6 +624,7 @@ export function createPluginRegistry(
   let codePlugin: NodePlugin | undefined;
   let loopPlugin: NodePlugin | undefined;
   let routerPlugin: NodePlugin | undefined;
+  let subflowPlugin: NodePlugin | undefined;
 
   for (const plugin of nodePlugins) {
     switch (plugin.kind) {
@@ -630,6 +648,9 @@ export function createPluginRegistry(
         break;
       case 'Router':
         routerPlugin = plugin;
+        break;
+      case 'SubFlow':
+        subflowPlugin = plugin;
         break;
       default: {
         const exhaustive: never = plugin.kind;
@@ -659,6 +680,7 @@ export function createPluginRegistry(
     Code: codePlugin ?? agentPlugin,
     LoopController: loopPlugin,
     Router: routerPlugin,
+    SubFlow: subflowPlugin ?? agentPlugin,
   };
 
   const harnessScreens = extensions.harnessScreens ?? [];

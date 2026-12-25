@@ -16,8 +16,12 @@
 //! folders, the values of the daemon's environment (held in memory for one request) and
 //! key-shaped values are removed from every text, an SVG picture's included; web addresses are
 //! defanged so the file asks for nothing from the network.
+//!
+//! Both also name what ran inside each run (INSIDE-06E): its sub-agents as lines of the tree with
+//! their end, and each process it left running that nothing ended, by kind and program name only,
+//! read through `inside_db.rs`. A run with neither, from before tracing too, adds nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::{
     Json, Router,
@@ -28,9 +32,11 @@ use axum::{
 };
 use flow_contracts::{
     ArtifactFilter, ArtifactRecord, ArtifactType, AssetStore as _, CardId, CardReviewEntry,
-    SessionId, SessionReplayResponse, SessionSummaryReport, SessionSummaryResponse,
-    SessionTimelineResponse, ShareableReportPart, ShareableReportPreview, ShareableReportRequest,
-    ShareableReportSection, TimelineSpanKind, now_utc_ms, session_runtime::CardAdvice,
+    InvocationRecord, ProcessKind, Session, SessionId, SessionReplayResponse, SessionSummaryReport,
+    SessionSummaryResponse, SessionTimelineResponse, ShareableReportPart, ShareableReportPreview,
+    ShareableReportRequest, ShareableReportSection, SubRunRecord, SubRunState,
+    SummaryLeftRunningProcess, SummaryRunInside, SummarySubAgentLine, TimelineSpanKind, now_utc_ms,
+    session_runtime::CardAdvice,
 };
 use flow_engine::{
     SummarySources, render_summary_markdown,
@@ -67,6 +73,7 @@ struct Gathered {
     markdown: String,
     documents: Vec<(String, String)>,
     images: Vec<(String, String, Vec<u8>)>,
+    inside: Option<Vec<SummaryRunInside>>,
 }
 
 fn home_dirs() -> Vec<String> {
@@ -159,6 +166,7 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
     ))
     .map_err(DaemonError::from)?;
     let markdown = clean(&render_summary_markdown(&report), &ctx);
+    let inside = gather_inside(&store, &session, &invocations, &ctx).await?;
 
     let mut documents = Vec::new();
     for record in artifacts.iter().filter(|a| is_document(a.artifact_type)) {
@@ -188,7 +196,99 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
         markdown,
         documents,
         images,
+        inside,
     })
+}
+
+/// The sub-agents and the processes left running of each run that had any, read through
+/// `inside_db.rs`, every text redacted. `None` when no run had any.
+async fn gather_inside(
+    store: &WorkspaceStore,
+    session: &Session,
+    invocations: &[InvocationRecord],
+    ctx: &RedactionContext<'_>,
+) -> ApiResult<Option<Vec<SummaryRunInside>>> {
+    let names: BTreeMap<&str, &str> = session
+        .turns
+        .iter()
+        .flat_map(|turn| turn.agents.iter())
+        .filter_map(|a| {
+            a.agent_id
+                .as_ref()
+                .map(|id| (id.0.as_str(), a.agent_name.as_str()))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for run in invocations {
+        let sub_runs = store.db().list_sub_runs(&run.id).await?;
+        let left_running: Vec<SummaryLeftRunningProcess> = (store.db())
+            .list_run_processes(&run.id)
+            .await?
+            .into_iter()
+            .filter(|p| p.left_running && p.ended_by.is_none())
+            .map(|p| SummaryLeftRunningProcess {
+                kind: p.kind,
+                program: clean(&p.command, ctx),
+            })
+            .collect();
+        if sub_runs.is_empty() && left_running.is_empty() {
+            continue;
+        }
+        let agent = names.get(run.agent_id.0.as_str()).copied();
+        out.push(SummaryRunInside {
+            invocation_id: run.id.clone(),
+            agent_name: clean(agent.unwrap_or(&run.agent_id.0), ctx),
+            sub_agents: sub_agent_lines(&sub_runs, ctx),
+            left_running,
+        });
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// Each sub-agent as the names from the top sub-agent down to it (its name, else its kind, else
+/// "Sub-agent"), a parent before its children and siblings by start.
+fn sub_agent_lines(
+    records: &[SubRunRecord],
+    ctx: &RedactionContext<'_>,
+) -> Vec<SummarySubAgentLine> {
+    let by_id: HashMap<&str, &SubRunRecord> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut lines: Vec<(Vec<(i64, &str)>, SummarySubAgentLine)> = records
+        .iter()
+        .map(|record| {
+            let mut chain = vec![record];
+            let mut parent = record.parent_sub_run_id.as_ref();
+            while let Some(id) = parent
+                && chain.len() < 16
+                && let Some(up) = by_id.get(id.as_str())
+            {
+                chain.push(up);
+                parent = up.parent_sub_run_id.as_ref();
+            }
+            chain.reverse();
+            let key = chain
+                .iter()
+                .map(|r| (r.started_at_utc_ms, r.id.as_str()))
+                .collect();
+            let titles = chain.iter().map(|r| {
+                let title = r.name.as_deref().or(r.kind.as_deref());
+                clean(title.unwrap_or("Sub-agent"), ctx)
+            });
+            let path = parent
+                .map(|_| "…".to_owned())
+                .into_iter()
+                .chain(titles)
+                .collect();
+            (
+                key,
+                SummarySubAgentLine {
+                    path,
+                    state: record.state,
+                },
+            )
+        })
+        .collect();
+    lines.sort_by(|a, b| a.0.cmp(&b.0));
+    lines.into_iter().map(|(_, line)| line).collect()
 }
 
 async fn get_summary(
@@ -199,6 +299,7 @@ async fn get_summary(
     Ok(Json(SessionSummaryResponse {
         report: g.report,
         markdown: g.markdown,
+        inside: g.inside,
     }))
 }
 
@@ -268,6 +369,55 @@ fn kind_name(kind: TimelineSpanKind) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+fn state_word(state: SubRunState) -> &'static str {
+    match state {
+        SubRunState::Starting => "Starting",
+        SubRunState::Working => "Working",
+        SubRunState::Done => "Done",
+        SubRunState::Failed => "Failed",
+        SubRunState::StoppedWithRun => "Stopped with its run",
+        SubRunState::EndNotReported => "End not reported",
+    }
+}
+
+fn kind_word(kind: ProcessKind) -> &'static str {
+    match kind {
+        ProcessKind::Cli => "the CLI itself",
+        ProcessKind::ToolServer => "tool server",
+        ProcessKind::Shell => "shell",
+        ProcessKind::Git => "git",
+        ProcessKind::Tests => "tests",
+        ProcessKind::PackageManager => "package manager",
+        ProcessKind::Build => "build",
+        ProcessKind::Server => "server",
+        ProcessKind::Program => "program",
+    }
+}
+
+/// The report's lines of what ran inside the runs ("Agent > reader > checker: Done", "Agent >
+/// server (node): Left running"), from texts `gather` redacted, each escaped.
+fn inside_html(inside: &[SummaryRunInside]) -> String {
+    let lines = inside.iter().flat_map(|run| {
+        let agent = &run.agent_name;
+        let subs = run
+            .sub_agents
+            .iter()
+            .map(move |s| format!("{agent} > {}: {}", s.path.join(" > "), state_word(s.state)));
+        let processes = run.left_running.iter().map(move |p| {
+            let kind = kind_word(p.kind);
+            match p.program.as_str() {
+                name if name.is_empty() || name == kind => {
+                    format!("{agent} > {kind}: Left running")
+                }
+                name => format!("{agent} > {kind} ({name}): Left running"),
+            }
+        });
+        subs.chain(processes)
+    });
+    let items: String = lines.map(|l| format!("<li>{}</li>", esc(&l))).collect();
+    format!("<ul>{items}</ul>")
 }
 
 fn esc(text: &str) -> String {
@@ -342,6 +492,11 @@ fn render_html(
     };
     if keep(ShareableReportPart::Summary) {
         part("Summary", format!("<pre>{}</pre>", esc(&g.markdown)));
+    }
+    if keep(ShareableReportPart::Summary)
+        && let Some(inside) = &g.inside
+    {
+        part("Sub-agents and processes", inside_html(inside));
     }
     if keep(ShareableReportPart::Documents) && !g.documents.is_empty() {
         part(

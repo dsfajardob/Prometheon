@@ -142,7 +142,8 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                         | NodeKind::Agent { .. }
                         | NodeKind::Code { .. }
                         | NodeKind::Harness { .. }
-                        | NodeKind::Router { .. } => false,
+                        | NodeKind::Router { .. }
+                        | NodeKind::SubFlow { .. } => false,
                     };
                     let invalid_feedback_port =
                         target_port.is_some_and(|port| !port.is_loop_feedback);
@@ -234,7 +235,8 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {}
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
 
@@ -270,7 +272,8 @@ pub fn validate_conditions(graph: &FlowGraph) -> Result<(), Vec<(String, Conditi
             | NodeKind::Input { .. }
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
-            | NodeKind::Harness { .. } => Vec::new(),
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. } => Vec::new(),
         };
         found.extend(conditions.into_iter().map(|w| (node.id.to_string(), w)));
     }

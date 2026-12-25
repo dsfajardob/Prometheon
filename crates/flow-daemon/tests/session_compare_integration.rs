@@ -158,8 +158,9 @@ async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult
         "AfterEachRoundIntegration",
     )
     .await?;
-    // A project-wide change no run of a step uses (the run path builds its command from the
-    // agent, the node and the session only) must not show as a difference.
+    // A project-wide model change set between the two launches: every run of the later session
+    // takes it (OVERRIDES-02: agent, node, project for all agents, project for one, session),
+    // so its snapshot records it and the comparison shows it on each agent.
     let all = json!({"updates": [{"agent_id": null, "override_patch": {"model": "other-model"},
         "expected_revision": null, "replace": false}]});
     let uri = format!("/api/projects/{}/agent-overrides", project.id);
@@ -235,11 +236,31 @@ async fn two_sessions_of_a_flow_compare_by_their_launch_settings() -> TestResult
         .collect();
     assert_eq!(
         keys,
-        ["agent.qa.prompt", "flow.delivery"],
-        "only the changed instructions and the launch's delivery differ"
+        [
+            "agent.dev.model",
+            "agent.qa.model",
+            "agent.qa.prompt",
+            "flow.delivery"
+        ],
+        "the project's model change, the changed instructions and the launch's delivery differ"
     );
-    let qa = cmp.setting_differences.first().ok_or("no difference")?;
-    assert_eq!(qa.right.as_deref(), Some("Be careful.\n\nCheck twice"));
+    let value = |key: &str| {
+        cmp.setting_differences
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| (s.left.as_deref(), s.right.as_deref()))
+    };
+    assert_eq!(
+        value("agent.dev.model"),
+        Some((Some("hermes-default"), Some("other-model")))
+    );
+    assert_eq!(
+        value("agent.qa.prompt"),
+        Some((
+            Some("Be careful.\n\nGo"),
+            Some("Be careful.\n\nCheck twice")
+        ))
+    );
 
     let uri = format!("/api/sessions/compare?left={}&right={}", plain.id, other.id);
     let (st, body) = send(&d, Method::GET, &uri, Value::Null).await?;

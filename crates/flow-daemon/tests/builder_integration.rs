@@ -891,6 +891,26 @@ async fn run_e2e_child() -> TestResult {
     .await?;
     assert_eq!(invalid_save_st, StatusCode::UNPROCESSABLE_ENTITY);
 
+    // A drafted flow step running a flow neither drafted nor saved is refused when saved.
+    let mut runs_nowhere = sample_flow_cfg("flw_runs_nowhere", "Runs nowhere", "agt_builder_qa");
+    runs_nowhere["subflow_nodes"] = json!([{ "node_id": "node_sub", "label": "Sub",
+        "flow_id": "flw_nowhere", "output_kind": "Code", "turn_id": "turn_1",
+        "position": { "x": 600.0, "y": 200.0 } }]);
+    let draft = json!({ "agents": [], "rationales": [], "flows": [{
+        "flow_id": "flw_runs_nowhere", "config": runs_nowhere, "is_new": true }] });
+    let uri = format!("/api/builder/drafts/{invalid_draft_id}");
+    assert_eq!(
+        send_raw(&daemon, Method::PUT, &uri, Some(draft)).await?.0,
+        StatusCode::OK
+    );
+    let save = json!({ "approved_permission_ids": [], "conflict_resolutions": {} });
+    let (st, refused) = send_raw(&daemon, Method::POST, &format!("{uri}/save"), Some(save)).await?;
+    let refused = String::from_utf8_lossy(&refused);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(refused.contains("was not found"), "{refused}");
+    let (st, _) = send_raw(&daemon, Method::GET, "/api/flows/flw_runs_nowhere", None).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
     // Delete chat preserves saved agents & flows.
     let (del_st, _) = send_raw(
         &daemon,
