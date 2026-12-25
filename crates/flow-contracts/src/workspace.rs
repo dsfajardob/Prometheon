@@ -242,6 +242,12 @@ impl WorkspacePaths {
         Some(session.join("docs"))
     }
 
+    /// `sessions/<session_id>/reports`: the shareable reports written for a session.
+    #[must_use]
+    pub fn session_reports_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("reports"))
+    }
+
     /// `sessions/<session_id>/staging`: where a copy to the project is staged.
     #[must_use]
     pub fn session_staging_dir(&self, session_id: &SessionId) -> Option<PathBuf> {

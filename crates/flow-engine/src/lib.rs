@@ -68,6 +68,7 @@ pub mod sanitize;
 pub mod secret_mask;
 pub mod secret_mask_json;
 pub mod session_engine;
+pub mod session_summary;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod sub_runs;
@@ -256,6 +257,7 @@ pub use session_engine::launch::{
     effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
 pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
+pub use session_summary::{SummarySources, render_summary_markdown, summarize_session};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
