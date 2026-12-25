@@ -45,7 +45,7 @@ import type {
   ValidationDiagnostic,
   ValidationError,
 } from '@prometheon/contracts';
-import type { FlowApiClient } from './apiClient';
+import type { FlowApiClient, SubFlowFields } from './apiClient';
 import {
   deriveDefaultStepOutputName,
   turnRoundFlowEngine,
@@ -110,7 +110,12 @@ export interface FlowStepPatch {
   readonly wait_for_me?: boolean | null | undefined;
   /** How much the step takes of each value in its reach; empty or `null` means all of each. */
   readonly inputs?: readonly StepInputDef[] | null | undefined;
+  /** Whether a flow step may sit in this step; only `false` is kept, `true` or `null` removes the key (yes). */
+  readonly allow_subflow?: boolean | null | undefined;
 }
+
+/** What one change of a flow step node sets; a field left out keeps its value. */
+export type SubFlowNodePatch = Partial<SubFlowFields> & { readonly label?: string };
 
 /** What one Save of the flow's session defaults changes: a field left out keeps its value, `null` removes its key. */
 export interface FlowSessionDefaultsPatch {
@@ -286,6 +291,10 @@ export interface FlowGraphStoreState {
     agent?: AgentProfile,
   ) => FlowNode | null;
   readonly addNode: (node: FlowNode) => void;
+  /** Adds a flow step that runs `flow` (returning Any) in step `turnId`, as one undo step. */
+  readonly addSubFlowNode: (flow: { readonly flow_id: FlowId; readonly name: string }, position: NodePosition, turnId?: StepId | null) => FlowNode;
+  /** Changes a flow step node as one undo step; another flow drops the pinned version unless the patch names one. */
+  readonly updateSubFlowNode: (nodeId: NodeId, patch: SubFlowNodePatch) => void;
   readonly updateNode: (updated: FlowNode) => void;
   readonly setNodeEnabled: (nodeId: NodeId, enabled: boolean) => void;
   readonly setNodeStopsYolo: (nodeId: NodeId, stops: boolean) => void;
@@ -1029,6 +1038,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           patch.step_mode !== undefined
             ? patch.step_mode
             : (existing.step_mode ?? null);
+        const nextAllowSubflow = patch.allow_subflow !== undefined ? (patch.allow_subflow === false ? false : null) : (existing.allow_subflow ?? null);
 
         if (
           nextWait === (existing.wait_for_me ?? null) &&
@@ -1042,6 +1052,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             patch.conversations_allowed === (existing.conversations_allowed ?? null)) &&
           sameStepGate(nextGate, existing.gate) &&
           nextStepMode === (existing.step_mode ?? null) &&
+          (nextAllowSubflow === false) === (existing.allow_subflow === false) &&
           (patch.question_policy === undefined || patch.question_policy === (existing.question_policy ?? null))
         ) {
           return state;
@@ -1068,6 +1079,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   ...(patch.step_mode !== undefined
                     ? { step_mode: nextStepMode }
                     : {}),
+                  ...(patch.allow_subflow !== undefined ? { allow_subflow: nextAllowSubflow } : {}),
                 }, patch.question_policy)
               : turn,
           ),
@@ -1697,6 +1709,40 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
         };
+      });
+    },
+
+    addSubFlowNode(flow: { readonly flow_id: FlowId; readonly name: string }, position: NodePosition, turnId?: StepId | null): FlowNode {
+      const state = get();
+      const kind: NodeKind = { SubFlow: { flow_id: flow.flow_id, output_kind: 'Any' } };
+      const ports = createDefaultPortsForKind(kind);
+      const node: FlowNode = {
+        id: generateUniqueNodeId(state.nodes, 'flow-step'),
+        label: trimStepText(flow.name) || flow.flow_id,
+        position: { x: snapToGrid(position.x), y: snapToGrid(position.y) },
+        kind,
+        inputs: ports.inputs,
+        outputs: ports.outputs,
+        ui_meta: { turn_id: turnId ?? null, round_id: state.flowUiMeta?.active_round_id ?? null, parent_loop_id: null },
+      };
+      set(commitNodeGraphMutation(state, [...state.nodes, node], buildFlowGraph(state), node.id));
+      return node;
+    },
+
+    updateSubFlowNode(nodeId: NodeId, patch: SubFlowNodePatch): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (target === undefined || !('SubFlow' in target.kind)) return state;
+        const { label, ...fields } = patch;
+        const own = target.kind.SubFlow;
+        const otherFlow = fields.flow_id !== undefined && fields.flow_id !== own.flow_id && fields.pinned_version === undefined;
+        const next: FlowNode = {
+          ...target,
+          label: label ?? target.label,
+          kind: { SubFlow: { ...own, ...fields, ...(otherFlow ? { pinned_version: null } : {}) } },
+        };
+        if (JSON.stringify(next) === JSON.stringify(target)) return state;
+        return commitNodeGraphMutation(state, state.nodes.map((node) => (node.id === nodeId ? next : node)), buildFlowGraph(state));
       });
     },
 

@@ -1,6 +1,7 @@
 import {
   breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, repeatProblems,
-  repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText, validateDataFields,
+  repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW,
+  trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
@@ -584,7 +585,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
-  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
+  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off), ...subflowNodeProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
@@ -613,6 +614,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     }
     if ('LoopController' in n.kind) return tk === target || loopMembers(n).some((id) => ((m) => m !== undefined && produces(m, target, seen))(nodeMap.get(id)));
     if ('Router' in n.kind) return tk === target || graph.edges.some((e) => e.target_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation' && ((s) => s !== undefined && produces(s, target, seen))(nodeMap.get(e.source_node)));
+    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind === target || (n.kind.SubFlow.output_kind === 'Any' && tk === target);
     return 'Harness' in n.kind && tk === target;
   };
   for (const e of graph.edges) {
@@ -683,8 +685,13 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (talk.from === talk.to) { push('error', 'self_talk_line', `Talk line "${talk.id}" cannot target itself.`, { edge_id: talk.id, node_id: talk.from, turn_id: talk.turn }); continue; }
     let ok = true;
     for (const ep of [talk.from, talk.to]) {
-      const n = nodeMap.get(ep);
-      if (n === undefined || !('Agent' in n.kind) || isDisabled(n, context.disabledNodes)) { ok = false; push('error', 'invalid_talk_line_endpoint', `Talk line "${talk.id}" endpoint "${ep}" must be an enabled agent.`, { edge_id: talk.id, node_id: ep, turn_id: talk.turn }); }
+      const end = nodeMap.get(ep);
+      const n = end !== undefined && !isDisabled(end, context.disabledNodes) ? end : undefined;
+      if (n !== undefined && 'Agent' in n.kind) continue;
+      ok = false;
+      const at = { edge_id: talk.id, node_id: ep, turn_id: talk.turn };
+      if (ep === talk.to && n !== undefined && 'SubFlow' in n.kind) push('error', 'talk_line_into_subflow', TALK_LINE_INTO_SUBFLOW, at);
+      else push('error', 'invalid_talk_line_endpoint', `Talk line "${talk.id}" endpoint "${ep}" must be an enabled agent.`, at);
     }
     if (ok) { talkPeers.add(talk.from); talkPeers.add(talk.to); }
   }
