@@ -1182,13 +1182,20 @@ async fn write_status(
     Ok(())
 }
 
-/// TREE (a): a parent pass that fails is no end. The session inside is paused, not stopped:
-/// its agent finishes its step, and the retry of the parent's step takes the same child up again.
-#[tokio::test]
-async fn a_failed_pass_pauses_the_session_inside_and_the_retry_resumes_the_same_child() -> TestResult
-{
-    let tmp = TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
+/// A parent whose pass fails while the first of its two children's agent is held: the parent
+/// ends `Failed` and that child is the one its failure paused.
+struct FailedPass {
+    ws: PathBuf,
+    d: RunningDaemon,
+    store: Arc<flow_daemon::workspace_stores::WorkspaceStore>,
+    top: SessionId,
+    kid: SessionId,
+    child: Value,
+    pid: String,
+}
+
+async fn fail_a_pass(root: &Path) -> TestResult<FailedPass> {
+    let root = root.to_path_buf();
     let (ws, d, project) = tree_daemon(&root).await?;
     hold_first_child(&root)?;
     let planner = agent(&d, "planner", "MAKE_CARDS").await?;
@@ -1219,6 +1226,33 @@ async fn a_failed_pass_pauses_the_session_inside_and_the_retry_resumes_the_same_
     })
     .await?;
     let (kid, child) = held.ok_or("no held child")?;
+    Ok(FailedPass {
+        ws,
+        d,
+        store,
+        top,
+        kid,
+        child,
+        pid,
+    })
+}
+
+/// TREE (a): a parent pass that fails is no end. The session inside is paused, not stopped:
+/// its agent finishes its step, and the retry of the parent's step takes the same child up again.
+#[tokio::test]
+async fn a_failed_pass_pauses_the_session_inside_and_the_retry_resumes_the_same_child() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let FailedPass {
+        ws,
+        d,
+        store,
+        top,
+        kid,
+        child,
+        pid,
+    } = fail_a_pass(&root).await?;
     assert!(
         matches!(child["status"].as_str(), Some("Pausing" | "Paused")),
         "{child}"
@@ -1253,6 +1287,33 @@ async fn a_failed_pass_pauses_the_session_inside_and_the_retry_resumes_the_same_
     wait_status(&d, &top, "Completed").await?;
     assert_eq!(session(&d, kid.as_str()).await?["status"], "Completed");
     assert_eq!(started(&log(&d, &ws, &top).await?).len(), 2);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// TREE (a), fix/006-tail (i): the person's Stop of a parent whose pass failed stops the session
+/// its failure paused, and that session's agent; the parent stays `Failed`. With nothing live
+/// inside any more, a Stop or a Cancel of it is refused as before.
+#[tokio::test]
+async fn a_stop_of_a_failed_parent_stops_the_session_its_failure_paused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let FailedPass {
+        d, top, kid, pid, ..
+    } = fail_a_pass(&root).await?;
+    let uri = format!("/api/sessions/{top}/rounds/stop");
+    let (status, body) = send(&d, Method::POST, &uri, json!({"when": "now"})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["status"], "Failed", "{body}");
+    wait_status(&d, &kid, "Stopped").await?;
+    wait_for("the paused child's agent to go", async || {
+        Ok(!group_alive(&pid)?)
+    })
+    .await?;
+    let (status, body) = send(&d, Method::POST, &uri, json!({"when": "now"})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(ask(&d, &top, "cancel").await?, StatusCode::CONFLICT);
+    std::fs::remove_file(root.join("hold"))?;
     d.shutdown().await;
     Ok(())
 }
