@@ -89,6 +89,7 @@ use crate::{
     recovery::CasCutProbe,
     replay_db::RunKeying,
     routes::HarnessDetectionCache,
+    run_art::{materialize_run_art, run_has_asset_node},
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -2402,16 +2403,25 @@ impl RunManager {
                 None
             }
         };
-        if let Some(art) = &art_direction {
-            let art_dir = workspace.run_art_dir(&run_id);
-            apply_art_direction(
-                &mut flow,
-                &mut planned,
-                &effective_node_kinds,
-                art,
-                art_dir.as_deref().and_then(Path::to_str),
-            );
-        }
+        let run_art = match art_direction
+            .as_ref()
+            .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
+        {
+            Some(art) => {
+                let materialized = Box::pin(materialize_run_art(
+                    &workspace,
+                    store.asset_store().as_ref(),
+                    &run_id,
+                    art,
+                ))
+                .await
+                .map_err(DaemonError::Unprocessable)?;
+                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
+                apply_art_direction(&mut flow, &mut planned, &effective_node_kinds, art, art_dir);
+                materialized
+            }
+            None => None,
+        };
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
         let mut read_only_dirs: Vec<PathBuf> = Vec::new();
@@ -2434,6 +2444,14 @@ impl RunManager {
         if let Some(docs) = &run_docs {
             let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
             read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
+        }
+        if let Some(art) = &run_art {
+            let canonical = tokio::fs::canonicalize(&art.dir).await.ok();
+            for dir in std::iter::once(art.dir.clone()).chain(canonical) {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
         }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
@@ -2640,6 +2658,7 @@ impl RunManager {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
             let _run_docs = run_docs;
+            let run_art = run_art;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2705,6 +2724,7 @@ impl RunManager {
                 }
             };
 
+            drop(run_art);
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;
