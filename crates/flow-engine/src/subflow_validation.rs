@@ -271,6 +271,40 @@ pub fn validate_subflow_tree<'a>(
     tree.found
 }
 
+/// The values each enabled flow step of `top` hands that its flow does not take
+/// (`subflow_unknown_given`): warnings, the flow reads none of them. A flow `load` does not find
+/// is [`validate_subflow_tree`]'s.
+#[must_use]
+pub fn subflow_given_warnings<'a>(
+    top: &'a FlowConfigFile,
+    load: &dyn Fn(&FlowId, Option<NonZeroU32>) -> Option<&'a FlowConfigFile>,
+) -> Vec<ValidationDiagnostic> {
+    let mut found = Vec::new();
+    for step in enabled_steps(top) {
+        let Some(target) = load(&step.flow_id, step.pinned_version) else {
+            continue;
+        };
+        let takes = target.interface.as_deref().map_or(&[][..], |i| &i.takes);
+        let (label, to) = (named(&step.label, step.node_id.as_str()), flow_name(target));
+        let mut seen = BTreeSet::new();
+        for given in step.given_bindings.iter().flatten() {
+            let name = given.name.as_str();
+            if takes.iter().any(|t| t.name == name) || !seen.insert(name) {
+                continue;
+            }
+            let message = format!(
+                "'{label}' hands '{}', which '{to}' does not take.",
+                shown(name)
+            );
+            let (node, turn) = (Some(&step.node_id), step.turn_id.as_ref());
+            let mut warning = diagnostic("subflow_unknown_given", message, node, turn);
+            warning.severity = ValidationSeverity::Warning;
+            found.push(warning);
+        }
+    }
+    found
+}
+
 /// Why the text of a name of a flow's context cannot be read there, if it cannot: `contracts` say
 /// what its nodes return, `takes` what it takes.
 fn ref_problem(
@@ -483,6 +517,7 @@ mod tests {
         tree: Vec<Found>,
         #[serde(default)]
         graph: Vec<Found>,
+        warnings: Option<Vec<Found>>,
     }
 
     #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -566,13 +601,24 @@ mod tests {
                 flows.insert(key.clone(), expand(&fixture.defaults, key, own)?);
             }
             let root = flows.get(&case.root).ok_or("the case has no root flow")?;
-            let tree = validate_subflow_tree(root, &|id: &FlowId, version| {
+            let load = |id: &FlowId, version: Option<NonZeroU32>| {
                 let pinned = version.and_then(|v| flows.get(&format!("{id}@{v}")));
                 pinned.or_else(|| flows.get(id.as_str()))
-            });
+            };
+            let tree = validate_subflow_tree(root, &load);
             assert!(tree.iter().all(|d| d.severity == ValidationSeverity::Error));
             case.tree.sort();
             assert_eq!(found(&tree), case.tree, "tree: {about}");
+            let warnings = subflow_given_warnings(root, &load);
+            assert!(
+                warnings
+                    .iter()
+                    .all(|d| d.severity == ValidationSeverity::Warning)
+            );
+            if let Some(want) = &mut case.warnings {
+                want.sort();
+                assert_eq!(&found(&warnings), want, "warnings: {about}");
+            }
             case.graph.sort();
             let graph = graph_found(root, &fixture.graph_codes)?;
             assert_eq!(graph, case.graph, "graph: {about}");

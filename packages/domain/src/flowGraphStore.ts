@@ -21,6 +21,7 @@ import type {
   FlowGraph,
   FlowGraphUiMeta,
   FlowId,
+  FlowInterfaceDef,
   FlowNode,
   FlowNodeTurnTask,
   FlowRepeat,
@@ -260,6 +261,8 @@ export interface FlowGraphStoreState {
   readonly setSessionDefaults: (patch: FlowSessionDefaultsPatch) => void;
   /** Sets how the flow repeats (`ui_meta.repeat`); `null`, or once with nothing else set, removes it. Undo puts it back. */
   readonly setFlowRepeat: (repeat: FlowRepeat | null) => void;
+  /** Sets what the flow takes and returns (`ui_meta.interface`); `null`, or one with neither, removes it. Undo puts it back. */
+  readonly setFlowInterface: (def: FlowInterfaceDef | null) => void;
   /** Adds a step at the end; a name the rule refuses or another step has gives the next free "n Step n". */
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   /** Renames a step, never its id; a refused name changes nothing and its sentence is returned. */
@@ -877,6 +880,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const nextMeta: FlowGraphUiMeta = repeat === null || repeatSaysNothing(repeat)
         ? rest
         : { ...rest, repeat: { ...repeat, mode: { ...repeat.mode }, ...(repeat.rules != null ? { rules: repeat.rules.map((rule) => ({ ...rule })) } : {}) } };
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
+    setFlowInterface(def: FlowInterfaceDef | null): void {
+      const state = get();
+      const snapshot = buildFlowGraph(state);
+      const base: FlowGraphUiMeta = cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null };
+      const { interface: _old, ...rest } = base;
+      const [takes, returns] = [def?.takes ?? [], def?.returns ?? []];
+      const nextMeta: FlowGraphUiMeta = takes.length === 0 && returns.length === 0
+        ? rest
+        : { ...rest, interface: { takes: takes.map((t) => ({ ...t })), returns: returns.map((r) => ({ ...r })) } };
       set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
     },
 

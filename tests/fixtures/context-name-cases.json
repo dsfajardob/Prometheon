@@ -74,7 +74,7 @@
     {"text":"ghost.text"}
   ],
   "given": {
-    "about": "The values a flow takes (HANDOVER-02), read as given.<name>: 'parse' and 'check' as above, each name checked against 'takes' and 'contracts'; 'resolve' against 'snapshot' given 'values'. The engine reads this group now; the editor's twin reads it once it reads given names (HANDOVER-04).",
+    "about": "The values a flow takes (HANDOVER-02), read as given.<name>: 'parse' and 'check' as above, each name checked against 'takes' and 'contracts'; 'resolve' against 'snapshot' given 'values'. The engine and the editor's twin both read this group.",
     "takes": [{"name":"way","field_type":"text","required":true}],
     "values": {"way":"with ink"},
     "parse": [
