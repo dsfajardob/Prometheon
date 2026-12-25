@@ -13,15 +13,16 @@ use std::{
 use flow_contracts::{
     Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn,
     CardExecutionState, CardId, CreateSessionTurnInput, EventStore, GateDecision,
-    GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
-    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
-    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::CutRunRecord,
+    GateDecisionRecord, GateId, GateKind, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent,
+    NodeId, OpenGate, ProjectId, ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentId, ReviewCommentSide, ReviewCommentState, RunId, Session, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionStatus, SessionTurn,
+    SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
+    generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
+use flow_engine::session_engine::lifecycle::is_ended;
 use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -570,6 +571,73 @@ impl WorkspaceDb {
             Some(id) => Ok((self.get_session(&SessionId::new(id), None).await?, count)),
             None => Ok((None, count)),
         }
+    }
+
+    /// The sessions `parent`'s flow steps started, oldest first, at most
+    /// [`MAX_CHILDREN_PER_SESSION`]; with `live_only` only those that have not ended.
+    pub async fn child_session_ids(
+        &self,
+        parent: &SessionId,
+        live_only: bool,
+    ) -> Result<Vec<SessionId>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE parent_session_id = ?1 AND (?2 = 0 OR status NOT IN
+             ('Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'))
+             ORDER BY created_at_utc_ms LIMIT ?3",
+        )
+        .bind(parent.as_str())
+        .bind(live_only)
+        .bind(i64::from(MAX_CHILDREN_PER_SESSION))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(ids.into_iter().map(SessionId::new).collect())
+    }
+
+    /// The tree of the top session `top`: it first, then the sessions inside it a level at a
+    /// time, each level oldest first; at most [`MAX_CHILD_DEPTH`] levels below the top and
+    /// [`MAX_CHILDREN_PER_SESSION`] sessions inside each one. Empty when `top` is gone.
+    pub async fn session_tree(
+        &self,
+        top: &SessionId,
+        project_override: Option<(&ProjectId, &str)>,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let Some(first) = self.get_session(top, project_override).await? else {
+            return Ok(Vec::new());
+        };
+        let (mut tree, mut level) = (vec![first], vec![top.clone()]);
+        for _ in 0..MAX_CHILD_DEPTH {
+            let mut below = Vec::new();
+            for parent in &level {
+                below.extend(self.child_session_ids(parent, false).await?);
+            }
+            for id in &below {
+                tree.extend(self.get_session(id, project_override).await?);
+            }
+            if below.is_empty() {
+                break;
+            }
+            level = below;
+        }
+        Ok(tree)
+    }
+
+    /// What `session` waits for the person on in the store: its open gates and its questions
+    /// not answered yet; nothing once it ended.
+    pub async fn count_waiting(&self, session: &Session) -> Result<u32, DaemonError> {
+        if is_ended(session.status) {
+            return Ok(0);
+        }
+        let gates = self.list_gates(Some(&session.id)).await?;
+        let open =
+            (gates.iter()).filter(|(gate, open)| *open && gate_closed_by(session, gate).is_none());
+        let asked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_questions WHERE session_id = ?1 AND answered_by IS NULL",
+        )
+        .bind(session.id.as_str())
+        .fetch_one(self.pool())
+        .await?;
+        let open = u32::try_from(open.count()).unwrap_or(u32::MAX);
+        Ok(open.saturating_add(u32::try_from(asked).unwrap_or(0)))
     }
 
     /// Whether `parent`'s log already tells that its child `child` ended.
@@ -1140,14 +1208,19 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
-    /// Returns `true` if a row was removed.
+    /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), and
+    /// their `session_folders` bindings, in one transaction. Returns `true` if the session's own
+    /// row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
         for statement in [
-            "DELETE FROM session_folders WHERE session_id = ?1",
-            "DELETE FROM card_file_views WHERE session_id = ?1",
-            "DELETE FROM review_comments WHERE session_id = ?1",
+            "DELETE FROM session_folders WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM card_file_views WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM review_comments WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM sessions WHERE top_session_id = ?1",
         ] {
             sqlx::query(statement)
                 .bind(id.as_str())

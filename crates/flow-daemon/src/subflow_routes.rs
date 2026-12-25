@@ -6,19 +6,24 @@
 )]
 
 //! "Start it again" on a flow step (NESTED-04C): the next attempt of the step's session inside,
-//! and a retry of the parent's failed work that waits for it.
+//! and a retry of the parent's failed work that waits for it. The tree a session is in
+//! (NESTED-05), read only.
+
+use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, State},
     http::StatusCode,
-    routing::post,
+    routing::{get, post},
 };
 use flow_contracts::{
     CardExecutionState, ChildSessionLink, FieldValidationError, NodeId, RunKeyScope, Session,
-    SessionCheckpoint, SessionId, TurnStatus, now_utc_ms,
+    SessionCheckpoint, SessionId, SessionTreeResponse, TokenUsage, TurnStatus, now_utc_ms,
 };
-use flow_engine::session_engine::tree::subflow_terminal_action;
+use flow_engine::session_engine::tree::{
+    SessionTreeCounts, build_session_tree_rows, subflow_terminal_action,
+};
 
 use crate::{
     db::WorkspaceDb,
@@ -33,10 +38,61 @@ use crate::{
 const WRITE_TRIES: usize = 16;
 
 pub fn subflow_router() -> Router<AppState> {
-    Router::new().route(
-        "/sessions/{id}/subflows/{node_id}/restart",
-        post(restart_subflow),
-    )
+    Router::new()
+        .route(
+            "/sessions/{id}/subflows/{node_id}/restart",
+            post(restart_subflow),
+        )
+        .route("/sessions/{id}/tree", get(get_session_tree))
+}
+
+/// The tree the session is in, read from its top whether it is the top or a session inside:
+/// each session with its own waits (open gates, questions, held breakpoints), cards, tokens and
+/// time, and the sums. Reads only: the store opened read-only, nothing started.
+async fn get_session_tree(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionTreeResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let (asked, held) = (&sid, &state.session_drivers.held);
+    let found = (state.workspaces).search(&state.db, false, |entry, store| async move {
+        let project = Some((&entry.id, entry.name.as_str()));
+        let db = store.db();
+        let Some(session) = db.get_session(asked, project).await? else {
+            return Ok(None);
+        };
+        let top = session
+            .child_of
+            .map_or(session.id, |link| link.top_session_id);
+        let tree = db.session_tree(&top, project).await?;
+        let holds = held.undecided();
+        let mut counts = BTreeMap::new();
+        for one in &tree {
+            let held = holds.iter().filter(|h| h.held.session_id == one.id).count();
+            let held = u32::try_from(held).unwrap_or(u32::MAX);
+            let waiting = db.count_waiting(one).await?.saturating_add(held);
+            counts.insert(one.id.clone(), own_counts(one, waiting));
+        }
+        Ok(Some(build_session_tree_rows(&top, &tree, &counts)))
+    });
+    let tree = found.await?;
+    Ok(Json(
+        tree.into_write_result(format!("Session '{sid}' not found"))?,
+    ))
+}
+
+/// One session's own numbers in its tree: `waiting` as read, its cards, and its turns' tokens
+/// and time (as its Usage view sums them).
+fn own_counts(session: &Session, waiting: u32) -> SessionTreeCounts {
+    let turns = session.turns.iter();
+    SessionTreeCounts {
+        waiting_count: waiting,
+        cards_count: u32::try_from(session.cards.len()).unwrap_or(u32::MAX),
+        tokens: (turns.clone()).fold(TokenUsage::default(), |sum, t| {
+            sum.saturating_add(&t.tokens)
+        }),
+        active_ms: turns.fold(0, |sum, t| sum.saturating_add(t.duration_ms)),
+    }
 }
 
 fn refused(code: &str, why: String) -> Spec002ApiError {

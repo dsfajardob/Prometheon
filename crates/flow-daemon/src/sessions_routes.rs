@@ -119,6 +119,8 @@ const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
 #[derive(Debug, Deserialize)]
 struct ListSessionsQuery {
     project_id: Option<String>,
+    /// `true` lists only top sessions (no session inside another); omitted lists all.
+    top: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1529,8 +1531,10 @@ async fn list_sessions(
         .map(ProjectId::from);
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
+    let top_only = query.top == Some(true);
+    let sessions = (sessions.into_iter()).filter(|s| !top_only || s.child_of.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
-    let sessions = sessions.into_iter().map(crate::card_git::present_card_git);
+    let sessions = sessions.map(crate::card_git::present_card_git);
     Ok(Json(sessions.collect()))
 }
 
@@ -2384,17 +2388,50 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    crate::coordinator_tools::cut_cards_step_run(&state, &session_id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    let deleted = store.db().delete_session(&session_id).await?;
-    if !deleted {
+    let db = store.db();
+    if let Some(link) = &session.child_of {
+        let top = db.get_session(&link.top_session_id, None).await?;
+        let title = top.map_or_else(|| link.top_session_id.to_string(), |top| top.title);
+        let why = format!("A session inside is deleted with its top session '{title}', not alone.");
+        return Err(Spec002ApiError::conflict(why, Vec::new()));
+    }
+    // What runs anywhere in the tree is cut first, the top before what it starts, so nothing
+    // writes into a session going away.
+    Box::pin(cut_before_delete(&state, &store, &session)).await;
+    let project = (session.project_id.as_ref()).map(|p| (p, session.project_name.as_str()));
+    let tree = db.session_tree(&session_id, project).await?;
+    for inside in tree.iter().skip(1) {
+        Box::pin(cut_before_delete(&state, &store, inside)).await;
+    }
+    if !db.delete_session(&session_id).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
-    // Its card checkouts go with it (their branches stay); one with changes is kept.
-    remove_session_card_worktrees(&store, &state.run_manager, &session).await;
+    // Their card checkouts go with them (their branches stay); one with changes is kept.
+    for one in &tree {
+        remove_session_card_worktrees(&store, &state.run_manager, one).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its
+/// runs cut under its control lock, so its driver starts no other), then any run left is cut
+/// and waited for.
+async fn cut_before_delete(state: &AppState, store: &Arc<WorkspaceStore>, session: &Session) {
+    let sid = &session.id;
+    crate::coordinator_tools::cut_cards_step_run(state, sid);
+    if !is_ended(session.status) {
+        let (control, reason) = (SessionControl::Cancel, PauseReason::User);
+        let cancel = control_one(state, store, sid.clone(), control, reason, false);
+        if let Err(err) = Box::pin(cancel).await {
+            tracing::warn!(session = %sid, error = %err.0.detail, "not cancelled before its delete");
+        }
+    }
+    for run_id in state.run_manager.session_runs(sid).await {
+        let _ = state.run_manager.cancel_run(&run_id).await;
+    }
 }
 
 // ─── PERSONALIZED TURNS ─────────────────────────────────────────────────────
@@ -3050,7 +3087,7 @@ async fn control_inside(
     for _ in 0..flow_contracts::MAX_CHILD_DEPTH {
         let mut below = Vec::new();
         for parent in &level {
-            let children = live_children(store.db(), parent).await;
+            let children = store.db().child_session_ids(parent, true).await;
             let children = children.unwrap_or_else(|err| {
                 tracing::warn!(session = %parent, error = %err, "sessions inside not read");
                 Vec::new()
@@ -3073,24 +3110,6 @@ async fn control_inside(
         }
         level = below;
     }
-}
-
-/// The sessions `parent`'s flow steps started that have not ended, oldest first (at most
-/// [`flow_contracts::MAX_CHILDREN_PER_SESSION`]).
-async fn live_children(
-    db: &crate::db::WorkspaceDb,
-    parent: &SessionId,
-) -> Result<Vec<SessionId>, DaemonError> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM sessions WHERE parent_session_id = ?1 AND status NOT IN
-         ('Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled')
-         ORDER BY created_at_utc_ms LIMIT ?2",
-    )
-    .bind(parent.as_str())
-    .bind(i64::from(flow_contracts::MAX_CHILDREN_PER_SESSION))
-    .fetch_all(db.pool())
-    .await?;
-    Ok(ids.into_iter().map(SessionId::new).collect())
 }
 
 /// Whether a session inside follows its parent's `control`: a pause or a stop now passes over
