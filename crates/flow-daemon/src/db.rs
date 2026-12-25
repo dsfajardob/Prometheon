@@ -109,10 +109,11 @@ const MIGRATION_EPC006_SESSION_ROUNDS: &str =
 const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_asset_work.sql");
 const MIGRATION_EPC015_ASSET_COLLECTION: &str =
     include_str!("../migrations/epc015_asset_collection.sql");
+const MIGRATION_EPC015_ART_DIRECTION: &str = include_str!("../migrations/epc015_art_direction.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 49;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 50;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1389,6 +1390,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // The catalog of collected files and a linked folder's asset rules (EPC-015 FTR-ASSETPATH,
     // step 49 on this branch, after ASSET's 48).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_COLLECTION).await?;
+    // The project's optional art direction, one singleton row per workspace (EPC-015 FTR-ART,
+    // step 50 on this branch, after ASSETPATH's 49).
+    apply_additive_migration(pool, MIGRATION_EPC015_ART_DIRECTION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2849,7 +2853,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2919,7 +2923,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2966,7 +2970,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (49, 49));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',

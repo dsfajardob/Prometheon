@@ -13,6 +13,7 @@ pub mod agent_configs;
 pub mod agent_executor;
 pub mod appetite_overrun;
 pub mod appetite_planning;
+pub mod art_direction_db;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod asset_catalog_db;
