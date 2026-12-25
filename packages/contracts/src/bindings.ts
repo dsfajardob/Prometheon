@@ -1982,6 +1982,17 @@ export type CodeNodeTestRunResponse = {
 	error?: string | null,
 };
 
+/**
+ *  How long the session's cards stayed in one board column, counted from their recorded moves
+ *  (a card's time before its first move is not known, so it is not counted).
+ */
+export type ColumnDuration = {
+	column: BoardColumn,
+	duration_ms: number,
+	/**  The cards that spent time there. */
+	cards: number,
+};
+
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
 /**  One side of a comparison: the session's totals. */
@@ -2078,6 +2089,14 @@ export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes
 /**  Every action asks unless `skip` names it. */
 export type ConfirmationPreferences = {
 	skip?: ConfirmableAction[] | null,
+};
+
+/**  One cell of a session's consult matrix: the consults one agent asked of another. */
+export type ConsultCell = {
+	asker_agent_id: AgentId,
+	target_agent_id: AgentId,
+	consults: number,
+	tokens: ReportedTokens,
 };
 
 export type ContextFileId = string;
@@ -4171,6 +4190,16 @@ export type GateKind =
 /**  A human review node of the flow graph asks the user. */
 "node_human_review";
 
+/**  How long one gate of the session waited for a person. */
+export type GateWaitTime = {
+	gate_id: GateId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	waited_ms: number,
+	/**  Still waiting: `waited_ms` runs to the time of the read. */
+	open: boolean,
+};
+
 /**
  *  The general section of the app settings (`GET` and `PATCH /api/settings/general`), kept in
  *  `AppSettings::after_restart`.
@@ -5223,6 +5252,11 @@ export type InvocationResult = {
 	cut_patch_artifact_id?: string | null,
 	/**  Why the guard stopped it, when `error_class` is `Stuck`. */
 	stuck?: StuckDetails | null,
+	/**
+	 *  What the CLI's stream reported of its usage, "not reported" kept (FTR-USAGE). `usage`
+	 *  holds the sums; a count no report held is `None` here.
+	 */
+	reported?: ReportedUsage | null,
 };
 
 /**
@@ -7783,6 +7817,16 @@ export type ReportedTokens = {
 };
 
 /**
+ *  What a CLI reported of one invocation's usage, as its stream showed it: the counts with
+ *  "not reported" kept, its agent turns and the tool calls seen.
+ */
+export type ReportedUsage = {
+	tokens: ReportedTokens,
+	agent_turns?: number | null,
+	tool_calls?: number | null,
+};
+
+/**
  *  Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
  *  `None`.
  */
@@ -9633,6 +9677,28 @@ export type SessionTurn = {
 	card_progress?: TurnCardProgress | null,
 };
 
+/**  `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records. */
+export type SessionUsageReport = {
+	session_id: SessionId,
+	/**  The header: the session's totals. */
+	totals: UsageTotals,
+	/**
+	 *  The agents with a record whose input or output count was not reported, or that never
+	 *  finished: their totals fall short.
+	 */
+	incomplete_agents: AgentId[],
+	by_agent: UsageTotals[],
+	by_harness: UsageTotals[],
+	by_turn: UsageTotals[],
+	/**  Keyed `<session id>:<round>`. */
+	by_round: UsageTotals[],
+	/**  The ten cards that used the most tokens. */
+	top_cards: UsageTotals[],
+	consults: ConsultCell[],
+	column_durations: ColumnDuration[],
+	gate_waits: GateWaitTime[],
+};
+
 /**
  *  Where a session holds (`PUT /api/sessions/{id}/breakpoints`): `breakpoints` replaces the
  *  earlier ones in full; a missing `step_mode` is left as it is.
@@ -11136,7 +11202,9 @@ export type UpsertProjectAgentOverridesRequest = {
 };
 
 /**  What usage totals are grouped by: one SQL view each (`usage_by_<group>`). */
-export type UsageGroupBy = "agent" | "harness" | "card" | "turn" | "round" | "session" | "flow";
+export type UsageGroupBy = "agent" | 
+/**  The CLI harness (`group_by=provider` on `GET /api/usage`). */
+"harness" | "card" | "turn" | "round" | "session" | "flow";
 
 /**  One finished invocation's usage, as the store's `usage_records` row holds it. */
 export type UsageRecord = {
@@ -11181,6 +11249,16 @@ export type UsageRecord = {
 	/**  A demo run's record: kept, never counted in the totals. */
 	is_demo: boolean,
 	custom_kpis?: CustomAgentKpi[],
+};
+
+/**
+ *  `GET /api/usage`: the totals of the usage records that match, over the known workspaces,
+ *  and, with `group_by`, one row per group (largest token count first).
+ */
+export type UsageResponse = {
+	group_by?: UsageGroupBy | null,
+	totals: UsageTotals,
+	groups: UsageTotals[],
 };
 
 /**

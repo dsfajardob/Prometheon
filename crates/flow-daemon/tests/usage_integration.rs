@@ -1,0 +1,338 @@
+//! USAGE-03: with 20,000 usage records in a workspace, `GET /api/usage` and
+//! `GET /api/sessions/{id}/usage` answer exact SQL totals in under a second each; a count no
+//! record reported reads "not reported" (null) and a reported 0 stays 0; demos are never counted;
+//! an unknown `group_by` is refused with 400.
+
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+mod support;
+
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{SessionUsageReport, UsageResponse, UsageTotals};
+use flow_daemon::{DaemonConfig, RunningDaemon};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const ROWS: u64 = 20_000;
+const BUDGET: Duration = Duration::from_secs(1);
+
+async fn send(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(serde_json::to_vec(&body)?)
+        })?;
+    let resp = d.router().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 64 << 20).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn timed<T: serde::de::DeserializeOwned>(d: &RunningDaemon, uri: &str) -> TestResult<T> {
+    let started = Instant::now();
+    let (status, body) = send(d, Method::GET, uri, Value::Null).await?;
+    let took = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    assert!(took < BUDGET, "{uri} took {took:?}");
+    Ok(serde_json::from_value(body)?)
+}
+
+/// Record `n` as the seeding SQL makes it.
+struct Seeded {
+    session: bool,
+    agent: u64,
+    claude: bool,
+    card: Option<u64>,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    duration: u64,
+    valid: Option<bool>,
+    limit: bool,
+    consult: bool,
+}
+
+fn seeded(n: u64) -> Option<Seeded> {
+    // Every 101st record is a demo: never counted.
+    (!n.is_multiple_of(101)).then(|| Seeded {
+        session: !n.is_multiple_of(4),
+        agent: n % 5,
+        claude: n % 2 == 1,
+        card: (!n.is_multiple_of(10)).then_some(n % 25),
+        input: (!n.is_multiple_of(9)).then_some(n),
+        output: (!n.is_multiple_of(11)).then_some(2),
+        // Only some claude records report a cached count, and it is 0.
+        cached: (n % 26 == 13).then_some(0),
+        duration: if n.is_multiple_of(17) { 0 } else { 500 },
+        valid: match n % 3 {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        },
+        limit: n.is_multiple_of(19),
+        consult: n.is_multiple_of(50),
+    })
+}
+
+#[derive(Default)]
+struct Expected {
+    invocations: u32,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    input_missing: u32,
+    output_missing: u32,
+    cached_missing: u32,
+    duration: u64,
+    checked: u32,
+    valid: u32,
+    limits: u32,
+}
+
+fn add(sum: &mut Option<u64>, missing: &mut u32, value: Option<u64>) {
+    match value {
+        Some(v) => *sum = Some(sum.unwrap_or(0) + v),
+        None => *missing += 1,
+    }
+}
+
+impl Expected {
+    fn of(rows: impl Iterator<Item = Seeded>) -> Self {
+        let mut e = Self::default();
+        for r in rows {
+            e.invocations += 1;
+            add(&mut e.input, &mut e.input_missing, r.input);
+            add(&mut e.output, &mut e.output_missing, r.output);
+            add(&mut e.cached, &mut e.cached_missing, r.cached);
+            e.duration += r.duration;
+            e.checked += u32::from(r.valid.is_some());
+            e.valid += u32::from(r.valid == Some(true));
+            e.limits += u32::from(r.limit);
+        }
+        e
+    }
+
+    fn check(&self, got: &UsageTotals, what: &str) {
+        let tokens = &got.tokens;
+        assert_eq!(got.invocations, self.invocations, "{what}: invocations");
+        assert_eq!(tokens.input_tokens, self.input, "{what}: input");
+        assert_eq!(tokens.output_tokens, self.output, "{what}: output");
+        assert_eq!(tokens.cached_tokens, self.cached, "{what}: cached");
+        let missing = (
+            got.input_not_reported,
+            got.output_not_reported,
+            got.cached_not_reported,
+        );
+        let want = (self.input_missing, self.output_missing, self.cached_missing);
+        assert_eq!(missing, want, "{what}: not reported");
+        assert_eq!(got.duration_ms, self.duration, "{what}: duration");
+        assert_eq!(got.tool_calls, Some(self.invocations), "{what}: tool calls");
+        assert_eq!(got.checked_outputs, self.checked, "{what}: checked");
+        assert_eq!(got.valid_outputs, self.valid, "{what}: valid");
+        assert_eq!(got.limit_hits, self.limits, "{what}: limit hits");
+    }
+}
+
+fn all() -> impl Iterator<Item = Seeded> {
+    (1..=ROWS).filter_map(seeded)
+}
+
+#[tokio::test]
+async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let project = json!({"name": "Shop", "description": "", "root_path": ws.path()});
+    let (status, project) = send(&d, Method::POST, "/api/projects", project).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let turn = json!({"title": "Plan", "round": 1, "requires": "A plan", "output_spec": {"requirement": "Optional", "expected_kind": null, "description": ""},
+        "human_gate": false, "loop_label": null, "agent_names": []});
+    let req = json!({"project_id": project["id"], "title": "Checkout", "brief": "Make paying quick", "yolo_enabled": false, "turns": [turn]});
+    let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
+
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let sql = format!(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {ROWS})
+         INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id, flow_id,
+            session_id, turn_id, card_id, round, iteration, parent_invocation_id, consult_target,
+            input_tokens, output_tokens, cached_tokens, started_at_utc_ms, finished_at_utc_ms,
+            tool_calls, valid_output, limit_hit, is_demo)
+         SELECT 'inv_' || n, 'run_' || (n % 50), 'node_' || (n % 7), 'agt_' || (n % 5),
+            CASE WHEN n % 2 = 1 THEN 'claude' ELSE 'codex' END,
+            CASE WHEN n % 2 = 1 THEN 'flw_a' ELSE 'flw_b' END,
+            CASE WHEN n % 4 = 0 THEN 'ses_other' ELSE '{sid}' END,
+            'trn_' || (n % 3), CASE WHEN n % 10 = 0 THEN NULL ELSE 'crd_' || (n % 25) END,
+            1 + n % 2, 0,
+            CASE WHEN n % 50 = 0 THEN 'inv_' || (n - 1) END,
+            CASE WHEN n % 50 = 0 THEN 'node_x' END,
+            CASE WHEN n % 9 = 0 THEN NULL ELSE n END,
+            CASE WHEN n % 11 = 0 THEN NULL ELSE 2 END,
+            CASE WHEN n % 26 = 13 THEN 0 END,
+            1000 * n, CASE WHEN n % 17 = 0 THEN NULL ELSE 1000 * n + 500 END,
+            1, CASE n % 3 WHEN 1 THEN 1 WHEN 2 THEN 0 END,
+            n % 19 = 0, n % 101 = 0
+         FROM seq"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(store.db().pool())
+        .await?;
+
+    // Every record of the known workspaces.
+    let usage: UsageResponse = timed(&d, "/api/usage").await?;
+    Expected::of(all()).check(&usage.totals, "all");
+    assert!(usage.groups.is_empty() && usage.group_by.is_none());
+
+    // By CLI: the codex records never reported a cached count, so theirs is null; the claude
+    // records reported 0 for it, so theirs is 0.
+    let by_cli: UsageResponse = timed(&d, "/api/usage?group_by=provider").await?;
+    let cli = |name: &str| {
+        by_cli
+            .groups
+            .iter()
+            .find(|g| g.key.as_deref() == Some(name))
+    };
+    let (claude, codex) = (cli("claude").ok_or("claude")?, cli("codex").ok_or("codex")?);
+    Expected::of(all().filter(|r| r.claude)).check(claude, "claude");
+    Expected::of(all().filter(|r| !r.claude)).check(codex, "codex");
+    assert_eq!(
+        (claude.tokens.cached_tokens, codex.tokens.cached_tokens),
+        (Some(0), None)
+    );
+
+    // One session, by agent, and one flow.
+    let uri = format!("/api/usage?session_id={sid}&group_by=agent");
+    let by_agent: UsageResponse = timed(&d, &uri).await?;
+    Expected::of(all().filter(|r| r.session)).check(&by_agent.totals, "session");
+    assert_eq!(by_agent.groups.len(), 5);
+    for group in &by_agent.groups {
+        let agent: u64 = group
+            .key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("agt_"))
+            .ok_or("key")?
+            .parse()?;
+        let rows = all().filter(|r| r.session && r.agent == agent);
+        Expected::of(rows).check(group, &format!("agent {agent}"));
+    }
+    let flow: UsageResponse = timed(&d, "/api/usage?flow_id=flw_b&group_by=card").await?;
+    Expected::of(all().filter(|r| !r.claude)).check(&flow.totals, "flow b");
+    let no_card = flow
+        .groups
+        .iter()
+        .find(|g| g.key.is_none())
+        .ok_or("no card group")?;
+    Expected::of(all().filter(|r| !r.claude && r.card.is_none())).check(no_card, "no card");
+
+    let (status, body) = send(&d, Method::GET, "/api/usage?group_by=model", Value::Null).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // The session's report.
+    let report: SessionUsageReport = timed(&d, &format!("/api/sessions/{sid}/usage")).await?;
+    Expected::of(all().filter(|r| r.session)).check(&report.totals, "report");
+    let agents: Vec<&str> = report
+        .incomplete_agents
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    assert_eq!(agents, ["agt_0", "agt_1", "agt_2", "agt_3", "agt_4"]);
+    assert_eq!(
+        (
+            report.by_agent.len(),
+            report.by_harness.len(),
+            report.by_turn.len()
+        ),
+        (5, 2, 3)
+    );
+    let mut rounds: Vec<_> = report
+        .by_round
+        .iter()
+        .filter_map(|r| r.key.clone())
+        .collect();
+    rounds.sort();
+    assert_eq!(rounds, [format!("{sid}:1"), format!("{sid}:2")]);
+
+    // The ten cards that used the most, most first, each exact.
+    let mut cards: BTreeMap<u64, Vec<Seeded>> = BTreeMap::new();
+    for r in all().filter(|r| r.session) {
+        if let Some(card) = r.card {
+            cards.entry(card).or_default().push(r);
+        }
+    }
+    let mut ranked: Vec<(u64, u64)> = (cards.iter())
+        .map(|(card, rows)| {
+            let sum = rows
+                .iter()
+                .map(|r| r.input.unwrap_or(0) + r.output.unwrap_or(0))
+                .sum();
+            (*card, sum)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let top: Vec<_> = report
+        .top_cards
+        .iter()
+        .filter_map(|c| c.key.clone())
+        .collect();
+    let want: Vec<_> = ranked
+        .iter()
+        .take(10)
+        .map(|(c, _)| format!("crd_{c}"))
+        .collect();
+    assert_eq!(top.len(), 10);
+    let tokens =
+        |c: &UsageTotals| c.tokens.input_tokens.unwrap_or(0) + c.tokens.output_tokens.unwrap_or(0);
+    let top_sums: Vec<u64> = report.top_cards.iter().map(tokens).collect();
+    let want_sums: Vec<u64> = ranked.iter().take(10).map(|(_, s)| *s).collect();
+    assert_eq!(top_sums, want_sums, "top cards {top:?}, wanted {want:?}");
+
+    // Every consult was asked by agt_4 (record n - 1) of agt_0 (record n).
+    let consults = all().filter(|r| r.session && r.consult).count();
+    let cells: Vec<_> = (report.consults.iter())
+        .map(|c| {
+            (
+                c.asker_agent_id.as_str(),
+                c.target_agent_id.as_str(),
+                c.consults,
+            )
+        })
+        .collect();
+    assert_eq!(cells, [("agt_4", "agt_0", u32::try_from(consults)?)]);
+    assert!(report.column_durations.is_empty() && report.gate_waits.is_empty());
+    Ok(())
+}

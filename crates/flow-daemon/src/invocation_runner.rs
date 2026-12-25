@@ -161,6 +161,35 @@ struct Trace {
     live: Box<LiveProgress>,
     /// The sub-agents of the invocation across attempts (FTR-INSIDE).
     inside: Box<InsideTracker>,
+    /// The CLI's session record gave counts (interim usage kept): they were reported, even
+    /// when its stream gave none.
+    record_usage_seen: bool,
+}
+
+/// What the CLI reported of the invocation's usage (FTR-USAGE). The counts are the sums kept in
+/// `usage` (sub-agents' tokens in them once, per their accounting); a count stays "not reported"
+/// when neither the stream nor the session record held it. Sub-agents' counts alone do not make
+/// it reported: without the CLI's own count the sum would fall short, and must not read as whole.
+fn reported_usage<'a>(
+    trace: &Trace,
+    usage: impl Iterator<Item = &'a InvocationModelUsage>,
+) -> ReportedUsage {
+    let (mut input, mut output, mut cached) = (0_u64, 0_u64, 0_u64);
+    for u in usage {
+        input = input.saturating_add(u.usage.input_tokens);
+        output = output.saturating_add(u.usage.output_tokens);
+        cached = cached.saturating_add(u.cached_input_tokens);
+    }
+    let (stream, record) = (trace.summary.reported_tokens, trace.record_usage_seen);
+    ReportedUsage {
+        tokens: ReportedTokens {
+            input_tokens: (stream.input_tokens.is_some() || record).then_some(input),
+            output_tokens: (stream.output_tokens.is_some() || record).then_some(output),
+            cached_tokens: (stream.cached_tokens.is_some() || record).then_some(cached),
+        },
+        agent_turns: trace.summary.agent_turns(),
+        tool_calls: Some(trace.summary.tool_calls),
+    }
 }
 
 /// How an incoming usage entry replaces earlier entries of the current attempt.
@@ -628,6 +657,7 @@ async fn consume(
         trace.live.checking();
     }
     if let Some(interim) = trace.live.take_interim(&model) {
+        trace.record_usage_seen = true;
         trace.record_usage(interim, UsageReplace::Model);
     }
     let run_was_cut = cancel.is_cancelled()
@@ -924,6 +954,7 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
+        let reported = reported_usage(&trace, usage.iter().map(|(_, u)| u));
         // A cut run's usage, and a failed run's that holds an interim count, may fall short.
         let incomplete = (!trace.asked_clean_exit
             && matches!(
@@ -974,6 +1005,7 @@ impl InvocationRunner {
             usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
+            reported: Some(reported),
         };
         let inside_ctx = InsidePersistContext {
             run_id: &plan.run_id,

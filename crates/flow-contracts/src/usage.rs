@@ -7,9 +7,20 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, CardId, CustomAgentKpi, EffortId, FlowId, HarnessId, NodeId, RunId, SessionId,
-    TokenUsage, TurnId,
+    AgentId, BoardColumn, CardId, CustomAgentKpi, EffortId, FlowId, GateId, HarnessId, NodeId,
+    RunId, SessionId, TokenUsage, TurnId,
 };
+
+/// What a CLI reported of one invocation's usage, as its stream showed it: the counts with
+/// "not reported" kept, its agent turns and the tool calls seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReportedUsage {
+    pub tokens: ReportedTokens,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u32>,
+}
 
 /// The token counts as a CLI reported them: each one `None` when it was not reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -115,6 +126,7 @@ pub struct UsageRecord {
 #[serde(rename_all = "snake_case")]
 pub enum UsageGroupBy {
     Agent,
+    /// The CLI harness (`group_by=provider` on `GET /api/usage`).
     Harness,
     Card,
     Turn,
@@ -171,4 +183,69 @@ pub struct UsageTotals {
     pub checked_outputs: u32,
     pub valid_outputs: u32,
     pub limit_hits: u32,
+}
+
+/// `GET /api/usage`: the totals of the usage records that match, over the known workspaces,
+/// and, with `group_by`, one row per group (largest token count first).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UsageResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_by: Option<UsageGroupBy>,
+    pub totals: UsageTotals,
+    pub groups: Vec<UsageTotals>,
+}
+
+/// One cell of a session's consult matrix: the consults one agent asked of another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConsultCell {
+    pub asker_agent_id: AgentId,
+    pub target_agent_id: AgentId,
+    pub consults: u32,
+    pub tokens: ReportedTokens,
+}
+
+/// How long the session's cards stayed in one board column, counted from their recorded moves
+/// (a card's time before its first move is not known, so it is not counted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ColumnDuration {
+    pub column: BoardColumn,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    /// The cards that spent time there.
+    pub cards: u32,
+}
+
+/// How long one gate of the session waited for a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateWaitTime {
+    pub gate_id: GateId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[specta(type = specta_typescript::Number)]
+    pub waited_ms: u64,
+    /// Still waiting: `waited_ms` runs to the time of the read.
+    pub open: bool,
+}
+
+/// `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionUsageReport {
+    pub session_id: SessionId,
+    /// The header: the session's totals.
+    pub totals: UsageTotals,
+    /// The agents with a record whose input or output count was not reported, or that never
+    /// finished: their totals fall short.
+    pub incomplete_agents: Vec<AgentId>,
+    pub by_agent: Vec<UsageTotals>,
+    pub by_harness: Vec<UsageTotals>,
+    pub by_turn: Vec<UsageTotals>,
+    /// Keyed `<session id>:<round>`.
+    pub by_round: Vec<UsageTotals>,
+    /// The ten cards that used the most tokens.
+    pub top_cards: Vec<UsageTotals>,
+    pub consults: Vec<ConsultCell>,
+    pub column_durations: Vec<ColumnDuration>,
+    pub gate_waits: Vec<GateWaitTime>,
 }
