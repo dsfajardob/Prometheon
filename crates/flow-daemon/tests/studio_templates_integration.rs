@@ -45,7 +45,9 @@ const FAKE_CLI: &str = r#"#!/usr/bin/env node
 // name says which) and FLOW_NODE_ID says which node of a studio flow runs. Each run answers in its
 // CLI's own output. A maker writes its file into the folder its prompt names (`agent-<way>` for
 // the folder's `{way}`); the Model and Sprite makers call the Library tool of their MCP config
-// through the fake MCP asset tool; any other node answers that it is done. A maker first waits
+// through the fake MCP asset tool; the PM answers the cards of `plan.json` (with `later_once` the first time), QA as `qa` says, the
+// Game dev commits `src/hop.js`, the Copywriter writes `launch.md` into the site folder its prompt
+// names; any other node answers that it is done. A maker first waits
 // `plan.maker_ms` (from `plan.json`). Every run is logged to `runs.jsonl`, its prompt to
 // `prompts/<node>.<pid>.txt`.
 const fs = require('fs');
@@ -90,6 +92,17 @@ const put = (rel, bytes) => {
   return rel;
 };
 
+// QA sends back a card whose prompt holds `plan.send_back` while it sent back fewer than
+// `plan.send_backs` (counted in `sent-back`); it passes every other card.
+function qa() {
+  const counted = path.join(REC, 'sent-back');
+  if (plan.send_back && prompt.includes(plan.send_back) && read(counted).length < (plan.send_backs ?? 0)) {
+    fs.appendFileSync(counted, 'x');
+    return 'rejected\nThe art has no outline yet.';
+  }
+  return 'approved\nEvery acceptance criterion holds.';
+}
+
 function answer() {
   switch (node) {
     case 'agent-template':
@@ -107,6 +120,27 @@ function answer() {
       const opts = { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] };
       return `Exported through the Library tool: ${execFileSync('node', [MCP, ...call], opts).trim()}`;
     }
+    case 'agent-pm': {
+      const once = path.join(REC, 'later-given');
+      const later = plan.later_once && !fs.existsSync(once) ? [plan.later_once] : [];
+      if (later.length) fs.writeFileSync(once, 'x');
+      return JSON.stringify({ cards: [...(plan.cards ?? []), ...later] });
+    }
+    case 'agent-game-dev': {
+      put('src/hop.js', `// hop ${process.pid}\n`);
+      const id = ['-c', 'user.name=Fake Dev', '-c', 'user.email=dev@example.invalid'];
+      execFileSync('git', ['add', '-A'], { stdio: 'ignore' });
+      execFileSync('git', [...id, 'commit', '-qm', 'Hop'], { stdio: 'ignore' });
+      return 'Built src/hop.js and committed it.';
+    }
+    case 'agent-marketer':
+      return JSON.stringify({ tagline: 'One button, ten levels.', features: ['Ten levels', 'One button'] });
+    case 'agent-copywriter': {
+      const site = (prompt.match(/\*\*site\*\* \(`([^`]+)`\)/) ?? [])[1] ?? 'site';
+      return `Wrote ${put(path.join(site, 'launch.md'), '# Hop\nOne button, ten levels.\n')}.`;
+    }
+    case 'agent-qa':
+      return qa();
     default:
       return 'Done.';
   }
@@ -170,6 +204,7 @@ struct Bench {
     _tmp: tempfile::TempDir,
     rec: PathBuf,
     game: PathBuf,
+    site: PathBuf,
     agy: Arc<AtomicBool>,
     d: RunningDaemon,
     project: Value,
@@ -282,6 +317,7 @@ async fn bench() -> TestResult<Bench> {
         _tmp: tmp,
         rec,
         game,
+        site,
         agy,
         d,
         project,
@@ -318,7 +354,7 @@ impl Bench {
         let start = Instant::now();
         while start.elapsed() < WAIT {
             let now = self.session(id).await?;
-            if ["Completed", "Failed", "Stopped", "Cancelled"]
+            if ["Completed", "Failed", "Stopped", "Cancelled", "NeedsYou"]
                 .iter()
                 .any(|s| now["status"] == *s)
             {
@@ -387,6 +423,17 @@ impl Bench {
         }
         Ok(views)
     }
+}
+
+/// What the session's steps said: each step's title and status with its activity, for a failure.
+fn said(session: &Value) -> String {
+    let turns = session["turns"].as_array().into_iter().flatten();
+    let line = |t: &Value| {
+        let activity = t["activity"].as_array().into_iter().flatten();
+        let texts: Vec<String> = activity.map(|a| a["text"].to_string()).collect();
+        format!("{} {}: {}", t["title"], t["status"], texts.join(" | "))
+    };
+    turns.map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether `name` is a program on this test's `PATH`, as the code step's `command -v` finds it.
@@ -505,6 +552,215 @@ async fn image_assets_makes_three_ways_side_by_side_and_refuses_a_way_no_cli_her
             .count();
         assert_eq!(pictures, pictures_before, "{why}: the Picture maker ran");
     }
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// (2) Tool assets runs its Model and Sprite makers side by side, each through its Library tool
+/// (the fake MCP asset tool its CLI was given), into `assets/<agent>/`.
+#[tokio::test]
+async fn tool_assets_makes_a_model_and_a_sprite_through_the_library_tools() -> TestResult {
+    let b = bench().await?;
+    let s = b
+        .run(b.start("tpl_tool_assets", json!({"make": "all"})))
+        .await?;
+    assert_eq!(s["status"], "Completed", "{s}");
+    let made: Vec<(String, String)> = (b.assets(&s).await?.into_iter())
+        .map(|(n, _, p)| (n, p))
+        .collect();
+    let pair = |n: &str, p: &str| (n.to_owned(), p.to_owned());
+    let want = [
+        pair("agent-model", "assets/agt_studio_model_maker/model.glb"),
+        pair("agent-sprite", "assets/agt_studio_sprite_maker/sprite.png"),
+    ];
+    assert_eq!(made, want, "{:?}", b.runs()?);
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// (5) Game dev hands its `template` and `code` art cards each to a child Image assets session on
+/// the card's branch; QA sends the template card back once, and both of its children stay.
+#[tokio::test]
+#[ignore = "STUDIO-05B: an Image assets child in Game dev's Code slot fails its handover ('The agent made no commit'): asset workers' kept files are never committed, so the art never reaches the card branch"]
+async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_send_back()
+-> TestResult {
+    let b = bench().await?;
+    let folders = b.project["linked_folders"].as_array().into_iter().flatten();
+    let game = (folders.into_iter().find(|f| f["is_primary_output"] == true)).ok_or("no game")?;
+    let card = |code: &str, title: &str, tag: &str| json!({"code": code, "title": title, "brief": format!("{title} for the game."), "tags": [tag], "size": "S", "folder_id": game["id"]});
+    let cards = [
+        card("A-1", "Badge art", "template"),
+        card("A-2", "Tile art", "code"),
+    ];
+    b.plan(json!({"cards": cards, "send_back": "Badge art", "send_backs": 1}))?;
+    let s = b.run(b.start("tpl_game_dev", json!({}))).await?;
+    assert_eq!(s["status"], "Completed", "{s}");
+    let id = s["id"].as_str().ok_or("session id")?;
+    let (_, tree) = send(
+        &b.d,
+        Method::GET,
+        &format!("/api/sessions/{id}/tree"),
+        Value::Null,
+    )
+    .await?;
+    let mut kids = Vec::new();
+    for row in tree["rows"].as_array().into_iter().flatten() {
+        if row["parent_session_id"] != id {
+            continue;
+        }
+        let kid = b
+            .session(row["session_id"].as_str().ok_or("child id")?)
+            .await?;
+        assert_eq!(kid["status"], "Completed", "{kid}");
+        assert_eq!(kid["flow_id"], "tpl_image_assets", "{kid}");
+        let card = (s["cards"].as_array().into_iter().flatten())
+            .find(|c| c["code"] == kid["child_of"]["card_code"])
+            .ok_or("no card")?;
+        let branch = card["branch_name"].as_str().ok_or("no card branch")?;
+        let head = flow_contracts::session_branch_name(&SessionId::new(
+            kid["id"].as_str().unwrap_or_default(),
+        ));
+        git(&b.game, &["merge-base", "--is-ancestor", &head, branch])?;
+        let made = b.assets(&kid).await?.into_iter().map(|(_, _, p)| p);
+        kids.push((
+            row["parent_node_id"].clone(),
+            card["code"].clone(),
+            made.collect::<Vec<_>>(),
+        ));
+    }
+    kids.sort_by_key(|k| k.0.to_string());
+    let kid =
+        |node: &str, code: &str, file: &str| (json!(node), json!(code), vec![file.to_owned()]);
+    let want = vec![
+        kid("flow-art-code", "A-2", "assets/code/tiles.png"),
+        kid("flow-art-template", "A-1", "assets/template/badge.svg"),
+        kid("flow-art-template", "A-1", "assets/template/badge.svg"),
+    ];
+    assert_eq!(kids, want, "{tree}");
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// (3) Game studio makes the art, builds the game in the `game` folder and writes its launch copy
+/// in the `site` folder: each folder's session branch holds its part, neither checkout is touched.
+#[tokio::test]
+#[ignore = "STUDIO-05B: Game studio's Code flow step fails ('Uncommitted changes are left in the working folder'): unit_git (session_driver.rs:11586) reads the step's workspace output, the child's branch head, as a checkpoint commit (left_uncommitted: its tree differs from its parent's)"]
+async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> TestResult {
+    let b = bench().await?;
+    let folders: Vec<Value> = (b.project["linked_folders"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let game = folders
+        .iter()
+        .find(|f| f["is_primary_output"] == true)
+        .ok_or("no game")?;
+    let card = json!({"code": "G-1", "title": "Hop", "brief": "One hop.", "tags": ["game"], "size": "S", "folder_id": game["id"]});
+    b.plan(json!({"cards": [card]}))?;
+    let s = b
+        .run(b.start("tpl_game_studio", json!({"way": "template"})))
+        .await?;
+    assert_eq!(s["status"], "Completed", "{}", said(&s));
+    for (repo, file) in [(&b.game, "src/hop.js"), (&b.site, "launch.md")] {
+        let path = repo.display().to_string();
+        let folder = folders
+            .iter()
+            .find(|f| f["path"] == path.as_str())
+            .ok_or("no folder")?;
+        let bindings = s["folder_bindings"].as_array().into_iter().flatten();
+        let bound = bindings
+            .into_iter()
+            .find(|f| f["folder_id"] == folder["id"])
+            .ok_or("not bound")?;
+        let branch = bound["session_branch"]
+            .as_str()
+            .ok_or("no session branch")?;
+        git(repo, &["cat-file", "-e", &format!("{branch}:{file}")])?;
+        assert_eq!(git(repo, &["status", "--porcelain"])?, "", "{path}");
+        assert_eq!(
+            git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+            "main",
+            "{path}"
+        );
+    }
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// (4) Game studio loop runs Game studio again while it leaves points open: pass 1 leaves a card
+/// for later open and loops back, pass 2 leaves none and the loop ends (at most two passes).
+#[tokio::test]
+#[ignore = "STUDIO-05B: each pass is a Game studio, whose Code flow step fails as in (3)"]
+async fn game_studio_loop_runs_again_for_its_open_points_and_ends_on_pass_two() -> TestResult {
+    let b = bench().await?;
+    let folders = b.project["linked_folders"].as_array().into_iter().flatten();
+    let game = (folders.into_iter().find(|f| f["is_primary_output"] == true)).ok_or("no game")?;
+    let card = |code: &str, later: bool| json!({"code": code, "title": code, "brief": "One hop.", "tags": ["game"], "size": "S", "folder_id": game["id"], "later": later});
+    b.plan(json!({"cards": [card("G-1", false)], "later_once": card("G-2", true)}))?;
+    let s = b
+        .run(b.start("tpl_game_studio_loop", json!({"way": "template"})))
+        .await?;
+    assert_eq!(s["status"], "Completed", "{}", said(&s));
+    let id = s["id"].as_str().ok_or("session id")?;
+    let (_, tree) = send(
+        &b.d,
+        Method::GET,
+        &format!("/api/sessions/{id}/tree"),
+        Value::Null,
+    )
+    .await?;
+    let rows = tree["rows"].as_array().into_iter().flatten();
+    let passes: Vec<&Value> = rows
+        .filter(|r| r["parent_session_id"] == id)
+        .map(|r| &r["flow_id"])
+        .collect();
+    assert_eq!(
+        passes,
+        [&json!("tpl_game_studio"), &json!("tpl_game_studio")],
+        "{tree}"
+    );
+    let plans = b.runs()?.iter().filter(|r| r["node"] == "agent-pm").count();
+    assert_eq!(plans, 2, "one plan per pass");
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// Game studio's Art step alone: an Asset flow step takes as its output the file its Image
+/// assets child's asset worker kept, though no output glob caught one.
+#[tokio::test]
+async fn an_asset_flow_step_takes_the_file_its_childs_asset_worker_kept() -> TestResult {
+    use flow_contracts::FlowEngineBackend;
+    let b = bench().await?;
+    let shipped =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/flows/tpl_game_studio.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(shipped)?)?;
+    for key in ["turns", "subflow_nodes", "connections"] {
+        config[key] = json!([config[key][0].clone()]);
+    }
+    config["flow_id"] = json!("flw_art_step");
+    config["is_template"] = json!(false);
+    config["interface"]["returns"] = json!([]);
+    let config: flow_contracts::FlowConfigFile = serde_json::from_value(config)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let (status, body) = send(
+        &b.d,
+        Method::POST,
+        "/api/flows",
+        serde_json::to_value(graph)?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let s = b
+        .run(b.start("flw_art_step", json!({"way": "template"})))
+        .await?;
+    assert_eq!(s["status"], "Completed", "{}", said(&s));
+    let outputs = s["turns"][0]["outputs"].as_array().into_iter().flatten();
+    let summaries: Vec<&Value> = outputs.map(|o| &o["summary"]).collect();
+    assert!(
+        summaries
+            .iter()
+            .any(|v| v.as_str().is_some_and(|t| t.ends_with("badge.svg"))),
+        "{summaries:?}"
+    );
     b.d.shutdown().await;
     Ok(())
 }

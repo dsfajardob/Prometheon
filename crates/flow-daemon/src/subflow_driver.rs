@@ -215,6 +215,7 @@ async fn hand_over(
     let last = last.unwrap_or_else(|| context_snapshot(&child.brief, NonZeroU32::MIN, &[], &[]));
     let mut returns = resolve_child_returns(&graph, &last, &card_fields, &|_| false);
     let not_assets = handover_assets::attach_assets(&mut returns, &manifest.entries);
+    let first_asset = handles.first().cloned();
     let evidence = OutputEvidence {
         assets: handles,
         git: (!deliveries.is_empty()).then_some(GitEvidence {
@@ -299,6 +300,15 @@ async fn hand_over(
         .await
         .map_err(said)?;
     let mut outputs = final_outputs(db, child).await?;
+    // The files the child's asset workers kept stand for its `asset` when no output glob caught
+    // one, as they do for a step of its own (its name masked, MASKING).
+    let asset = PortId::from(ports::HARNESS_OUT_ASSET);
+    if let (OutputKind::Asset, false, Some(mut first)) =
+        (req.output_kind, outputs.contains_key(&asset), first_asset)
+    {
+        first.filename = flow_engine::mask_secrets(&first.filename).into_owned();
+        outputs.insert(asset, FlowValue::Asset(first));
+    }
     let text = PortId::from(ports::HARNESS_OUT_TEXT);
     match req.output_kind {
         OutputKind::Verdict => {
