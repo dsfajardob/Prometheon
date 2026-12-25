@@ -1003,6 +1003,111 @@ pub struct ActivityDayDetail {
     pub sessions: Vec<ActivityDaySession>,
 }
 
+// ─── SESSION COMPARISON (FTR-COMPARE) ───────────────────────────────────────
+
+/// One agent of a flow as it was resolved when the session launched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentSettingsSnapshot {
+    pub node_id: NodeId,
+    /// The agent's name as shown.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent's instructions after this session's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// What a session's agents and flow were set to at launch. Written once, never changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionSettingsSnapshot {
+    pub agents: Vec<AgentSettingsSnapshot>,
+    /// The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version).
+    pub flow_settings: BTreeMap<String, String>,
+    #[specta(type = specta_typescript::Number)]
+    pub taken_at_utc_ms: i64,
+}
+
+/// A setting that was not the same in the two sessions; `None` when a side had none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SettingDifference {
+    /// Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`.
+    pub key: String,
+    /// Words for the setting: "Reviewer · Model", "Max rounds".
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+/// One side of a comparison: the session's totals.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CompareSessionSide {
+    pub session_id: SessionId,
+    pub title: String,
+    pub status: SessionStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    pub turns: u32,
+    pub cards_done: u32,
+}
+
+/// A turn on one side of a comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CompareTurnSide {
+    pub turn_id: TurnId,
+    pub title: String,
+    pub status: TurnStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The summaries of the turn's verdict outputs, in order.
+    pub verdicts: Vec<String>,
+    /// `label: summary` of the turn's other outputs, in order.
+    pub outputs: Vec<String>,
+}
+
+/// The same turn of the flow in both sessions, side by side; a side is missing when that
+/// session never reached it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ComparedTurn {
+    /// The step (or the title, without one) and round the two sides were matched on.
+    pub key: String,
+    pub round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<CompareTurnSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<CompareTurnSide>,
+    /// Status, verdicts or outputs differ, or a side is missing.
+    pub differs: bool,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCompareResponse {
+    pub flow_id: FlowId,
+    pub left: CompareSessionSide,
+    pub right: CompareSessionSide,
+    pub setting_differences: Vec<SettingDifference>,
+    pub turns: Vec<ComparedTurn>,
+    /// A session kept no settings snapshot (it launched before snapshots existed), so the
+    /// settings cannot be told apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings_unknown: bool,
+}
+
 /// A part of the shareable report that the person may leave out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -1242,6 +1347,10 @@ pub struct Session {
     /// snapshots existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_snapshot: Option<SessionLaunchSnapshot>,
+    /// The agents' prompts, models and efforts and the flow's settings as they were resolved at
+    /// launch, kept so two sessions of a flow can be compared after later edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_snapshot: Option<SessionSettingsSnapshot>,
     /// Why the session is `Pausing` or `Paused`; cleared when it resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,

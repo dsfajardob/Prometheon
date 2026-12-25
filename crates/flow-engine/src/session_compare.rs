@@ -1,0 +1,600 @@
+//! Two sessions of one flow side by side (FTR-COMPARE): the settings that were not the same
+//! first, then the flow's turns matched by step and round, with their time, tokens, verdicts
+//! and outputs. Pure: it reads the two sessions and nothing else.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flow_contracts::{
+    AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CompareSessionSide,
+    CompareTurnSide, ComparedTurn, HarnessDescriptor, HarnessId, OutputKind, OverrideLayer,
+    Session, SessionCompareResponse, SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn,
+    SettingDifference,
+};
+
+/// Why two sessions cannot be compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareRefusal {
+    /// A session ran no flow.
+    NoFlow,
+    /// The sessions ran different flows.
+    DifferentFlows,
+}
+
+impl CompareRefusal {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NoFlow => "Only sessions that ran a flow can be compared.",
+            Self::DifferentFlows => "Only two sessions of the same flow can be compared.",
+        }
+    }
+}
+
+fn side(session: &Session) -> CompareSessionSide {
+    CompareSessionSide {
+        session_id: session.id.clone(),
+        title: session.title.clone(),
+        status: session.status,
+        created_at_utc_ms: session.created_at_utc_ms,
+        duration_ms: session.turns.iter().map(|t| t.duration_ms).sum(),
+        tokens: session
+            .turns
+            .iter()
+            .map(|t| t.tokens.input_tokens + t.tokens.output_tokens)
+            .sum(),
+        turns: u32::try_from(session.turns.len()).unwrap_or(u32::MAX),
+        cards_done: u32::try_from(
+            session
+                .cards
+                .iter()
+                .filter(|c| c.column == BoardColumn::Done)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+    }
+}
+
+fn turn_side(turn: &SessionTurn) -> CompareTurnSide {
+    let (verdicts, others): (Vec<_>, Vec<_>) = turn
+        .outputs
+        .iter()
+        .partition(|o| o.kind == OutputKind::Verdict);
+    CompareTurnSide {
+        turn_id: turn.id.clone(),
+        title: turn.title.clone(),
+        status: turn.status,
+        duration_ms: turn.duration_ms,
+        tokens: turn.tokens.input_tokens + turn.tokens.output_tokens,
+        verdicts: verdicts.iter().map(|o| o.summary.clone()).collect(),
+        outputs: others
+            .iter()
+            .map(|o| format!("{}: {}", o.label, o.summary))
+            .collect(),
+    }
+}
+
+/// What each agent setting is called, and how to read it from a snapshot.
+type Field = (
+    &'static str,
+    &'static str,
+    fn(&AgentSettingsSnapshot) -> Option<String>,
+);
+const AGENT_FIELDS: [Field; 5] = [
+    ("agent", "Agent", |a| {
+        a.agent_id.as_ref().map(|id| id.as_str().to_owned())
+    }),
+    ("harness", "CLI", |a| a.harness.clone()),
+    ("model", "Model", |a| a.model.clone()),
+    ("effort", "Effort", |a| a.effort.clone()),
+    ("prompt", "Instructions", |a| a.prompt.clone()),
+];
+
+fn flow_label(name: &str) -> String {
+    let mut words = name.replace('_', " ");
+    if let Some(first) = words.get(0..1) {
+        let upper = first.to_uppercase();
+        words.replace_range(0..1, &upper);
+    }
+    words
+}
+
+/// The settings that were not the same: agents in the left session's order (then the right's
+/// new ones), each agent's fields in a fixed order, then the flow's settings by name.
+#[must_use]
+pub fn setting_differences(
+    left: &SessionSettingsSnapshot,
+    right: &SessionSettingsSnapshot,
+) -> Vec<SettingDifference> {
+    let mut out = Vec::new();
+    let mut nodes: Vec<&flow_contracts::NodeId> = left.agents.iter().map(|a| &a.node_id).collect();
+    for a in &right.agents {
+        if !nodes.contains(&&a.node_id) {
+            nodes.push(&a.node_id);
+        }
+    }
+    for node in nodes {
+        let l = left.agents.iter().find(|a| &a.node_id == node);
+        let r = right.agents.iter().find(|a| &a.node_id == node);
+        let label = l
+            .or(r)
+            .map_or_else(|| node.as_str().to_owned(), |a| a.label.clone());
+        if l.is_none() || r.is_none() {
+            // An agent in one session only shows once, by its name.
+            out.push(SettingDifference {
+                key: format!("agent.{node}.agent"),
+                label: format!("{label} · Agent"),
+                left: l.map(|a| a.label.clone()),
+                right: r.map(|a| a.label.clone()),
+            });
+            continue;
+        }
+        for (field, words, read) in AGENT_FIELDS {
+            let (lv, rv) = (l.and_then(read), r.and_then(read));
+            if lv != rv {
+                out.push(SettingDifference {
+                    key: format!("agent.{node}.{field}"),
+                    label: format!("{label} · {words}"),
+                    left: lv,
+                    right: rv,
+                });
+            }
+        }
+    }
+    let names: BTreeSet<&String> = left
+        .flow_settings
+        .keys()
+        .chain(right.flow_settings.keys())
+        .collect();
+    for name in names {
+        let (lv, rv) = (left.flow_settings.get(name), right.flow_settings.get(name));
+        if lv != rv {
+            out.push(SettingDifference {
+                key: format!("flow.{name}"),
+                label: flow_label(name),
+                left: lv.cloned(),
+                right: rv.cloned(),
+            });
+        }
+    }
+    out
+}
+
+/// A turn's place in its flow: its step (or its title), its round, and which repeat of that
+/// pair it is in its session.
+fn turn_keys(session: &Session) -> Vec<((String, u32, usize), &SessionTurn)> {
+    let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
+    turns.sort_by_key(|t| (t.round, t.order_index));
+    let mut seen: BTreeMap<(String, u32), usize> = BTreeMap::new();
+    turns
+        .into_iter()
+        .map(|t| {
+            let key = t
+                .step_id
+                .as_ref()
+                .map_or_else(|| t.title.clone(), |s| s.as_str().to_owned());
+            let n = seen.entry((key.clone(), t.round)).or_default();
+            let at = *n;
+            *n += 1;
+            ((key, t.round, at), t)
+        })
+        .collect()
+}
+
+fn differs(left: Option<&CompareTurnSide>, right: Option<&CompareTurnSide>) -> bool {
+    match (left, right) {
+        (Some(l), Some(r)) => {
+            l.status != r.status || l.verdicts != r.verdicts || l.outputs != r.outputs
+        }
+        (Some(_), None) | (None, Some(_)) | (None, None) => true,
+    }
+}
+
+/// The turns side by side: the left session's order, a turn only the right session ran placed
+/// after the right turn before it.
+#[must_use]
+pub fn align_turns(left: &Session, right: &Session) -> Vec<ComparedTurn> {
+    type Key = (String, u32, usize);
+    let mut rows: Vec<(Key, Option<CompareTurnSide>, Option<CompareTurnSide>)> = turn_keys(left)
+        .into_iter()
+        .map(|(k, t)| (k, Some(turn_side(t)), None))
+        .collect();
+    let mut after: Option<usize> = None;
+    for (key, turn) in turn_keys(right) {
+        if let Some(i) = rows.iter().position(|(k, _, _)| *k == key) {
+            if let Some(row) = rows.get_mut(i) {
+                row.2 = Some(turn_side(turn));
+            }
+            after = Some(i);
+        } else {
+            let at = after.map_or(0, |i| i + 1).min(rows.len());
+            rows.insert(at, (key, None, Some(turn_side(turn))));
+            after = Some(at);
+        }
+    }
+    rows.into_iter()
+        .map(|((key, round, _), l, r)| ComparedTurn {
+            differs: differs(l.as_ref(), r.as_ref()),
+            key,
+            round,
+            left: l,
+            right: r,
+        })
+        .collect()
+}
+
+/// Two sessions of the same flow compared; sessions of different flows, or without one, are
+/// refused.
+///
+/// # Errors
+/// [`CompareRefusal`] when a session ran no flow or the two ran different flows.
+pub fn compare_sessions(
+    left: &Session,
+    right: &Session,
+) -> Result<SessionCompareResponse, CompareRefusal> {
+    let (Some(flow), Some(other)) = (&left.flow_id, &right.flow_id) else {
+        return Err(CompareRefusal::NoFlow);
+    };
+    if flow != other {
+        return Err(CompareRefusal::DifferentFlows);
+    }
+    let (setting_differences, settings_unknown) =
+        match (&left.settings_snapshot, &right.settings_snapshot) {
+            (Some(l), Some(r)) => (setting_differences(l, r), false),
+            (Some(_), None) | (None, Some(_)) | (None, None) => (Vec::new(), true),
+        };
+    Ok(SessionCompareResponse {
+        flow_id: flow.clone(),
+        left: side(left),
+        right: side(right),
+        setting_differences,
+        turns: align_turns(left, right),
+        settings_unknown,
+    })
+}
+
+/// The project's override rows an agent's settings fold in: the one for every agent, and the
+/// per-agent ones by agent id.
+pub struct ProjectOverrides<'a> {
+    pub all_agents: Option<&'a AgentOverride>,
+    pub by_agent: &'a [(AgentId, AgentOverride)],
+}
+
+fn value_text<T: serde::Serialize>(value: &T) -> Option<String> {
+    serde_json::to_string(value).ok()
+}
+
+/// What a session's agents and flow were set to when it launched: every enabled agent node of
+/// the launched flow resolved the way its runs resolve it (agent, the flow node's changes, the
+/// project's, then this session's), and the flow's own settings by name.
+#[must_use]
+pub fn settings_snapshot(
+    launch: &SessionLaunchSnapshot,
+    agents: &[AgentProfile],
+    project: &ProjectOverrides<'_>,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+    installed: &BTreeSet<HarnessId>,
+) -> SessionSettingsSnapshot {
+    let disabled = launch.disabled_node_ids.as_deref().unwrap_or_default();
+    let clean = |ov: &AgentOverride| AgentOverride {
+        enabled: None,
+        ..ov.clone()
+    };
+    let mut snapshot_agents = Vec::new();
+    for binding in &launch.flow.agents {
+        if binding.enabled == Some(false) || disabled.contains(&binding.node_id) {
+            continue;
+        }
+        let profile = binding
+            .agent_id
+            .as_ref()
+            .and_then(|id| agents.iter().find(|a| &a.id == id));
+        let label = if binding.label.trim().is_empty() {
+            profile.map_or_else(|| binding.node_id.as_str().to_owned(), |p| p.name.clone())
+        } else {
+            binding.label.clone()
+        };
+        let Some(profile) = profile else {
+            snapshot_agents.push(AgentSettingsSnapshot {
+                node_id: binding.node_id.clone(),
+                label,
+                agent_id: binding.agent_id.clone(),
+                harness: None,
+                model: None,
+                effort: None,
+                prompt: None,
+            });
+            continue;
+        };
+        let mut owned: Vec<(OverrideLayer, AgentOverride)> = Vec::new();
+        for ov in [&binding.overrides, &binding.override_patch]
+            .into_iter()
+            .flatten()
+        {
+            owned.push((OverrideLayer::FlowNode, clean(ov)));
+        }
+        if let Some(all) = project.all_agents {
+            owned.push((OverrideLayer::ProjectAllAgents, clean(all)));
+        }
+        for (aid, patch) in project.by_agent {
+            if aid == &profile.id {
+                owned.push((OverrideLayer::Project, clean(patch)));
+            }
+        }
+        for ov in launch.node_overrides.iter().flatten() {
+            if ov.node_id == binding.node_id {
+                owned.push((OverrideLayer::Session, clean(&ov.changes)));
+            }
+        }
+        let layers: Vec<(OverrideLayer, &AgentOverride)> =
+            owned.iter().map(|(l, o)| (*l, o)).collect();
+        let resolved =
+            crate::overrides::resolve_agent_settings(profile, &layers, harnesses, installed);
+        let prompt = [resolved.system_prompt.trim(), resolved.main_prompt.trim()]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        snapshot_agents.push(AgentSettingsSnapshot {
+            node_id: binding.node_id.clone(),
+            label,
+            agent_id: Some(profile.id.clone()),
+            harness: Some(resolved.provider.as_str().to_owned()),
+            model: resolved.model.clone(),
+            effort: resolved.effort.as_ref().map(|e| e.as_str().to_owned()),
+            prompt: (!prompt.is_empty()).then_some(prompt),
+        });
+    }
+    let flow = &launch.flow;
+    let settings = flow.settings.as_ref();
+    let mut flow_settings = BTreeMap::new();
+    let mut put = |name: &str, value: Option<String>| {
+        if let Some(v) = value {
+            flow_settings.insert(name.to_owned(), v);
+        }
+    };
+    put(
+        "flow_version",
+        flow.definition_version.map(|v| format!("v{v}")),
+    );
+    put(
+        "max_rounds",
+        launch
+            .max_rounds
+            .or_else(|| settings.and_then(|s| s.max_rounds))
+            .map(|n| n.to_string()),
+    );
+    put("repeat", launch.repeat.as_ref().and_then(value_text));
+    put("cards_by", launch.cards_by.as_ref().and_then(value_text));
+    put(
+        "cards_at_once",
+        launch.default_max_parallel_cards.map(|n| n.to_string()),
+    );
+    put(
+        "yolo",
+        launch
+            .resolved_yolo
+            .as_ref()
+            .or(launch.yolo.as_ref())
+            .and_then(value_text),
+    );
+    put(
+        "delivery",
+        settings
+            .and_then(|s| s.delivery_policy.as_ref())
+            .and_then(value_text),
+    );
+    put(
+        "commit_author",
+        settings
+            .and_then(|s| s.commit_author_mode.as_ref())
+            .and_then(value_text),
+    );
+    SessionSettingsSnapshot {
+        agents: snapshot_agents,
+        flow_settings,
+        taken_at_utc_ms: launch.launched_at_utc_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_contracts::{NodeId, TurnStatus};
+    use serde_json::{Value, json};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn session(
+        id: &str,
+        flow: Option<&str>,
+        turns: Vec<Value>,
+        snapshot: Option<&SessionSettingsSnapshot>,
+    ) -> TestResult<Session> {
+        Ok(serde_json::from_value(json!({
+            "id": id, "flow_id": flow, "project_name": "P", "title": id, "brief": "", "status": "Completed",
+            "yolo_enabled": false, "delivered_round": 0, "current_round": 1, "delivery_policy": "Manual",
+            "commit_author_mode": "KeepAgentName", "turns": turns, "cards": [], "timeline": [], "assets": [],
+            "settings_snapshot": snapshot, "created_at_utc_ms": 0, "updated_at_utc_ms": 0,
+        }))?)
+    }
+
+    fn turn(
+        id: &str,
+        step: &str,
+        round: u32,
+        order: u32,
+        tokens: u64,
+        verdict: Option<&str>,
+    ) -> Value {
+        let outputs: Vec<Value> = verdict
+            .map(|v| json!({ "id": format!("out_{id}"), "label": "QA", "kind": "Verdict", "summary": v, "created_at_utc_ms": 0 }))
+            .into_iter()
+            .collect();
+        json!({ "id": id, "session_id": "ses_x", "order_index": order, "round": round, "title": step, "requires": "",
+            "output_spec": { "requirement": "Optional", "expected_kind": null, "description": "" }, "human_gate": false,
+            "status": "Done", "duration_ms": 1000, "tokens": { "input_tokens": tokens, "output_tokens": 0 },
+            "agents": [], "outputs": outputs, "conversation": [], "activity": [], "step_id": step })
+    }
+
+    fn agent(node: &str, model: &str, prompt: &str) -> AgentSettingsSnapshot {
+        AgentSettingsSnapshot {
+            node_id: NodeId::new(node),
+            label: node.to_owned(),
+            agent_id: None,
+            harness: Some("claude".to_owned()),
+            model: Some(model.to_owned()),
+            effort: Some("high".to_owned()),
+            prompt: Some(prompt.to_owned()),
+        }
+    }
+
+    fn snapshot(agents: Vec<AgentSettingsSnapshot>, rounds: &str) -> SessionSettingsSnapshot {
+        SessionSettingsSnapshot {
+            agents,
+            flow_settings: BTreeMap::from([
+                ("max_rounds".to_owned(), rounds.to_owned()),
+                ("cards_by".to_owned(), "planner".to_owned()),
+            ]),
+            taken_at_utc_ms: 0,
+        }
+    }
+
+    #[test]
+    fn sessions_of_different_flows_are_refused() -> TestResult {
+        let a = session("ses_a", Some("flw_1"), vec![], None)?;
+        let b = session("ses_b", Some("flw_2"), vec![], None)?;
+        let c = session("ses_c", None, vec![], None)?;
+        assert_eq!(
+            compare_sessions(&a, &b),
+            Err(CompareRefusal::DifferentFlows)
+        );
+        assert_eq!(compare_sessions(&a, &c), Err(CompareRefusal::NoFlow));
+        let same = compare_sessions(&a, &a).map(|r| r.settings_unknown);
+        assert_eq!(
+            same,
+            Ok(true),
+            "no snapshot: settings unknown, not 'all the same'"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_settings_that_differ_are_listed() -> TestResult {
+        let l = snapshot(
+            vec![
+                agent("dev", "opus", "Build it"),
+                agent("qa", "sonnet", "Check it"),
+            ],
+            "3",
+        );
+        let r = snapshot(
+            vec![
+                agent("dev", "opus", "Build it well"),
+                agent("qa", "haiku", "Check it"),
+            ],
+            "3",
+        );
+        let diffs = setting_differences(&l, &r);
+        let keys: Vec<&str> = diffs.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["agent.dev.prompt", "agent.qa.model"],
+            "unchanged harness, effort, rounds and cards are left out"
+        );
+        let qa = diffs.get(1).ok_or("no qa diff")?;
+        assert_eq!(qa.label, "qa · Model");
+        assert_eq!(
+            (qa.left.as_deref(), qa.right.as_deref()),
+            (Some("sonnet"), Some("haiku"))
+        );
+
+        let fewer = snapshot(vec![agent("dev", "opus", "Build it")], "5");
+        let keys: Vec<String> = setting_differences(&l, &fewer)
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(
+            keys,
+            ["agent.qa.agent", "flow.max_rounds"],
+            "an agent on one side shows once"
+        );
+
+        let left = session("ses_a", Some("flw_1"), vec![], Some(&l))?;
+        let right = session("ses_b", Some("flw_1"), vec![], Some(&r))?;
+        let cmp = compare_sessions(&left, &right).map_err(|e| e.message())?;
+        assert!(!cmp.settings_unknown);
+        assert_eq!(cmp.setting_differences, diffs);
+        Ok(())
+    }
+
+    #[test]
+    fn turns_align_by_step_and_round_with_their_verdicts() -> TestResult {
+        let left = session(
+            "ses_a",
+            Some("flw_1"),
+            vec![
+                turn("t1", "build", 1, 0, 100, None),
+                turn("t2", "qa", 1, 1, 10, Some("fail")),
+                turn("t3", "build", 2, 0, 50, None),
+            ],
+            None,
+        )?;
+        let right = session(
+            "ses_b",
+            Some("flw_1"),
+            vec![
+                turn("u1", "build", 1, 0, 80, None),
+                turn("u0", "plan", 1, 1, 5, None),
+                turn("u2", "qa", 1, 2, 12, Some("pass")),
+            ],
+            None,
+        )?;
+        let r = compare_sessions(&left, &right).map_err(|e| e.message())?;
+        let rows: Vec<(&str, u32, bool, bool, bool)> = r
+            .turns
+            .iter()
+            .map(|t| {
+                (
+                    t.key.as_str(),
+                    t.round,
+                    t.left.is_some(),
+                    t.right.is_some(),
+                    t.differs,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("build", 1, true, true, false),
+                ("plan", 1, false, true, true),
+                ("qa", 1, true, true, true),
+                ("build", 2, true, false, true),
+            ]
+        );
+        let qa = r
+            .turns
+            .get(2)
+            .and_then(|t| t.left.as_ref().zip(t.right.as_ref()))
+            .ok_or("qa row")?;
+        assert_eq!(
+            (qa.0.verdicts.as_slice(), qa.1.verdicts.as_slice()),
+            (
+                ["fail".to_owned()].as_slice(),
+                ["pass".to_owned()].as_slice()
+            )
+        );
+        assert_eq!(
+            (r.left.tokens, r.right.tokens, r.left.duration_ms),
+            (160, 97, 3000)
+        );
+        assert_eq!(
+            r.turns
+                .first()
+                .and_then(|t| t.left.as_ref())
+                .map(|t| t.status),
+            Some(TurnStatus::Done)
+        );
+        Ok(())
+    }
+}

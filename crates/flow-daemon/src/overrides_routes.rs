@@ -65,7 +65,7 @@ pub fn overrides_router() -> Router<AppState> {
         )
 }
 
-async fn harness_context(
+pub(crate) async fn harness_context(
     state: &AppState,
 ) -> (BTreeMap<HarnessId, HarnessDescriptor>, BTreeSet<HarnessId>) {
     let harnesses = state
