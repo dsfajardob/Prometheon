@@ -1880,6 +1880,7 @@ pub(crate) async fn create_session_as(
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
         launch_snapshot,
+        settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
