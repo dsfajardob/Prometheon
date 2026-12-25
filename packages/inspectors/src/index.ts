@@ -16,6 +16,15 @@ export const codeNodeInspectorPlugin: InspectorPlugin = {
   }> => import('./CodeNodeInspector'),
 };
 
+export const subflowNodeInspectorPlugin: InspectorPlugin = {
+  id: 'prometheon-subflow-node-inspector',
+  label: 'Flow Step Inspector',
+  supports: (node): boolean => 'SubFlow' in node.kind,
+  loadComponent: (): Promise<{
+    readonly default: ComponentType<InspectorPanelProps>;
+  }> => import('./SubFlowNodeInspector'),
+};
+
 export const nodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-node-inspector',
   label: 'Node Inspector',
@@ -27,6 +36,7 @@ export const nodeInspectorPlugin: InspectorPlugin = {
 
 export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
   codeNodeInspectorPlugin,
+  subflowNodeInspectorPlugin,
   nodeInspectorPlugin,
 ];
 
