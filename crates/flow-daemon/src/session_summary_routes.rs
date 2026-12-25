@@ -7,12 +7,15 @@
 
 //! The session summary and its shareable report (EPC-012 FTR-SUMMARY).
 //!
-//! `GET /api/sessions/{id}/summary` computes the summary from stored records only (the diff
-//! stats come from the saved `code_diff` artifacts; a GET never runs `git`). The report is a
-//! POST: it writes one self-contained HTML file into the workspace
-//! (`sessions/<id>/reports/`) and returns it. Home folders, the values of the daemon's
-//! environment (held in memory for one request) and key-shaped values are removed from every
-//! text; web addresses are defanged so the file asks for nothing from the network.
+//! `GET /api/sessions/{id}/summary` computes the summary from stored records only (a GET never
+//! runs `git`). It lists no changed files yet: `changes` stays empty and the report has no
+//! "Changes" part (`ShareableReportPart::Diffs` is accepted but never listed) until the per-card
+//! change sets give the right data; a saved `code_diff` artifact is only the patch of a cut run
+//! whose folder was reset, or a captured file. The report is a POST: it writes one
+//! self-contained HTML file into the workspace (`sessions/<id>/reports/`) and returns it. Home
+//! folders, the values of the daemon's environment (held in memory for one request) and
+//! key-shaped values are removed from every text, an SVG picture's included; web addresses are
+//! defanged so the file asks for nothing from the network.
 
 use std::collections::BTreeMap;
 
@@ -25,10 +28,9 @@ use axum::{
 };
 use flow_contracts::{
     ArtifactFilter, ArtifactRecord, ArtifactType, AssetStore as _, CardId, CardReviewEntry,
-    DiffFileStat, DiffFileStatus, SessionId, SessionReplayResponse, SessionSummaryReport,
-    SessionSummaryResponse, SessionTimelineResponse, ShareableReportPart, ShareableReportPreview,
-    ShareableReportRequest, ShareableReportSection, TimelineSpanKind, now_utc_ms,
-    session_runtime::CardAdvice,
+    SessionId, SessionReplayResponse, SessionSummaryReport, SessionSummaryResponse,
+    SessionTimelineResponse, ShareableReportPart, ShareableReportPreview, ShareableReportRequest,
+    ShareableReportSection, TimelineSpanKind, now_utc_ms, session_runtime::CardAdvice,
 };
 use flow_engine::{
     SummarySources, render_summary_markdown,
@@ -64,7 +66,6 @@ struct Gathered {
     report: SessionSummaryReport,
     markdown: String,
     documents: Vec<(String, String)>,
-    diffs: Vec<(String, String)>,
     images: Vec<(String, String, Vec<u8>)>,
 }
 
@@ -88,43 +89,6 @@ fn clean(text: &str, ctx: &RedactionContext<'_>) -> String {
     redact_text(text, ctx)
         .replace("https://", "https[:]//")
         .replace("http://", "http[:]//")
-}
-
-/// The files and lines one or more unified diffs change.
-fn diff_stats(patches: &[String]) -> Vec<DiffFileStat> {
-    let mut files: BTreeMap<String, DiffFileStat> = BTreeMap::new();
-    for patch in patches {
-        let mut current: Option<String> = None;
-        for line in patch.lines() {
-            if let Some(rest) = line.strip_prefix("diff --git ") {
-                let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).to_owned();
-                files.entry(path.clone()).or_insert(DiffFileStat {
-                    path: path.clone(),
-                    status: DiffFileStatus::Modified,
-                    insertions: 0,
-                    deletions: 0,
-                });
-                current = Some(path);
-                continue;
-            }
-            let Some(file) = current.as_ref().and_then(|p| files.get_mut(p)) else {
-                continue;
-            };
-            if line.starts_with("new file mode") {
-                file.status = DiffFileStatus::Added;
-            } else if line.starts_with("deleted file mode") {
-                file.status = DiffFileStatus::Deleted;
-            } else if line.starts_with("rename from") {
-                file.status = DiffFileStatus::Renamed;
-            } else if line.starts_with("+++") || line.starts_with("---") {
-            } else if line.starts_with('+') {
-                file.insertions = file.insertions.saturating_add(1);
-            } else if line.starts_with('-') {
-                file.deletions = file.deletions.saturating_add(1);
-            }
-        }
-    }
-    files.into_values().collect()
 }
 
 async fn artifact_bytes(store: &WorkspaceStore, record: &ArtifactRecord) -> Option<Vec<u8>> {
@@ -180,39 +144,12 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
         env_values: &envs,
     };
 
-    // The latest saved diff of each card (or of the session), as text.
-    let mut latest: BTreeMap<String, &ArtifactRecord> = BTreeMap::new();
-    for a in artifacts
-        .iter()
-        .filter(|a| a.artifact_type == ArtifactType::CodeDiff)
-    {
-        let key = a
-            .card_id
-            .as_ref()
-            .map_or_else(String::new, |c| c.as_str().to_owned());
-        if latest
-            .get(&key)
-            .is_none_or(|b| (b.created_at_utc_ms, &b.id) < (a.created_at_utc_ms, &a.id))
-        {
-            latest.insert(key, a);
-        }
-    }
-    let mut diffs = Vec::new();
-    for record in latest.values() {
-        if let Some(bytes) = artifact_bytes(&store, record).await {
-            diffs.push((
-                clean(&record.name, &ctx),
-                String::from_utf8_lossy(&bytes).into_owned(),
-            ));
-        }
-    }
-    let stats = diff_stats(&diffs.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>());
     let report = summarize_session(&SummarySources {
         session: &session,
         invocations: &invocations,
         advice: &advice,
         reviews: &reviews,
-        diff: &stats,
+        diff: &[],
         deliveries: &deliveries,
         artifacts: &artifacts,
     });
@@ -232,15 +169,16 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
             ));
         }
     }
-    let diffs = diffs
-        .into_iter()
-        .map(|(name, text)| (name, clean(&text, &ctx)))
-        .collect();
     let mut images = Vec::new();
     for image in &report.images {
         if let Some(record) = artifacts.iter().find(|a| a.id == image.artifact_id)
             && let Some(bytes) = artifact_bytes(&store, record).await
         {
+            let bytes = if is_text_picture(&image.mime) {
+                clean_svg(&bytes, &ctx)
+            } else {
+                bytes
+            };
             images.push((image.name.clone(), image.mime.clone(), bytes));
         }
     }
@@ -249,7 +187,6 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
         report,
         markdown,
         documents,
-        diffs,
         images,
     })
 }
@@ -295,11 +232,6 @@ fn sections(
             part: ShareableReportPart::Documents,
             items: count(g.documents.len()),
             bytes: text_bytes(&g.documents),
-        },
-        ShareableReportSection {
-            part: ShareableReportPart::Diffs,
-            items: count(g.diffs.len()),
-            bytes: text_bytes(&g.diffs),
         },
         ShareableReportSection {
             part: ShareableReportPart::Timeline,
@@ -367,6 +299,22 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// A picture made of text (SVG): its bytes are redacted like every other text of the report.
+fn is_text_picture(mime: &str) -> bool {
+    let mime = mime.trim().to_ascii_lowercase();
+    mime.contains("svg") || mime.contains("xml")
+}
+
+/// An SVG picture's text, redacted and defanged like every other text of the report, so its
+/// stored bytes are never embedded as they are. The W3C namespace names the picture needs to be
+/// drawn (`xmlns="http://www.w3.org/2000/svg"`) are put back: they are names, not addresses, and
+/// a picture in an `<img>` loads nothing from the network either way.
+fn clean_svg(bytes: &[u8], ctx: &RedactionContext<'_>) -> Vec<u8> {
+    clean(&String::from_utf8_lossy(bytes), ctx)
+        .replace("http[:]//www.w3.org/", "http://www.w3.org/")
+        .into_bytes()
+}
+
 /// A mime that may sit in a `data:` address: a picture type made of letters, digits and `+.-`.
 fn image_mime(mime: &str) -> Option<&str> {
     let mime = mime.trim();
@@ -399,21 +347,6 @@ fn render_html(
         part(
             "Documents",
             g.documents
-                .iter()
-                .map(|(n, t)| {
-                    format!(
-                        "<details><summary>{}</summary><pre>{}</pre></details>",
-                        esc(n),
-                        esc(t)
-                    )
-                })
-                .collect(),
-        );
-    }
-    if keep(ShareableReportPart::Diffs) && !g.diffs.is_empty() {
-        part(
-            "Changes",
-            g.diffs
                 .iter()
                 .map(|(n, t)| {
                     format!(

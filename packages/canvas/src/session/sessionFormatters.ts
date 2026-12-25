@@ -12,7 +12,6 @@ import type {
   SessionStatus,
   SessionTurn,
   SummaryAgentUsage,
-  SummaryChanges,
   SummaryFallback,
   TurnOutputSpec,
   TurnStatus,
@@ -632,12 +631,6 @@ export function buildSessionSummaryText(
   }
 
   return lines.join('\n');
-}
-
-/** "3 files, +12 −4" for the summary's change totals. */
-export function formatSummaryChanges(changes: SummaryChanges): string {
-  const files = changes.files.length;
-  return `${String(files)} ${files === 1 ? 'file' : 'files'}, +${String(changes.insertions)} −${String(changes.deletions)}`;
 }
 
 /** "Dev: meant claude · m1, ran codex · m2 (rate limit)". */
