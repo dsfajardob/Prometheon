@@ -267,7 +267,7 @@ pub use triggers::{
 };
 pub use usage::{
     ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage, SessionUsageReport,
-    UsageGroupBy, UsageRecord, UsageResponse, UsageTotals,
+    UsageGroupBy, UsageRecord, UsageResponse, UsageSource, UsageTotals,
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,

@@ -60,6 +60,7 @@ fn group_of(word: &str) -> Option<UsageGroupBy> {
         "round" => Some(UsageGroupBy::Round),
         "session" => Some(UsageGroupBy::Session),
         "flow" => Some(UsageGroupBy::Flow),
+        "source" => Some(UsageGroupBy::Source),
         _ => None,
     }
 }
@@ -80,7 +81,7 @@ async fn get_usage(
         None => None,
         Some(word) => Some(group_of(word).ok_or_else(|| {
             Spec002ApiError::bad_request(format!(
-                "group_by '{word}' is not one of agent, provider, card, turn, round, session, flow"
+                "group_by '{word}' is not one of agent, provider, card, turn, round, session, flow, source"
             ))
         })?),
     };

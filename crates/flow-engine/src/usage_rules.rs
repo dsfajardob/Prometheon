@@ -232,6 +232,7 @@ mod tests {
             node_id: NodeId::from("qa"),
             agent_id: AgentId::new("agt_qa"),
             harness_id: None,
+            source: flow_contracts::UsageSource::Run,
             model: None,
             effort: None,
             flow_id: None,

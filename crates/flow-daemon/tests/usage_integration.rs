@@ -70,6 +70,8 @@ async fn timed<T: serde::de::DeserializeOwned>(d: &RunningDaemon, uri: &str) -> 
 /// Record `n` as the seeding SQL makes it.
 struct Seeded {
     session: bool,
+    /// An agent's test run: counted in all totals, in no session.
+    trial: bool,
     agent: u64,
     claude: bool,
     card: Option<u64>,
@@ -85,7 +87,8 @@ struct Seeded {
 fn seeded(n: u64) -> Option<Seeded> {
     // Every 101st record is a demo: never counted.
     (!n.is_multiple_of(101)).then(|| Seeded {
-        session: !n.is_multiple_of(4),
+        session: !n.is_multiple_of(4) && !n.is_multiple_of(7),
+        trial: n.is_multiple_of(7),
         agent: n % 5,
         claude: n % 2 == 1,
         card: (!n.is_multiple_of(10)).then_some(n % 25),
@@ -192,11 +195,11 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
          INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id, flow_id,
             session_id, turn_id, card_id, round, iteration, parent_invocation_id, consult_target,
             input_tokens, output_tokens, cached_tokens, started_at_utc_ms, finished_at_utc_ms,
-            tool_calls, valid_output, limit_hit, is_demo)
+            tool_calls, valid_output, limit_hit, is_demo, source)
          SELECT 'inv_' || n, 'run_' || (n % 50), 'node_' || (n % 7), 'agt_' || (n % 5),
             CASE WHEN n % 2 = 1 THEN 'claude' ELSE 'codex' END,
             CASE WHEN n % 2 = 1 THEN 'flw_a' ELSE 'flw_b' END,
-            CASE WHEN n % 4 = 0 THEN 'ses_other' ELSE '{sid}' END,
+            CASE WHEN n % 7 = 0 THEN NULL WHEN n % 4 = 0 THEN 'ses_other' ELSE '{sid}' END,
             'trn_' || (n % 3), CASE WHEN n % 10 = 0 THEN NULL ELSE 'crd_' || (n % 25) END,
             1 + n % 2, 0,
             CASE WHEN n % 50 = 0 THEN 'inv_' || (n - 1) END,
@@ -206,7 +209,7 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
             CASE WHEN n % 26 = 13 THEN 0 END,
             1000 * n, CASE WHEN n % 17 = 0 THEN NULL ELSE 1000 * n + 500 END,
             1, CASE n % 3 WHEN 1 THEN 1 WHEN 2 THEN 0 END,
-            n % 19 = 0, n % 101 = 0
+            n % 19 = 0, n % 101 = 0, CASE WHEN n % 7 = 0 THEN 'trial' ELSE 'run' END
          FROM seq"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -234,6 +237,17 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
         (claude.tokens.cached_tokens, codex.tokens.cached_tokens),
         (Some(0), None)
     );
+
+    // Test runs count in the totals, apart by source.
+    let by_source: UsageResponse = timed(&d, "/api/usage?group_by=source").await?;
+    let source = |name: &str| {
+        by_source
+            .groups
+            .iter()
+            .find(|g| g.key.as_deref() == Some(name))
+    };
+    Expected::of(all().filter(|r| r.trial)).check(source("trial").ok_or("trial")?, "trial");
+    Expected::of(all().filter(|r| !r.trial)).check(source("run").ok_or("run")?, "run");
 
     // One session, by agent, and one flow.
     let uri = format!("/api/usage?session_id={sid}&group_by=agent");

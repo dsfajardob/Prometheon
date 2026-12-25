@@ -154,6 +154,9 @@ async fn insert_invocation_record(
     {
         tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record invocation");
     }
+    if let Err(e) = crate::usage_db::insert_trial_record(db.pool(), inv, &kpis).await {
+        tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record usage");
+    }
 }
 
 async fn start_custom_program_trial(

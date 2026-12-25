@@ -49,7 +49,7 @@ fn a_count_not_reported_is_left_out_and_a_zero_is_kept() -> TestResult {
     assert!(counted.is_complete() && counted.cached_tokens.is_none());
     // One view per group, each named after it.
     let views: Vec<_> = UsageGroupBy::ALL.iter().map(|g| g.view()).collect();
-    assert_eq!(views.len(), 7);
+    assert_eq!(views.len(), 8);
     assert!(views.iter().all(|v| v.starts_with("usage_by_")));
     Ok(())
 }

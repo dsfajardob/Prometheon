@@ -67,6 +67,8 @@ pub struct UsageRecord {
     /// The CLI harness that ran it; `None` for a custom program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_id: Option<HarnessId>,
+    #[serde(default)]
+    pub source: UsageSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,10 +135,23 @@ pub enum UsageGroupBy {
     Round,
     Session,
     Flow,
+    /// What started it: a run or session, or an agent's test run (`UsageSource`).
+    Source,
+}
+
+/// What started an invocation whose usage is recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    /// A flow run or a session.
+    #[default]
+    Run,
+    /// An agent's test run: real tokens, no session.
+    Trial,
 }
 
 impl UsageGroupBy {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Agent,
         Self::Harness,
         Self::Card,
@@ -144,6 +159,7 @@ impl UsageGroupBy {
         Self::Round,
         Self::Session,
         Self::Flow,
+        Self::Source,
     ];
 
     /// The view that holds these totals.
@@ -157,6 +173,7 @@ impl UsageGroupBy {
             Self::Round => "usage_by_round",
             Self::Session => "usage_by_session",
             Self::Flow => "usage_by_flow",
+            Self::Source => "usage_by_source",
         }
     }
 }
