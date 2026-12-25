@@ -1890,6 +1890,7 @@ fn compute_loop_body_nodes(
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // one per edge of a run; boxing the value buys nothing
 enum EdgeDelivery {
     Pending,
     LoopDormantSkip,
