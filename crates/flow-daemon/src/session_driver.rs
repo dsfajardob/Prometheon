@@ -5928,7 +5928,19 @@ impl Driver {
             .ok()
             .filter(|d| d.summary.status == RunStatus::Succeeded);
         let out = ok.and_then(|d| pick_step_output_snapshot(&self.graph, &step, &contracts, d));
-        let value = out.and_then(|n| step_value(kind, &n.outputs));
+        // An asset worker's files are the collector's to keep, not its node's `asset` port
+        // (that holds only what output globs captured): an Asset step counts both, each once.
+        let kept = match ok.filter(|_| kind == OutputKind::Asset) {
+            Some(d) => {
+                let first = out.map(|n| &n.node_id);
+                let run = &d.summary.run_id;
+                kept_step_files(self.store.db(), &self.graph, &step, run, first).await
+            }
+            None => Vec::new(),
+        };
+        let value = (out.and_then(|n| step_value(kind, &n.outputs)))
+            .or_else(|| kept.first().cloned().map(FlowValue::Asset));
+        let kept_assets = files_not_in(value.as_ref(), kept);
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
         // A Cards step's cards are read from its output and checked as evidence.
@@ -5976,6 +5988,7 @@ impl Driver {
             owner_routes,
             git,
             check_command: (kind == OutputKind::Code).then_some(check_cmd).flatten(),
+            assets: kept_assets,
             ..OutputEvidence::default()
         };
         let context = OutputCheckContext {
@@ -10722,6 +10735,94 @@ fn pick_step_output_snapshot<'a>(
                     .find(|s| s.node_id == n.id && !s.outputs.is_empty())
             })
         })
+}
+
+/// The files the asset collector kept in `run` for the nodes of `step`, those of `first` before
+/// the others: read only, each once by its bytes, its name masked as the store masks a file's
+/// name (MASKING). A store that cannot be read gives none, and the check then says so.
+async fn kept_step_files(
+    db: &WorkspaceDb,
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    run: &RunId,
+    first: Option<&NodeId>,
+) -> Vec<flow_contracts::AssetHandle> {
+    let in_step = (graph.nodes.iter())
+        .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+        .map(|n| &n.id)
+        .filter(|id| Some(*id) != first);
+    let mut files = Vec::new();
+    for node in first.into_iter().chain(in_step) {
+        match db.list_run_assets(run, node).await {
+            Ok(rows) => files.extend(rows.into_iter().map(|r| r.file)),
+            Err(err) => tracing::warn!(%run, %node, error = %err, "kept files not read"),
+        }
+    }
+    files_not_in(None, files)
+}
+
+/// `files` without the one `value` holds and without repeats (by bytes), in their order, each
+/// name masked (MASKING).
+fn files_not_in(
+    value: Option<&FlowValue>,
+    files: Vec<flow_contracts::AssetHandle>,
+) -> Vec<flow_contracts::AssetHandle> {
+    let mut seen: BTreeSet<Blake3Hash> = BTreeSet::new();
+    if let Some(FlowValue::Asset(held)) = value {
+        seen.insert(held.hash.clone());
+    }
+    (files.into_iter())
+        .filter(|f| seen.insert(f.hash.clone()))
+        .map(|mut f| {
+            f.filename = flow_engine::mask_secrets(&f.filename).into_owned();
+            f
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod kept_asset_tests {
+    use super::*;
+
+    fn file(bytes: &str, filename: &str) -> flow_contracts::AssetHandle {
+        flow_contracts::AssetHandle {
+            hash: Blake3Hash::new(blake3::hash(bytes.as_bytes()).to_hex().to_string()),
+            kind: AssetKind::Image,
+            mime: "image/png".to_owned(),
+            size_bytes: 1,
+            filename: filename.to_owned(),
+            producer_node: NodeId::from("agent-code"),
+        }
+    }
+
+    #[test]
+    fn the_files_a_collector_kept_pass_an_asset_steps_check_each_once_and_masked() {
+        let check = output_check_for(OutputKind::Asset);
+        let checked = |value: Option<FlowValue>, assets| {
+            let evidence = OutputEvidence {
+                assets,
+                ..OutputEvidence::default()
+            };
+            let contract = contract_for(OutputKind::Asset);
+            (check.check(&OutputCheckContext {
+                contract,
+                value,
+                evidence,
+            }))
+            .findings
+        };
+        assert!(!checked(None, Vec::new()).is_empty(), "no file, no pass");
+        let key = format!("{}{}", "sk-", "a1".repeat(12));
+        let hero = file("hero", "hero.png");
+        let kept = vec![hero.clone(), file("tiles", &key), hero.clone()];
+        // The step's own `asset` port holds the hero: the evidence adds only the other file.
+        let value = Some(FlowValue::Asset(hero));
+        let more = files_not_in(value.as_ref(), kept);
+        assert_eq!(more.len(), 1);
+        assert!(more.iter().all(|f| !f.filename.contains(&key)), "{more:?}");
+        assert!(checked(None, more.clone()).is_empty());
+        assert!(checked(value, more).is_empty());
+    }
 }
 
 fn keep_outputs(
