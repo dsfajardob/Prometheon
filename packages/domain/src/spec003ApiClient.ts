@@ -21,6 +21,9 @@ import type {
   CardDiffResponse,
   CardFolderCommits,
   CardId,
+  CardTimelineEntry,
+  CardTimelineEntryKind,
+  CardTimelineResponse,
   CardKind,
   CardMoveReason,
   CardReviewEntry,
@@ -388,6 +391,8 @@ export interface Spec003ApiClient {
   getSessionRounds?: (sessionId: SessionId) => Promise<SessionRoundsResponse>;
   /** The server's turn line: progress, facts, open gates and the live turn (`GET /api/sessions/{id}/turn-line`). */
   getTurnLine?: (sessionId: SessionId) => Promise<TurnLineResponse>;
+  /** One card's history grouped by iteration (`GET /api/cards/{id}/timeline`). */
+  getCardTimeline?: (cardId: CardId) => Promise<CardTimelineResponse>;
   /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
   startRoundNow?: (sessionId: SessionId) => Promise<Session>;
   /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
@@ -2265,6 +2270,49 @@ function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
   };
 }
 
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error'];
+
+function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
+  const rec = expectRecord(value, field);
+  const kind = CARD_TIMELINE_KINDS.find((k) => k === rec['kind']);
+  if (kind === undefined) throw new Error(`${field}.kind must be a card timeline kind`);
+  const agentName = expectNullableString(rec['agent_name'] ?? null, `${field}.agent_name`);
+  const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
+  const artifactId = expectNullableString(rec['artifact_id'] ?? null, `${field}.artifact_id`);
+  const durationMs = expectNullableNumber(rec['duration_ms'] ?? null, `${field}.duration_ms`);
+  const tokens = expectNullableNumber(rec['tokens'] ?? null, `${field}.tokens`);
+  const succeeded = rec['succeeded'] ?? null;
+  const column = rec['column'] ?? null;
+  return {
+    seq: expectNumber(rec['seq'], `${field}.seq`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+    kind,
+    label: expectString(rec['label'], `${field}.label`),
+    ...(agentName === null ? {} : { agent_name: agentName }),
+    ...(invocationId === null ? {} : { invocation_id: invocationId }),
+    ...(artifactId === null ? {} : { artifact_id: artifactId }),
+    ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(durationMs === null ? {} : { duration_ms: durationMs }),
+    ...(tokens === null ? {} : { tokens }),
+  };
+}
+
+/** The answer to `GET /api/cards/{id}/timeline`. */
+export function parseCardTimelineResponse(value: unknown, field: string = 'CardTimelineResponse'): CardTimelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    iterations: expectArray(rec['iterations'], `${field}.iterations`).map((item, i) => {
+      const it = expectRecord(item, `${field}.iterations[${String(i)}]`);
+      return {
+        iteration: expectNumber(it['iteration'], `${field}.iterations[${String(i)}].iteration`),
+        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`).map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`)),
+      };
+    }),
+  };
+}
+
 /** The answer to `GET /api/sessions/{id}/turn-line`. */
 export function parseTurnLineResponse(value: unknown, field: string = 'TurnLineResponse'): TurnLineResponse {
   const rec = expectRecord(value, field);
@@ -2729,6 +2777,10 @@ export function createSpec003ApiClient(
         { method: 'POST' },
         (raw) => parseSession(raw, 'Session'),
       );
+    },
+
+    getCardTimeline(cardId: CardId): Promise<CardTimelineResponse> {
+      return fetchJson(`${normalizedBase}/api/cards/${encodeURIComponent(cardId)}/timeline`, { method: 'GET' }, (raw) => parseCardTimelineResponse(raw));
     },
 
     getTurnLine(sessionId: SessionId): Promise<TurnLineResponse> {
