@@ -4662,6 +4662,8 @@ export type HarnessStreamEvent =
 	reasoning_tokens?: number | null,
 	/**  The cost the CLI itself reported, in US dollars. */
 	cost_usd?: number | null,
+	/**  The counts of `usage` the CLI left out; absent when it reported both. */
+	not_reported?: UnreportedTokens | null,
 } & ({
 	cached_input_tokens?: number | null,
 } & {
@@ -10919,6 +10921,12 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
+
+/**
+ *  The counts a usage report left out. They read 0 in its `usage` and are "not reported", never
+ *  0 (FTR-USAGE).
+ */
+export type UnreportedTokens = "input" | "output" | "input_and_output";
 
 export type UpdateAgentProfileRequest = {
 	name: string,

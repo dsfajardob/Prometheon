@@ -110,7 +110,7 @@ pub use harness::{
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationPreview,
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
-    RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
+    RunHarnessCommandRequest, ScratchFile, StreamSource, UnreportedTokens, UsageScope,
 };
 pub use inside::*;
 pub use invocations::*;

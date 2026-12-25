@@ -1153,6 +1153,7 @@ mod inside_06c {
             cached_input_tokens: None,
             reasoning_tokens: None,
             cost_usd: None,
+            not_reported: None,
         })?;
 
         let adapter = ScriptedAttempts::one(
@@ -1321,6 +1322,7 @@ mod inside_06c {
                 cached_input_tokens: None,
                 reasoning_tokens: None,
                 cost_usd: None,
+                not_reported: None,
             })?,
         ));
         steps.push(Step::Sleep(Duration::from_millis(550)));
@@ -1692,6 +1694,7 @@ mod inside_06c {
                         cached_input_tokens: None,
                         reasoning_tokens: None,
                         cost_usd: None,
+                        not_reported: None,
                     },
                 })?,
             ),
@@ -1833,6 +1836,7 @@ mod inside_06c {
                         cached_input_tokens: None,
                         reasoning_tokens: None,
                         cost_usd: None,
+                        not_reported: None,
                     })?,
                 ),
             ],
@@ -1869,6 +1873,7 @@ mod inside_06c {
                         cached_input_tokens: None,
                         reasoning_tokens: None,
                         cost_usd: None,
+                        not_reported: None,
                     })?,
                 ),
             ],
@@ -1951,6 +1956,7 @@ mod inside_06c {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 })?,
             ),
             Step::Line(
@@ -1983,6 +1989,7 @@ mod inside_06c {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 })?,
             ),
         ];
@@ -2035,6 +2042,7 @@ mod inside_06c {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 })?,
             ),
             Step::Line(
@@ -2108,6 +2116,7 @@ mod inside_06c {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 })?,
             ),
             Step::Line(
@@ -2166,6 +2175,7 @@ mod inside_06c {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 })?,
             ),
             Step::Line(
@@ -2510,6 +2520,7 @@ mod inside_06c {
             cached_input_tokens: None,
             reasoning_tokens: None,
             cost_usd: None,
+            not_reported: None,
         })?;
         let stream_file = tmp.path().join("proc.jsonl");
         std::fs::write(
@@ -3195,6 +3206,7 @@ print({usage_line:?}, flush=True)
             cached_input_tokens: None,
             reasoning_tokens: None,
             cost_usd: None,
+            not_reported: None,
         })?;
         let shim = write_detached_cli_script(
             &script_dir,
@@ -3391,6 +3403,7 @@ print({usage_line:?}, flush=True)
             cached_input_tokens: None,
             reasoning_tokens: None,
             cost_usd: None,
+            not_reported: None,
         })?;
         let shim = write_detached_cli_script(
             &script_dir,

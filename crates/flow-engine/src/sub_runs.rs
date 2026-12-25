@@ -369,11 +369,18 @@ impl SubRunFold {
             cached_input_tokens,
             reasoning_tokens,
             cost_usd,
+            not_reported,
         } = event
         {
+            let missing = |left_out: fn(flow_contracts::UnreportedTokens) -> bool| {
+                not_reported.is_some_and(left_out)
+            };
             let report = SubRunTokens {
-                input_tokens: Some(usage.input_tokens),
-                output_tokens: Some(usage.output_tokens),
+                // A count the CLI left out stays "not reported" (FTR-USAGE).
+                input_tokens: (!missing(flow_contracts::UnreportedTokens::input))
+                    .then_some(usage.input_tokens),
+                output_tokens: (!missing(flow_contracts::UnreportedTokens::output))
+                    .then_some(usage.output_tokens),
                 cached_input_tokens: *cached_input_tokens,
                 cache_write_tokens: *cache_write_tokens,
                 reasoning_tokens: *reasoning_tokens,
@@ -667,6 +674,7 @@ mod tests {
             cached_input_tokens: None,
             reasoning_tokens: None,
             cost_usd: None,
+            not_reported: None,
         }
     }
 

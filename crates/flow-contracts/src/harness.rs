@@ -272,6 +272,39 @@ pub enum UsageScope {
     Total,
 }
 
+/// The counts a usage report left out. They read 0 in its `usage` and are "not reported", never
+/// 0 (FTR-USAGE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreportedTokens {
+    Input,
+    Output,
+    InputAndOutput,
+}
+
+impl UnreportedTokens {
+    /// The counts of a report that are missing; `None` when both are there.
+    #[must_use]
+    pub const fn of(input: Option<u64>, output: Option<u64>) -> Option<Self> {
+        match (input.is_none(), output.is_none()) {
+            (true, true) => Some(Self::InputAndOutput),
+            (true, false) => Some(Self::Input),
+            (false, true) => Some(Self::Output),
+            (false, false) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn input(self) -> bool {
+        matches!(self, Self::Input | Self::InputAndOutput)
+    }
+
+    #[must_use]
+    pub const fn output(self) -> bool {
+        matches!(self, Self::Output | Self::InputAndOutput)
+    }
+}
+
 /// The meaning of one line of harness output, in terms every harness shares. A line a harness
 /// does not understand becomes `Unknown`, so it is counted and never dropped silently.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -340,6 +373,9 @@ pub enum HarnessStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(type = Option<specta_typescript::Number>)]
         cost_usd: Option<f64>,
+        /// The counts of `usage` the CLI left out; absent when it reported both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        not_reported: Option<UnreportedTokens>,
     },
     /// The agent produced a file worth keeping (a picture, a document).
     Asset {
@@ -717,6 +753,7 @@ mod tests {
                 cached_input_tokens: Some(300),
                 reasoning_tokens: Some(12),
                 cost_usd: Some(0.015),
+                not_reported: None,
             },
             HarnessStreamEvent::Asset {
                 path: PathBuf::from("out/hero.png"),
@@ -787,6 +824,7 @@ mod tests {
                 cached_input_tokens: Some(500),
                 reasoning_tokens: None,
                 cost_usd: None,
+                not_reported: None,
             }
         );
         Ok(())
