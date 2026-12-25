@@ -117,7 +117,6 @@ use crate::{
     round_outputs::load_checked_round_samples,
     rounds_db::round_tokens,
     run_manager::{PickUp, RunLaunch, RunManager},
-    secret_scan::detect_secret_pattern,
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
@@ -5802,7 +5801,7 @@ impl Driver {
             outputs,
             &files,
             &deliveries,
-            round_report_text,
+            stored_reason,
         );
         // Under `AfterFinalTurn` a session-end step runs before the session's delivery; a
         // session inside never delivers on its own: the step that runs it hands its work on after.
@@ -9817,33 +9816,11 @@ fn checks_between_steps(plan: &RoundPlan, rules: &[BreakRule]) -> bool {
     !rules.is_empty() || plan.max_duration_ms.is_some() || plan.max_tokens.is_some()
 }
 
-/// What MASKING's `mask_secrets` puts where a key was. Until MASKING is in this base, a reason
-/// is masked here with the secret scan of the patterns file ([`detect_secret_pattern`]).
-const SECRET_MARK: &str = "[secret removed]";
-
-/// A rule's or a limit's reason as the round, its event and the session store it: each word
-/// the secret scan finds a key in is the mark (the whole text when a key is still found, a
-/// variable with a value assigned), cut at [`STOP_REASON_MAX_CHARS`] characters.
+/// A rule's or a limit's reason as the round, its event and the session store it, and a text
+/// of an after step's round report (a card's title or summary, a file name): what
+/// [`flow_engine::mask_secrets`] leaves of it, as of every run's text (a key, the token after
+/// `Bearer`, a key variable's value), cut at [`STOP_REASON_MAX_CHARS`] characters.
 fn stored_reason(text: &str) -> String {
-    let words: String = (text.split_inclusive(char::is_whitespace))
-        .map(|piece| {
-            let word = piece.trim_end();
-            match detect_secret_pattern(word) {
-                Some(_) => piece.replacen(word, SECRET_MARK, 1),
-                None => piece.to_owned(),
-            }
-        })
-        .collect();
-    let masked = match detect_secret_pattern(&words) {
-        Some(_) => SECRET_MARK.to_owned(),
-        None => words,
-    };
-    masked.chars().take(STOP_REASON_MAX_CHARS).collect()
-}
-
-/// A text of an after step's round report (a card's title or summary, a file name): what
-/// [`flow_engine::mask_secrets`] leaves of it, cut at [`STOP_REASON_MAX_CHARS`] characters.
-fn round_report_text(text: &str) -> String {
     let masked = flow_engine::mask_secrets(text);
     masked.chars().take(STOP_REASON_MAX_CHARS).collect()
 }
@@ -13186,10 +13163,16 @@ mod rules_and_limits_tests {
     -> Result<(), serde_json::Error> {
         let key = format!("{}{}", "sk-ant-api03-", "a1".repeat(16));
         let long = "x".repeat(STOP_REASON_MAX_CHARS + 5);
+        let token = format!("{}{}", "a1B2", "c3D4".repeat(4));
         let cases = [
             (
                 format!("Rejected: {key}\nlow"),
                 "Rejected: [secret removed]\nlow",
+            ),
+            // A token after `Bearer` goes as it goes from every run's text; the words stay.
+            (
+                format!("The API refused Bearer {token} twice"),
+                "The API refused Bearer [secret removed] twice",
             ),
             ("Nothing left to sell.".to_owned(), "Nothing left to sell."),
             (long, &"x".repeat(STOP_REASON_MAX_CHARS)),
@@ -13199,12 +13182,11 @@ mod rules_and_limits_tests {
         }
         // A round report's text is masked as every run's text is: a token after `Bearer` goes,
         // the words around it stay, and it is cut as a reason is.
-        let token = format!("{}{}", "a1B2", "c3D4".repeat(4));
         let said = format!("Called the API with Bearer {token} once");
         let want = "Called the API with Bearer [secret removed] once";
-        assert_eq!(round_report_text(&said), want);
+        assert_eq!(stored_reason(&said), want);
         let long = "y".repeat(STOP_REASON_MAX_CHARS + 5);
-        assert_eq!(round_report_text(&long), "y".repeat(STOP_REASON_MAX_CHARS));
+        assert_eq!(stored_reason(&long), "y".repeat(STOP_REASON_MAX_CHARS));
         let rule = json!({"when": "round >= 2", "ends": "session"});
         let plans = [
             (json!({"mode": {"kind": "rounds", "count": 2}}), false),
