@@ -23,6 +23,7 @@ import type {
   OverridesApiClient,
   ProjectWorkspaceTab,
   Spec002ApiClient,
+  ContextFilesApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
@@ -111,6 +112,8 @@ export interface ProjectWorkspaceViewProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** The daemon client the Dashboard tab reads and writes through. */
   readonly dashboardClient?: Spec002ApiClient | undefined;
+  /** The project's context files in the Instruction tab (FTR-FILES). */
+  readonly contextFilesClient?: ContextFilesApiClient | undefined;
   /** Reads who Git commits as in each folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   /** Reads the pre-run estimate in the Sessions tab's new-session dialog. */
@@ -232,6 +235,7 @@ export function ProjectWorkspaceView(
     apiClient,
     spec003Client,
     dashboardClient,
+    contextFilesClient,
     identityClient,
     estimateClient,
     harnessClient,
@@ -371,6 +375,8 @@ export function ProjectWorkspaceView(
             fieldErrors={projectFieldErrors}
             onSaveInstruction={onSaveInstruction}
             onClearErrors={onClearProjectErrors}
+            contextFilesClient={contextFilesClient}
+            spec002Client={dashboardClient ?? null}
           />
         );
       case 'folders':
