@@ -5,6 +5,7 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  CatalogModelEntry,
   DashboardPinSource,
   DataFieldDef,
   FlowDefaultPinDef,
@@ -13,6 +14,7 @@ import type {
   FlowNode,
   FlowRepeat,
   FlowTurnDef,
+  HarnessDescriptor,
   NodeId,
   NodeKind,
   OutputContract,
@@ -25,6 +27,8 @@ import { useFlowGraphStore } from './flowGraphStore';
 import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import {
   formatValidationError,
+  modelSupportsVision,
+  REVIEWER_MODEL_LACKS_VISION_CODE,
   validateFlowDiagnostics,
   validateFlowGraph,
   validateProposedEdge,
@@ -822,5 +826,84 @@ describe('validateFlowDiagnostics repeat (twin of repeat_problems and break_rule
     // A node that is switched off gives no value either.
     expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'once' }, rules: [{ when: 'risk.verdict == "fail"', ends: 'session' }] }), { agents, disabledNodes: new Set(['risk']) })))
       .toEqual([['error', 'break_rule_name', "Rule 1: No agent or code node 'risk' is in this flow, or it is switched off"]]);
+  });
+});
+
+describe('modelSupportsVision and reviewer_model_lacks_vision warning', () => {
+  const harness: HarnessDescriptor = {
+    harness_id: 'LocalCli', harness_class: 'LocalCliHarness', display_name: 'LocalCli', binary_name: 'localcli',
+    capabilities: {}, commands: [],
+    models: [
+      { id: 'blind-model', label: 'Blind', efforts: [], supports_vision: false },
+      { id: 'vision-model', label: 'Vision', efforts: [], supports_vision: true },
+      { id: 'unset-model', label: 'Unset', efforts: [] },
+    ],
+  };
+
+  it('resolves supports_vision from merged catalog entries before descriptor models', () => {
+    const entries: CatalogModelEntry[] = [
+      { model: { id: 'blind-model', label: 'User Vision', efforts: [], supports_vision: true }, provenance: 'user' },
+      { model: { id: 'cli-blind', label: 'CLI Blind', efforts: [], supports_vision: false }, provenance: 'cli' },
+      { model: { id: 'removed-blind', label: 'Removed', efforts: [], supports_vision: false }, provenance: 'shipped', removed: true },
+    ];
+    for (const [id, cat, desc, want] of [
+      ['blind-model', null, harness.models, false], ['vision-model', null, harness.models, true],
+      ['unset-model', null, harness.models, null], ['unknown-model', entries, harness.models, null],
+      [' ', entries, harness.models, null], ['blind-model', entries, harness.models, true],
+      ['cli-blind', entries, null, false], ['removed-blind', entries, null, null],
+    ] as const) {
+      expect(modelSupportsVision(id, cat, desc)).toBe(want);
+    }
+  });
+
+  it('emits non-blocking reviewer_model_lacks_vision only for active vision-needing agents with supports_vision=false', () => {
+    const mkCli = (id: string, name: string, model: string, output_contract: OutputContract, aw?: { max_tries: number; candidate_count: number }): AgentProfile => ({
+      ...makeAgentProfile(id, name, 'LocalCli', output_contract),
+      runtime: {
+        runtime_kind: 'cli_harness', provider: 'LocalCli', model, effort: null, system_prompt: '', main_prompt: 'run',
+        tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] },
+        ...(aw !== undefined ? { asset_worker: { ways: ['template'], output_path: 'assets', ...aw } } : {}),
+      },
+    });
+    const agents: AgentProfile[] = [
+      mkCli('agt_art_1', 'ArtistOne', 'blind-model', { kind: 'asset', accepted_mimes: [] }, { max_tries: 1, candidate_count: 1 }),
+      mkCli('agt_art_tries', 'ArtistTries', 'blind-model', { kind: 'asset', accepted_mimes: [] }, { max_tries: 2, candidate_count: 1 }),
+      mkCli('agt_art_cands', 'ArtistCands', 'blind-model', { kind: 'asset', accepted_mimes: [] }, { max_tries: 1, candidate_count: 3 }),
+      mkCli('agt_blind', 'BlindReviewer', 'blind-model', { kind: 'verdict' }),
+      mkCli('agt_vision', 'VisionReviewer', 'vision-model', { kind: 'verdict' }),
+      mkCli('agt_unset', 'UnsetReviewer', 'unset-model', { kind: 'verdict' }),
+      mkCli('agt_dev', 'Dev', 'blind-model', { kind: 'code' }),
+    ];
+    const start = makeNode('start', 'Start', { Start: {} });
+    const flowOf = (turns: FlowTurnDef[], nodes: FlowNode[], edges: FlowEdge[] = []): FlowGraph => ({
+      id: 'flw_vis', name: 'Vis', description: '', nodes: [start, ...nodes], edges, ui_meta: { is_template: false, turns },
+    });
+    const edge = (id: string, from: string, to: string): FlowEdge => ({
+      id, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward',
+    });
+    const verdictNode = (id: string, step: string, label = id): FlowNode => ({
+      ...makeAgentNode(id, 'agt_blind', step, label), kind: { Agent: { agent_id: 'agt_blind', overrides: null, output_globs: [], required_output: 'Verdict' } },
+    });
+    const tArt = makeTurn('t1', 1, { output_name: 'art', output_kind: 'Asset' });
+    const cases: ReadonlyArray<readonly [string, FlowGraph, readonly string[]]> = [
+      ['direct asset edge', flowOf([tArt, makeTurn('t2', 2, { output_kind: 'Verdict' })], [makeAgentNode('art', 'agt_art_1', 't1'), makeAgentNode('rev', 'agt_blind', 't2', 'ArtRev')], [edge('e1', 'art', 'rev')]), ['rev']],
+      ['vision=true/unset silent', flowOf([tArt, makeTurn('t2', 2, { output_kind: 'Verdict' })], [makeAgentNode('art', 'agt_art_1', 't1'), makeAgentNode('ok', 'agt_vision', 't2'), makeAgentNode('un', 'agt_unset', 't2')], [edge('e1', 'art', 'ok'), edge('e2', 'art', 'un')]), []],
+      ['requires asset step', flowOf([tArt, makeTurn('t2', 2, { output_kind: 'Verdict', requires: ['t1'] })], [makeAgentNode('art', 'agt_art_1', 't1'), makeAgentNode('rev', 'agt_blind', 't2', 'StepRev')]), ['rev']],
+      ['adviser on asset gate', flowOf([makeTurn('tg', 2, { output_kind: 'Asset', step_mode: 'per_card_loop', gate: { kind: 'approve_card' } })], [makeAgentNode('art', 'agt_art_1', 'tg'), verdictNode('adv', 'tg', 'AssetAdviser')]), ['adv']],
+      ['adviser on code gate silent', flowOf([makeTurn('tg', 2, { output_kind: 'Code', step_mode: 'per_card_loop', gate: { kind: 'approve_card' } })], [makeAgentNode('dev', 'agt_dev', 'tg'), verdictNode('adv', 'tg')]), []],
+      ['self-reviewing workers vs 1x1', flowOf([tArt], [makeAgentNode('w1', 'agt_art_1', 't1'), makeAgentNode('w2', 'agt_art_tries', 't1', 'TriesWorker'), makeAgentNode('w3', 'agt_art_cands', 't1', 'CandsWorker')]), ['w2', 'w3']],
+    ];
+    for (const [label, g, expected] of cases) {
+      const res = validateFlowDiagnostics(g, { agents, harnesses: [harness] });
+      expect(res.errors.some((e) => e.code === REVIEWER_MODEL_LACKS_VISION_CODE), label).toBe(false);
+      const warns = res.warnings.filter((w) => w.code === REVIEWER_MODEL_LACKS_VISION_CODE);
+      expect(warns.map((w) => w.node_id), label).toEqual(expected);
+      for (const w of warns) expect(w.message, label).toMatch(/agent '.+'\) uses model 'blind-model'/);
+    }
+    const suppressed = validateFlowDiagnostics(cases[0]![1], {
+      agents, harnesses: [harness],
+      catalogEntries: { LocalCli: [{ model: { id: 'blind-model', label: 'Patched', efforts: [], supports_vision: true }, provenance: 'user' }] },
+    });
+    expect(suppressed.warnings.filter((w) => w.code === REVIEWER_MODEL_LACKS_VISION_CODE)).toEqual([]);
   });
 });
