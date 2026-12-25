@@ -218,6 +218,8 @@ export type PrometheonStandardNodeData = {
 export type PrometheonLoopPackageNodeData = {
   readonly flowNode: FlowNode;
   readonly packagedStepCount: number;
+  /** How many of the loop's members are flow steps (the box then counts passes). */
+  readonly subflowMemberCount: number;
   readonly isTurnFaded?: boolean | undefined;
   readonly onAddStepInsideLoop: (loopNodeId: NodeId) => void;
 };
@@ -1415,6 +1417,7 @@ const PrometheonLoopPackageNode: ComponentType<
         selected={selected}
         runtime={runtime}
         packagedStepCount={data.packagedStepCount}
+        subflowMemberCount={data.subflowMemberCount}
         minWidth={LOOP_PACKAGE_MIN_WIDTH}
         minHeight={LOOP_PACKAGE_MIN_HEIGHT}
         onAddStepInsideLoop={data.onAddStepInsideLoop}
@@ -4131,6 +4134,7 @@ export function buildFlowCanvasTopology(
   const visualRouterLoopIds = new Set<NodeId>();
 
   const noopAddStep = (_loopNodeId: NodeId): void => undefined;
+  const subflowNodeIds = new Set(nodes.filter((n) => 'SubFlow' in n.kind).map((n) => n.id));
 
   for (const flowNode of nodes) {
     const loopGroup = loopGroupByControllerId.get(flowNode.id);
@@ -4159,6 +4163,7 @@ export function buildFlowCanvasTopology(
         data: {
           flowNode,
           packagedStepCount: loopGroup.memberNodeIds.length,
+          subflowMemberCount: loopGroup.memberNodeIds.filter((id) => subflowNodeIds.has(id)).length,
           isTurnFaded: !matchesTurn,
           onAddStepInsideLoop: onAddStepInsideLoop ?? noopAddStep,
         },

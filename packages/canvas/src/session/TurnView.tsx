@@ -30,6 +30,7 @@ import type { RunningInvocation } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { ChildHandoversSection } from './ChildHandoversSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
@@ -921,6 +922,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         )}
       </section>
       )}
+
+      <ChildHandoversSection session={session} turn={turn} />
 
       {invocations.length > 0 ? (
         <section data-testid="turn-invocations-section" className="space-y-1">

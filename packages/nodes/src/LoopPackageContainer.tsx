@@ -293,8 +293,9 @@ export function LoopPackageContainer(
     policy !== null ? Math.max(1, policy.max_iterations) : undefined;
   const currentIteration =
     runtime !== undefined ? Math.max(0, runtime.iteration) : 0;
-  // The edge back is lit while it is taken: a later pass runs on the work that came back.
-  const feedbackActive = runtime?.status === 'Running' && currentIteration > 1;
+  // The edge back of a loop of flow steps is lit while it is taken: a later pass runs on the
+  // work that came back. A loop of agents keeps the calm "round X / Y" alone (DESIGN.md §5.2).
+  const feedbackActive = flowMemberCount > 0 && runtime?.status === 'Running' && currentIteration > 1;
   const progressPercent =
     maxIterations !== undefined
       ? Math.min(

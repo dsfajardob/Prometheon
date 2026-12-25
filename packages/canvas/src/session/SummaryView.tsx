@@ -42,6 +42,7 @@ import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
+import { ChildHandoversSection } from './ChildHandoversSection';
 
 const STRINGS = {
   decidedForYou: 'Decided for you',
@@ -508,6 +509,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           </ul>
         )}
       </section>
+
+      <ChildHandoversSection session={session} />
 
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">
