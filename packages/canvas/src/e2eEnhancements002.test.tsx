@@ -389,6 +389,8 @@ function createE2EClientsBundle(): E2EClientsBundle {
     }),
     listSessions: async (): Promise<Session[]> =>
       sessions.map((s) => cloneSession(s)),
+    getSessionTree: async (): Promise<never> => { throw new Error('No flow steps in this test'); },
+    restartSubFlow: async (): Promise<never> => { throw new Error('No flow steps in this test'); },
     createSession: async (req: CreateSessionRequest): Promise<Session> => {
       const sessionId: SessionId = `ses_e2e_${String(nextSessionSeq)}`;
       nextSessionSeq += 1;

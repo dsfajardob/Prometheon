@@ -304,9 +304,9 @@ export interface Spec003ApiClient {
   /** `top: true` lists only top sessions, the ones no flow step started. */
   listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
   /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
-  getSessionTree?: (sessionId: SessionId) => Promise<SessionTreeResponse>;
-  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202). */
-  restartSubFlow?: (sessionId: SessionId, nodeId: NodeId) => Promise<void>;
+  getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse>;
+  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202 with the new session). */
+  restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session>;
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
@@ -2328,10 +2328,11 @@ export function createSpec003ApiClient(
       );
     },
 
-    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<void> {
-      return fetchVoid(
+    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session> {
+      return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/subflows/${encodeURIComponent(nodeId)}/restart`,
         { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 
