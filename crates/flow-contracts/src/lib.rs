@@ -45,6 +45,7 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub mod usage;
 pub mod versions;
 pub mod workspace;
 
@@ -262,6 +263,7 @@ pub use triggers::{
     TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind, TriggerOverlapPolicy,
     TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
 };
+pub use usage::{ReportedTokens, UsageGroupBy, UsageRecord, UsageTotals};
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
     RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
