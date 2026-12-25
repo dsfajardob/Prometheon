@@ -2233,6 +2233,15 @@ export type DailyBackupSchedule = {
 	last_backup_at_utc_ms?: number | null,
 };
 
+/**  How long one time bucket of the Dashboard is. */
+export type DashboardBucket = "day" | "week";
+
+/**  A flow or trigger the filters can choose. */
+export type DashboardFilterOption = {
+	id: string,
+	label: string,
+};
+
 /**  Where a declarative flow pin reads its value each round. */
 export type DashboardPinSource = 
 /**  A KPI reported by an agent via the `report_kpi` tool. */
@@ -2252,6 +2261,26 @@ export type DashboardPointRecord = {
 	unit?: string | null,
 	flow_version_id?: string | null,
 	recorded_at_utc_ms: number,
+};
+
+/**
+ *  One line of a tile. Points with the same name are split into separate series when their
+ *  value kind, unit or flow version differ.
+ */
+export type DashboardSeries = {
+	name: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	/**  One point per bucket of the response, in the same order. */
+	points: DashboardSeriesPoint[],
+};
+
+/**  One bucket of a series; `value: null` is a gap (no session in that bucket), never a zero. */
+export type DashboardSeriesPoint = {
+	bucket_start_utc_ms: number,
+	value?: number | null,
+	sessions: number,
 };
 
 /**  Kind of value stored in a round dashboard point. */
@@ -4101,6 +4130,31 @@ export type HeldBreakpointState = {
 	 */
 	can_manual_replace: boolean,
 	held_at_utc_ms: number,
+};
+
+/**  One day of the Home strip. */
+export type HomeStripDay = {
+	day_start_utc_ms: number,
+	sessions: number,
+	tokens: number,
+};
+
+/**
+ *  `GET /api/dashboard/home-strip`: the last 30 days across the known workspaces, from the
+ *  stored session measures.
+ */
+export type HomeStripResponse = {
+	from_utc_ms: number,
+	to_utc_ms: number,
+	sessions: number,
+	succeeded: number,
+	failed: number,
+	cards_done: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The sum of reported costs; none when no CLI reported one. */
+	reported_cost_usd?: number | null,
+	days: HomeStripDay[],
 };
 
 /**  `system` follows the operating system's or the browser's locale. */
@@ -6340,6 +6394,29 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**
+ *  The Dashboard's filters (query of `GET /api/projects/{id}/dashboard` and `/dashboard/csv`);
+ *  none set means every session of the last 30 days, by day.
+ */
+export type ProjectDashboardFilter = {
+	flow_id?: FlowId | null,
+	trigger_id?: TriggerId | null,
+	from_utc_ms?: number | null,
+	to_utc_ms?: number | null,
+	bucket?: DashboardBucket | null,
+};
+
+/**  `GET /api/projects/{id}/dashboard`. */
+export type ProjectDashboardResponse = {
+	project_id: ProjectId,
+	filter: ProjectDashboardFilter,
+	bucket: DashboardBucket,
+	bucket_starts_utc_ms: number[],
+	tiles: ProjectTileView[],
+	flows: DashboardFilterOption[],
+	triggers: DashboardFilterOption[],
+};
+
 /**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
 export type ProjectDocumentsSettings = {
 	/**
@@ -6422,6 +6499,20 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  A number the daemon keeps for every finished session of a project, read from the output
+ *  contracts and the event log (never from an agent's or a flow's name).
+ */
+export type ProjectMeasure = 
+/**  1 when the session completed, 0 when it failed or stopped; a bucket shows the share. */
+"succeeded" | "duration_ms" | "tokens" | 
+/**  Only what the CLIs reported; a session with no report has no point. */
+"reported_cost_usd" | "fallback_moves" | "stuck_runs" | 
+/**  The card measures exist only for sessions whose flow has a `Cards` output contract. */
+"cards_done" | "cards_sent_back" | "first_try_qa_passes" | 
+/**  The code measures exist only for sessions whose flow has a `Code` output contract. */
+"commits" | "lines_changed";
 
 /**
  *  What a project changes of the user's preferences (`ProjectSettings::preferences`), kept in
@@ -6550,6 +6641,53 @@ export type ProjectSpecVersion = {
 	author_label: string,
 	created_at_utc_ms: number,
 	documents?: SpecDocument[] | null,
+};
+
+/**  One tile the person placed on a project's Dashboard (workspace store `project_tiles`). */
+export type ProjectTileDef = {
+	id: ProjectTileId,
+	project_id: ProjectId,
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	/**  Order on the Dashboard, smallest first. */
+	position: number,
+};
+
+export type ProjectTileId = string;
+
+/**  `POST /api/projects/{id}/dashboard/tiles`. */
+export type ProjectTileInput = {
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	position?: number | null,
+};
+
+/**  How a tile draws its series. */
+export type ProjectTileMode = 
+/**  The latest bucket's value with its change from the bucket before. */
+"big_number" | "line" | "bars" | "table";
+
+/**  `PATCH /api/projects/{id}/dashboard/tiles/{tile_id}`: only the fields given change. */
+export type ProjectTilePatch = {
+	title?: string | null,
+	mode?: ProjectTileMode | null,
+	position?: number | null,
+};
+
+/**  What a tile shows: one built-in measure, or a pin by name (kept even after it is unpinned). */
+export type ProjectTileSource = { kind: "measure"; measure: ProjectMeasure } | { kind: "pin"; pin_name: string };
+
+/**
+ *  A tile with its series. Every series shares `unit` (one scale per tile); series in other
+ *  units are not drawn and are named in `other_units`.
+ */
+export type ProjectTileView = {
+	tile: ProjectTileDef,
+	unit?: string | null,
+	series: DashboardSeries[],
+	other_units?: string[],
 };
 
 export type PrometheonPluginManifest = {
@@ -8243,6 +8381,24 @@ export type SessionLaunchSnapshot = {
 	 */
 	resolved_yolo?: YoloConfig | null,
 	launched_at_utc_ms: number,
+};
+
+/**
+ *  One number kept for a finished session: a built-in measure (its wire name) or a pin's
+ *  session aggregate (workspace store `session_measures`).
+ */
+export type SessionMeasureRecord = {
+	session_id: SessionId,
+	name: string,
+	/**  A pin's value rather than a built-in measure: the two never share a name's numbers. */
+	from_pin?: boolean,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_id?: FlowId | null,
+	flow_version_id?: string | null,
+	trigger_id?: TriggerId | null,
+	value: number | null,
+	ended_at_utc_ms: number,
 };
 
 /**  A change to one node's agent for this session only. */
