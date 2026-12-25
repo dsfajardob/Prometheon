@@ -118,6 +118,7 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
         trigger_id: src.trigger_id.cloned(),
         value,
         ended_at_utc_ms: src.ended_at_utc_ms,
+        top_session_id: (session.child_of.as_ref()).map(|link| link.top_session_id.clone()),
     };
     let mut records: Vec<SessionMeasureRecord> = out
         .into_iter()
@@ -217,9 +218,15 @@ fn summed(name: &str) -> bool {
     )
 }
 
+/// Whether `r`, a number of a session inside a tree, is left out: its outcome and its pins are
+/// its own; its other numbers (tokens, time, cost, counts of work) add into the totals.
+fn left_out_inside(r: &SessionMeasureRecord) -> bool {
+    r.top_session_id.is_some() && (r.from_pin || r.name == wire_name(&ProjectMeasure::Succeeded))
+}
+
 /// The series of `name` (a pin's when `from_pin`, else a built-in measure's) over the buckets:
 /// one per (value kind, unit, flow version), with a `null` point for every bucket that had no
-/// session.
+/// session. A session inside a tree is no session of a point: its number adds into the sum.
 #[must_use]
 pub fn split_series(
     records: &[SessionMeasureRecord],
@@ -230,10 +237,10 @@ pub fn split_series(
 ) -> Vec<DashboardSeries> {
     type Key = (String, Option<String>, Option<String>);
     let size = bucket_ms(bucket);
-    let mut groups: BTreeMap<Key, (DashboardValueKind, Vec<(f64, u32)>)> = BTreeMap::new();
+    let mut groups: BTreeMap<Key, (DashboardValueKind, Vec<(f64, u32, bool)>)> = BTreeMap::new();
     for r in records
         .iter()
-        .filter(|r| r.name == name && r.from_pin == from_pin)
+        .filter(|r| r.name == name && r.from_pin == from_pin && !left_out_inside(r))
     {
         let Some(first) = starts.first() else { break };
         let index = (r.ended_at_utc_ms - first).div_euclid(size);
@@ -250,10 +257,11 @@ pub fn split_series(
         );
         let (_, sums) = groups
             .entry(key)
-            .or_insert_with(|| (r.value_kind, vec![(0.0, 0); starts.len()]));
+            .or_insert_with(|| (r.value_kind, vec![(0.0, 0, false); starts.len()]));
         if let Some(slot) = sums.get_mut(index) {
             slot.0 += r.value;
-            slot.1 += 1;
+            slot.1 += u32::from(r.top_session_id.is_none());
+            slot.2 = true;
         }
     }
     let mean = from_pin || !summed(name);
@@ -267,9 +275,13 @@ pub fn split_series(
             points: starts
                 .iter()
                 .zip(sums)
-                .map(|(start, (sum, n))| DashboardSeriesPoint {
+                .map(|(start, (sum, n, any))| DashboardSeriesPoint {
                     bucket_start_utc_ms: *start,
-                    value: (n > 0).then(|| if mean { sum / f64::from(n) } else { sum }),
+                    value: if mean {
+                        (n > 0).then(|| sum / f64::from(n))
+                    } else {
+                        any.then_some(sum)
+                    },
                     sessions: n,
                 })
                 .collect(),
@@ -378,6 +390,7 @@ mod tests {
             trigger_id: None,
             value,
             ended_at_utc_ms: day * DAY_MS + 1_000,
+            top_session_id: None,
         }
     }
 
@@ -580,5 +593,45 @@ mod tests {
         ] {
             assert_eq!(csv_field(cell), kept, "{cell:?}");
         }
+    }
+
+    /// A session inside a tree counts as no session: its tokens and time add into its bucket,
+    /// its outcome and its pins are left out; a bucket with only its tokens still shows them.
+    #[test]
+    fn a_session_inside_adds_its_work_and_counts_no_session() {
+        let one = |session: &str, name: &str, from_pin: bool, day: i64, value: f64| {
+            let inside = (session != "ses_top").then(|| SessionId::new("ses_top"));
+            SessionMeasureRecord {
+                name: name.to_owned(),
+                from_pin,
+                unit: None,
+                flow_version_id: None,
+                top_session_id: inside,
+                ..rec(session, None, "v1", day, value)
+            }
+        };
+        let records = [
+            one("ses_top", "succeeded", false, 0, 1.0),
+            one("ses_top", "tokens", false, 0, 10.0),
+            one("ses_top", "duration_ms", false, 0, 100.0),
+            one("ses_kid", "succeeded", false, 0, 0.0),
+            one("ses_kid", "tokens", false, 0, 5.0),
+            one("ses_kid", "duration_ms", false, 0, 50.0),
+            one("ses_kid", "coverage", true, 0, 99.0),
+            one("ses_late", "tokens", false, 1, 3.0),
+        ];
+        let starts = [0, DAY_MS];
+        let point = |name: &str, from_pin: bool| {
+            let series = split_series(&records, name, from_pin, &starts, DashboardBucket::Day);
+            let points = series.into_iter().flat_map(|s| s.points);
+            points.map(|p| (p.value, p.sessions)).collect::<Vec<_>>()
+        };
+        assert_eq!(point("succeeded", false), [(Some(1.0), 1), (None, 0)]);
+        assert_eq!(point("tokens", false), [(Some(15.0), 1), (Some(3.0), 0)]);
+        assert_eq!(point("duration_ms", false), [(Some(150.0), 1), (None, 0)]);
+        assert!(
+            point("coverage", true).is_empty(),
+            "a pin inside is its own"
+        );
     }
 }

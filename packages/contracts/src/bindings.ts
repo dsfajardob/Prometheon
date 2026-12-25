@@ -8948,6 +8948,12 @@ export type SessionMeasureRecord = {
 	trigger_id?: TriggerId | null,
 	value: number | null,
 	ended_at_utc_ms: number,
+	/**
+	 *  The top session of the tree this session ran inside; `None` for a top session. A session
+	 *  inside counts as no session: its tokens, time and cost add into the totals, filed under
+	 *  its top session's flow, version and trigger.
+	 */
+	top_session_id?: SessionId | null,
 };
 
 /**  A change to one node's agent for this session only. */
