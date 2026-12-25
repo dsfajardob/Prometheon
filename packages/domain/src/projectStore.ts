@@ -23,9 +23,14 @@ import type {
   TriggerId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
+  ContextFileId,
+  ContextFileListResponse,
+  ContextFileRecord,
+  UpdateContextFileRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
 import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
+import type { ContextFilesApiClient } from './contextFilesApiClient';
 import type {
   CreateFolderResponse,
   CreateLinkedFolderRequest,
@@ -83,9 +88,21 @@ interface ProjectStoreData {
   readonly loadingSpecDiff: boolean;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
+  /** The open project's context files (FTR-FILES), kept with the project they were read for. */
+  readonly contextFiles: { readonly projectId: ProjectId; readonly response: ContextFileListResponse } | null;
+  readonly contextFilesBusy: boolean;
+  /** Why the last context file action failed, such as a pin past 200 KB of text. */
+  readonly contextFilesError: string | null;
 }
 
 export interface ProjectStoreState extends ProjectStoreData {
+  readonly loadContextFiles: (client: ContextFilesApiClient, projectId: ProjectId) => Promise<void>;
+  readonly uploadContextFile: (client: ContextFilesApiClient, projectId: ProjectId, file: Blob, filename: string) => Promise<ContextFileRecord | null>;
+  readonly updateContextFile: (client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId, req: UpdateContextFileRequest) => Promise<ContextFileRecord | null>;
+  readonly removeContextFile: (client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId) => Promise<boolean>;
+  /** Turns the project's specifications as context on or off, keeping its other settings. */
+  readonly setIncludeSpecsAsContext: (client: Spec002ApiClient, files: ContextFilesApiClient, project: Project, include: boolean) => Promise<boolean>;
+  readonly clearContextFilesError: () => void;
   readonly loadProjects: (
     client: Spec002ApiClient,
   ) => Promise<readonly Project[]>;
@@ -197,7 +214,20 @@ function createInitialData(): ProjectStoreData {
     loadingSpecDiff: false,
     errorMessage: null,
     fieldErrors: {},
+    contextFiles: null,
+    contextFilesBusy: false,
+    contextFilesError: null,
   };
+}
+
+let contextFilesRequestSeq = 0;
+
+function contextFilesErrorText(err: unknown): string {
+  if (err instanceof Spec002ApiError) {
+    const field = err.fields[0]?.message;
+    return field ?? err.detail;
+  }
+  return err instanceof Error ? err.message : 'The context files could not be changed.';
 }
 
 function updateProjectLinkedFolders(
@@ -740,7 +770,81 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       });
     },
 
+    async loadContextFiles(client: ContextFilesApiClient, projectId: ProjectId): Promise<void> {
+      contextFilesRequestSeq += 1;
+      const seq = contextFilesRequestSeq;
+      try {
+        const response = await client.list(projectId);
+        if (seq === contextFilesRequestSeq) set({ contextFiles: { projectId, response } });
+      } catch (err: unknown) {
+        if (seq === contextFilesRequestSeq) set({ contextFilesError: contextFilesErrorText(err) });
+      }
+    },
+
+    async uploadContextFile(client: ContextFilesApiClient, projectId: ProjectId, file: Blob, filename: string): Promise<ContextFileRecord | null> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        const record = await client.upload(projectId, file, filename);
+        await get().loadContextFiles(client, projectId);
+        return record;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return null;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async updateContextFile(client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId, req: UpdateContextFileRequest): Promise<ContextFileRecord | null> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        const record = await client.update(id, req);
+        await get().loadContextFiles(client, projectId);
+        return record;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return null;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async removeContextFile(client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId): Promise<boolean> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        await client.remove(id);
+        await get().loadContextFiles(client, projectId);
+        return true;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return false;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async setIncludeSpecsAsContext(client: Spec002ApiClient, files: ContextFilesApiClient, project: Project, include: boolean): Promise<boolean> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        const settings = { ...(project.settings ?? {}), include_specs_as_context: include };
+        const updated = await client.updateProject(project.id, { settings });
+        set((state) => ({ projects: upsertProject(state.projects, updated, true) }));
+        await get().loadContextFiles(files, project.id);
+        return true;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return false;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    clearContextFilesError(): void {
+      set({ contextFilesError: null });
+    },
+
     reset(): void {
+      contextFilesRequestSeq += 1;
       workspaceRequestSeq += 1;
       ragStrategiesRequestSeq += 1;
       set(createInitialData());
