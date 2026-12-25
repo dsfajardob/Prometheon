@@ -2935,7 +2935,8 @@ impl SchedulerState {
 // ---------------------------------------------------------------------------
 
 /// Pure computation of the terminal published branches for a succeeded Git run: selects the last
-/// snapshot of every agent/harness node whose `workspace` output no other executed node consumes,
+/// snapshot of every agent/harness node, code node that writes code and flow step (the head of
+/// its child session's branch) whose `workspace` output no other executed node consumes,
 /// naming the branch `prometheon/run-<first8>` when there is one such node and
 /// `prometheon/run-<first8>/<node_id>` when there are several.
 #[must_use]
@@ -2952,6 +2953,7 @@ pub fn compute_result_branches(
                 n.kind,
                 NodeKind::Agent { .. }
                     | NodeKind::Harness { .. }
+                    | NodeKind::SubFlow { .. }
                     | NodeKind::Code {
                         writes_code: true,
                         output_kind: flow_contracts::OutputKind::Code,
@@ -6552,6 +6554,153 @@ mod tests {
                 NodeRunStatus::Pending
             };
             assert_eq!(node.status, want, "{id}");
+        }
+        Ok(())
+    }
+
+    /// A flow step's child as the daemon's runner reports it: its head in the folder the step
+    /// was handed. With `drain` the parent's pause comes first and the child settles paused.
+    struct ChildRunner {
+        drain: Option<CancellationToken>,
+    }
+
+    #[async_trait]
+    impl flow_contracts::SubFlowRunner for ChildRunner {
+        async fn run_subflow(
+            &self,
+            req: flow_contracts::SubFlowRunRequest,
+            _: CancellationToken,
+        ) -> ContractResult<flow_contracts::SubFlowRunOutcome> {
+            let (_, handed) = (req.workspace_inputs.first()).ok_or(ContractError::Cancelled)?;
+            let head = GitSnapshot {
+                commit_sha: "child_head".to_owned(),
+                ..handed.clone()
+            };
+            if let Some(drain) = &self.drain {
+                drain.cancel();
+            }
+            let status = match self.drain {
+                Some(_) => flow_contracts::SessionStatus::Paused,
+                None => flow_contracts::SessionStatus::Completed,
+            };
+            Ok(flow_contracts::SubFlowRunOutcome {
+                child_session_id: SessionId::new("ses_child"),
+                attempt: NonZeroU32::MIN,
+                status,
+                reason: None,
+                outputs: BTreeMap::new(),
+                heads: vec![head],
+            })
+        }
+    }
+
+    /// Hands each node its key, as the daemon does for a session's unit.
+    struct Keyed(Arc<dyn NodeExecutor>);
+
+    #[async_trait]
+    impl NodeExecutor for Keyed {
+        async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+            let scope = flow_contracts::RunKeyScope {
+                session_id: SessionId::new("ses_1"),
+                round: 1,
+                turn_id: flow_contracts::TurnId("trn_1".to_owned()),
+                card_id: None,
+                revision: NonZeroU32::MIN,
+            };
+            let (node_id, iteration) = (req.node.id.clone(), req.iteration);
+            let key = flow_contracts::RunKey {
+                scope,
+                node_id,
+                iteration,
+            };
+            self.0.execute(req.with_run_key(Some(key))).await
+        }
+    }
+
+    /// A flow step is one more executor: its child's head is published like an agent's work,
+    /// and after the parent's pause the step waits to run again instead of being cut.
+    #[tokio::test]
+    async fn a_flow_step_publishes_its_child_head_or_waits_after_a_pause() -> TestResult {
+        for paused in [false, true] {
+            let tmp = TempDir::new()?;
+            let waits = Arc::new(QueueWaits::default());
+            let ctl = controls(SessionGuardLimits::default(), None);
+            let runner = Arc::new(ChildRunner {
+                drain: paused.then(|| ctl.pause_drain.clone()),
+            });
+            let step =
+                crate::executors::SubFlowExecutor::new(runner).with_queue_waits(Arc::clone(&waits));
+            let no_agent = Arc::new(ScriptedHarnessAdapter::new(|_, _, _| async {
+                Err(ContractError::Other("no agent runs here".to_owned()))
+            }));
+            let coordinator = FlowCoordinator::with_custom_executors(
+                CoordinatorConfig::default(),
+                CoordinatorServices {
+                    worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                    asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                    harness_adapter: no_agent,
+                    event_sink: Arc::new(NoopEventSink),
+                },
+                |registry, _| {
+                    let step: Arc<dyn NodeExecutor> = Arc::new(Keyed(Arc::new(step)));
+                    registry.register(crate::executors::NodeKindKey::SubFlow, step);
+                },
+            )
+            .with_queue_waits(waits);
+            let art = NodeKind::SubFlow {
+                flow_id: FlowId::from("flw_art"),
+                pinned_version: None,
+                output_kind: flow_contracts::OutputKind::Code,
+                input_template: None,
+                given_bindings: None,
+                folder_access: None,
+                yolo: None,
+                limits: None,
+                skip_spec_if_card_is_spec: None,
+            };
+            let base = FlowValue::Workspace(base_workspace_snapshot(tmp.path()));
+            let graph = FlowGraph {
+                id: FlowId::from("parent"),
+                name: "Parent".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node("input_ws", NodeKind::Input { value: base }),
+                    make_node("art", art),
+                ],
+                edges: vec![make_edge(
+                    "e_ws",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "art",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                )],
+                ui_meta: None,
+            };
+            let ws = WorkspacePaths::of(tmp.path());
+            let run = RunId::from("run-step-0001");
+            let end = coordinator
+                .execute_session_run(run, ws, graph, &ctl)
+                .await?;
+            let art = NodeId::from("art");
+            match end {
+                RunEnd::Finished(report) if !paused => {
+                    let want = RunResultBranch {
+                        node_id: art,
+                        branch: "prometheon/run-run-step".to_owned(),
+                        commit: "child_head".to_owned(),
+                    };
+                    assert_eq!(report.result_branches, [want]);
+                    assert_eq!(report.total_tokens, TokenUsage::default());
+                }
+                RunEnd::Drained { nodes, .. } if paused => {
+                    let status = nodes.get(&art).map(|n| n.status);
+                    assert_eq!(status, Some(NodeRunStatus::Pending));
+                }
+                other @ (RunEnd::Finished(_) | RunEnd::Drained { .. } | RunEnd::Cut { .. }) => {
+                    panic!("paused {paused}: {other:?}")
+                }
+            }
         }
         Ok(())
     }
