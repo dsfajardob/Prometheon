@@ -1,5 +1,5 @@
 {
-  "about": "Flow steps, the nodes that run another flow: the cases of flow_engine::subflow_validation, which the editor's twin reads too. A case's flows are keyed '<flow id>' or '<flow id>@<pinned version>'. Each flow is defaults.flow, then flow_id and name set to the id of its key, then the case's own fields. Each step gets defaults.step and each agent and flow step defaults.node for the fields it does not give; a step's title and a node's label are its id unless given. A lookup of a flow by id and pinned version takes '<id>@<version>' when the case has it, else '<id>'. 'tree' is every problem validate_subflow_tree finds below the root flow; 'graph' is every problem validate_flow_diagnostics finds in the root flow with a code of graph_codes; 'uses', when given, is flow_uses of the root flow. Each list is compared as a set of code, node id and sentence.",
+  "about": "Flow steps, the nodes that run another flow: the cases of flow_engine::subflow_validation, which the editor's twin reads too. A case's flows are keyed '<flow id>' or '<flow id>@<pinned version>'. Each flow is defaults.flow, then flow_id and name set to the id of its key, then the case's own fields. Each step gets defaults.step and each agent and flow step defaults.node for the fields it does not give; a step's title and a node's label are its id unless given. A lookup of a flow by id and pinned version takes '<id>@<version>' when the case has it, else '<id>'. 'tree' is every problem validate_subflow_tree finds below the root flow; 'graph' is every problem validate_flow_diagnostics finds in the root flow with a code of graph_codes; 'uses', when given, is flow_uses of the root flow; 'warnings', when given, is every warning subflow_given_warnings finds for the root flow. Each list is compared as a set of code, node id and sentence.",
   "defaults": {
     "flow": {
       "schema_version": 1,
@@ -282,6 +282,7 @@
                 { "name": "brief", "value": { "from": "text", "text": "again" } },
                 { "name": "plan", "value": { "from": "context", "source": "ghost.text" } },
                 { "name": "notes", "value": { "from": "context", "source": "writer.verdict" } },
+                { "name": "later", "value": { "from": "context", "source": "given.brief" } },
                 { "name": "bare", "value": { "from": "context", "source": "writer" } }
               ]
             }
@@ -294,7 +295,35 @@
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'brief' twice." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'plan': No agent or code node 'ghost' is in this flow, or it is switched off." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'notes': 'writer' returns text: it has text, not 'verdict'." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'later': This flow does not take a value 'brief'." },
         { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'bare': 'writer' needs a part after a dot: a field, text, verdict or findings." }
+      ]
+    },
+    {
+      "about": "a value its flow requires that a flow step does not hand breaks the step; one the flow does not take only warns",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "subflow_nodes": [
+            {
+              "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1",
+              "given_bindings": [
+                { "name": "way", "value": { "from": "text", "text": "with ink" } },
+                { "name": "tone", "value": { "from": "text", "text": "calm" } }
+              ]
+            }
+          ]
+        },
+        "flw_b": {
+          "interface": { "takes": [{ "name": "way", "field_type": "text", "required": true }, { "name": "size", "field_type": "number", "required": true }] }
+        }
+      },
+      "tree": [
+        { "code": "subflow_missing_required_given", "node_id": "s1", "message": "'Art' does not hand 'size', which 'flw_b' requires." }
+      ],
+      "warnings": [
+        { "code": "subflow_unknown_given", "node_id": "s1", "message": "'Art' hands 'tone', which 'flw_b' does not take." }
       ]
     }
   ]

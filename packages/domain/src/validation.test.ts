@@ -7,6 +7,7 @@ import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
   flowUses,
+  subflowGivenWarnings,
   validateSubflowTree,
 } from '@prometheon/contracts';
 import type {
@@ -873,12 +874,40 @@ describe('flow steps (twin of subflow_validation, the shared cases)', () => {
       const flows = new Map(Object.entries(object(one['flows'])).map(([key, own]) => [key, expand(key, own)]));
       const root = flows.get(text(one['root']));
       if (root === undefined) throw new Error(`no root flow: ${about}`);
-      const tree = validateSubflowTree(root, (id, pinned) => (pinned !== null ? flows.get(`${id}@${String(pinned)}`) : undefined) ?? flows.get(id));
+      const load = (id: string, pinned: number | null): FlowConfigFile | undefined => (pinned !== null ? flows.get(`${id}@${String(pinned)}`) : undefined) ?? flows.get(id);
+      const tree = validateSubflowTree(root, load);
+      if (one['warnings'] !== undefined) expect(rows(subflowGivenWarnings(root, load)), `warnings: ${about}`).toEqual(wanted(one['warnings']));
       expect(rows(tree), `tree: ${about}`).toEqual(wanted(one['tree']));
       const graph = validateFlowDiagnostics(turnRoundFlowEngine.compileConfigToGraph(root));
       expect(rows([...graph.errors, ...graph.warnings].filter((d) => graphCodes.has(d.code))), `graph: ${about}`).toEqual(wanted(one['graph']));
       if (one['uses'] !== undefined) expect(flowUses(root).map((u) => [u.node_id, u.flow_id, u.pinned_version]), `uses: ${about}`).toEqual(one['uses']);
     }
+  });
+
+  it('reports what the flow takes and returns and the names its flow steps read, as the engine does', () => {
+    const given = (name: string, source: string): unknown => ({ name, value: { from: 'context', source } });
+    const flow = expand('flw_a', {
+      turns: [{ id: 't1' }],
+      interface: {
+        takes: [{ name: 'way', field_type: 'text' }],
+        returns: [{ name: 'art', source: 'ghost.text', field_type: 'text' }, { name: 'pic', source: 's1.picture', field_type: 'text' }],
+      },
+      subflow_nodes: [{
+        node_id: 's1', label: 'Art', flow_id: 'flw_b', turn_id: 't1',
+        input_template: 'Draw {input} {given.way} {s1.status} {given.size} {ghost.text} {not a name} {writer}',
+        given_bindings: [given('w', 'given.way'), given('s', 'given.size')],
+      }],
+    });
+    const codes = new Set(['subflow_input_ref_invalid', 'subflow_given_invalid', 'flow_return_source_invalid']);
+    const graph = validateFlowDiagnostics(turnRoundFlowEngine.compileConfigToGraph(flow));
+    const ghost = "No agent or code node 'ghost' is in this flow, or it is switched off";
+    expect(rows(graph.errors.filter((d) => codes.has(d.code)))).toEqual([
+      row('subflow_input_ref_invalid', 's1', "'Art' hands its flow '{given.size}': This flow does not take a value 'size'."),
+      row('subflow_input_ref_invalid', 's1', `'Art' hands its flow '{ghost.text}': ${ghost}.`),
+      row('subflow_input_ref_invalid', 's1', "'Art' hands its flow '{writer}': 'writer' needs a part after a dot: a field, text, verdict or findings."),
+      row('subflow_given_invalid', 's1', "'Art' hands 's': This flow does not take a value 'size'."),
+      row('flow_return_source_invalid', '', `This flow returns 'art': ${ghost}.`),
+    ].sort());
   });
 
   it('takes a flow step that returns cards as the source of a fan-out, as the engine does', () => {
