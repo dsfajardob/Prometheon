@@ -5,9 +5,11 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! Inline diff review comments under a session's card (COMMENT-02): list (re-anchored read-only),
-//! create draft, edit body or toggle Open/Resolved, and delete. The checks, the edit and the
-//! delete are shared with a step's comments (`step_comments_routes`, CHANGES-04D).
+//! Inline diff review comments under a session's card (COMMENT-02): list, create draft, edit body
+//! or toggle Open/Resolved, and delete. A comment is moved to where its lines stand when the
+//! card's work changes and its diff is made (`diff_routes`, CHANGES-06), so the list reads only
+//! the store. The checks, the edit and the delete are shared with a step's comments
+//! (`step_comments_routes`, CHANGES-04D).
 
 use std::sync::Arc;
 
@@ -26,7 +28,7 @@ use flow_engine::session_engine::lifecycle::is_ended;
 use crate::{
     definitions::ensure_no_secret,
     delivery_routes::refused,
-    diff_routes::{bad, default_comment_folder_id, reanchor_card_comments, safe_path},
+    diff_routes::{bad, default_comment_folder_id, safe_path},
     error::Spec002ApiError,
     routes::AppState,
     session_driver::session_folders,
@@ -205,20 +207,16 @@ pub(crate) fn check_new_comment(req: &NewReviewComment) -> ApiResult<()> {
     Ok(())
 }
 
-/// `GET /api/sessions/{id}/cards/{card_id}/comments`: lists the card's comments re-anchored
-/// against the head of the card's branch. Read-only: writes nothing.
+/// `GET /api/sessions/{id}/cards/{card_id}/comments`: lists the card's comments as stored, where
+/// their lines stood when the card's diff was last made. Reads the store only.
 async fn list_comments(
     State(state): State<AppState>,
     AxumPath((id, card_id)): AxumPath<(String, String)>,
 ) -> ApiResult<Json<Vec<ReviewComment>>> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
-    let (store, session, card) = find_card_readonly(&state, &session_id, &card_id).await?;
-    let comments = store
-        .db()
-        .list_review_comments(&session_id, &card_id)
-        .await?;
-    let reanchored = reanchor_card_comments(&store, &session, &card, &comments).await?;
-    Ok(Json(reanchored))
+    let (store, _, _) = find_card_readonly(&state, &session_id, &card_id).await?;
+    let comments = store.db().list_review_comments(&session_id, &card_id);
+    Ok(Json(comments.await?))
 }
 
 /// `POST /api/sessions/{id}/cards/{card_id}/comments`: stores a new Draft inline review comment.

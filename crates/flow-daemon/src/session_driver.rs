@@ -4803,20 +4803,10 @@ impl Driver {
             .into_iter()
             .find(|c| Some(&c.id) == unit_card_id.as_ref());
         let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
-            (Some(note), Some(session), Some(card)) => {
-                let comments = self
-                    .store
-                    .db()
-                    .list_review_comments(&self.sid, &card.id)
-                    .await?;
-                let reanchored = Box::pin(crate::diff_routes::reanchor_card_comments(
-                    &self.store,
-                    session,
-                    card,
-                    &comments,
-                ))
-                .await?;
-                let brief = flow_engine::review_comments::open_comments_brief(&reanchored);
+            (Some(note), Some(_), Some(card)) => {
+                // As re-anchored when the card's diff was last made (CHANGES-06).
+                let comments = self.store.db().list_review_comments(&self.sid, &card.id);
+                let brief = flow_engine::review_comments::open_comments_brief(&comments.await?);
                 Some(with_comments(note, brief))
             }
             // A step without a card hears its open comments of the round, as re-anchored when
@@ -5576,7 +5566,8 @@ impl Driver {
     }
 
     /// Records what the run put on the unit's branch as a change set (CHANGES-04) when the unit
-    /// works no card. A failure is noted on the turn and never fails the step.
+    /// works no card, else keeps the card's diff (CHANGES-06). A failure is noted on the turn
+    /// (a card's is logged) and never fails the step.
     async fn record_changes(
         &self,
         key: &UnitKey,
@@ -5586,8 +5577,17 @@ impl Driver {
         moved: Moved,
         last: Option<NodeId>,
     ) {
-        if moved.head.is_none() || card.is_some() {
+        if moved.head.is_none() {
             return;
+        }
+        if let Some(card_id) = card {
+            let kept = crate::diff_routes::keep_card_diffs(
+                &self.store,
+                &self.sid,
+                card_id,
+                &branch.folder_id,
+            );
+            return Box::pin(kept).await;
         }
         let attempt = self.attempt_record(key, Cp::Running, None, None);
         let earlier = self.store.db().list_checkpoints(&self.sid).await;

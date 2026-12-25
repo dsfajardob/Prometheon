@@ -193,23 +193,32 @@ fn entries(rows: Vec<ChangeSetRecord>, deliveries: &[DeliveryRecord]) -> Vec<Cha
 /// The diff stored at `file`, read only when it is a plain file of at most
 /// [`CHANGE_SET_FILE_MAX_BYTES`] reached through no link from `.prometheon` down, and parses.
 async fn read_kept(paths: &WorkspacePaths, file: &Path) -> Option<CardDiffResponse> {
+    let bytes = read_kept_bytes(paths, file, CHANGE_SET_FILE_MAX_BYTES).await?;
+    let mut diff: CardDiffResponse = serde_json::from_slice(&bytes).ok()?;
+    diff.from_saved_artifact = true;
+    Some(diff)
+}
+
+/// The bytes stored at `file`, read only when it is a plain file of at most `max` bytes reached
+/// through no link from `.prometheon` down.
+pub(crate) async fn read_kept_bytes(
+    paths: &WorkspacePaths,
+    file: &Path,
+    max: u64,
+) -> Option<Vec<u8>> {
     for at in (file.ancestors()).take_while(|at| at.starts_with(&paths.root)) {
         let meta = tokio::fs::symlink_metadata(at).await.ok()?;
-        let too_large = meta.len() > CHANGE_SET_FILE_MAX_BYTES;
-        if meta.file_type().is_symlink() || (at == file && (!meta.is_file() || too_large)) {
+        if meta.file_type().is_symlink() || (at == file && (!meta.is_file() || meta.len() > max)) {
             return None;
         }
     }
     let mut bytes = Vec::new();
     let open = tokio::fs::File::open(file).await.ok()?;
-    let mut limited = open.take(CHANGE_SET_FILE_MAX_BYTES.saturating_add(1));
-    limited.read_to_end(&mut bytes).await.ok()?;
-    if u64::try_from(bytes.len()).ok()? > CHANGE_SET_FILE_MAX_BYTES {
-        return None;
-    }
-    let mut diff: CardDiffResponse = serde_json::from_slice(&bytes).ok()?;
-    diff.from_saved_artifact = true;
-    Some(diff)
+    open.take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    (u64::try_from(bytes.len()).ok()? <= max).then_some(bytes)
 }
 
 /// Removes the session's stored diffs with their folder, never through a link

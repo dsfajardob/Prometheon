@@ -6,14 +6,18 @@
 )]
 
 //! A card's diff for the review screen (DIFF-03): the files of its diff in one linked folder,
-//! a window of a file's lines, a file's raw bytes, and the files the user marked viewed. The
-//! GETs read the store read-only and run only the read-only Git functions of
-//! [`flow_git_cas::diff`]; branch heads are read from the repository's files. Only
-//! `PUT viewed-files` writes, and only the marks. The diff route with `path` and `commit`
-//! answers that one file of the diff on screen with its hunks, large or generated (DIFF-05B).
+//! a window of a file's lines, a picture's bytes, and the files the user marked viewed.
+//!
+//! The diff is made once from Git when the card's work is put on its branch (the session driver)
+//! or when `POST …/diff` asks for it, masked and cut as a change set's diff is, and stored in the
+//! session's `changes` folder with the pictures it shows (CHANGES-06). The GETs read only the
+//! store opened read-only, those files and the branch heads in the repository's files: they start
+//! no process. A stored diff behind the card's branch is not served; `POST …/diff` makes it again.
+//! More lines and one file with its hunks, large or generated (DIFF-05B), are POSTs that read Git.
+//! `PUT viewed-files` writes only the marks.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -25,27 +29,36 @@ use axum::{
     extract::{Path as AxumPath, Query, State, rejection::QueryRejection},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use flow_contracts::{
-    CardDiffResponse, CardFolderCommits, CardId, ContractError, DiffFileStat, DiffLinesResponse,
-    DiffSummary, FieldValidationError, LinkedFolder, ReviewComment, ReviewCommentSide, Session,
-    SessionCard, SessionId, UpdateViewedFilesRequest, card_branch_name, is_safe_relative_path,
-    session_branch_name,
+    CHANGE_SET_DIFF_SECONDS, CHANGE_SET_FILE_MAX_BYTES, CHANGE_SET_MAX_FILES, CardDiffResponse,
+    CardFolderCommits, CardId, ChangeSetId, ContractError, DiffFileStatus, DiffLinesResponse,
+    FieldValidationError, LinkedFolder, Session, SessionCard, SessionId, UpdateViewedFilesRequest,
+    card_branch_name, is_safe_relative_path, session_branch_name,
+};
+use flow_engine::{
+    mask_secrets,
+    session_engine::change_sets::{change_summary, fit_change_files, mask_change_files},
 };
 use flow_git_cas::{
-    CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff,
-    diff::{MISSING_AT_COMMIT_SUFFIX, card_diff_of_file, one_file},
+    CardDiffFiles, DiffFrom, MAX_WINDOW_LINES,
+    diff::{
+        MAX_RAW_FILE_BYTES, MISSING_AT_COMMIT_SUFFIX, card_diff_of_file, card_diff_within, one_file,
+    },
     file_lines, file_raw,
 };
 use serde::Deserialize;
 
 use crate::{
+    change_sets::{LIMITS, reanchor_and_store, write_change_file},
+    change_sets_routes::read_kept_bytes,
     delivery_routes::refused,
-    error::{DaemonError, Spec002ApiError},
+    error::Spec002ApiError,
     folder_probe::{branch_head_readonly, detect_git_repo_readonly, refs_are_reftable},
     routes::AppState,
     session_driver::session_folders,
+    sessions_db::CommentSubject,
     sessions_routes::find_session_store_for_write,
     workspace_stores::WorkspaceStore,
 };
@@ -54,8 +67,14 @@ type ApiResult<T> = Result<T, Spec002ApiError>;
 
 pub fn diff_router() -> Router<AppState> {
     Router::new()
-        .route("/sessions/{id}/cards/{card_id}/diff", get(get_diff))
-        .route("/sessions/{id}/cards/{card_id}/diff/lines", get(get_lines))
+        .route(
+            "/sessions/{id}/cards/{card_id}/diff",
+            get(get_diff).post(post_diff),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/diff/lines",
+            post(post_lines),
+        )
         .route("/sessions/{id}/cards/{card_id}/diff/raw", get(get_raw))
         .route(
             "/sessions/{id}/cards/{card_id}/viewed-files",
@@ -159,123 +178,198 @@ fn card_in_folder(
     }
 }
 
-/// The card's first folder of `session` that currently has a non-empty diff, falling back to
-/// `card.folder_id` or the session's first folder when no folder has a diff yet.
+/// The card's first folder of `session` whose stored diff is not empty, falling back to
+/// `card.folder_id` or the session's first folder when none is.
 pub(crate) async fn default_comment_folder_id(
     store: &Arc<WorkspaceStore>,
     session: &Session,
     card: &SessionCard,
 ) -> ApiResult<String> {
     let folders = session_folders(store, session).await?;
-    let mut candidates = Vec::with_capacity(folders.len());
-    if let Some(preferred) = card.folder_id.as_deref()
-        && let Some(folder) = folders.iter().find(|f| f.id == preferred)
-    {
-        candidates.push(folder.clone());
-    }
-    for folder in &folders {
-        if card.folder_id.as_deref() != Some(folder.id.as_str()) {
-            candidates.push(folder.clone());
+    let own = |f: &&LinkedFolder| card.folder_id.as_deref() == Some(f.id.as_str());
+    let others = folders.iter().filter(|f| !own(f));
+    let candidates: Vec<&LinkedFolder> = folders.iter().filter(own).chain(others).collect();
+    for folder in &candidates {
+        let cif = card_in_folder(Arc::clone(store), session, card, (*folder).clone());
+        if stored_diff(&cif, false)
+            .await
+            .is_some_and(|d| !d.files.is_empty())
+        {
+            return Ok(cif.folder_id);
         }
     }
-    if require_git().await.is_ok() {
-        for folder in &candidates {
-            if !detect_git_repo_readonly(&folder.path) {
-                continue;
-            }
-            let cif = card_in_folder(Arc::clone(store), session, card, folder.clone());
-            if let Ok((diff, _, _)) = current(&cif, false, None).await
-                && !diff.files.is_empty()
-            {
-                return Ok(cif.folder_id);
-            }
-        }
-    }
-    candidates
-        .into_iter()
-        .next()
-        .map(|f| f.id)
+    (candidates.first().map(|f| f.id.clone()))
         .ok_or_else(|| Spec002ApiError::not_found("This session has no folder."))
 }
 
-/// Re-anchors a card's inline review comments against the head of the card's branch (or its
-/// recorded merged head) in each comment's folder, reading only Git objects and writing nothing.
-pub(crate) async fn reanchor_card_comments(
-    store: &WorkspaceStore,
-    session: &Session,
-    card: &SessionCard,
-    comments: &[ReviewComment],
-) -> Result<Vec<ReviewComment>, DaemonError> {
-    if !comments.iter().any(|c| c.side == ReviewCommentSide::New) {
-        return Ok(comments.to_vec());
-    }
-    let folders = session_folders(store, session).await?;
-    let mut paths_by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for comment in comments {
-        if comment.side == ReviewCommentSide::New {
-            paths_by_folder
-                .entry(comment.folder_id.as_str())
-                .or_default()
-                .insert(comment.path.as_str());
+/// Makes and keeps `card_id`'s diffs in `folder_id` right after the session driver put the card's
+/// work on its branch: the whole one, and the one since its last review when one is recorded.
+/// A failure is logged and never fails the card's step.
+pub(crate) async fn keep_card_diffs(
+    store: &Arc<WorkspaceStore>,
+    sid: &SessionId,
+    card_id: &CardId,
+    folder_id: &str,
+) {
+    let kept = async {
+        let Some(session) = store.db().get_session(sid, None).await? else {
+            return Ok(());
+        };
+        let folders = session_folders(store, &session).await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        let folder = folders.into_iter().find(|f| f.id == folder_id);
+        let (Some(card), Some(folder)) = (card, folder) else {
+            return Ok(());
+        };
+        let card = card_in_folder(Arc::clone(store), &session, card, folder);
+        make_card_diff(&card, false).await?;
+        if card
+            .commits
+            .as_ref()
+            .is_some_and(|c| c.reviewed_sha.is_some())
+        {
+            make_card_diff(&card, true).await?;
+        }
+        Ok::<_, Spec002ApiError>(())
+    };
+    let limit = std::time::Duration::from_secs(CHANGE_SET_DIFF_SECONDS);
+    match tokio::time::timeout(limit, kept).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(session = %sid, card = %card_id, error = ?err, "a card's diff not kept")
+        }
+        Err(_) => {
+            tracing::warn!(session = %sid, card = %card_id, "a card's diff took too long to make")
         }
     }
-    let card_branch = card_branch_name(&session.id, &card.code);
-    let mut files_by_folder: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-    for (folder_id, paths) in paths_by_folder {
-        let Some(folder) = folders.iter().find(|f| f.id == folder_id) else {
-            continue;
-        };
-        if !detect_git_repo_readonly(&folder.path) {
-            continue;
-        }
-        let commits = (card.folder_commits.iter().flatten()).find(|c| c.folder_id == folder.id);
-        let head = commits
-            .and_then(|c| {
-                c.merged_base_sha
-                    .as_deref()
-                    .zip(c.merged_head_sha.as_deref())
-            })
-            .map(|(_, head)| head.to_owned())
-            .or_else(|| {
-                card_branch
-                    .as_deref()
-                    .and_then(|b| branch_head_readonly(&folder.path, b))
-            });
-        let Some(head) = head else {
-            continue;
-        };
-        let mut files = BTreeMap::new();
-        for path in paths {
-            if safe_path(path).is_err() {
+}
+
+/// Where the card's diff in its folder is stored: the one since its last review, or the whole.
+fn kept_file(card: &CardInFolder, since: bool) -> Option<PathBuf> {
+    let key = format!("{}\0{}\0{since}", card.card_id, card.folder_id);
+    let id = ChangeSetId::new(format!("card-{}", blake3::hash(key.as_bytes()).to_hex()));
+    card.store
+        .paths()
+        .session_change_file(&card.session_id, &id)
+}
+
+/// Where a picture of the card's stored diff is kept: by its folder, commit and path.
+fn picture_file(card: &CardInFolder, commit: &str, path: &str) -> Option<PathBuf> {
+    let key = format!("{}\0{commit}\0{path}", card.folder_id);
+    let name = format!("picture-{}.bin", blake3::hash(key.as_bytes()).to_hex());
+    Some(
+        card.store
+            .paths()
+            .session_changes_dir(&card.session_id)?
+            .join(name),
+    )
+}
+
+/// Makes the card's diff in its folder from Git (since its last review when asked and recorded),
+/// masks and cuts it as a change set's diff, stores it with the pictures it shows, moves the
+/// card's comments in that folder to where their lines now stand, and answers it.
+async fn make_card_diff(card: &CardInFolder, since: bool) -> ApiResult<CardDiffResponse> {
+    let (diff, since_last_review, from_saved_artifact) = current(card, since, None).await?;
+    let files = mask_change_files(diff.files, &mask_secrets).files;
+    let mut kept = CardDiffResponse {
+        base_sha: diff.base_sha,
+        head_sha: diff.head_sha,
+        since_last_review,
+        from_saved_artifact,
+        summary: change_summary(&files),
+        files: Vec::new(),
+    };
+    let unkept = |err: std::io::Error| {
+        tracing::error!(error = %err, "a card's diff could not be stored");
+        Spec002ApiError::internal("The card's diff could not be kept.")
+    };
+    let frame = serde_json::to_vec(&kept).map_err(|e| unkept(e.into()))?;
+    let room =
+        CHANGE_SET_FILE_MAX_BYTES.saturating_sub(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+    kept.files = fit_change_files(files, CHANGE_SET_MAX_FILES, room).files;
+    let (paths, sid) = (card.store.paths(), &card.session_id);
+    for file in kept.files.iter().filter(|f| f.is_image) {
+        let base = (file.old_path.as_ref()).unwrap_or(&file.path);
+        let base =
+            (!matches!(file.status, DiffFileStatus::Added)).then_some((&kept.base_sha, base));
+        let head = (!matches!(file.status, DiffFileStatus::Deleted))
+            .then_some((&kept.head_sha, &file.path));
+        for (commit, path) in base.into_iter().chain(head) {
+            let Some(to) = picture_file(card, commit, path) else {
                 continue;
-            }
-            if let Ok(bytes) = file_raw(&folder.path, &head, path).await {
-                let lines = String::from_utf8_lossy(&bytes)
-                    .split_terminator('\n')
-                    .map(str::to_owned)
-                    .collect();
-                files.insert(path.to_owned(), lines);
+            };
+            if let Ok(bytes) = file_raw(&card.repo, commit, path).await {
+                write_change_file(paths, sid, &to, &bytes)
+                    .await
+                    .map_err(unkept)?;
             }
         }
-        files_by_folder.insert(folder_id, files);
     }
-    let empty = BTreeMap::new();
-    let mut reanchored = Vec::with_capacity(comments.len());
-    for comment in comments {
-        let files = files_by_folder
-            .get(comment.folder_id.as_str())
-            .unwrap_or(&empty);
-        reanchored.extend(flow_engine::review_comments::reanchor_comments(
-            std::slice::from_ref(comment),
-            files,
-        ));
+    let to = kept_file(card, since_last_review)
+        .ok_or_else(|| Spec002ApiError::not_found("This card cannot keep a diff."))?;
+    let bytes = serde_json::to_vec(&kept).map_err(|e| unkept(e.into()))?;
+    write_change_file(paths, sid, &to, &bytes)
+        .await
+        .map_err(unkept)?;
+    let subject = CommentSubject::Card(&card.card_id);
+    let (folder, head) = (card.folder_id.as_str(), kept.head_sha.as_str());
+    reanchor_and_store(card.store.db(), sid, subject, folder, &card.repo, head).await?;
+    Ok(kept)
+}
+
+/// The card's stored diff in its folder (the one since its last review when asked and one is
+/// recorded on a card not merged, else the whole one) while it is still the card's: a merged
+/// card's spans its merged pair, any other's ends at its branch head (when that can be read) and
+/// starts at the review asked for. Read from the store and files only.
+async fn stored_diff(card: &CardInFolder, since: bool) -> Option<CardDiffResponse> {
+    let commits = card.commits.as_ref();
+    let merged = commits.and_then(|c| {
+        c.merged_base_sha
+            .as_deref()
+            .zip(c.merged_head_sha.as_deref())
+    });
+    let reviewed =
+        (commits.and_then(|c| c.reviewed_sha.as_deref())).filter(|_| since && merged.is_none());
+    let file = kept_file(card, reviewed.is_some())?;
+    let paths = card.store.paths();
+    let bytes = read_kept_bytes(paths, &file, CHANGE_SET_FILE_MAX_BYTES).await?;
+    let mut diff: CardDiffResponse = serde_json::from_slice(&bytes).ok()?;
+    let branch_head =
+        || (card.card_branch.as_deref()).and_then(|b| branch_head_readonly(&card.repo, b));
+    let current = match merged {
+        Some(pair) => pair == (diff.base_sha.as_str(), diff.head_sha.as_str()),
+        None => {
+            reviewed.is_none_or(|sha| sha == diff.base_sha)
+                && branch_head().is_none_or(|head| head == diff.head_sha)
+        }
+    };
+    diff.from_saved_artifact = merged.is_some();
+    current.then_some(diff)
+}
+
+/// No diff of the card is kept that is still its diff (a card diffed before diffs were kept, or
+/// one whose branch moved since): 409 `diff_not_kept`; `POST …/diff` makes it.
+fn not_kept() -> Spec002ApiError {
+    let why = "This card's diff is not kept yet: it is made with the card's next change.";
+    refused("diff", "diff_not_kept", why.to_owned())
+}
+
+/// `diff` with the viewed marks of the card's files in its folder.
+async fn with_marks(
+    card: &CardInFolder,
+    mut diff: CardDiffResponse,
+) -> ApiResult<CardDiffResponse> {
+    let db = card.store.db();
+    let marks: HashMap<String, String> = db.card_file_views(&card.card_id, &card.folder_id).await?;
+    for file in &mut diff.files {
+        file.viewed = marks.get(&file.path).map(String::as_str) == Some(file.patch_hash.as_str());
     }
-    Ok(reanchored)
+    Ok(diff)
 }
 
 /// The session's card `card_id` and its folder: the query's `folder`, else the card's own,
-/// else the session's first. 404 for an unknown session, card or folder before any Git is read;
-/// 409 for a folder that is not a Git repository or a Git older than 2.44.
+/// else the session's first. 404 for an unknown session, card or folder; 409 for a folder that
+/// is not a Git repository. Starts no process: a route that runs Git asks [`require_git`] next.
 async fn find(
     state: &AppState,
     (id, card_id): (String, String),
@@ -320,7 +414,6 @@ async fn find(
         let why = format!("The folder '{}' is not a Git repository.", folder.label);
         return Err(refused("folder", "not_a_git_repository", why));
     }
-    require_git().await?;
     Ok(card_in_folder(store, &session, &card, folder))
 }
 
@@ -360,7 +453,8 @@ async fn require_git() -> ApiResult<()> {
     }
 }
 
-/// The diff from `from` to `head`; with `keep`, that file keeps its hunks under its own cap.
+/// The diff from `from` to `head` under a change set's limits; with `keep`, that file keeps its
+/// hunks under its own cap.
 async fn diff_of(
     repo: &Path,
     from: DiffFrom<'_>,
@@ -369,7 +463,7 @@ async fn diff_of(
 ) -> ApiResult<CardDiffFiles> {
     let files = match keep {
         Some(path) => card_diff_of_file(repo, from, head, path).await,
-        None => card_diff(repo, from, head).await,
+        None => card_diff_within(repo, from, head, LIMITS, None).await,
     };
     files.map_err(git_err)
 }
@@ -432,23 +526,41 @@ async fn current_diffs(card: &CardInFolder) -> ApiResult<Vec<CardDiffFiles>> {
     Ok(diffs)
 }
 
+fn read_since(since: Option<&str>) -> ApiResult<bool> {
+    match since {
+        None => Ok(false),
+        Some("last_review") => Ok(true),
+        Some(_) => Err(bad(
+            "since",
+            "bad_since",
+            "`since` can only be `last_review`.",
+        )),
+    }
+}
+
+/// `GET …/diff`: the card's stored diff in its folder, with its viewed marks; 409
+/// `diff_not_kept` when none is kept that is still the card's.
 async fn get_diff(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
     query: Result<Query<DiffQuery>, QueryRejection>,
 ) -> ApiResult<Json<CardDiffResponse>> {
     let query = read_query(query)?;
-    let since_last_review = match query.since.as_deref() {
-        None => false,
-        Some("last_review") => true,
-        Some(_) => {
-            return Err(bad(
-                "since",
-                "bad_since",
-                "`since` can only be `last_review`.",
-            ));
-        }
-    };
+    let since = read_since(query.since.as_deref())?;
+    let card = find(&state, ids, query.folder, false).await?;
+    let diff = stored_diff(&card, since).await.ok_or_else(not_kept)?;
+    Ok(Json(with_marks(&card, diff).await?))
+}
+
+/// `POST …/diff`: makes the card's diff from Git now and stores it; with `path` and `commit`,
+/// answers only that file of the diff on screen with its hunks (stores nothing).
+async fn post_diff(
+    State(state): State<AppState>,
+    AxumPath(ids): AxumPath<(String, String)>,
+    query: Result<Query<DiffQuery>, QueryRejection>,
+) -> ApiResult<Json<CardDiffResponse>> {
+    let query = read_query(query)?;
+    let since = read_since(query.since.as_deref())?;
     // One file of the diff on screen: `commit` is that diff's head, checked once it is computed.
     let one = match (query.path.as_deref(), query.commit.as_deref()) {
         (None, _) => None,
@@ -458,46 +570,30 @@ async fn get_diff(
         }
         (Some(path), Some(commit)) => Some((safe_path(path)?, commit)),
     };
-    let card = find(&state, ids, query.folder, false).await?;
-    let keep = one.map(|(path, _)| path);
-    let (diff, since_last_review, from_saved_artifact) =
-        current(&card, since_last_review, keep).await?;
-    if one.is_some_and(|(_, commit)| commit != diff.head_sha) {
+    let card = find(&state, ids, query.folder, one.is_none()).await?;
+    require_git().await?;
+    let Some((path, commit)) = one else {
+        let diff = make_card_diff(&card, since).await?;
+        return Ok(Json(with_marks(&card, diff).await?));
+    };
+    let (diff, since_last_review, from_saved_artifact) = current(&card, since, Some(path)).await?;
+    if commit != diff.head_sha {
         return Err(diff_changed());
     }
-    let marks: HashMap<String, String> = (card.store.db())
-        .card_file_views(&card.card_id, &card.folder_id)
-        .await?;
-    let mut files = diff.files;
-    for file in &mut files {
-        file.viewed = marks.get(&file.path).map(String::as_str) == Some(file.patch_hash.as_str());
-    }
-    let summary = DiffSummary {
-        files: (files.iter())
-            .map(|f| DiffFileStat {
-                path: f.path.clone(),
-                status: f.status,
-                insertions: f.insertions,
-                deletions: f.deletions,
-            })
-            .collect(),
-        insertions: files.iter().fold(0, |n, f| n.saturating_add(f.insertions)),
-        deletions: files.iter().fold(0, |n, f| n.saturating_add(f.deletions)),
+    let summary = change_summary(&diff.files);
+    let Some(file) = one_file(diff.files, path).map_err(git_err)? else {
+        return Err(not_in_diff(path));
     };
-    if let Some(path) = keep {
-        let Some(file) = one_file(files, path).map_err(git_err)? else {
-            return Err(not_in_diff(path));
-        };
-        files = vec![file];
-    }
-    Ok(Json(CardDiffResponse {
+    let files = mask_change_files(vec![file], &mask_secrets).files;
+    let diff = CardDiffResponse {
         base_sha: diff.base_sha,
         head_sha: diff.head_sha,
         since_last_review,
         from_saved_artifact,
         summary,
         files,
-    }))
+    };
+    Ok(Json(with_marks(&card, diff).await?))
 }
 
 /// `path` when it is a relative path inside the folder that names one file exactly, else 422,
@@ -535,6 +631,7 @@ async fn checked_file(
 ) -> ApiResult<PathBuf> {
     safe_path(&query.path)?;
     let card = find(state, ids, query.folder.clone(), false).await?;
+    require_git().await?;
     let mut commit_known = false;
     for diff in current_diffs(&card).await? {
         if diff.base_sha != query.commit && diff.head_sha != query.commit {
@@ -556,7 +653,9 @@ async fn checked_file(
     Err(diff_changed())
 }
 
-async fn get_lines(
+/// `POST …/diff/lines`: a window of a file's lines at a commit of the diff on screen, read from
+/// Git and masked.
+async fn post_lines(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
     query: Result<Query<FileQuery>, QueryRejection>,
@@ -569,20 +668,53 @@ async fn get_lines(
     let repo = checked_file(&state, ids, &query).await?;
     let count = query.count.unwrap_or(MAX_WINDOW_LINES);
     let lines = file_lines(&repo, &query.commit, &query.path, start, count).await;
-    Ok(Json(lines.map_err(git_err)?))
+    let mut lines = lines.map_err(git_err)?;
+    for line in &mut lines.lines {
+        line.text = mask_secrets(&line.text).into_owned();
+    }
+    Ok(Json(lines))
 }
 
+/// `GET …/diff/raw`: a picture of the card's stored diff, as stored with it: `commit` is one of
+/// the two commits of a stored diff of the card (else 409 `diff_changed`) and `path` a file of
+/// that diff (else 404).
 async fn get_raw(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
     query: Result<Query<FileQuery>, QueryRejection>,
 ) -> ApiResult<Response> {
     let query = read_query(query)?;
-    let repo = checked_file(&state, ids, &query).await?;
-    let bytes = file_raw(&repo, &query.commit, &query.path)
-        .await
-        .map_err(git_err)?;
-    let extension = std::path::Path::new(&query.path)
+    let path = safe_path(&query.path)?;
+    let card = find(&state, ids, query.folder.clone(), false).await?;
+    let (mut commit_known, mut listed) = (false, false);
+    for since in [false, true] {
+        let Some(diff) = stored_diff(&card, since).await else {
+            continue;
+        };
+        if diff.base_sha != query.commit && diff.head_sha != query.commit {
+            continue;
+        }
+        commit_known = true;
+        listed |=
+            (diff.files.iter()).any(|f| f.path == path || f.old_path.as_deref() == Some(path));
+    }
+    if !commit_known {
+        return Err(diff_changed());
+    }
+    if !listed {
+        return Err(not_in_diff(path));
+    }
+    let file = picture_file(&card, &query.commit, path);
+    let kept = match file {
+        Some(file) => read_kept_bytes(card.store.paths(), &file, MAX_RAW_FILE_BYTES).await,
+        None => None,
+    };
+    let Some(bytes) = kept else {
+        return Err(Spec002ApiError::not_found(format!(
+            "'{path}' is not a picture kept with the card's diff."
+        )));
+    };
+    let extension = std::path::Path::new(path)
         .extension()
         .and_then(OsStr::to_str);
     let content_type = match extension.map(str::to_ascii_lowercase).as_deref() {
@@ -612,6 +744,7 @@ async fn put_viewed_files(
     Json(request): Json<UpdateViewedFilesRequest>,
 ) -> ApiResult<StatusCode> {
     let card = find(&state, ids, read_query(query)?.folder, true).await?;
+    require_git().await?;
     let diffs = current_diffs(&card).await?;
     let listed = |path: &str, hash: &str| {
         (diffs.iter().flat_map(|d| &d.files))

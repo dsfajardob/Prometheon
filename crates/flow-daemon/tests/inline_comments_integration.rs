@@ -410,7 +410,8 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
             "expected open_comments_brief in developer prompt"
         );
 
-        // Developer commit prepended 2 header lines: GET re-anchors line 2 -> line 4 without writing DB.
+        // Developer commit prepended 2 header lines: once its work was put on the card's branch the
+        // comment was moved from line 2 to line 4 and stored (CHANGES-06); the GET reads that.
         let listed: Vec<ReviewComment> =
             serde_json::from_value(send(&b.d, Method::GET, &a_comments, Value::Null).await?)?;
         assert_eq!(listed.len(), 1);
@@ -423,7 +424,7 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
             .db()
             .list_review_comments(&SessionId::new(b.sid.clone()), &a.id)
             .await?;
-        assert_eq!((raw_rows[0].start_line, raw_rows[0].end_line), (2, 2));
+        assert_eq!((raw_rows[0].start_line, raw_rows[0].end_line), (4, 4));
 
         // Approval refused with OpenComments (409), resolve/reopen works, delete works, confirm succeeds.
         let a_decide = format!("/api/sessions/{}/gates/{}/decide", b.sid, gate_a2.gate_id);

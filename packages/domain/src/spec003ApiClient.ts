@@ -412,13 +412,13 @@ export interface Spec003ApiClient {
   listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
   /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
   resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
-  /** A card's diff in one linked folder (`GET …/cards/{card_id}/diff`). */
+  /** A card's diff in one linked folder, as stored (`GET …/cards/{card_id}/diff`); one not kept yet (409 `diff_not_kept`) is made once by `POST …/diff`. */
   getCardDiff?: (sessionId: SessionId, cardId: CardId, query: CardDiffQuery) => Promise<CardDiffResponse>;
-  /** Unchanged lines of a file of the diff on screen (`GET …/diff/lines`); 409 `diff_changed` once that diff is gone. */
+  /** Unchanged lines of a file of the diff on screen (`POST …/diff/lines`, it reads Git); 409 `diff_changed` once that diff is gone. */
   getCardDiffLines?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number) => Promise<DiffLinesResponse>;
-  /** One file of the diff on screen with its hunks, large or generated (`GET …/diff?path=&commit=<head_sha>`); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
+  /** One file of the diff on screen with its hunks, large or generated (`POST …/diff?path=&commit=<head_sha>`, it reads Git); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
   getCardDiffFile?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery) => Promise<CardDiffFile>;
-  /** The URL of a file's raw bytes (`GET …/diff/raw`), for an image or a link: nothing is fetched. */
+  /** The URL of a picture of the stored diff (`GET …/diff/raw`), for an image: nothing is fetched. */
   cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
   /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
@@ -426,7 +426,7 @@ export interface Spec003ApiClient {
   getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
   /** A card's review advisers' latest verdicts (`GET …/cards/{card_id}/advice`). */
   getCardAdvice?: (sessionId: SessionId, cardId: CardId) => Promise<CardAdvice[]>;
-  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), already re-anchored. */
+  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), as re-anchored when the card's work last changed. */
   listCardComments?: (sessionId: SessionId, cardId: CardId) => Promise<ReviewComment[]>;
   /** Adds a new Draft inline review comment (`POST …/cards/{card_id}/comments`). */
   createCardComment?: (sessionId: SessionId, cardId: CardId, comment: NewReviewComment) => Promise<ReviewComment>;
@@ -2387,12 +2387,18 @@ export function createSpec003ApiClient(
 
     getCardDiff(sessionId: SessionId, cardId: CardId, query: CardDiffQuery): Promise<CardDiffResponse> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+      const url = `${cardUrl(sessionId, cardId)}/diff${qs}`;
+      const parse = (raw: unknown): CardDiffResponse => parseCardDiffResponse(raw);
+      // A card diffed before diffs were kept, or changed since, has its diff made now, once.
+      return fetchJson(url, { method: 'GET' }, parse).catch((err: unknown) => {
+        if (diffRefusal(err).code !== 'diff_not_kept') throw err;
+        return fetchJson(url, { method: 'POST' }, parse);
+      });
     },
 
     getCardDiffFile(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery): Promise<CardDiffFile> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null], ['path', query.path], ['commit', query.commit]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'POST' }, (raw) => {
         const file = parseCardDiffResponse(raw).files.find((f) => f.path === query.path);
         if (file === undefined) throw new Error(`The daemon did not answer the file '${query.path}'.`);
         return file;
@@ -2401,7 +2407,7 @@ export function createSpec003ApiClient(
 
     getCardDiffLines(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number): Promise<DiffLinesResponse> {
       const qs = queryOf([['folder', query.folder], ['path', query.path], ['commit', query.commit], ['start', String(start)], ['count', String(count)]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'GET' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'POST' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
     },
 
     cardDiffRawUrl(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery): string {
