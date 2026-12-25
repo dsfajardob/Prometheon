@@ -137,6 +137,8 @@ import type {
   TurnCardProgress,
   TurnConversationItem,
   TurnId,
+  TurnLineEntry,
+  TurnLineResponse,
   TurnOutputRecord,
   TurnOutputRequirement,
   TurnOutputSpec,
@@ -384,6 +386,8 @@ export interface Spec003ApiClient {
   controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
   /** The session's rounds, oldest first, and how many keep their details (`GET /api/sessions/{id}/rounds`). */
   getSessionRounds?: (sessionId: SessionId) => Promise<SessionRoundsResponse>;
+  /** The server's turn line: progress, facts, open gates and the live turn (`GET /api/sessions/{id}/turn-line`). */
+  getTurnLine?: (sessionId: SessionId) => Promise<TurnLineResponse>;
   /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
   startRoundNow?: (sessionId: SessionId) => Promise<Session>;
   /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
@@ -2239,6 +2243,41 @@ function parseSessionRoundRecord(value: unknown, field: string): SessionRoundRec
 }
 
 /** The answer to `GET /api/sessions/{id}/rounds`. */
+function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
+  const rec = expectRecord(value, field);
+  const progress = expectRecord(rec['progress'], `${field}.progress`);
+  const started = expectNullableNumber(rec['started_at_utc_ms'] ?? null, `${field}.started_at_utc_ms`);
+  const ended = expectNullableNumber(rec['ended_at_utc_ms'] ?? null, `${field}.ended_at_utc_ms`);
+  return {
+    turn_id: expectString(rec['turn_id'], `${field}.turn_id`),
+    order_index: expectNumber(rec['order_index'], `${field}.order_index`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    title: expectString(rec['title'], `${field}.title`),
+    status: parseTurnStatus(rec['status'], `${field}.status`),
+    human_gate: expectBoolean(rec['human_gate'], `${field}.human_gate`),
+    gate_waiting: expectBoolean(rec['gate_waiting'], `${field}.gate_waiting`),
+    progress: { done: expectNumber(progress['done'], `${field}.progress.done`), total: expectNumber(progress['total'], `${field}.progress.total`) },
+    facts: expectStringArray(rec['facts'], `${field}.facts`),
+    ...(started === null ? {} : { started_at_utc_ms: started }),
+    ...(ended === null ? {} : { ended_at_utc_ms: ended }),
+    duration_ms: expectNumber(rec['duration_ms'], `${field}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${field}.tokens`),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/turn-line`. */
+export function parseTurnLineResponse(value: unknown, field: string = 'TurnLineResponse'): TurnLineResponse {
+  const rec = expectRecord(value, field);
+  const live = expectNullableString(rec['live_turn_id'] ?? null, `${field}.live_turn_id`);
+  const names = expectRecord(rec['agent_names'], `${field}.agent_names`);
+  return {
+    turns: expectArray(rec['turns'], `${field}.turns`).map((item, i) => parseTurnLineEntry(item, `${field}.turns[${String(i)}]`)),
+    ...(live === null ? {} : { live_turn_id: live }),
+    last_seq: expectNumber(rec['last_seq'], `${field}.last_seq`),
+    agent_names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, expectString(v, `${field}.agent_names.${k}`)])),
+  };
+}
+
 export function parseSessionRoundsResponse(value: unknown, field: string = 'SessionRoundsResponse'): SessionRoundsResponse {
   const rec = expectRecord(value, field);
   return {
@@ -2690,6 +2729,10 @@ export function createSpec003ApiClient(
         { method: 'POST' },
         (raw) => parseSession(raw, 'Session'),
       );
+    },
+
+    getTurnLine(sessionId: SessionId): Promise<TurnLineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turn-line`, { method: 'GET' }, (raw) => parseTurnLineResponse(raw));
     },
 
     getSessionRounds(sessionId: SessionId): Promise<SessionRoundsResponse> {

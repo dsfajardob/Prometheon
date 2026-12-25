@@ -1,9 +1,10 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { stepWaitsForMe } from '@prometheon/contracts';
-import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
+import type { GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import { Badge } from '@prometheon/ui';
+import type { Spec003ApiClient } from '@prometheon/domain';
+import { Badge, Button } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 
@@ -11,6 +12,10 @@ export interface SessionTurnLineProps {
   readonly session: Session;
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
+  /** Opens the turn whose gate waits, where its decision is made; selecting it is the fallback. */
+  readonly onOpenGate?: ((turnId: TurnId) => void) | undefined;
+  /** Where the server's turn line is read; the session store's client when left out. */
+  readonly client?: Pick<Spec003ApiClient, 'getTurnLine'> | null | undefined;
 }
 
 /** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
@@ -26,6 +31,47 @@ export function useLiveYolo(session: Session): YoloConfig {
   return useMemo(() => withYoloFlips(sessionYoloSwitches(session), flips ?? []), [session, flips]);
 }
 
+/**
+ * The server's turn line of `session` (progress, facts, open gates, the live turn), read again
+ * whenever a turn changes state; `null` until it is in or when no client can read it.
+ */
+export function useTurnLine(session: Session, client?: Pick<Spec003ApiClient, 'getTurnLine'> | null): TurnLineResponse | null {
+  const storeClient = useSessionStore((state) => state.client);
+  const load = (client !== undefined ? client : storeClient)?.getTurnLine;
+  const [answer, setAnswer] = useState<{ readonly sessionId: string; readonly line: TurnLineResponse } | null>(null);
+  const changes = session.turns.map((t) => `${t.id}:${t.status}`).join(',');
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load(session.id).then(
+      (line) => { if (live) setAnswer({ sessionId: session.id, line }); },
+      () => { /* The line falls back to the session's own figures. */ },
+    );
+    return (): void => { live = false; };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when a turn changes state or the session moves on
+  }, [load, session.id, session.status, session.active_turn_id, session.current_round, changes]);
+  return answer?.sessionId === session.id ? answer.line : null;
+}
+
+/** The words of a gate's primary action, by what the gate decides. */
+function gateActionLabel(kind: GateKind | null): string {
+  switch (kind) {
+    case 'approve_output': return 'Review output';
+    case 'select_items': return 'Choose what goes on';
+    case 'approve_card': return 'Review cards';
+    case 'approve_fix': return 'Approve fixes';
+    case 'confirm_delivery': return 'Confirm delivery';
+    case 'limit_decision': return 'Decide on the limit';
+    case 'pre_turn_wait_for_me': return 'Start the next turn';
+    case 'node_human_review': return 'Review';
+    case null: return 'Open';
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 /** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
 function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateKind | null {
   const prevGate = prev === undefined ? null : (session.launch_snapshot?.flow.turns.find((t) => t.id === prev.step_id)?.gate?.kind ?? null);
@@ -35,21 +81,24 @@ function gateBetween(session: Session, prev: SessionTurn | undefined, next: Sess
   return before === 'pre_turn_wait_for_me' ? before : null;
 }
 
-function GateConnector(props: { readonly kind: GateKind | null; readonly auto: boolean; readonly testId: string }): ReactElement {
-  const { kind, auto, testId } = props;
-  if (kind === null) return <span className="h-px w-4 shrink-0 bg-border" />;
-  const title = auto ? 'YOLO decides this stop by itself' : 'Waits for you';
+function GateConnector(props: { readonly kind: GateKind | null; readonly auto: boolean; readonly started: boolean; readonly waiting: boolean; readonly testId: string }): ReactElement {
+  const { kind, auto, started, waiting, testId } = props;
+  const line = started ? 'h-px bg-border' : 'h-0 border-t border-dashed border-border';
+  if (kind === null) return <span data-testid={`${testId}-line`} data-started={started ? 'true' : 'false'} className={`w-4 shrink-0 ${line}`} />;
+  const title = waiting ? 'Waiting for you here' : auto ? 'YOLO decides this stop by itself' : 'Waits for you';
+  const diamond = waiting ? 'size-2.5 fill-status-warning text-status-warning' : auto ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground';
   return (
-    <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
-      <span className="h-px w-3 bg-border" />
-      <Diamond aria-hidden="true" className={auto ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground'} />
+    <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
+      <span className={`w-3 ${line}`} />
+      <Diamond aria-hidden="true" className={diamond} />
       {auto ? <span className="text-[10px] font-medium text-status-warning">auto</span> : <span className="sr-only">{title}</span>}
-      <span className="h-px w-3 bg-border" />
+      <span className={`w-3 ${line}`} />
     </span>
   );
 }
 
 function deriveTurnCircleBadge(turn: SessionTurn, index: number): string {
+  if (turn.status === 'Skipped') return '–';
   const trimmed = turn.title.trim();
   const roundMatch = /^(R\d+)\b/i.exec(trimmed);
   if (roundMatch !== null && roundMatch[1] !== undefined) {
@@ -75,17 +124,21 @@ function deriveTurnDisplayName(turn: SessionTurn): string {
   return trimmed;
 }
 
+/** The circle's look by the app's status lights: grey, pulsing running, amber, red, solid done, hollow skipped. */
 function getCircleClasses(turn: SessionTurn): string {
   switch (turn.status) {
     case 'Done':
-    case 'Running':
-    case 'WaitingForYou':
       return 'bg-status-success text-primary-solid-foreground';
+    case 'Running':
+      return 'bg-status-running text-primary-solid-foreground animate-pulse';
+    case 'WaitingForYou':
+      return 'bg-status-warning text-primary-solid-foreground';
     case 'Failed':
       return 'bg-status-error text-primary-solid-foreground';
     case 'Pending':
-    case 'Skipped':
       return 'bg-secondary text-muted-foreground';
+    case 'Skipped':
+      return 'border border-dashed border-muted-foreground bg-transparent text-muted-foreground';
     default: {
       const unreachable: never = turn.status;
       return unreachable;
@@ -93,14 +146,14 @@ function getCircleClasses(turn: SessionTurn): string {
   }
 }
 
-function getTurnSubtitle(turn: SessionTurn, session: Session): string {
+function getTurnSubtitle(turn: SessionTurn, session: Session, entry: TurnLineEntry | undefined): string {
   const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
-  if (turn.duration_ms > 0 && totalTokens > 0) {
-    return `${formatDurationCompact(turn.duration_ms)} · ${formatTokensCompact(totalTokens)} tokens`;
-  }
-  if (turn.duration_ms > 0) {
-    return formatDurationCompact(turn.duration_ms);
-  }
+  const figures = [
+    ...(turn.duration_ms > 0 ? [formatDurationCompact(turn.duration_ms)] : []),
+    ...(turn.duration_ms > 0 && totalTokens > 0 ? [`${formatTokensCompact(totalTokens)} tokens`] : []),
+  ];
+  if (entry !== undefined && entry.facts.length > 0) return [...figures, ...entry.facts].join(' · ');
+  if (figures.length > 0) return figures.join(' · ');
   if (turn.outputs.length > 0) {
     return `${String(turn.outputs.length)} output${turn.outputs.length === 1 ? '' : 's'}`;
   }
@@ -118,6 +171,19 @@ function getTurnSubtitle(turn: SessionTurn, session: Session): string {
       return unreachable;
     }
   }
+}
+
+/** A ring around a running turn's circle: how much of the turn is done. */
+function ProgressRing(props: { readonly done: number; readonly total: number; readonly testId: string }): ReactElement {
+  const r = 15;
+  const length = 2 * Math.PI * r;
+  const share = props.total > 0 ? Math.min(1, props.done / props.total) : 0;
+  return (
+    <svg data-testid={props.testId} data-progress={`${String(props.done)}/${String(props.total)}`} aria-label={`${String(props.done)} of ${String(props.total)} done`} viewBox="0 0 34 34" className="absolute inset-0 size-8 -rotate-90">
+      <circle cx="17" cy="17" r={r} fill="none" strokeWidth="2" className="stroke-border" />
+      <circle cx="17" cy="17" r={r} fill="none" strokeWidth="2" strokeLinecap="round" strokeDasharray={`${String(length * share)} ${String(length)}`} className="stroke-status-running" />
+    </svg>
+  );
 }
 
 interface TurnGroup {
@@ -173,12 +239,30 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
 }
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
-  const { session, selectedTurnId, onSelectTurn } = props;
-  const groups = groupTurnsForDisplay(session.turns, sessionRepeat(session) !== null ? Math.max(1, session.current_round) : null);
+  const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
+  const repeating = sessionRepeat(session) !== null;
+  const groups = groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
+  const newestRound = groups.reduce((acc, g) => Math.max(acc, g.roundGroup ?? 0), 0);
+  const [expandedRounds, setExpandedRounds] = useState<ReadonlySet<number>>(new Set());
+  const line = useTurnLine(session, props.client);
+  const entries = useMemo(() => new Map((line?.turns ?? []).map((e) => [e.turn_id, e])), [line]);
   const yolo = useLiveYolo(session);
+  const liveTurnId = line?.live_turn_id ?? session.active_turn_id ?? null;
+  const waitingEntry = line?.turns.find((e) => e.gate_waiting);
+  const waitingTurn = session.turns.find((t) => t.id === waitingEntry?.turn_id);
   const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
     const kind = gateBetween(session, prev, next);
-    return <GateConnector kind={kind} auto={isAutoGate(kind, yolo)} testId={`turn-line-gate-${next.id}`} />;
+    const waiting = entries.get(next.id)?.gate_waiting === true || (prev !== undefined && entries.get(prev.id)?.gate_waiting === true);
+    const started = next.status !== 'Pending' && next.status !== 'Skipped';
+    return <GateConnector kind={kind} auto={isAutoGate(kind, yolo)} started={started} waiting={kind !== null && waiting} testId={`turn-line-gate-${next.id}`} />;
+  };
+  const toggleRound = (round: number): void => {
+    setExpandedRounds((open) => {
+      const next = new Set(open);
+      if (next.has(round)) next.delete(round);
+      else next.add(round);
+      return next;
+    });
   };
   // Keep the turn line, and every view under it, live while the session is open.
   useEffect(
@@ -188,15 +272,15 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
 
   const renderTurnNode = (turn: SessionTurn, index: number): ReactElement => {
     const isSelected = turn.id === selectedTurnId;
-    const badge = deriveTurnCircleBadge(turn, index);
-    const displayName = deriveTurnDisplayName(turn);
-    const subtitle = getTurnSubtitle(turn, session);
+    const entry = entries.get(turn.id);
+    const progress = entry?.progress;
 
     return (
       <button
         key={turn.id}
         type="button"
         data-testid={`turn-line-node-${turn.id}`}
+        data-status={turn.status}
         aria-pressed={isSelected}
         onClick={() => {
           onSelectTurn(turn.id);
@@ -207,16 +291,21 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             : 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
         }
       >
-        <span
-          className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
-        >
-          {badge}
+        <span className="relative flex size-8 items-center justify-center">
+          {turn.status === 'Running' && progress !== undefined && progress.total > 0 ? (
+            <ProgressRing done={progress.done} total={progress.total} testId={`turn-line-progress-${turn.id}`} />
+          ) : null}
+          <span
+            className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
+          >
+            {deriveTurnCircleBadge(turn, index)}
+          </span>
         </span>
-        <span className="mt-1.5 line-clamp-1 text-xs font-medium text-foreground">
-          {displayName}
+        <span className="mt-1 line-clamp-1 text-xs font-medium text-foreground">
+          {deriveTurnDisplayName(turn)}
         </span>
-        <span className="mt-0.5 line-clamp-2 text-[10px] leading-tight tabular-nums text-muted-foreground">
-          {subtitle}
+        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-[10px] leading-tight tabular-nums text-muted-foreground">
+          {getTurnSubtitle(turn, session, entry)}
         </span>
       </button>
     );
@@ -234,6 +323,23 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           const lead = groupIndex > 0 && first !== undefined ? connector(prevTurn, first.turn) : null;
 
           if (group.roundGroup !== null) {
+            const round = group.roundGroup;
+            const older = !repeating && round < newestRound;
+            if (older && !expandedRounds.has(round)) {
+              const holdsSelection = group.entries.some((e) => e.turn.id === selectedTurnId);
+              return (
+                <div key={`grp-${String(groupIndex)}`} className="flex shrink-0 items-center">
+                  {lead}
+                  <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="false" aria-pressed={holdsSelection}
+                    onClick={() => { toggleRound(round); }}
+                    className="flex flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                    <span className="flex size-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
+                    <span className="mt-1.5 text-xs font-medium tabular-nums text-foreground">{`Round ${String(round)}`}</span>
+                    <span className="mt-0.5 text-[10px] tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
+                  </button>
+                </div>
+              );
+            }
             return (
               <div
                 key={`grp-${String(groupIndex)}`}
@@ -241,9 +347,16 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
               >
                 {lead}
                 <div className="flex items-center gap-1">
-                  <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
-                    Round {String(group.roundGroup)}
-                  </span>
+                  {older ? (
+                    <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="true" onClick={() => { toggleRound(round); }}
+                      className="mr-1 shrink-0 rounded px-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
+                      Round {String(round)}
+                    </button>
+                  ) : (
+                    <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                      Round {String(round)}
+                    </span>
+                  )}
                   {group.entries.map((entry, innerIdx) => (
                     <div key={entry.turn.id} className="flex items-center gap-1">
                       {innerIdx > 0 ? connector(group.entries[innerIdx - 1]?.turn, entry.turn) : null}
@@ -269,11 +382,21 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           );
         })}
       </div>
+      {liveTurnId !== null && selectedTurnId !== null && selectedTurnId !== liveTurnId ? (
+        <Button variant="ghost" size="sm" testId="turn-line-back-to-live" className="ml-2 shrink-0" onClick={() => { onSelectTurn(liveTurnId); }}>
+          Back to live
+        </Button>
+      ) : null}
       {isYoloOn(yolo) ? (
         <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title="YOLO decides the stops marked auto" className="ml-2 shrink-0 gap-1">
           <Zap className="size-3" aria-hidden="true" />
           YOLO
         </Badge>
+      ) : null}
+      {waitingTurn !== undefined ? (
+        <Button variant="primary" size="sm" testId="turn-line-gate-action" className="ml-2 shrink-0" onClick={() => { (onOpenGate ?? onSelectTurn)(waitingTurn.id); }}>
+          {gateActionLabel(turnGateKind(session, waitingTurn))}
+        </Button>
       ) : null}
     </div>
   );

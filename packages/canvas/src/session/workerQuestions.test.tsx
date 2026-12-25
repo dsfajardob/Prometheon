@@ -13,7 +13,7 @@ import type {
   UserQuestion,
   YoloConfig,
 } from '@prometheon/contracts';
-import { createFakeQuestionApiClient, createSpec003ApiClient, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { createFakeQuestionApiClient, createSpec003ApiClient, useAgentRosterStore, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { EventStreamClient, EventStreamListener, QuestionApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { invocationAsked } from './AnswerGatePanel';
@@ -98,7 +98,7 @@ beforeEach(() => {
   useSessionStore.getState().reset();
   useAgentRosterStore.getState().reset();
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useAgentRosterStore.getState().reset(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useAgentRosterStore.getState().reset(); useNavigationStore.getState().resetNavigation(); });
 
 describe('worker questions on the session screen', () => {
   it('answers the turn own questions with a choice and a free text, sends Ask me more, and keeps a card question out', async () => {
