@@ -144,14 +144,16 @@ pub use processes::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DashboardBucket, DashboardFilterOption,
-    DashboardSeries, DashboardSeriesPoint, FallbackEntry, FallbackList, FieldValidationError,
-    FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, HomeStripDay, HomeStripResponse,
-    ImportProjectSpecRequest, InvocationBudgets, LinkedFolder, LinkedFolderInput, MAX_FALLBACKS,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ContextFileId,
+    ContextFileListResponse, ContextFileRecord, ContextFileSource, ContextFileType,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DashboardBucket,
+    DashboardFilterOption, DashboardSeries, DashboardSeriesPoint, FallbackEntry, FallbackList,
+    FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate,
+    FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, HomeStripDay, HomeStripResponse, ImportProjectSpecRequest,
+    InvocationBudgets, LinkedFolder, LinkedFolderInput, MAX_FALLBACKS, OpenContextToolArgs,
     OutputContract, OutputKind, OutputValidationRecord, PlanQuotaWindow, Project,
     ProjectDashboardFilter, ProjectDashboardResponse, ProjectFlowBinding, ProjectFlowView,
     ProjectId, ProjectMeasure, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
@@ -161,9 +163,9 @@ pub use projects_agents::{
     SessionMeasureRecord, SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind,
     SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport,
     SpecVersionDiff, SubmitOutputPayload, SubmittedOutput, ToolPermissions,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
-    generate_spec_version_id, now_utc_ms,
+    UpdateAgentProfileRequest, UpdateContextFileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
 pub use questions::{
@@ -239,11 +241,11 @@ pub use tools::{
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
-    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
-    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
-    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
-    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    ContextTextExtractor, ContractError, ContractResult, DeliveryDriver, EventStore,
+    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
+    KeepAwakeGuard, NodeExecutionFailure, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
+    NodeExecutorRegistry, OutputCheck, PlatformServices, ProcessTree, ProcessWatchPolicy,
+    RunEventSink, SessionCommandRunner, WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
