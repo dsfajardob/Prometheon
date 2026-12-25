@@ -6214,10 +6214,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         return;
       }
 
-      if (
-        (hasPrimaryMod && keyLower === 'k') ||
-        (hasNoMod && event.key === '/')
-      ) {
+      // Cmd/Ctrl-K is the app's search (SEARCH-04); `/` adds a node here.
+      if (hasNoMod && event.key === '/') {
         event.preventDefault();
         openQuickAddAt(16, 52, true);
         return;
@@ -6508,7 +6506,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             <button
               type="button"
               data-testid="flow-canvas-quick-add-trigger"
-              title="Quick add node or agent (/ or ⌘K)"
+              title="Quick add node or agent (/)"
               onClick={(): void => {
                 if (quickAddState !== null) {
                   setQuickAddState(null);
