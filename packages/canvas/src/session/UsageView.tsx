@@ -63,8 +63,9 @@ interface TotalsTableProps {
 }
 
 /** One SQL breakdown: a count not reported reads so; a valid-output share is never made up. */
-function TotalsTable(props: TotalsTableProps): ReactElement {
+function TotalsTable(props: TotalsTableProps): ReactElement | null {
   const { rows, label, priced } = props;
+  if (rows.length === 0) return null;
   return (
     <section className="space-y-1" data-testid={props.testId}>
       <SectionHeading title={props.title} count={rows.length} />
@@ -318,6 +319,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
 
       {report !== null ? (
         <>
+          {report.by_agent.length === 0 ? (
+            <p className="text-[13px] text-muted-foreground">No agent usage recorded in this session yet.</p>
+          ) : null}
           <TotalsTable
             title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName}
             priced={(name) => usage.agents.find((a) => a.agentName === name)}
