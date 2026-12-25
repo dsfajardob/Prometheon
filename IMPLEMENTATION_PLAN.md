@@ -3417,7 +3417,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - PLUGSDK: [x]PLUGSDK-01
 
 **EPC-010**
-- FILES: [ ]FILES-01 [ ]FILES-02 [ ]FILES-03
+- FILES: [x]FILES-01 [x]FILES-02 [x]FILES-03
 - GRAPHSEARCH: [x]KNOW-01 [x]KNOW-02 [x]KNOW-03 [x]KNOW-04
 - EMBED: [x]KNOW-05 [x]KNOW-06
 - STATE: [x]STATE-01 [x]STATE-02 [x]STATE-03 [x]STATE-04 [x]STATE-05
