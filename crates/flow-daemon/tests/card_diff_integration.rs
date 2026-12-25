@@ -6,7 +6,8 @@
 )]
 
 //! DIFF-03: a card's diff, a window of lines, a raw file and the viewed marks, over two linked
-//! Git folders whose session and card branches the test makes with Git itself (no agent runs).
+//! Git folders whose session and card branches the test makes with Git itself (no agent runs),
+//! so the diff is made by `POST …/diff` and read back by the GET (CHANGES-06).
 
 mod support;
 
@@ -202,9 +203,19 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
         card_branch_name(&sid, "K-1").ok_or("no branch")?,
     );
     let base = format!("/api/sessions/{sid}/cards/{card_id}");
-    // Before any branch exists: no session branch (409); a query value missing (422).
-    let (st, early) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    // Before any branch exists: no diff kept, a plain line (409), none to make: no session
+    // branch (409); a query value missing (422).
     let code = |b: &Value| b["fields"][0]["code"].clone();
+    let (st, early) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(
+        (st, code(&early), early["detail"].as_str()),
+        (
+            StatusCode::CONFLICT,
+            json!("diff_not_kept"),
+            Some("This card's diff is not kept yet: it is made with the card's next change.")
+        )
+    );
+    let (st, early) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(
         (st, code(&early)),
         (StatusCode::CONFLICT, json!("no_session_branch"))
@@ -236,11 +247,14 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
         other.path().join(".git"),
         ws.path().join(".prometheon"),
     ];
-    let before = snapshot(&watched)?;
 
-    // The live diff: the card's branch from its merge base with the session branch.
-    let (st, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    // The diff made: the card's branch from its merge base with the session branch; the GET
+    // reads it back as it was stored.
+    let (st, diff) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(st, StatusCode::OK, "{diff}");
+    let before = snapshot(&watched)?;
+    let (_, stored) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(stored, diff, "the GET reads the stored diff");
     assert_eq!(
         (diff["base_sha"].as_str(), diff["head_sha"].as_str()),
         (Some(main_heads[0].as_str()), Some(first_heads[0].as_str()))
@@ -274,7 +288,7 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     let head = &first_heads[0];
     let (st, lines) = call(
         &d,
-        Method::GET,
+        Method::POST,
         &format!("{base}/diff/lines?path=a.txt&commit={head}&start=3&count=2"),
         Value::Null,
     )
@@ -355,7 +369,7 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     assert_eq!(paths(&diff)[0], (json!("a.txt"), json!(true)));
     let (_, in_other) = call(
         &d,
-        Method::GET,
+        Method::POST,
         &format!("{base}/diff?folder={f2}"),
         Value::Null,
     )
@@ -372,7 +386,13 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
         &card_branch,
         &[("a.txt", b"1\n2\nthree\nfour\n5\n")],
     )?;
-    let (_, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let (st, behind) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(
+        (st, code(&behind)),
+        (StatusCode::CONFLICT, json!("diff_not_kept")),
+        "a stored diff behind the card's branch is not served"
+    );
+    let (_, diff) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(
         (diff["head_sha"].as_str(), paths(&diff)[0].clone()),
         (Some(second_head.as_str()), (json!("a.txt"), json!(false)))
@@ -389,7 +409,7 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     set_folder_commits(&store, &sid, &card_id, vec![reviewed.clone()]).await?;
     let (_, since) = call(
         &d,
-        Method::GET,
+        Method::POST,
         &format!("{base}/diff?since=last_review"),
         Value::Null,
     )
@@ -411,7 +431,7 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     };
     set_folder_commits(&store, &sid, &card_id, vec![merged]).await?;
     git(ws.path(), &["branch", "-q", "-D", &card_branch])?;
-    let (st, saved) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let (st, saved) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(
         (
             st,
@@ -508,9 +528,9 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
     let head = commit_on(repo, &branch, &files)?;
     let base = format!("/api/sessions/{sid}/cards/{card_id}/diff");
     let watched = [repo.join(".git"), repo.join(".prometheon")];
-    let before = snapshot(&watched)?;
-    let (st, whole) = call(&d, Method::GET, &base, Value::Null).await?;
+    let (st, whole) = call(&d, Method::POST, &base, Value::Null).await?;
     assert_eq!(st, StatusCode::OK, "{whole}");
+    let before = snapshot(&watched)?;
     let hunks = |d: &Value| {
         (d["files"].as_array().into_iter().flatten())
             .map(|f| (f["path"].clone(), f["hunks"].is_array()))
@@ -530,7 +550,7 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
     );
     let one = |path: &str| format!("{base}?path={path}&commit={head}");
     for path in ["big.txt", "gen.txt"] {
-        let (st, file) = call(&d, Method::GET, &one(path), Value::Null).await?;
+        let (st, file) = call(&d, Method::POST, &one(path), Value::Null).await?;
         assert_eq!(
             (st, hunks(&file)),
             (StatusCode::OK, vec![(json!(path), true)])
@@ -580,7 +600,7 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
         ),
     ];
     for (uri, status, code, sentence) in refusals {
-        let (st, body) = call(&d, Method::GET, &uri, Value::Null).await?;
+        let (st, body) = call(&d, Method::POST, &uri, Value::Null).await?;
         assert_eq!(st, status, "{uri}: {body}");
         if !code.is_empty() {
             assert_eq!(body["fields"][0]["code"], json!(code), "{uri}");
@@ -594,8 +614,81 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
     assert_eq!(
         snapshot(&watched)?,
         before,
-        "a GET wrote to the repository or the store"
+        "a GET or a read of one file wrote to the repository or the store"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_block_in_a_window_of_lines_and_a_key_in_a_path_are_masked() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let repo = ws.path();
+    git(repo, &["init", "-q", "-b", "main"])?;
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "start"])?;
+    let config = DaemonConfig {
+        data_dir: data.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let project = json!({"name": "P", "description": "", "root_path": repo});
+    let (_, project) = call(&d, Method::POST, "/api/projects", project).await?;
+    let new_session = json!({"project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false, "turns": []});
+    let (_, session) = call(&d, Method::POST, "/api/sessions", new_session).await?;
+    let sid = SessionId::new(session["id"].as_str().ok_or("no session")?);
+    let card = json!({"code": "K-1", "title": "K", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
+    let uri = format!("/api/sessions/{sid}/cards");
+    let (_, with_card) = call(&d, Method::POST, &uri, card).await?;
+    let card_id = with_card["cards"][0]["id"].as_str().ok_or("no card")?;
+    git(repo, &["branch", &session_branch_name(&sid)])?;
+    // A key block (its body lines hold no marker of their own) and a file named by a key.
+    let body = [
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
+    ];
+    let (begin, end) = (
+        ["-----BEGIN ", "PRIVATE KEY-----"],
+        ["-----END ", "PRIVATE KEY-----"],
+    );
+    let block = format!(
+        "{}\n{}\n{}\n{}\n",
+        begin.concat(),
+        body[0],
+        body[1],
+        end.concat()
+    );
+    let key = format!("{}-test-12345-{}", "sk", "a".repeat(24));
+    let named = format!("{key}.txt");
+    let files: [(&str, &[u8]); 2] = [("id.pem", block.as_bytes()), (&named, b"x\n")];
+    let branch = card_branch_name(&sid, "K-1").ok_or("no branch")?;
+    let head = commit_on(repo, &branch, &files)?;
+    let base = format!("/api/sessions/{sid}/cards/{card_id}/diff");
+    let window = format!("{base}/lines?path=id.pem&commit={head}&start=1&count=10");
+    let (st, lines) = call(&d, Method::POST, &window, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{lines}");
+    assert_eq!(lines["lines"].as_array().map(Vec::len), Some(4), "{lines}");
+    for part in body {
+        assert!(!lines.to_string().contains(part), "{lines}");
+    }
+    // One file of the diff: its summary lists every path, masked as the files are.
+    let (st, one) = call(
+        &d,
+        Method::POST,
+        &format!("{base}?path=id.pem&commit={head}"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{one}");
+    assert_eq!(
+        one["summary"]["files"].as_array().map(Vec::len),
+        Some(2),
+        "{one}"
+    );
+    assert!(!one.to_string().contains(&key), "{one}");
+    for part in body {
+        assert!(!one.to_string().contains(part), "{one}");
+    }
     Ok(())
 }
 
@@ -683,9 +776,9 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
             .unwrap_or(Value::Null)
     };
 
-    let before = snapshot(&watched)?;
-    let (st, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let (st, diff) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(st, StatusCode::OK, "{diff}");
+    let before = snapshot(&watched)?;
     let files = diff["files"].as_array().ok_or("no files")?;
     assert_eq!(files.len(), 28);
     let total_lines: usize = files
@@ -703,7 +796,7 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
 
     let (st, single) = call(
         &d,
-        Method::GET,
+        Method::POST,
         &format!("{base}/diff?path=f25.txt&commit={head}"),
         Value::Null,
     )
@@ -715,7 +808,7 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
     assert_eq!(
         call(
             &d,
-            Method::GET,
+            Method::POST,
             &format!("{base}/diff/lines?path=f25.txt&commit={head}&start=1&count=2"),
             Value::Null
         )
@@ -723,59 +816,62 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
         .0,
         StatusCode::OK
     );
-    let (st, _, raw) = send(
-        &d,
-        Method::GET,
-        &format!("{base}/diff/raw?path=f25.txt&commit={head}"),
-        Value::Null,
-    )
-    .await?;
-    assert_eq!((st, raw.len()), (StatusCode::OK, chunk.len()));
 
+    // Only pictures are kept with the diff; more lines are read from Git.
+    let (get, post) = (Method::GET, Method::POST);
+    let kept = "is not a picture kept with the card's diff.";
     let errors = [
         (
-            format!("{base}/diff/raw?path=added.txt&commit={main_head}"),
+            &get,
+            format!("{base}/diff/raw?path=f25.txt&commit={head}"),
             StatusCode::NOT_FOUND,
-            "does not exist at that commit.",
+            kept,
         ),
         (
+            &get,
+            format!("{base}/diff/raw?path=added.txt&commit={main_head}"),
+            StatusCode::NOT_FOUND,
+            kept,
+        ),
+        (
+            &post,
             format!("{base}/diff/lines?path=added.txt&commit={main_head}&start=1"),
             StatusCode::NOT_FOUND,
             "does not exist at that commit.",
         ),
         (
-            format!("{base}/diff/raw?path=deleted.txt&commit={head}"),
-            StatusCode::NOT_FOUND,
-            "does not exist at that commit.",
-        ),
-        (
+            &post,
             format!("{base}/diff/lines?path=deleted.txt&commit={head}&start=1"),
             StatusCode::NOT_FOUND,
             "does not exist at that commit.",
         ),
         (
+            &get,
             format!("{base}/diff/raw?path=libs/sub&commit={head}"),
-            StatusCode::CONFLICT,
-            "submodule",
+            StatusCode::NOT_FOUND,
+            kept,
         ),
         (
+            &post,
             format!("{base}/diff/lines?path=libs/sub&commit={head}&start=1"),
             StatusCode::CONFLICT,
             "submodule",
         ),
         (
+            &get,
             format!("{base}/diff?folder=fld_unknown"),
             StatusCode::NOT_FOUND,
             "not a folder of this session",
         ),
         (
+            &get,
             format!("{base}/diff?folder={plain_id}"),
             StatusCode::CONFLICT,
             "not a Git repository",
         ),
     ];
-    for (uri, expected, needle) in errors {
-        let (st, body) = call(&d, Method::GET, &uri, Value::Null).await?;
+    for (method, uri, expected, needle) in errors {
+        let (st, body) = call(&d, method.clone(), &uri, Value::Null).await?;
         assert_eq!(st, expected, "{uri}: {body}");
         assert!(
             body["detail"].as_str().is_some_and(|s| s.contains(needle)),
@@ -817,23 +913,22 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
         }],
     )
     .await?;
-    let before_since = snapshot(&watched)?;
-    let (_, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let (_, diff) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     let f25_after = find_file(&diff, "f25.txt");
     assert_eq!(
         (f25_after["viewed"].clone(), f25_after["hunks"].is_null()),
         (json!(false), true)
     );
-    let (st, since) = call(
-        &d,
-        Method::GET,
-        &format!("{base}/diff?since=last_review"),
-        Value::Null,
-    )
-    .await?;
+    let since_uri = format!("{base}/diff?since=last_review");
+    let (st, since) = call(&d, Method::POST, &since_uri, Value::Null).await?;
     assert_eq!(
         (st, since["head_sha"].as_str()),
         (StatusCode::OK, Some(head2.as_str()))
+    );
+    let before_since = snapshot(&watched)?;
+    assert_eq!(
+        call(&d, Method::GET, &since_uri, Value::Null).await?.1,
+        since
     );
     assert_eq!(
         snapshot(&watched)?,
@@ -843,7 +938,7 @@ async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clea
 
     // Branch gone with nothing merged recorded answers 404 cleanly.
     git(repo, &["branch", "-q", "-D", &card_branch])?;
-    let (st, gone) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let (st, gone) = call(&d, Method::POST, &format!("{base}/diff"), Value::Null).await?;
     assert_eq!(st, StatusCode::NOT_FOUND, "{gone}");
     assert_clean("gone branch", &gone);
     Ok(())
@@ -1184,9 +1279,10 @@ mod driver_commits {
 
             let a_diff_base = format!("/api/sessions/{}/cards/{}/diff", b.sid, a.id);
             let before_f1 = req_ok(&b.d, Method::GET, &a_diff_base, Value::Null).await?;
+            // Made by hand in the second folder: its diff is made by POST.
             let before_f2 = req_ok(
                 &b.d,
-                Method::GET,
+                Method::POST,
                 &format!("{a_diff_base}?folder={f2}"),
                 Value::Null,
             )

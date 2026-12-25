@@ -17,6 +17,8 @@ export const DEFAULT_PIPELINE_WRAP_WIDTH: number = 1440;
 
 const MARGIN_X = 32;
 const MARGIN_Y = 36;
+/** The space `projectPipelineLayout` leaves right of and below a pipeline, for measuring one again. */
+export const PIPELINE_LAYOUT_MARGIN: { readonly x: number; readonly y: number } = { x: MARGIN_X, y: MARGIN_Y };
 const TURN_GAP_X = 48;
 const ROW_GAP_Y = 56;
 const CARD_GAP_X = 32;

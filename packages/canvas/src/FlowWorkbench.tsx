@@ -1279,6 +1279,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   harnessClient={resolvedHarnessClient}
                   onTemplateInstantiated={handleTemplateInstantiated}
                   onTemplatesChanged={handleReloadTemplates}
+                  onRefreshFlows={handleRefreshSavedFlows}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1286,6 +1287,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   flowClient={resolvedApiClient}
+                  harnessClient={resolvedHarnessClient}
                   invocationsClient={invocationsClient ?? null}
                   runWorkspace={runWorkspace}
                   rosterAgents={rosterAgents}

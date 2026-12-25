@@ -656,6 +656,8 @@ async fn get_home_strip(
         let day = usize::try_from((r.ended_at_utc_ms - first_day).div_euclid(DAY_MS)).ok();
         let slot = day.and_then(|d| strip.days.get_mut(d));
         match r.name.as_str() {
+            // A session inside a tree counts as no session; its work adds into the totals.
+            "succeeded" if r.top_session_id.is_some() => {}
             "succeeded" => {
                 strip.sessions += 1;
                 if r.value > 0.5 {
@@ -717,7 +719,8 @@ impl CalendarQuery {
 }
 
 /// What happened in one workspace since `since_utc_ms`: sessions started, cards delivered and
-/// tokens of the runs, read from its stored rows.
+/// tokens of the runs, read from its stored rows. Only top sessions count as started; the runs
+/// of a session inside a tree are its top session's.
 async fn workspace_facts(
     store: &WorkspaceStore,
     since_utc_ms: i64,
@@ -725,12 +728,14 @@ async fn workspace_facts(
     let pool = store.db().pool();
     let map = |err: sqlx::Error| Spec002ApiError::from(crate::error::DaemonError::from(err));
     let mut facts = Vec::new();
-    let started: Vec<(String, i64)> =
-        sqlx::query_as("SELECT id, created_at_utc_ms FROM sessions WHERE created_at_utc_ms >= ?1")
-            .bind(since_utc_ms)
-            .fetch_all(pool)
-            .await
-            .map_err(map)?;
+    let started: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT id, created_at_utc_ms FROM sessions
+             WHERE created_at_utc_ms >= ?1 AND parent_session_id IS NULL",
+    )
+    .bind(since_utc_ms)
+    .fetch_all(pool)
+    .await
+    .map_err(map)?;
     for (id, at) in started {
         facts.push(ActivityFact {
             session_id: SessionId::new(id),
@@ -755,8 +760,10 @@ async fn workspace_facts(
         });
     }
     let runs: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT session_id, started_at_utc_ms, input_tokens + output_tokens FROM invocations
-         WHERE session_id IS NOT NULL AND started_at_utc_ms >= ?1",
+        "SELECT COALESCE(s.top_session_id, i.session_id), i.started_at_utc_ms,
+            i.input_tokens + i.output_tokens
+         FROM invocations i LEFT JOIN sessions s ON s.id = i.session_id
+         WHERE i.session_id IS NOT NULL AND i.started_at_utc_ms >= ?1",
     )
     .bind(since_utc_ms)
     .fetch_all(pool)

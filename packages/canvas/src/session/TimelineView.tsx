@@ -26,6 +26,7 @@ import {
   formatDurationCompact,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
+import { FlowStepLanes } from './NestedFlowSteps';
 
 /** One bar of the timeline, from the server's lanes or, before they are read, the stored spans. */
 interface DisplaySpan {
@@ -560,7 +561,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             </div>
           ) : null}
 
-          {agentNames.length === 0 ? (
+          {agentNames.length === 0 && (session.launch_snapshot?.flow.subflow_nodes ?? []).length === 0 ? (
             <p className="border-t border-border px-1 py-4 text-[13px] text-muted-foreground">
               No timeline spans recorded for this session yet.
             </p>
@@ -712,6 +713,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             </div>
             </div>
           )}
+          {/* Each flow step on its own lane, unfolding into the sessions it started. */}
+          <FlowStepLanes session={session} minMs={minMs} totalRangeMs={totalRangeMs} present={getSpanPresentation} />
         </div>
       </div>
 

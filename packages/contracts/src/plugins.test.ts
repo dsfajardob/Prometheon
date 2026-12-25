@@ -98,6 +98,17 @@ describe('contracts helpers', () => {
     expect(getNodeKindTag(codeKind)).toBe('Code');
     expect(createDefaultPortsForKind(codeKind).outputs.length).toBe(4);
   });
+
+  it('gives a flow step the canonical ports and the agent plugin until it has its own', () => {
+    const subKind = { SubFlow: { flow_id: 'flw_art', output_kind: 'Text' as const } };
+    expect(getNodeKindTag(subKind)).toBe('SubFlow');
+    const agentKind = { Agent: { output_globs: [] } };
+    expect(createDefaultPortsForKind(subKind)).toEqual(createDefaultPortsForKind(agentKind));
+    const fallback = createPluginRegistry(NODE_PLUGINS, []);
+    expect(fallback.getNodePlugin(subKind).kind).toBe('Agent');
+    const own = createPluginRegistry([...NODE_PLUGINS, nodePlugin('SubFlow')], []);
+    expect(own.getNodePlugin(subKind).kind).toBe('SubFlow');
+  });
 });
 
 describe('plugin registry extension points', () => {

@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError,
+        Arc, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -30,19 +30,23 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
-    ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
+    ProjectAgentChanges, RunAgentChanges, ValidationContext, assemble_library_injection,
+    bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_runtime_parts,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
-    executors::{NodeKindKey, is_visual_only_kind},
+    executors::{
+        NodeKindKey, SubFlowExecutor, is_visual_only_kind, subflow::SUBFLOW_NEEDS_SESSION,
+    },
     find_agents_blocked_by_local_server,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
     resolve_agent, resolve_effective_plugins,
     session_engine::slice_compiler::ExternalTalk,
     trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
+    validate_step_diagnostics,
 };
 use flow_git_cas::{
     GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
@@ -1023,6 +1027,8 @@ pub struct RunManager {
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
     /// The session chat replies in flight, cut by Stop now and Cancel of their session.
     coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
+    /// Starts the child sessions of flow steps; weak, since it holds the app's state.
+    pub(crate) subflows: OnceLock<Weak<crate::subflow_driver::SubFlowDriver>>,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1162,7 +1168,7 @@ fn plain_config_disabled_ids(
 /// other flow.
 fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
     const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
-    let (steps, has_human_review) = match launch {
+    let (steps, has_human_review, runs_flow) = match launch {
         RunLaunch::Graph {
             flow,
             session: None,
@@ -1178,7 +1184,9 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                     && n.ui_meta.as_ref().and_then(|m| m.gate_role)
                         == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (steps, review)
+            let runs_flow = (flow.nodes.iter())
+                .any(|n| !off.contains(&n.id) && matches!(n.kind, NodeKind::SubFlow { .. }));
+            (steps, review, runs_flow)
         }
         RunLaunch::Config { config, .. } => {
             let off = plain_config_disabled_ids(config, disabled_nodes);
@@ -1186,13 +1194,19 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                 !off.contains(&a.node_id)
                     && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (config.turns.as_slice(), review)
+            let runs_flow = (config.subflow_nodes.iter().flatten())
+                .any(|s| s.enabled != Some(false) && !off.contains(&s.node_id));
+            (config.turns.as_slice(), review, runs_flow)
         }
         RunLaunch::Graph {
             session: Some(_), ..
         }
-        | RunLaunch::Trial { .. } => (&[][..], false),
+        | RunLaunch::Trial { .. } => (&[][..], false, false),
     };
+    // A flow step's child needs a session to be its parent.
+    if runs_flow {
+        return Some(SUBFLOW_NEEDS_SESSION.to_owned());
+    }
     if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
         return Some(WAITS_MSG.to_owned());
     }
@@ -1243,7 +1257,8 @@ fn diagnostic_to_validation_error(
                     | NodeKind::Agent { agent_id: None, .. }
                     | NodeKind::Harness { .. }
                     | NodeKind::LoopController { .. }
-                    | NodeKind::Router { .. } => None,
+                    | NodeKind::Router { .. }
+                    | NodeKind::SubFlow { .. } => None,
                 })
                 .unwrap_or_else(|| AgentId::new(""));
             ValidationError::UnknownAgent { node_id, agent_id }
@@ -1367,6 +1382,7 @@ impl RunManager {
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
             coordinator_runs: crate::coordinator_runner::CoordinatorRuns::default(),
+            subflows: OnceLock::new(),
         }
     }
 
@@ -1743,6 +1759,17 @@ impl RunManager {
         if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
             return Err(DaemonError::Unprocessable(why).into());
         }
+        // What the project changes in its agents lies over each node's own change; a trial runs
+        // the agent as it is saved.
+        let (project_all, project_rows) = if is_trial {
+            (None, Vec::new())
+        } else {
+            read_project_agent_changes(&workspace.settings_file).await
+        };
+        let project_changes = ProjectAgentChanges {
+            all_agents: project_all.as_ref(),
+            by_agent: &project_rows,
+        };
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
@@ -1866,6 +1893,10 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     project,
                     &brief,
+                    RunAgentChanges {
+                        project: project_changes,
+                        session: None,
+                    },
                 )
                 .map_err(|fields| {
                     StartRunError::Spec002(Spec002ApiError::unprocessable(
@@ -1905,15 +1936,17 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let diag = validate_flow_diagnostics(
-                    &flow,
-                    &ValidationContext {
-                        agents: &agents_btree,
-                        harnesses: &harnesses,
-                        installed_harnesses: &installed_harnesses,
-                        disabled_nodes: &disabled_nodes,
-                    },
-                );
+                let ctx = ValidationContext {
+                    agents: &agents_btree,
+                    harnesses: &harnesses,
+                    installed_harnesses: &installed_harnesses,
+                    disabled_nodes: &disabled_nodes,
+                };
+                // A session step's slice reads the nodes of its earlier steps by name.
+                let diag = match session.as_ref().and_then(|s| s.session_flow.as_deref()) {
+                    Some(whole) => validate_step_diagnostics(&flow, whole, &ctx),
+                    None => validate_flow_diagnostics(&flow, &ctx),
+                };
                 let has_ui_meta = flow.ui_meta.is_some();
                 let raw_blocking: Vec<ValidationDiagnostic> = diag
                     .errors
@@ -1951,6 +1984,10 @@ impl RunManager {
                     &detections,
                     self.harness_registry.as_ref(),
                     None,
+                    RunAgentChanges {
+                        project: project_changes,
+                        session: session.as_ref().map(|c| &c.node_overrides),
+                    },
                 )
                 .map_err(DaemonError::Validation)?
             }
@@ -1986,6 +2023,7 @@ impl RunManager {
                     &detections,
                     self.harness_registry.as_ref(),
                     None,
+                    RunAgentChanges::default(),
                 )
                 .map_err(map_trial_bind_errors)?;
                 let contract = agents_btree
@@ -2064,11 +2102,16 @@ impl RunManager {
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        let changes = RunAgentChanges {
+            project: project_changes,
+            session: session.as_ref().map(|c| &c.node_overrides),
+        };
         let mut planned = plan_nodes(
             &flow,
             &agents_btree,
             &node_overrides,
             self.harness_registry.as_ref(),
+            changes,
         );
         let mut answer_only_peers = if is_trial {
             BTreeMap::new()
@@ -2077,6 +2120,7 @@ impl RunManager {
                 &external_talk.peers,
                 &agents_btree,
                 self.harness_registry.as_ref(),
+                changes,
             )
         };
         // Talk lines grant their tools before the command lines are built; a trial run has none.
@@ -2132,7 +2176,7 @@ impl RunManager {
                     },
                     PluginRunScope {
                         session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
-                        session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
+                        changes,
                         is_git_workspace,
                     },
                 ))
@@ -2161,7 +2205,7 @@ impl RunManager {
                 dir,
                 &run_id,
                 &agents_btree,
-                &node_overrides,
+                (&node_overrides, changes),
                 self.harness_registry.as_ref(),
             )
             .await?;
@@ -2173,6 +2217,26 @@ impl RunManager {
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        // A child session's agents wait in line with the rest of its tree.
+        let top_session_id = match &session_id {
+            Some(sid) => (db.get_session(sid, None).await?).and_then(|s| s.child_of),
+            None => None,
+        }
+        .map(|link| link.top_session_id);
+        // Flow steps find or start their child sessions, with the round's values for a brief.
+        let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
+        let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
+            (Some(driver), Some(ctx)) if has_subflow => {
+                let round = ctx.key_scope.as_ref().map_or(0, |k| k.round);
+                let context =
+                    crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
+                let root = workspace.workspace_root.clone();
+                let runner =
+                    crate::subflow_driver::RunSubFlows(driver, root, workspace_git_head.clone());
+                Some((Arc::new(runner), context))
+            }
+            (Some(_) | None, _) => None,
+        };
         let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &session) {
             (Some(sid), Some(c)) => {
                 Arc::new(store.asset_store().without_on_saved().with_artifact_events(
@@ -2400,6 +2464,7 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
+            top_session_id,
             bypass: (is_trial && lab.is_none() && review.is_none())
                 .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
@@ -2420,6 +2485,14 @@ impl RunManager {
             None => gated,
         };
         let code_waits = Arc::clone(&queue_waits);
+        // A flow step takes no place in a folder's one-at-a-time line: its child's nodes do.
+        let subflow = subflows.map(|(runner, context)| {
+            let step = SubFlowExecutor::new(runner).with_queue_waits(Arc::clone(&queue_waits));
+            let step = context
+                .into_iter()
+                .fold(step, SubFlowExecutor::with_context);
+            RunKeying::wrap(keying.as_ref(), Arc::new(step))
+        });
         let code_identity = self.identity_env();
         let code_env = (
             Arc::clone(&self.invocation_runner.environment),
@@ -2485,6 +2558,9 @@ impl RunManager {
                     None => code,
                 };
                 registry.register(NodeKindKey::Code, code);
+                if let Some(subflow) = subflow {
+                    registry.register(NodeKindKey::SubFlow, subflow);
+                }
             },
         )
         .with_queue_waits(queue_waits);
@@ -3246,6 +3322,26 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
         .collect()
 }
 
+/// What the project's settings file changes in its agents (`agent_overrides`): its change for
+/// every agent and its change for each. A file that cannot be read changes nothing, as for the
+/// nodes it switches off.
+pub(crate) async fn read_project_agent_changes(
+    settings_file: &Path,
+) -> (Option<AgentOverride>, Vec<(AgentId, AgentOverride)>) {
+    match crate::overrides_db::read_settings_file_overrides(settings_file).await {
+        Ok((all, rows)) => (
+            all.map(|row| row.override_patch),
+            (rows.into_iter())
+                .filter_map(|row| Some((row.agent_id?, row.override_patch)))
+                .collect(),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "the project's agent overrides cannot be read");
+            (None, Vec::new())
+        }
+    }
+}
+
 /// Points every agent on a `local/<id>` model at the local model server of the app settings:
 /// its harness class writes its own per-run config, and the address (never a key) marks the
 /// run, so a failure is checked against that address before it can read as a quota.
@@ -3258,7 +3354,7 @@ async fn apply_local_model_server(
     data_dir: &Path,
     run_id: &RunId,
     agents: &BTreeMap<AgentId, AgentProfile>,
-    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    (node_overrides, changes): (&BTreeMap<NodeId, AgentOverride>, RunAgentChanges<'_>),
     harness_registry: &dyn HarnessRegistry,
 ) -> Result<(), StartRunError> {
     let url = read_local_model_server_url(data_dir).await;
@@ -3276,11 +3372,7 @@ async fn apply_local_model_server(
         let (Some(profile), Some(harness)) = (agents.get(aid), harness_registry.get(hid)) else {
             continue;
         };
-        let layers: Vec<_> = node_overrides
-            .get(&node.id)
-            .map(|ov| (OverrideLayer::FlowNode, ov))
-            .into_iter()
-            .collect();
+        let layers = changes.layers(&node.id, Some(aid), node_overrides.get(&node.id));
         let resolved = resolve_agent(profile, &layers);
         let Some(model_id) = resolved
             .model
@@ -3456,7 +3548,8 @@ fn plugins_some_layer_turns_on(
 #[derive(Clone, Copy)]
 struct PluginRunScope<'a> {
     session: Option<(&'a SessionId, &'a TurnId)>,
-    session_node_overrides: Option<&'a BTreeMap<NodeId, AgentOverride>>,
+    /// The project's and the session's changes laid over each node's own.
+    changes: RunAgentChanges<'a>,
     is_git_workspace: bool,
 }
 
@@ -3490,11 +3583,7 @@ async fn apply_workspace_library_injection(
     let res_agent = |p: &AgentProfile, nid: &NodeId| {
         resolve_agent(
             p,
-            &node_overrides
-                .get(nid)
-                .map(|ov| (OverrideLayer::FlowNode, ov))
-                .into_iter()
-                .collect::<Vec<_>>(),
+            &(scope.changes).layers(nid, Some(&p.id), node_overrides.get(nid)),
         )
     };
     let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
@@ -3584,9 +3673,6 @@ async fn apply_workspace_library_injection(
         .as_ref()
         .and_then(|m| m.requested_brain_write_node_ids.as_deref())
         .unwrap_or(&[]);
-    let all_agents_ov = (ps.agent_overrides.iter().flatten())
-        .find(|o| o.agent_id.as_str() == crate::overrides_db::ALL_AGENTS_SCOPE_KEY)
-        .map(|o| &o.changes);
     let merged_node_ov = |node: &flow_contracts::FlowNode| match (
         node_overrides.get(&node.id),
         node.ui_meta
@@ -3622,16 +3708,7 @@ async fn apply_workspace_library_injection(
             let approved = flow_node.is_none_or(BTreeMap::is_empty);
             note_unfetched(&node.id, &layers, approved);
             let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
-            let mut grant_layers = Vec::new();
-            if let Some(ref ov) = node_ov {
-                grant_layers.push((OverrideLayer::FlowNode, ov));
-            }
-            if let Some(all) = all_agents_ov {
-                grant_layers.push((OverrideLayer::ProjectAllAgents, all));
-            }
-            if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
-                grant_layers.push((OverrideLayer::Session, sess));
-            }
+            let grant_layers = (scope.changes).layers(&node.id, None, node_ov.as_ref());
             let unapproved = unapproved_brain_write_ids.contains(&node.id);
             let grants = flow_engine::plugin_enablement::resolve_host_grants(
                 &grant_layers,
@@ -3687,22 +3764,8 @@ async fn apply_workspace_library_injection(
             brain_write: Some(profile.ui_meta.as_ref().is_some_and(|m| m.brain_write)),
             ..AgentOverride::default()
         };
-        let project_ov = (ps.agent_overrides.iter().flatten())
-            .find(|o| o.agent_id == profile.id)
-            .map(|o| &o.changes);
         let mut grant_layers = vec![(OverrideLayer::Agent, &agent_base)];
-        if let Some(ref ov) = node_ov {
-            grant_layers.push((OverrideLayer::FlowNode, ov));
-        }
-        if let Some(all) = all_agents_ov {
-            grant_layers.push((OverrideLayer::ProjectAllAgents, all));
-        }
-        if let Some(proj) = project_ov {
-            grant_layers.push((OverrideLayer::Project, proj));
-        }
-        if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
-            grant_layers.push((OverrideLayer::Session, sess));
-        }
+        grant_layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
         // Only persisted quarantine entries force `brain_write = false` over higher layers.
         let unapproved = unapproved_brain_write_ids.contains(&node.id);
         let work_grants = flow_engine::plugin_enablement::resolve_host_grants(
@@ -4034,8 +4097,14 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            // The node's layers as its agent was resolved with: the project's switch counts.
             sub_agents: flow_engine::invocation_sub_agents(
-                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                (scope
+                    .changes
+                    .layers(&node.id, Some(&profile.id), node_overrides.get(&node.id)))
+                .iter()
+                .rev()
+                .find_map(|(_, ov)| ov.sub_agents),
                 caps.sub_agents,
             ),
         };
@@ -4267,7 +4336,7 @@ mod tests {
             },
             PluginRunScope {
                 session: None,
-                session_node_overrides: None,
+                changes: RunAgentChanges::default(),
                 is_git_workspace: false,
             },
         )

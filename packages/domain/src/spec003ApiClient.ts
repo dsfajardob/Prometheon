@@ -59,6 +59,7 @@ import type {
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
+  ChildSessionLink,
   CommitAuthorMode,
   ConcurrencySettings,
   CreateDirectoryRequest,
@@ -77,6 +78,7 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   FolderIdentity,
+  FrozenTreeFlow,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -132,6 +134,10 @@ import type {
   SessionRoundRecord,
   SessionRoundsResponse,
   SessionStatus,
+  SessionPipelineNodeSummary,
+  SessionPipelineResponse,
+  SessionTreeResponse,
+  SessionTreeRow,
   SessionStop,
   SessionPlanResponse,
   StopCause,
@@ -194,6 +200,7 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseHandoverRecord } from './handoversApiClient';
 import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
@@ -343,7 +350,14 @@ export interface Spec003ApiClient {
   createDirectory(
     req: CreateDirectoryRequest,
   ): Promise<BrowseDirectoryResponse>;
-  listSessions(projectId?: ProjectId): Promise<Session[]>;
+  /** `top: true` lists only top sessions, the ones no flow step started. */
+  listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
+  /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
+  getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse>;
+  /** The tree's frozen flows and where each of its sessions stands (`GET /api/sessions/{id}/pipeline`). */
+  getSessionPipeline?: (sessionId: SessionId) => Promise<SessionPipelineResponse>;
+  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202 with the new session). */
+  restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session>;
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
@@ -474,13 +488,13 @@ export interface Spec003ApiClient {
   listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
   /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
   resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
-  /** A card's diff in one linked folder (`GET …/cards/{card_id}/diff`). */
+  /** A card's diff in one linked folder, as stored (`GET …/cards/{card_id}/diff`); one not kept yet (409 `diff_not_kept`) is made once by `POST …/diff`. */
   getCardDiff?: (sessionId: SessionId, cardId: CardId, query: CardDiffQuery) => Promise<CardDiffResponse>;
-  /** Unchanged lines of a file of the diff on screen (`GET …/diff/lines`); 409 `diff_changed` once that diff is gone. */
+  /** Unchanged lines of a file of the diff on screen (`POST …/diff/lines`, it reads Git); 409 `diff_changed` once that diff is gone. */
   getCardDiffLines?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number) => Promise<DiffLinesResponse>;
-  /** One file of the diff on screen with its hunks, large or generated (`GET …/diff?path=&commit=<head_sha>`); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
+  /** One file of the diff on screen with its hunks, large or generated (`POST …/diff?path=&commit=<head_sha>`, it reads Git); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
   getCardDiffFile?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery) => Promise<CardDiffFile>;
-  /** The URL of a file's raw bytes (`GET …/diff/raw`), for an image or a link: nothing is fetched. */
+  /** The URL of a picture of the stored diff (`GET …/diff/raw`), for an image: nothing is fetched. */
   cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
   /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
@@ -488,7 +502,7 @@ export interface Spec003ApiClient {
   getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
   /** A card's review advisers' latest verdicts (`GET …/cards/{card_id}/advice`). */
   getCardAdvice?: (sessionId: SessionId, cardId: CardId) => Promise<CardAdvice[]>;
-  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), already re-anchored. */
+  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), as re-anchored when the card's work last changed. */
   listCardComments?: (sessionId: SessionId, cardId: CardId) => Promise<ReviewComment[]>;
   /** Adds a new Draft inline review comment (`POST …/cards/{card_id}/comments`). */
   createCardComment?: (sessionId: SessionId, cardId: CardId, comment: NewReviewComment) => Promise<ReviewComment>;
@@ -657,8 +671,15 @@ const REVIEW_COMMENT_SIDES: readonly ReviewCommentSide[] = ['Old', 'New'];
 const REVIEW_COMMENT_STATES: readonly ReviewCommentState[] = ['Draft', 'Open', 'Resolved'];
 const REVIEW_COMMENT_ANCHOR_STATUSES: readonly ReviewCommentAnchorStatus[] = ['Anchored', 'LineChanged'];
 
-function parseReviewComment(value: unknown, field: string): ReviewComment {
+/** Reads a review comment; it names exactly one subject: a card, or a step (turn) in a round. */
+export function parseReviewComment(value: unknown, field: string): ReviewComment {
   const rec = expectRecord(value, field);
+  const card_id = rec['card_id'] ?? undefined;
+  const turn_id = rec['turn_id'] ?? undefined;
+  const round = rec['round'] ?? undefined;
+  const onCard = card_id !== undefined && turn_id === undefined && round === undefined;
+  const onStep = card_id === undefined && turn_id !== undefined && round !== undefined;
+  if (!onCard && !onStep) throw new Error(`${field} must name a card, or a turn and a round`);
   const side = REVIEW_COMMENT_SIDES.find((s) => s === rec['side']);
   if (side === undefined) throw new Error(`${field}.side must be Old or New`);
   const state = REVIEW_COMMENT_STATES.find((s) => s === rec['state']);
@@ -668,7 +689,9 @@ function parseReviewComment(value: unknown, field: string): ReviewComment {
   return {
     id: expectString(rec['id'], `${field}.id`),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
-    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    ...(card_id !== undefined ? { card_id: expectString(card_id, `${field}.card_id`) } : {}),
+    ...(turn_id !== undefined ? { turn_id: expectString(turn_id, `${field}.turn_id`) } : {}),
+    ...(round !== undefined ? { round: expectNumber(round, `${field}.round`) } : {}),
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     commit_sha: expectString(rec['commit_sha'], `${field}.commit_sha`),
     path: expectString(rec['path'], `${field}.path`),
@@ -761,7 +784,7 @@ function parseCardDiffFile(value: unknown, field: string): CardDiffFile {
   };
 }
 
-function parseDiffSummary(value: unknown, field: string): DiffSummary {
+export function parseDiffSummary(value: unknown, field: string): DiffSummary {
   const rec = expectRecord(value, field);
   return {
     files: expectArray(rec['files'], `${field}.files`).map((v, i) => {
@@ -774,7 +797,7 @@ function parseDiffSummary(value: unknown, field: string): DiffSummary {
   };
 }
 
-function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
+export function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
   const rec = expectRecord(value, field);
   return {
     base_sha: expectString(rec['base_sha'], `${field}.base_sha`),
@@ -1549,6 +1572,7 @@ function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo 
     case 'conflict': return { wait, files: expectStringArray(rec['files'], `${field}.files`) };
     case 'refused': return { wait, reason: expectString(rec['reason'], `${field}.reason`), files: expectStringArray(rec['files'], `${field}.files`) };
     case 'due': case 'round_integration': case 'final_turn': case 'you': return { wait };
+    case 'review': return { wait, turn_id: expectString(rec['turn_id'], `${field}.turn_id`) };
     default: throw new Error(`${field}.wait is not a known delivery wait`);
   }
 }
@@ -1556,10 +1580,12 @@ function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo 
 function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDeliveryStatus'): FolderDeliveryStatus {
   const rec = expectRecord(value, field);
   const waiting = rec['waiting'];
+  const changes = rec['undelivered_change_sets'];
   return {
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
     undelivered: expectStringArray(rec['undelivered'], `${field}.undelivered`),
+    ...(changes !== undefined && changes !== null ? { undelivered_change_sets: expectStringArray(changes, `${field}.undelivered_change_sets`) } : {}),
     ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
     unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
   };
@@ -1809,6 +1835,33 @@ function parseSessionStop(value: unknown, field: string): SessionStop {
   };
 }
 
+/** The session whose flow step started this one (`Session.child_of`). */
+function parseChildSessionLink(value: unknown, field: string): ChildSessionLink {
+  const rec = expectRecord(value, field);
+  return {
+    parent_session_id: expectString(rec['parent_session_id'], `${field}.parent_session_id`),
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    parent_node_id: expectString(rec['parent_node_id'], `${field}.parent_node_id`),
+    parent_run_key: expectString(rec['parent_run_key'], `${field}.parent_run_key`),
+    attempt: expectNumber(rec['attempt'], `${field}.attempt`),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    session_path: expectStringArray(rec['session_path'], `${field}.session_path`),
+    start_commits: parseNamedInputs(rec['start_commits'], `${field}.start_commits`),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['paused_with_parent'] === undefined ? {} : { paused_with_parent: parseNullableBoolean(rec['paused_with_parent'], `${field}.paused_with_parent`) }),
+  };
+}
+
+/** One flow of a session tree as the top session froze it (`SessionLaunchSnapshot.tree_flows`). */
+function parseFrozenTreeFlow(value: unknown, field: string): FrozenTreeFlow {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
+  };
+}
+
 /** What changes while a session repeats (`Session.repeat_state`). */
 function parseSessionRepeatState(value: unknown, field: string): SessionRepeatState {
   const rec = expectRecord(value, field);
@@ -1877,6 +1930,7 @@ export function parseSession(
     ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
     ...(rec['repeat_state'] !== undefined ? { repeat_state: rec['repeat_state'] === null ? null : parseSessionRepeatState(rec['repeat_state'], `${field}.repeat_state`) } : {}),
     ...(rec['stop'] !== undefined ? { stop: rec['stop'] === null ? null : parseSessionStop(rec['stop'], `${field}.stop`) } : {}),
+    ...(rec['child_of'] !== undefined ? { child_of: rec['child_of'] === null ? null : parseChildSessionLink(rec['child_of'], `${field}.child_of`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1937,6 +1991,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
         ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
         ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
+        ...(rec['tree_flows'] === undefined ? {} : { tree_flows: rec['tree_flows'] === null ? null : list(parseFrozenTreeFlow)(rec['tree_flows'], `${field}.tree_flows`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };
@@ -2161,6 +2216,7 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
 
 const ATTENTION_OPTIONAL_TEXT = [
   'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+  'top_session_id',
 ] as const satisfies readonly (keyof AttentionItem)[];
 
 /** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
@@ -2189,6 +2245,9 @@ export function parseAttentionItem(
     if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
   }
   if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  // The titles above a session inside, the top first (its path in "Needs you").
+  const path = rec['session_path_titles'];
+  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
   return item;
 }
 
@@ -2752,6 +2811,68 @@ export function parseSessionRoundsResponse(value: unknown, field: string = 'Sess
   };
 }
 
+/** One session of a tree, with its own numbers only. */
+function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
+  const rec = expectRecord(value, field);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    ...(rec['parent_session_id'] === undefined ? {} : { parent_session_id: expectNullableString(rec['parent_session_id'], `${field}.parent_session_id`) }),
+    ...(rec['parent_node_id'] === undefined ? {} : { parent_node_id: expectNullableString(rec['parent_node_id'], `${field}.parent_node_id`) }),
+    ...(rec['attempt'] === undefined ? {} : { attempt: expectNullableNumber(rec['attempt'], `${field}.attempt`) }),
+    ...(rec['round'] === undefined ? {} : { round: expectNullableNumber(rec['round'], `${field}.round`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    title: expectString(rec['title'], `${field}.title`),
+    ...(rec['flow_id'] === undefined ? {} : { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) }),
+    status: parseSessionStatus(rec['status'], `${field}.status`),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/tree`: the top session first, each child after its parent, and the sums. */
+export function parseSessionTreeResponse(value: unknown, field: string = 'SessionTreeResponse'): SessionTreeResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    rows: expectArray(rec['rows'], `${field}.rows`).map((item, i) => parseSessionTreeRow(item, `${field}.rows[${String(i)}]`)),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
+/** One session of a tree as its pipeline draws it. */
+function parseSessionPipelineNode(value: unknown, field: string): SessionPipelineNodeSummary {
+  const rec = expectRecord(value, field);
+  const ids = (key: string): string[] => expectArray(rec[key], `${field}.${key}`).map((item, i) => expectString(item, `${field}.${key}[${String(i)}]`));
+  return {
+    session: parseSessionTreeRow(rec['session'], `${field}.session`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['current_turn_id'] === undefined ? {} : { current_turn_id: expectNullableString(rec['current_turn_id'], `${field}.current_turn_id`) }),
+    active_node_ids: ids('active_node_ids'),
+    waiting_node_ids: ids('waiting_node_ids'),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['handover'] === undefined ? {} : { handover: rec['handover'] === null ? null : parseHandoverRecord(rec['handover'], `${field}.handover`) }),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(rec['ended_at_utc_ms'] === undefined ? {} : { ended_at_utc_ms: expectNullableNumber(rec['ended_at_utc_ms'], `${field}.ended_at_utc_ms`) }),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/pipeline`: the flows the top session froze and each session of the tree. */
+export function parseSessionPipelineResponse(value: unknown, field: string = 'SessionPipelineResponse'): SessionPipelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    tree_flows: expectArray(rec['tree_flows'], `${field}.tree_flows`).map((item, i) => parseFrozenTreeFlow(item, `${field}.tree_flows[${String(i)}]`)),
+    nodes: expectArray(rec['nodes'], `${field}.nodes`).map((item, i) => parseSessionPipelineNode(item, `${field}.nodes[${String(i)}]`)),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2811,11 +2932,12 @@ export function createSpec003ApiClient(
       );
     },
 
-    listSessions(projectId?: ProjectId): Promise<Session[]> {
-      const query =
-        projectId !== undefined
-          ? `?project_id=${encodeURIComponent(projectId)}`
-          : '';
+    listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]> {
+      const params = [
+        ...(projectId !== undefined ? [`project_id=${encodeURIComponent(projectId)}`] : []),
+        ...(filter?.top === true ? ['top=true'] : []),
+      ];
+      const query = params.length > 0 ? `?${params.join('&')}` : '';
       return fetchJson(
         `${normalizedBase}/api/sessions${query}`,
         { method: 'GET' },
@@ -2843,6 +2965,26 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/preflight`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSessionPreflightResponse(raw),
+      );
+    },
+
+    getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/tree`,
+        { method: 'GET' },
+        (raw) => parseSessionTreeResponse(raw),
+      );
+    },
+
+    getSessionPipeline(sessionId: SessionId): Promise<SessionPipelineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pipeline`, { method: 'GET' }, (raw) => parseSessionPipelineResponse(raw));
+    },
+
+    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/subflows/${encodeURIComponent(nodeId)}/restart`,
+        { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 
@@ -2972,12 +3114,18 @@ export function createSpec003ApiClient(
 
     getCardDiff(sessionId: SessionId, cardId: CardId, query: CardDiffQuery): Promise<CardDiffResponse> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+      const url = `${cardUrl(sessionId, cardId)}/diff${qs}`;
+      const parse = (raw: unknown): CardDiffResponse => parseCardDiffResponse(raw);
+      // A card diffed before diffs were kept, or changed since, has its diff made now, once.
+      return fetchJson(url, { method: 'GET' }, parse).catch((err: unknown) => {
+        if (diffRefusal(err).code !== 'diff_not_kept') throw err;
+        return fetchJson(url, { method: 'POST' }, parse);
+      });
     },
 
     getCardDiffFile(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery): Promise<CardDiffFile> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null], ['path', query.path], ['commit', query.commit]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'POST' }, (raw) => {
         const file = parseCardDiffResponse(raw).files.find((f) => f.path === query.path);
         if (file === undefined) throw new Error(`The daemon did not answer the file '${query.path}'.`);
         return file;
@@ -2986,7 +3134,7 @@ export function createSpec003ApiClient(
 
     getCardDiffLines(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number): Promise<DiffLinesResponse> {
       const qs = queryOf([['folder', query.folder], ['path', query.path], ['commit', query.commit], ['start', String(start)], ['count', String(count)]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'GET' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'POST' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
     },
 
     cardDiffRawUrl(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery): string {

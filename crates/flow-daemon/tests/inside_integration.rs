@@ -2293,7 +2293,8 @@ mod inside_06c {
                 ..AgentOverride::default()
             },
         )]);
-        let planned = plan_nodes(&flow, &agents, &overrides, reg_arc.as_ref());
+        let changes = flow_engine::RunAgentChanges::default();
+        let planned = plan_nodes(&flow, &agents, &overrides, reg_arc.as_ref(), changes);
         assert_eq!(
             planned
                 .get(&NodeId::new("n_off"))

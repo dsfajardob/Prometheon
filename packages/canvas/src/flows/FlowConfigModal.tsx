@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowConfigFileDocument, FlowGraph } from '@prometheon/contracts';
+import type { FlowConfigFileDocument, FlowGraph, FlowTreeBundle } from '@prometheon/contracts';
 import {
   scanFlowConfigExportWarnings,
   turnRoundFlowEngine,
@@ -69,9 +69,26 @@ export function FlowConfigModal(
   }, [isOpen, graph]);
 
   const configDocument = buildResult.doc;
+  // A flow that runs other flows is exported with all of them, as one bundle the import takes back.
+  const exportBundle = harnessClient?.exportFlowTreeBundle;
+  const bundleFlowId =
+    isOpen && configDocument !== null && !configDocument.is_template && exportBundle !== undefined &&
+    graph.nodes.some((node) => 'SubFlow' in node.kind)
+      ? configDocument.flow_id
+      : null;
+  const [bundleState, setBundleState] = useState<{
+    readonly flowId: string;
+    readonly bundle: FlowTreeBundle | null;
+    readonly error: string | null;
+  } | null>(null);
+  const bundle = bundleFlowId !== null && bundleState?.flowId === bundleFlowId ? bundleState : null;
+  // A bundle the daemon cannot give (a flow not saved yet) leaves this flow's own file, said so.
+  const isBundleExport = bundleFlowId !== null && bundle?.error == null;
+  const bundleJson = bundle?.bundle != null ? JSON.stringify(bundle.bundle, null, 2) : null;
+  const exportJson = isBundleExport ? bundleJson : (configDocument?.raw_json ?? null);
   const currentExportKey =
-    configDocument !== null
-      ? `${configDocument.flow_id}:${configDocument.raw_json}`
+    configDocument !== null && exportJson !== null
+      ? `${configDocument.flow_id}:${exportJson}`
       : null;
   const exported =
     isOpen && currentExportKey !== null && exportedFlowKey === currentExportKey;
@@ -101,9 +118,29 @@ export function FlowConfigModal(
     };
   }, [isOpen, configDocument, currentExportKey, harnessClient]);
 
+  useEffect(() => {
+    if (bundleFlowId === null || exportBundle === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void exportBundle(bundleFlowId)
+      .then((value) => {
+        if (!cancelled) setBundleState({ flowId: bundleFlowId, bundle: value, error: null });
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setBundleState({ flowId: bundleFlowId, bundle: null, error: err instanceof Error ? err.message : String(err) });
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [bundleFlowId, exportBundle]);
+
   const warnings = useMemo<readonly ExportSecretWarning[]>(() => {
     if (!isOpen || configDocument === null) {
       return [];
+    }
+    if (isBundleExport) {
+      return mergeSecretWarnings(secretWarnings, bundle?.bundle?.secret_warnings);
     }
     const localWarnings = scanFlowConfigExportWarnings(configDocument.config);
     const fetchedWarnings =
@@ -111,15 +148,16 @@ export function FlowConfigModal(
         ? serverWarnings.items
         : undefined;
     return mergeSecretWarnings(secretWarnings, fetchedWarnings, localWarnings);
-  }, [isOpen, configDocument, secretWarnings, serverWarnings, currentExportKey]);
+  }, [isOpen, configDocument, secretWarnings, serverWarnings, currentExportKey, isBundleExport, bundle]);
 
-  const exportBlocked = warnings.length > 0 && !isAcknowledged;
+  const exportBlocked = exportJson === null || (warnings.length > 0 && !isAcknowledged);
 
   const handleClose = useCallback((): void => {
     setCopied(false);
     setExportedFlowKey(null);
     setAcknowledgedKey(null);
     setServerWarnings(null);
+    setBundleState(null);
     onClose();
   }, [onClose]);
 
@@ -149,12 +187,12 @@ export function FlowConfigModal(
       return;
     }
     if (
-      configDocument !== null &&
+      exportJson !== null &&
       typeof navigator !== 'undefined' &&
       navigator.clipboard !== undefined &&
       typeof navigator.clipboard.writeText === 'function'
     ) {
-      void navigator.clipboard.writeText(configDocument.raw_json).then(() => {
+      void navigator.clipboard.writeText(exportJson).then(() => {
         setCopied(true);
         setTimeout(() => {
           setCopied(false);
@@ -164,20 +202,20 @@ export function FlowConfigModal(
   };
 
   const handleExportJson = (): void => {
-    if (configDocument === null || exportBlocked) {
+    if (configDocument === null || exportJson === null || exportBlocked) {
       return;
     }
     if (
       typeof URL !== 'undefined' &&
       typeof URL.createObjectURL === 'function'
     ) {
-      const blob = new Blob([configDocument.raw_json], {
+      const blob = new Blob([exportJson], {
         type: 'application/json',
       });
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = objectUrl;
-      anchor.download = `${configDocument.flow_id}.json`;
+      anchor.download = `${configDocument.flow_id}${isBundleExport ? '.bundle' : ''}.json`;
       document.body.append(anchor);
       anchor.click();
       anchor.remove();
@@ -205,7 +243,13 @@ export function FlowConfigModal(
             >
               Flow config JSON
             </h2>
-            {configDocument !== null ? (
+            {bundle !== null ? (
+              <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-[11px] tabular-nums text-muted-foreground">
+                {bundle.bundle !== null
+                  ? `This flow and the ${String(bundle.bundle.flows.length - 1)} ${bundle.bundle.flows.length === 2 ? 'flow' : 'flows'} it runs, in one file`
+                  : `This flow only: the flows it runs could not be read (${bundle.error ?? ''})`}
+              </p>
+            ) : configDocument !== null ? (
               <p
                 title={`${configDocument.file_path} → ${configDocument.engine_class}`}
                 className="truncate font-mono text-[11px] text-muted-foreground"
@@ -310,13 +354,15 @@ export function FlowConfigModal(
         ) : null}
 
         <div className="min-h-0 flex-1 overflow-auto bg-muted/60 px-5 py-4">
-          {configDocument !== null ? (
+          {exportJson !== null ? (
             <pre
               data-testid="flow-config-json-content"
               className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground"
             >
-              {configDocument.raw_json}
+              {exportJson}
             </pre>
+          ) : configDocument !== null ? (
+            <p className="text-xs text-muted-foreground">Gathering the flows it runs…</p>
           ) : (
             <p
               data-testid="flow-config-json-error"

@@ -6,15 +6,18 @@ import {
   computeSessionUsage,
   useAgentRosterStore,
   useNavigationStore,
+  useSessionStore,
 } from '@prometheon/domain';
 import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
+  formatSessionStatusDotClass,
   formatTokensCompact,
   formatTokensInteger,
   formatUsd,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
+import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
@@ -37,7 +40,19 @@ export function UsageView(props: UsageViewProps): ReactElement {
     () => computeSessionUsage(session, priceOf, invocations, agents),
     [session, priceOf, invocations, agents],
   );
-  const totalTokens = usage.inputTokens + usage.outputTokens;
+  // The sessions flow steps started below this one, each counted once, on top of its own numbers.
+  const client = useSessionStore((state) => state.client);
+  const runsFlows = (session.launch_snapshot?.flow.subflow_nodes?.length ?? 0) > 0;
+  const tree = useSessionTree(client, session.id, runsFlows, session.updated_at_utc_ms);
+  const inside = useMemo(() => (tree === null ? [] : rowsInside(tree.rows, session.id)), [tree, session.id]);
+  const sum = inside.reduce(
+    (acc, row) => ({ input: acc.input + row.tokens.input_tokens, output: acc.output + row.tokens.output_tokens, ms: acc.ms + row.active_ms, cards: acc.cards + row.cards_count }),
+    { input: 0, output: 0, ms: 0, cards: 0 },
+  );
+  const insideHint = inside.length === 0 ? '' : ` · ${String(inside.length)} inside`;
+  const inputTokens = usage.inputTokens + sum.input;
+  const outputTokens = usage.outputTokens + sum.output;
+  const totalTokens = inputTokens + outputTokens;
 
   return (
     <div
@@ -65,15 +80,20 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <StatTile
             label="Tokens"
             value={formatTokensCompact(totalTokens)}
-            hint={`${formatTokensCompact(usage.inputTokens)} in · ${formatTokensCompact(usage.outputTokens)} out · ${formatTokensCompact(usage.cachedTokens)} from cache`}
+            hint={`${formatTokensCompact(inputTokens)} in · ${formatTokensCompact(outputTokens)} out · ${formatTokensCompact(usage.cachedTokens)} from cache${insideHint}`}
+            valueTestId="usage-total-tokens"
           />
           <StatTile
             label="Wall time"
-            value={formatDurationCompact(usage.wallTimeMs)}
+            value={formatDurationCompact(usage.wallTimeMs + sum.ms)}
+            {...(inside.length > 0 ? { hint: `${formatDurationCompact(sum.ms)} inside` } : {})}
+            valueTestId="usage-total-time"
           />
           <StatTile
             label="Cards done"
             value={`${String(usage.cardsDone)} of ${String(usage.cardsTotal)}`}
+            {...(inside.length > 0 ? { hint: `${String(sum.cards)} more inside` } : {})}
+            valueTestId="usage-total-cards"
           />
           <StatTile
             label="Passed QA at once"
@@ -109,6 +129,48 @@ export function UsageView(props: UsageViewProps): ReactElement {
             {usage.incompleteAgentNames.join(', ')}
           </p>
         </div>
+      ) : null}
+
+      {inside.length > 0 ? (
+        <section className="space-y-1" data-testid="usage-sessions-inside">
+          <SectionHeading title="Sessions inside" count={inside.length} />
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="text-[11px] text-muted-foreground">
+                <th className="px-3 py-2.5 font-medium">Session</th>
+                <th className="px-2.5 py-2.5 font-medium">State</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Tokens</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Time</th>
+                <th className="px-3 py-2.5 text-right font-medium">Cards</th>
+              </tr>
+            </thead>
+            <tbody className="tabular-nums text-foreground">
+              {inside.map((row) => (
+                <tr key={row.session_id} className="border-t border-border transition-colors hover:bg-accent/50">
+                  <td className="px-3 py-1.5">
+                    <button
+                      type="button"
+                      data-testid={`usage-session-inside-${row.session_id}`}
+                      onClick={() => { openTreeSession(client, row.session_id, 'usage'); }}
+                      className="cursor-pointer rounded-sm py-1 text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    >
+                      {row.title}
+                    </button>
+                  </td>
+                  <td className="px-2.5 py-1.5 text-secondary-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={`size-2 shrink-0 rounded-full ${formatSessionStatusDotClass(row.status)}${row.status === 'Running' ? ' animate-pulse' : ''}`} aria-hidden="true" />
+                      {childSessionState(row, undefined).text}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-1.5 text-right">{formatTokensInteger(row.tokens.input_tokens + row.tokens.output_tokens)}</td>
+                  <td className="px-2.5 py-1.5 text-right">{formatDurationCompact(row.active_ms)}</td>
+                  <td className="px-3 py-1.5 text-right">{String(row.cards_count)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       ) : null}
 
       {/* Agents table */}

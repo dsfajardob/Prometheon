@@ -47,6 +47,7 @@ import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
+import { ChildFlowsPanel, useNestedSummaryFold } from './ChildFlowsPanel';
 import { ShareableReportModal } from './ShareableReportModal';
 
 const STRINGS = {
@@ -421,8 +422,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback(notice);
   };
 
-  // The daemon's Markdown is sanitized; the local one is only for a view with no daemon.
-  const summaryMarkdown = (): string => server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra);
+  // The daemon's Markdown is sanitized; the local one is only for a view with no daemon. The
+  // sessions inside are folded in under their parents.
+  const foldInside = useNestedSummaryFold(session);
+  const summaryMarkdown = (): string => foldInside(server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra));
 
   const handleSaveAsFile = (): void => {
     const markdown = summaryMarkdown();
@@ -676,6 +679,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         )}
       </section>
 
+      <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
       <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
 

@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    EdgeInteraction, EdgeKind, FlowGraph, FlowNode, FlowOverviewResponse, FlowOverviewTurnSummary,
-    FlowTalkLineDef, NodeId, NodeKind, StepId, TalkDirection,
+    EdgeInteraction, EdgeKind, FlowGraph, FlowId, FlowInterfaceDef, FlowNode, FlowOverviewResponse,
+    FlowOverviewSubFlowSummary, FlowOverviewTurnSummary, FlowTalkLineDef, NodeId, NodeKind, StepId,
+    TalkDirection,
 };
 
 fn is_disabled(node: &FlowNode) -> bool {
@@ -26,7 +27,8 @@ fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => false,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => false,
         }
 }
 
@@ -69,22 +71,41 @@ fn compute_entry_nodes(graph: &FlowGraph, active_ids: &[NodeId]) -> Vec<NodeId> 
 }
 
 /// Pure function summarizing a [`FlowGraph`] into turns, active/entry node lists, typed
-/// node buckets (`input`, `loop`, `router`), and combined `talk_lines`.
+/// node buckets (`input`, `loop`, `router`), combined `talk_lines`, and its flow steps with what
+/// the flow each runs takes and returns (`interface_of` a flow at a pinned version, if found).
 #[must_use]
-pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
+pub fn build_flow_overview(
+    graph: &FlowGraph,
+    interface_of: &dyn Fn(&FlowId, Option<NonZeroU32>) -> Option<FlowInterfaceDef>,
+) -> FlowOverviewResponse {
     let mut active_node_ids = Vec::new();
     let mut input_node_ids = Vec::new();
     let mut loop_node_ids = Vec::new();
     let mut router_node_ids = Vec::new();
+    let mut subflow_nodes = Vec::new();
 
     for node in &graph.nodes {
         if is_active_work_node(node) {
             active_node_ids.push(node.id.clone());
         }
-        match node.kind {
+        match &node.kind {
             NodeKind::Input { .. } => input_node_ids.push(node.id.clone()),
             NodeKind::LoopController { .. } => loop_node_ids.push(node.id.clone()),
             NodeKind::Router { .. } => router_node_ids.push(node.id.clone()),
+            NodeKind::SubFlow {
+                flow_id,
+                pinned_version,
+                output_kind,
+                ..
+            } => subflow_nodes.push(FlowOverviewSubFlowSummary {
+                node_id: node.id.clone(),
+                label: node.label.clone(),
+                flow_id: flow_id.clone(),
+                pinned_version: *pinned_version,
+                turn_id: node.ui_meta.as_ref().and_then(|m| m.turn_id.clone()),
+                output_kind: *output_kind,
+                interface: interface_of(flow_id, *pinned_version),
+            }),
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Agent { .. }
@@ -181,6 +202,7 @@ pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
         loop_node_ids,
         router_node_ids,
         talk_lines,
+        subflow_nodes: (!subflow_nodes.is_empty()).then_some(subflow_nodes),
     }
 }
 
@@ -425,7 +447,8 @@ mod tests {
             }),
         };
 
-        let overview = build_flow_overview(&graph);
+        let overview = build_flow_overview(&graph, &|_, _| None);
+        assert_eq!(overview.subflow_nodes, None);
         assert_eq!(overview.input_node_ids, vec![NodeId::from("input_ws")]);
         assert_eq!(overview.loop_node_ids, vec![NodeId::from("loop_1")]);
         assert_eq!(overview.router_node_ids, vec![NodeId::from("router_1")]);
@@ -468,5 +491,41 @@ mod tests {
         assert_eq!(overview.talk_lines.len(), 2);
         assert_eq!(overview.talk_lines[0].id, "talk_meta");
         assert_eq!(overview.talk_lines[1].id, "e_talk_edge");
+    }
+
+    #[test]
+    fn each_flow_step_says_what_its_flow_takes_and_returns() -> Result<(), serde_json::Error> {
+        let step = |id: &str, flow: &str, pinned: Option<u32>| {
+            let kind = serde_json::json!({ "SubFlow": { "flow_id": flow,
+                "pinned_version": pinned, "output_kind": "Asset" } });
+            serde_json::json!({ "id": id, "label": id, "position": { "x": 0.0, "y": 0.0 },
+                "kind": kind, "inputs": [], "outputs": [], "ui_meta": { "turn_id": "draw" } })
+        };
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "flw_studio", "name": "Studio", "description": "", "edges": [],
+            "nodes": [step("art", "flw_art", Some(2)), step("gone", "flw_gone", None)] }))?;
+        let interface: FlowInterfaceDef = serde_json::from_value(serde_json::json!({
+            "takes": [{ "name": "way", "field_type": "text", "required": true }],
+            "returns": [{ "name": "picture", "source": "input", "field_type": "text" }] }))?;
+        let found = |id: &FlowId, at: Option<NonZeroU32>| {
+            (id.as_str() == "flw_art" && at == NonZeroU32::new(2)).then(|| interface.clone())
+        };
+        let summary = |node: &str, flow: &str, pinned, interface| FlowOverviewSubFlowSummary {
+            node_id: NodeId::from(node),
+            label: node.to_owned(),
+            flow_id: FlowId::from(flow),
+            pinned_version: NonZeroU32::new(pinned),
+            turn_id: Some(StepId::from("draw")),
+            output_kind: OutputKind::Asset,
+            interface,
+        };
+        assert_eq!(
+            build_flow_overview(&graph, &found).subflow_nodes,
+            Some(vec![
+                summary("art", "flw_art", 2, Some(interface.clone())),
+                summary("gone", "flw_gone", 0, None),
+            ])
+        );
+        Ok(())
     }
 }

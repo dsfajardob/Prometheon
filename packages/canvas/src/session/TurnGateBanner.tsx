@@ -21,22 +21,32 @@ export interface TurnGateBannerProps {
   readonly gate: OpenGate;
   /** Opens the Board, where the cards of a select-cards gate are chosen. */
   readonly onOpenBoard: () => void;
+  /** The step's draft review comments: Send back takes them, so its note may stay empty. */
+  readonly drafts?: number | undefined;
 }
 
 /** The open gate of a turn: one line with its question, the way on, and a small menu. */
 export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
   const { gate, onOpenBoard } = props;
+  const drafts = props.drafts ?? 0;
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
+  // The daemon's sentence when approval meets open review comments; confirming approves anyway.
+  const [openComments, setOpenComments] = useState<string | null>(null);
   const choosesCards = gate.kind === 'select_items';
-  const decide = (decision: GateDecision): void => {
+  const canSendBack = note !== null && (note.trim().length > 0 || drafts > 0);
+  const decide = (decision: GateDecision, confirmOpenComments = false): void => {
     setBusy(true);
     setRefusal(null);
-    void useSessionStore.getState().decideGate(gate, decision).then((ok) => {
-      // A stale or closed gate explains itself; anything else is refused here, in one line.
-      if (!ok) setRefusal(useSessionStore.getState().errorMessage);
+    const options = confirmOpenComments ? { confirmOpenComments: true } : undefined;
+    void useSessionStore.getState().decideGate(gate, decision, undefined, options).then((ok) => {
+      if (ok) return;
+      // A stale or closed gate explains itself; open comments ask; anything else is refused here, in one line.
+      const after = useSessionStore.getState();
+      if (after.lastGateConflictReason === 'open_comments') setOpenComments(after.lastGateError ?? '');
+      else setRefusal(after.errorMessage);
     }).finally(() => {
       setBusy(false);
     });
@@ -64,10 +74,10 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
       </div>
       {note !== null ? (
         <form
-          className="flex gap-2"
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (note.trim().length > 0) decide({ decision: 'send_back', note: note.trim() });
+            if (canSendBack) decide({ decision: 'send_back', note: note.trim() });
           }}
         >
           <input
@@ -76,15 +86,43 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
             value={note}
             autoFocus
             onChange={(e) => { setNote(e.target.value); }}
-            placeholder="What should change?"
+            placeholder={drafts > 0 ? 'What should change? (optional)' : 'What should change?'}
             className={`${FIELD_CLASS} flex-1`}
           />
-          <Button type="submit" variant="secondary" size="sm" disabled={busy || note.trim().length === 0}>Send back</Button>
+          <Button type="submit" variant="secondary" size="sm" disabled={busy || !canSendBack}>Send back</Button>
+          {drafts > 0 ? (
+            <p data-testid="turn-gate-send-back-drafts" className="w-full tabular-nums text-muted-foreground">
+              {`${String(drafts)} draft comment${drafts === 1 ? ' goes' : 's go'} with it.`}
+            </p>
+          ) : null}
         </form>
       ) : null}
       {refusal !== null ? (
         <p role="alert" data-testid="turn-gate-refused" className="text-status-error">{refusal}</p>
       ) : null}
+      <AlertDialog open={openComments !== null} onOpenChange={(open) => { if (!open) setOpenComments(null); }}>
+        <AlertDialogContent testId="turn-gate-open-comments">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Approve with open comments?</AlertDialogTitle>
+            <AlertDialogDescription>{openComments}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-open-comments-cancel" onClick={() => { setOpenComments(null); }}>Cancel</Button>
+            <Button
+              variant="primary"
+              size="sm"
+              testId="turn-gate-open-comments-accept"
+              disabled={busy}
+              onClick={() => {
+                setOpenComments(null);
+                decide({ decision: 'approve' }, true);
+              }}
+            >
+              {`${gateGoOnLabel(gate.kind)} anyway`}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={confirmStop} onOpenChange={(open) => { if (!open) setConfirmStop(false); }}>
         <AlertDialogContent testId="turn-gate-stop-confirm">
           <AlertDialogHeader>

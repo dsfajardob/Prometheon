@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    Blake3Hash, CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId,
-    DeliveryOutcome, OutputContract, ProjectSettings, SessionId, SpecDiffLine,
+    Blake3Hash, CardId, ChangeSetId, CommitAuthorMode, ContractError, ContractResult, DeliveryId,
+    DeliveryOutcome, OutputContract, ProjectSettings, SessionId, SpecDiffLine, TurnId,
     is_safe_relative_path,
 };
 
@@ -480,6 +480,9 @@ pub struct DeliveryRecord {
     /// The Done cards whose work this delivery brought.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards: Option<Vec<CardId>>,
+    /// The change sets of steps without a card whose work this delivery brought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_sets: Option<Vec<ChangeSetId>>,
     /// Where the identity the delivery was committed as came from, read fresh just before
     /// it. Never the name or address: the commit records those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +526,8 @@ pub enum DeliveryWaitInfo {
     FinalTurn,
     /// Waits for the user to deliver.
     You,
+    /// Waits while a step with a change in this folder and round waits for the user's review.
+    Review { turn_id: TurnId },
 }
 
 /// What the session's delivery status bar shows for one folder.
@@ -532,6 +537,9 @@ pub struct FolderDeliveryStatus {
     pub folder_id: String,
     pub delivered: Vec<CardId>,
     pub undelivered: Vec<CardId>,
+    /// The change sets of steps without a card that have not reached the target branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undelivered_change_sets: Option<Vec<ChangeSetId>>,
     /// Why the undelivered cards wait; absent when every card is delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<DeliveryWaitInfo>,
@@ -667,6 +675,7 @@ mod tests {
             session_id: Some(SessionId::new("ses_1")),
             folder_id: Some("fld_1".to_owned()),
             cards: Some(vec![CardId::new("crd_1")]),
+            change_sets: None,
             identity_source: Some(GitIdentitySource::Local),
             taken_back: Some(TakenBackMark {
                 revert_commit: "c3".to_owned(),

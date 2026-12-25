@@ -48,6 +48,11 @@ pub struct DeliveryView {
     pub has_integration: bool,
     /// The session is `Completed`.
     pub completed: bool,
+    /// Change sets of steps without a card in this folder that no delivery brought yet.
+    pub undelivered_changes: u32,
+    /// A step with a change in this folder and round waits for the user's review: nothing is
+    /// delivered until it is decided.
+    pub review_waits: Option<TurnId>,
 }
 
 /// What just happened that may call for a delivery.
@@ -88,6 +93,8 @@ pub enum DeliveryWait {
     FinalTurn,
     /// Waits for the user to deliver (`Manual`).
     You,
+    /// Waits while this step, which changed the folder this round, waits for the user's review.
+    Review { turn_id: TurnId },
 }
 
 /// What the delivery status bar shows for one folder.
@@ -95,7 +102,9 @@ pub enum DeliveryWait {
 pub struct DeliveryStatus {
     pub delivered: Vec<CardId>,
     pub undelivered: Vec<CardId>,
-    /// Why the undelivered cards wait; `None` when every card is delivered.
+    /// How many change sets of steps without a card wait for a delivery.
+    pub undelivered_changes: u32,
+    /// Why the undelivered work waits; `None` when everything is delivered.
     pub waiting: Option<DeliveryWait>,
     /// Some delivered work has not been through a clean Integration pass yet.
     pub unverified_by_integration: bool,
@@ -141,11 +150,12 @@ pub fn round_integrated_trigger(state: &SessionState) -> DeliveryTrigger {
     }
 }
 
-/// Whether `trigger` calls for a delivery under the view's timing. A regression card's merge
-/// and the `Manual` timing never do.
+/// Whether `trigger` calls for a delivery under the view's timing. A regression card's merge,
+/// the `Manual` timing and a step waiting for review never do. An undelivered change set is
+/// undelivered work as a card is: it goes at a clean end of round or when the session completes.
 #[must_use]
 pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> DeliveryDecision {
-    let undelivered = view.cards.iter().any(|c| !c.delivered);
+    let undelivered = view.cards.iter().any(|c| !c.delivered) || view.undelivered_changes > 0;
     let deliver = match (view.policy, trigger) {
         (DeliveryPolicy::Manual, _) => false,
         (DeliveryPolicy::AfterEachCard, DeliveryTrigger::CardMerged { regression }) => {
@@ -167,7 +177,7 @@ pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> Deliver
         | (DeliveryPolicy::AfterEachRoundIntegration, DeliveryTrigger::SessionCompleted)
         | (DeliveryPolicy::AfterFinalTurn, DeliveryTrigger::RoundIntegrated { .. }) => false,
     };
-    if deliver {
+    if deliver && view.review_waits.is_none() {
         DeliveryDecision::Deliver
     } else {
         DeliveryDecision::Wait
@@ -186,22 +196,24 @@ fn regression_waits(view: &DeliveryView) -> bool {
     (view.cards.iter()).any(|c| !c.delivered && c.regression && !verified(view, c))
 }
 
-/// Why one undelivered card waits under `policy`, before anything blocks it.
-fn card_wait(view: &DeliveryView, card: &DeliveryCard) -> DeliveryWait {
+/// Why undelivered work waits under `policy`, before anything blocks it; `verified` when
+/// Integration has nothing left to check on it. A change set waits as an unverified card does.
+fn timing_wait(view: &DeliveryView, verified: bool) -> DeliveryWait {
     match view.policy {
         DeliveryPolicy::Manual => DeliveryWait::You,
         DeliveryPolicy::AfterFinalTurn if view.completed => DeliveryWait::Due,
         DeliveryPolicy::AfterFinalTurn => DeliveryWait::FinalTurn,
         DeliveryPolicy::AfterEachCard if !regression_waits(view) => DeliveryWait::Due,
-        DeliveryPolicy::AfterEachRoundIntegration if verified(view, card) => DeliveryWait::Due,
+        DeliveryPolicy::AfterEachRoundIntegration if verified => DeliveryWait::Due,
         DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration => {
             DeliveryWait::RoundIntegration
         }
     }
 }
 
-/// The folder's delivered and undelivered `Done` cards and why the rest waits: a conflict or
-/// refusal of the latest delivery first, else `Due` when any card is, else the timing's reason.
+/// The folder's delivered and undelivered `Done` cards, its undelivered change sets and why
+/// the rest waits: a conflict or refusal of the latest delivery first, then a step waiting for
+/// review, else `Due` when any work is, else the timing's reason.
 #[must_use]
 pub fn delivery_status(view: &DeliveryView) -> DeliveryStatus {
     let (delivered, undelivered): (Vec<&DeliveryCard>, Vec<&DeliveryCard>) =
@@ -216,14 +228,20 @@ pub fn delivery_status(view: &DeliveryView) -> DeliveryStatus {
         }),
         Some(DeliveryOutcome::Delivered { .. }) | None => None,
     };
-    let waits: Vec<DeliveryWait> = undelivered.iter().map(|c| card_wait(view, c)).collect();
+    let review = (view.review_waits.clone()).map(|turn_id| DeliveryWait::Review { turn_id });
+    let changes = (view.undelivered_changes > 0).then(|| timing_wait(view, !view.has_integration));
+    let cards = undelivered
+        .iter()
+        .map(|c| timing_wait(view, verified(view, c)));
+    let waits: Vec<DeliveryWait> = cards.chain(changes).collect();
     let timing = waits
         .iter()
         .find(|w| **w == DeliveryWait::Due)
         .or_else(|| waits.first())
         .cloned();
     DeliveryStatus {
-        waiting: timing.map(|t| blocked.unwrap_or(t)),
+        waiting: timing.map(|t| blocked.or(review).unwrap_or(t)),
+        undelivered_changes: view.undelivered_changes,
         unverified_by_integration: view.has_integration && delivered.iter().any(|c| !c.verified),
         delivered: delivered.into_iter().map(|c| c.id.clone()).collect(),
         undelivered: undelivered.into_iter().map(|c| c.id.clone()).collect(),
@@ -241,6 +259,9 @@ pub enum BringTargetStep {
         files: Vec<String>,
         reopen: Option<Reopen>,
     },
+    /// No step of the session takes cards, so no card was added and nothing is reopened: the
+    /// user settles these files in Git on the session branch, then delivers again.
+    SettleByHand { files: Vec<String> },
 }
 
 /// A completed session reopened for its fix card: it was given one more round, `round`, with
@@ -256,13 +277,15 @@ pub struct Reopen {
 /// (made by the driver) to the Backlog through `apply` and selects it with
 /// [`select_fix_card`]. A completed session with a selection gate is reopened: exactly one
 /// round is added and started, and nothing runs in it before that gate is decided again
-/// (`SessionState::reopened`); the fix card then runs in that round.
+/// (`SessionState::reopened`); the fix card then runs in that round. When no step of the session
+/// `takes_cards`, no agent would take that card: the state is kept as it is (`SettleByHand`).
 pub fn bring_target_in(
     state: SessionState,
     outcome: &MergeOutcome,
     status: SessionStatus,
     card_id: CardId,
     code: String,
+    takes_cards: bool,
 ) -> Result<(SessionState, BringTargetStep), ApplyError> {
     let files = match outcome {
         MergeOutcome::Conflict { files } => files.clone(),
@@ -270,6 +293,9 @@ pub fn bring_target_in(
             return Ok((state, BringTargetStep::DeliverAgain));
         }
     };
+    if !takes_cards {
+        return Ok((state, BringTargetStep::SettleByHand { files }));
+    }
     let card = EngineCard {
         id: card_id.clone(),
         code,
@@ -521,6 +547,8 @@ mod tests {
             last_outcome: None,
             has_integration: true,
             completed: false,
+            undelivered_changes: 0,
+            review_waits: None,
         }
     }
 
@@ -667,6 +695,192 @@ mod tests {
         );
     }
 
+    /// Only change sets of steps without a card wait, in a folder of a flow with or without
+    /// an Integration step.
+    fn changes(policy: DeliveryPolicy, has_integration: bool, completed: bool) -> DeliveryView {
+        DeliveryView {
+            undelivered_changes: 1,
+            has_integration,
+            completed,
+            ..view(policy, Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_change_set_is_delivered_by_the_timing_as_a_card_is() {
+        use DeliveryDecision::{Deliver, Wait};
+        use DeliveryPolicy::{AfterEachCard, AfterEachRoundIntegration, AfterFinalTurn, Manual};
+        use DeliveryTrigger::{CardMerged, RoundIntegrated, SessionCompleted, TimingChanged};
+        let (clean, dirty) = (
+            RoundIntegrated { clean: true },
+            RoundIntegrated { clean: false },
+        );
+        let merged = CardMerged { regression: false };
+        for (policy, trigger, integration, completed, want) in [
+            (AfterEachCard, clean, false, false, Deliver),
+            (AfterEachCard, dirty, true, false, Wait),
+            (AfterEachRoundIntegration, clean, true, false, Deliver),
+            (AfterEachRoundIntegration, dirty, true, false, Wait),
+            (AfterEachRoundIntegration, merged, false, false, Wait),
+            (AfterFinalTurn, clean, false, false, Wait),
+            (AfterFinalTurn, SessionCompleted, false, true, Deliver),
+            (Manual, clean, false, false, Wait),
+            (Manual, SessionCompleted, false, true, Wait),
+            (Manual, TimingChanged, false, true, Wait),
+            // A changed timing delivers what is due under the new one.
+            (AfterEachCard, TimingChanged, true, false, Deliver),
+            (
+                AfterEachRoundIntegration,
+                TimingChanged,
+                false,
+                false,
+                Deliver,
+            ),
+            (AfterEachRoundIntegration, TimingChanged, true, false, Wait),
+            (AfterFinalTurn, TimingChanged, false, false, Wait),
+            (AfterFinalTurn, TimingChanged, false, true, Deliver),
+        ] {
+            let v = changes(policy, integration, completed);
+            assert_eq!(
+                decide_delivery(&v, trigger),
+                want,
+                "{policy:?} on {trigger:?}"
+            );
+        }
+        // Nothing waits: nothing is delivered.
+        let none = view(AfterEachRoundIntegration, Vec::new());
+        assert_eq!(decide_delivery(&none, clean), Wait);
+    }
+
+    #[test]
+    fn a_step_waiting_for_review_holds_every_delivery_after_a_conflict_or_refusal() {
+        use DeliveryPolicy::{AfterEachCard, AfterEachRoundIntegration, AfterFinalTurn, Manual};
+        use DeliveryTrigger::{CardMerged, RoundIntegrated, SessionCompleted, TimingChanged};
+        let turn_id = TurnId::new("trn_build");
+        let review = Some(DeliveryWait::Review {
+            turn_id: turn_id.clone(),
+        });
+        let triggers = [
+            CardMerged { regression: false },
+            RoundIntegrated { clean: true },
+            SessionCompleted,
+            TimingChanged,
+        ];
+        for policy in [
+            AfterEachCard,
+            AfterEachRoundIntegration,
+            AfterFinalTurn,
+            Manual,
+        ] {
+            let mut v = changes(policy, false, true);
+            v.cards = vec![c("a", false, false, true)];
+            v.review_waits = Some(turn_id.clone());
+            for trigger in triggers {
+                let got = decide_delivery(&v, trigger);
+                assert_eq!(got, DeliveryDecision::Wait, "{policy:?} on {trigger:?}");
+            }
+            assert_eq!(delivery_status(&v).waiting, review, "{policy:?}");
+        }
+        let files = vec!["x.rs".to_owned()];
+        let mut v = changes(AfterEachCard, false, false);
+        v.review_waits = Some(turn_id);
+        for (last, want) in [
+            (
+                DeliveryOutcome::Conflict {
+                    files: files.clone(),
+                },
+                DeliveryWait::Conflict {
+                    files: files.clone(),
+                },
+            ),
+            (
+                DeliveryOutcome::Refused {
+                    reason: "dirty".to_owned(),
+                    files: Some(files.clone()),
+                },
+                DeliveryWait::Refused {
+                    reason: "dirty".to_owned(),
+                    files: files.clone(),
+                },
+            ),
+        ] {
+            v.last_outcome = Some(last);
+            assert_eq!(delivery_status(&v).waiting, Some(want));
+        }
+    }
+
+    #[test]
+    fn status_counts_change_sets_and_says_why_they_wait_when_no_card_does() {
+        use DeliveryPolicy::{AfterEachCard, AfterEachRoundIntegration, AfterFinalTurn, Manual};
+        for (policy, integration, completed, want) in [
+            (AfterEachCard, true, false, DeliveryWait::Due),
+            (AfterEachRoundIntegration, false, false, DeliveryWait::Due),
+            (
+                AfterEachRoundIntegration,
+                true,
+                false,
+                DeliveryWait::RoundIntegration,
+            ),
+            (AfterFinalTurn, false, false, DeliveryWait::FinalTurn),
+            (AfterFinalTurn, false, true, DeliveryWait::Due),
+            (Manual, false, false, DeliveryWait::You),
+        ] {
+            let mut v = changes(policy, integration, completed);
+            v.cards = vec![c("a", true, false, true)];
+            let status = delivery_status(&v);
+            assert_eq!(status.waiting, Some(want), "{policy:?}");
+            assert_eq!(status.undelivered_changes, 1);
+            assert!(status.undelivered.is_empty());
+        }
+        let status = delivery_status(&view(Manual, vec![c("a", true, false, true)]));
+        assert_eq!((status.undelivered_changes, status.waiting), (0, None));
+    }
+
+    #[test]
+    fn with_no_step_taking_cards_a_conflict_is_settled_by_hand() -> Res<()> {
+        let plan = vec![turn(
+            "plan",
+            1,
+            json!({ "gate": { "kind": "select_items" } }),
+        )?];
+        let s = run(
+            sess(plan, &[])?,
+            &[opened("g1", "plan", GateKind::SelectItems)?],
+        )?;
+        let files = vec!["x.rs".to_owned()];
+        let conflict = MergeOutcome::Conflict {
+            files: files.clone(),
+        };
+        for (outcome, status, want) in [
+            (
+                &conflict,
+                SessionStatus::Completed,
+                BringTargetStep::SettleByHand {
+                    files: files.clone(),
+                },
+            ),
+            (
+                &conflict,
+                SessionStatus::Running,
+                BringTargetStep::SettleByHand {
+                    files: files.clone(),
+                },
+            ),
+            (
+                &MergeOutcome::NothingToMerge,
+                SessionStatus::Completed,
+                BringTargetStep::DeliverAgain,
+            ),
+        ] {
+            let fix = (CardId::new("crd_fix"), "FIX-1".to_owned());
+            let (next, step) = bring_target_in(s.clone(), outcome, status, fix.0, fix.1, false)
+                .map_err(|e| format!("{e:?}"))?;
+            // No card is added, no round is started, the session is left as it was.
+            assert_eq!((next, step), (s.clone(), want), "{status:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn bringing_the_target_in_adds_a_selected_fix_card_and_reopens_selection() -> Res<()> {
         let plan = vec![turn(
@@ -685,6 +899,7 @@ mod tests {
             SessionStatus::Completed,
             CardId::new("crd_fix"),
             "FIX-1".to_owned(),
+            true,
         )
         .map_err(|e| format!("{e:?}"))?;
         assert_eq!((same, step), (s.clone(), BringTargetStep::DeliverAgain));
@@ -708,6 +923,7 @@ mod tests {
                 status,
                 CardId::new("crd_fix"),
                 "FIX-1".to_owned(),
+                true,
             )
             .map_err(|e| format!("{e:?}"))?;
             let card = next.cards.last().ok_or("no card")?;
@@ -769,6 +985,7 @@ mod tests {
             SessionStatus::Completed,
             fix.clone(),
             "FIX-1".to_owned(),
+            true,
         )
         .map_err(|e| format!("{e:?}"))?;
         assert_eq!((s.round, s.max_rounds.get()), (2, 2));
@@ -1003,6 +1220,7 @@ mod tests {
             SessionStatus::Completed,
             CardId::new("crd_fix2"),
             "FIX-2".to_owned(),
+            true,
         )
         .map_err(|e| format!("{e:?}"))?;
         let BringTargetStep::FixConflicts {
@@ -1044,6 +1262,7 @@ mod tests {
             SessionStatus::Running,
             fix.clone(),
             "FIX-1".to_owned(),
+            true,
         )
         .map_err(|e| format!("{e:?}"))?;
         let added = EngineCard {

@@ -322,8 +322,10 @@ mod tests {
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),
+            given: None,
             node_kinds: BTreeMap::new(),
             key_scope,
+            session_flow: None,
         }
     }
 

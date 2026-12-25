@@ -29,6 +29,9 @@ pub mod card_comments_routes;
 pub(crate) mod card_git;
 pub mod card_reviews_routes;
 pub mod catalog_routes;
+pub(crate) mod change_sets;
+pub mod change_sets_db;
+pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
 pub mod code_executor;
@@ -59,12 +62,15 @@ pub mod error;
 pub mod estimate_routes;
 pub mod event_store;
 pub mod flow_configs;
+pub mod flow_tree_routes;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod gates_routes;
 pub mod git_identity_cache;
 pub mod git_identity_routes;
 pub mod git_init_routes;
+pub mod handovers_db;
+pub mod handovers_routes;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
@@ -112,6 +118,7 @@ pub mod security;
 pub mod session_driver;
 pub mod session_estimates;
 pub mod session_export;
+pub mod session_pipeline_routes;
 pub mod session_storage;
 pub mod session_summary_routes;
 pub mod session_ws_routes;
@@ -120,8 +127,11 @@ pub mod sessions_routes;
 pub mod settings;
 pub mod settings_portable;
 pub mod settings_routes;
+pub mod step_comments_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
+pub mod subflow_driver;
+pub mod subflow_routes;
 pub mod test_results_db;
 pub mod timeline_routes;
 pub mod tool_service;
@@ -235,6 +245,8 @@ pub struct RunningDaemon {
     preview_reaper_stop: CancellationToken,
     /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
     attention_task: JoinHandle<()>,
+    /// Starts the child sessions of flow steps; the run manager holds it only weakly.
+    _subflows: Arc<subflow_driver::SubFlowDriver>,
     db_lock: StateDbLock,
 }
 
@@ -609,6 +621,12 @@ async fn start_daemon_inner(
         responder
     })));
 
+    // A session's flow steps start their child sessions through the daemon.
+    let subflows = Arc::new(subflow_driver::SubFlowDriver {
+        state: state.clone(),
+    });
+    let _ = (state.run_manager.subflows).set(Arc::downgrade(&subflows));
+
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
     recovery::auto_resume_at_boot(&state).await;
@@ -704,6 +722,7 @@ async fn start_daemon_inner(
         preview_reaper_task,
         preview_reaper_stop,
         attention_task,
+        _subflows: subflows,
         db_lock,
     })
 }
