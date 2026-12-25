@@ -4989,6 +4989,11 @@ export type InvocationDetailResponse = {
 	output_tokens: number,
 	cost_usd?: number | null,
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, from the usage record (see
+	 *  [`crate::InvocationRecord::reported_tokens`]).
+	 */
+	reported_tokens?: ReportedTokens | null,
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],

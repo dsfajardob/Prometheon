@@ -37,7 +37,7 @@ use crate::{
 pub const RUN_TEXT_TABLES: &str = "invocations tool_calls events agent_messages artifacts \
     node_runs runs sessions session_gates session_checkpoints review_comments builder_messages \
     builder_drafts builder_chats sub_runs run_processes chat_messages user_questions trial_runs \
-    cut_runs assets session_rounds dashboard_points unpinned_kpis";
+    cut_runs assets session_rounds dashboard_points unpinned_kpis usage_records";
 const BATCH: u64 = 200;
 /// The ending of the file a masked file is written to before it is renamed over it.
 const TMP_SUFFIX: &str = ".masked.tmp";
