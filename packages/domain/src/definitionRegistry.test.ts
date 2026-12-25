@@ -609,4 +609,36 @@ describe('definitionRegistry agent config import/export round-trip', () => {
       'request_cards_step',
     ]);
   });
+
+  it('ships the seven studio agents as asset workers, data and code agents with no secret, key or address', () => {
+    // [agent id, output kind, ways, output path, Library tools, data fields]
+    const rows: readonly (readonly [string, string, readonly string[] | null, string | null, readonly string[], readonly string[]])[] = [
+      ['agt_studio_template_maker', 'asset', ['template'], 'assets/{way}', [], []],
+      ['agt_studio_code_maker', 'asset', ['code'], 'assets/{way}', [], []],
+      ['agt_studio_picture_maker', 'asset', ['picture'], 'assets/{way}', [], []],
+      ['agt_studio_model_maker', 'asset', ['tool'], 'assets/{agent}', ['blender-mcp'], []],
+      ['agt_studio_sprite_maker', 'asset', ['tool'], 'assets/{agent}', ['aseprite-mcp'], []],
+      ['agt_studio_marketer', 'data', null, null, [], ['tagline', 'features']],
+      ['agt_studio_copywriter', 'code', null, null, [], []],
+    ];
+    const listed = new Set(defaultDefinitionRegistry.listAgents().map((a) => a.id));
+    for (const [id, kind, ways, outputPath, libraryTools, fields] of rows) {
+      const entry = BUNDLED_AGENT_DEFINITION_FILES.find((f) => f.fileName === `agents/${id}.json`);
+      expect(entry, id).toBeDefined();
+      if (entry === undefined) continue;
+      expect(findSecretPatternMatches(entry.rawJson), id).toEqual([]);
+      expect(entry.rawJson, id).not.toMatch(/:\/\/|env_names|token|api[_-]?key/i);
+      const parsed = parseAndValidateAgentConfigJson(entry.rawJson, 1);
+      expect(parsed.ok ? [] : parsed.errors, id).toEqual([]);
+      if (!parsed.ok) continue;
+      const { config } = parsed;
+      expect(config.output_contract.kind, id).toBe(kind);
+      expect(config.asset_worker?.ways ?? null, id).toEqual(ways);
+      expect(config.asset_worker?.output_path ?? null, id).toBe(outputPath);
+      expect(config.tools.library_item_ids, id).toEqual(libraryTools);
+      const declared = config.output_contract.kind === 'data' ? (config.output_contract.fields ?? []) : [];
+      expect(declared.map((f) => f.name), id).toEqual(fields);
+      expect(listed.has(config.agent_id), id).toBe(true);
+    }
+  });
 });
