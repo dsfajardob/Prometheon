@@ -16,7 +16,9 @@ use super::rounds::round_plan;
 use crate::{
     disabled_effects::{is_disabled, predict_disabled_node_effects},
     fallback::LimitHold,
-    flow_validation::{ValidationContext, validate_flow_diagnostics},
+    flow_validation::{
+        REVIEWER_MODEL_LACKS_VISION_CODE, ValidationContext, validate_flow_diagnostics,
+    },
     local_models::{LOCAL_MODEL_PREFIX, find_agents_blocked_by_local_server},
 };
 
@@ -339,7 +341,8 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
         .collect();
     let mut checks = Vec::new();
 
-    for d in validate_flow_diagnostics(f.graph, f.validation).errors {
+    let diagnostics = validate_flow_diagnostics(f.graph, f.validation);
+    for d in diagnostics.errors {
         if in_skipped(d.turn_id.as_ref())
             || d.node_id
                 .as_ref()
@@ -348,6 +351,27 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             continue;
         }
         checks.push(check(&d.code, Fail, d.message, d.node_id, d.turn_id, None));
+    }
+    for d in diagnostics
+        .warnings
+        .into_iter()
+        .filter(|d| d.code == REVIEWER_MODEL_LACKS_VISION_CODE)
+    {
+        if in_skipped(d.turn_id.as_ref())
+            || d.node_id
+                .as_ref()
+                .is_some_and(|n| skipped_nodes.contains(n))
+        {
+            continue;
+        }
+        checks.push(check(
+            &d.code,
+            Warn,
+            d.message,
+            d.node_id,
+            d.turn_id,
+            Some("Choose a model with vision support or continue without visual review."),
+        ));
     }
 
     for effect in predict_disabled_node_effects(f.graph, f.validation.disabled_nodes) {
@@ -1039,6 +1063,100 @@ mod tests {
                 assert!(!text.contains("paid"), "{text}");
             }
             assert_eq!(got.can_launch, once.can_launch, "{repeat:?}");
+        }
+    }
+
+    #[test]
+    fn preflight_forwards_active_vision_warnings_and_honours_model_overrides() {
+        let mut asset_flow = flow();
+        asset_flow.turns[0].output_kind = Some(flow_contracts::OutputKind::Asset);
+        asset_flow.agents[0].output_kind = Some(flow_contracts::OutputKind::Asset);
+        let h1: HarnessDescriptor = serde_json::from_value(json!({
+            "harness_id": "h1", "harness_class": "X", "display_name": "h1", "binary_name": "h1",
+            "capabilities": {}, "commands": [],
+            "models": [
+                {"id": "blind-m", "label": "blind-m", "efforts": [], "supports_vision": false},
+                {"id": "vision-m", "label": "vision-m", "efforts": [], "supports_vision": true},
+                {"id": "unset-m", "label": "unset-m", "efforts": []}
+            ]
+        }))
+        .unwrap();
+        let harnesses = BTreeMap::from([(h1.harness_id.clone(), h1)]);
+        let installed = BTreeSet::from([HarnessId::new("h1")]);
+        type Row<'a> = (
+            &'a str,
+            Option<&'a str>,
+            &'a [&'a str],
+            &'a [&'a str],
+            Option<&'a str>,
+        );
+        let cases: [Row<'_>; 6] = [
+            ("blind-m", None, &[], &[], Some("blind-m")),
+            ("vision-m", Some("blind-m"), &[], &[], Some("blind-m")),
+            ("blind-m", Some("vision-m"), &[], &[], None),
+            ("blind-m", Some("unset-m"), &[], &[], None),
+            ("blind-m", None, &["s2"], &[], None),
+            ("blind-m", None, &[], &["a2"], None),
+        ];
+        for (base_m, ov_m, skipped, disabled, expected_m) in cases {
+            let agents: BTreeMap<_, _> = [
+                profile("agt_a", "h1", "vision-m", false),
+                profile("agt_b", "h1", base_m, false),
+            ]
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+            let mut graph = default_flow_engine()
+                .compile_config_to_graph(&asset_flow)
+                .unwrap();
+            if let Some(m) = ov_m {
+                let node = graph
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id.as_str() == "a2")
+                    .unwrap();
+                node.ui_meta
+                    .get_or_insert_with(Default::default)
+                    .override_patch = Some(AgentOverride {
+                    model: Some(m.to_owned()),
+                    ..AgentOverride::default()
+                });
+            }
+            let disabled_set: BTreeSet<_> = disabled.iter().map(|n| NodeId::from(*n)).collect();
+            let skipped_vec: Vec<_> = skipped.iter().map(|s| StepId::from(*s)).collect();
+            let ctx = ValidationContext {
+                agents: &agents,
+                harnesses: &harnesses,
+                installed_harnesses: &installed,
+                disabled_nodes: &disabled_set,
+            };
+            let report = evaluate_session_preflight(&PreflightFacts {
+                graph: &graph,
+                validation: &ctx,
+                skipped_step_ids: &skipped_vec,
+                yolo_enabled: false,
+                limit_holds: &[],
+                local_server: &LocalServerProbe::NotConfigured,
+                now_utc_ms: 0,
+                repeat: None,
+            });
+            let warns: Vec<_> = report
+                .checks
+                .iter()
+                .filter(|c| c.id.starts_with(REVIEWER_MODEL_LACKS_VISION_CODE))
+                .collect();
+            match expected_m {
+                Some(m) => assert!(
+                    report.can_launch
+                        && warns.len() == 1
+                        && warns[0].id == "reviewer_model_lacks_vision:a2"
+                        && warns[0].status == FolderPreflightStatus::Warn
+                        && warns[0].summary.contains(m)
+                        && warns[0].remediation.is_some(),
+                    "{warns:?}"
+                ),
+                None => assert!(warns.is_empty(), "{warns:?}"),
+            }
         }
     }
 }
