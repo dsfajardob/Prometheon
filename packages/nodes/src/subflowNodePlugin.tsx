@@ -1,6 +1,9 @@
-import type { ReactElement } from 'react';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
-import type { FlowNode, NodeCardProps, NodeId, NodeKind, NodePlugin, NodePosition, PortSchema } from '@prometheon/contracts';
+import { createContext, useContext } from 'react';
+import type { Context, ReactElement } from 'react';
+import { createDefaultPortsForKind, previewSubflowInput } from '@prometheon/contracts';
+import type {
+  DataFieldDef, FlowContextSnapshot, FlowGraph, FlowId, FlowNode, NodeCardProps, NodeId, NodeKind, NodePlugin, NodePosition, PortSchema,
+} from '@prometheon/contracts';
 import { Badge } from '@prometheon/ui';
 import { Workflow } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
@@ -9,6 +12,17 @@ import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCard
 
 const SUBFLOW_ACCENT_CLASS: string = 'border-primary/40 bg-primary/10 text-primary';
 const SUBFLOW_ICON: ReactElement = <Workflow className="size-3.5" aria-hidden="true" />;
+
+/** What the flow editor knows about the flow steps of the flow it shows; without it a card shows neither. */
+export interface SubflowCardInfo {
+  readonly graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>;
+  /** What the nodes returned in the last run; null while nothing ran. */
+  readonly snapshot: FlowContextSnapshot | null;
+  /** What each flow a step runs takes, by flow id, once read. */
+  readonly takes: ReadonlyMap<FlowId, readonly DataFieldDef[]>;
+}
+
+export const SubflowCardContext: Context<SubflowCardInfo | null> = createContext<SubflowCardInfo | null>(null);
 
 /** "latest" for a flow step that runs its flow as it is when the session starts, else "vN". */
 function subflowVersionLabel(pinnedVersion: number | null | undefined): string {
@@ -19,6 +33,7 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot } = props;
   const ports = subflowNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
+  const info = useContext(SubflowCardContext);
   const title = node.label.trim().length > 0 ? node.label : 'Flow';
   const shell = {
     node, nodeId: node.id, title, kindLabel: 'Flow', kindBadgeTone: 'info', accentClass: SUBFLOW_ACCENT_CLASS, icon: SUBFLOW_ICON,
@@ -28,6 +43,12 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
     return <NodeCardShell {...shell}><p className="text-[11px] text-status-error">Mismatched node kind for the flow step.</p></NodeCardShell>;
   }
   const step = node.kind.SubFlow;
+  const handed = new Set((step.given_bindings ?? []).map((given) => given.name));
+  // A pinned step keeps the takes of its version, which the editor does not read.
+  const missing = step.pinned_version == null
+    ? (info?.takes.get(step.flow_id) ?? []).filter((take) => take.required === true && !handed.has(take.name)).map((take) => take.name)
+    : [];
+  const preview = info?.snapshot != null && zoomTier === 'near' ? previewSubflowInput(info.graph, node.id, info.snapshot, isNodeCardDisabled).trim() : '';
   const outputStyle = getOutputKindBadgeStyle(step.output_kind);
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const outputPill = (
@@ -53,7 +74,17 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
             {`Step: ${turnId}`}
           </Badge>
         ) : null}
+        {missing.length > 0 ? (
+          <Badge tone="warning" testId={`subflow-node-missing-given-${node.id}`} title="Its flow needs these values: hand them in the step's inspector." className="px-1.5 py-0 text-[11px]">
+            {`Needs ${missing.join(', ')}`}
+          </Badge>
+        ) : null}
       </div>
+      {preview.length > 0 ? (
+        <p data-testid={`subflow-node-input-preview-${node.id}`} title={preview} className="line-clamp-3 pt-1 font-mono text-[11px] leading-4 whitespace-pre-wrap text-muted-foreground">
+          {preview}
+        </p>
+      ) : null}
       {step.flow_id.trim().length === 0 ? (
         <p data-testid={`subflow-node-no-flow-${node.id}`} className="pt-1 text-status-warning">Choose a flow to run</p>
       ) : null}
