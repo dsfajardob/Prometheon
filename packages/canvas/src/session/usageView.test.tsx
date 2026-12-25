@@ -1,0 +1,68 @@
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { InvocationRecord, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { InvocationKpis, invocationTokens } from './TurnView';
+import { UsageView } from './UsageView';
+
+afterEach(cleanup);
+
+const totals = (key: string | null, over: Partial<UsageTotals> = {}): UsageTotals => ({
+  key, invocations: 2, tokens: { input_tokens: 1200, output_tokens: 300, cached_tokens: null },
+  input_not_reported: 0, output_not_reported: 0, cached_not_reported: 2, duration_ms: 4000, tool_calls: 3,
+  checked_outputs: 2, valid_outputs: 1, limit_hits: 0, ...over,
+});
+
+const turn = makeTurn({ id: 'trn_1', title: 'Build', agents: [makeExec({ agent_id: 'agt_dev', agent_name: 'Developer' })] });
+const session = makeSession({ id: 'ses_1', turns: [turn], cards: [makeCard({ id: 'crd_1', code: 'C-1', title: 'Pay' })] });
+
+const report: SessionUsageReport = {
+  session_id: 'ses_1',
+  // Nobody reported input: the header must not read 0.
+  totals: totals(null, { tokens: { input_tokens: null, output_tokens: 300, cached_tokens: null }, input_not_reported: 2 }),
+  incomplete_agents: ['agt_dev'],
+  by_agent: [totals('agt_dev', { tokens: { input_tokens: null, output_tokens: 300, cached_tokens: 0 } })],
+  by_harness: [totals('claude')],
+  by_turn: [totals('trn_1')],
+  by_round: [totals('ses_1:2')],
+  top_cards: [totals('crd_1')],
+  consults: [{ asker_agent_id: 'agt_dev', target_agent_id: 'agt_qa', consults: 3, tokens: { input_tokens: 40, output_tokens: null, cached_tokens: null } }],
+  column_durations: [{ column: 'InProgress', duration_ms: 90_000, cards: 1 }],
+  gate_waits: [{ gate_id: 'gat_1', turn_id: 'trn_1', card_id: null, waited_ms: 120_000, open: true }],
+};
+
+describe('Session usage from the SQL report (USAGE-04)', () => {
+  it('shows not-reported counts, the incomplete warning and every breakdown', async () => {
+    render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.resolve(report) }} />);
+    const agents = await screen.findByTestId('usage-by-agent');
+    expect(screen.getByTestId('usage-total-tokens').textContent).toBe('not reported');
+    expect(screen.getByTestId('usage-incomplete-warning').textContent).toContain('Developer');
+    const row = within(agents).getByText('Developer').closest('tr');
+    // Input not reported, cached reported as 0, a share of checked outputs (never a made-up percent).
+    expect([...(row?.querySelectorAll('td') ?? [])].slice(0, 7).map((c) => c.textContent))
+      .toEqual(['Developer', '2', 'not reported', '300', '0', '4 s', '1 of 2']);
+    const texts: [string, string][] = [
+      ['usage-by-cli', 'claude'], ['usage-by-turn', 'Build'], ['usage-by-round', 'Round 2'], ['usage-top-cards', 'C-1 Pay'],
+      ['usage-consults', 'agt_qa'], ['usage-columns', 'In progress'], ['usage-gate-waits', 'Waiting'],
+    ];
+    for (const [id, text] of texts) expect(screen.getByTestId(id).textContent).toContain(text);
+    expect(screen.getByTestId('usage-consults').textContent).toContain('not reported');
+  });
+
+  it('shows no SQL tables until the report is read', async () => {
+    render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />);
+    await waitFor(() => { expect(screen.getByTestId('session-view-usage')).toBeTruthy(); });
+    expect(screen.queryByTestId('usage-by-agent')).toBeNull();
+  });
+
+  it('a turn row shows a custom agent\'s KPIs and never a 0 for counts not reported', () => {
+    render(<InvocationKpis kpis={[{ label: 'Coverage', value: 87, unit: '%' }, { label: 'Files', value: 4, unit: null }]} />);
+    expect(screen.getByTestId('turn-invocation-kpis').textContent).toBe('Coverage 87 %Files 4');
+    const inv = (over: Partial<InvocationRecord>): InvocationRecord => ({
+      id: 'inv_1', run_id: 'run_1', node_id: 'n', agent_id: 'agt_dev', iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 0, duration_ms: 1000, input_tokens: 0, output_tokens: 0, incomplete_metrics: true, ...over,
+    });
+    expect([invocationTokens(inv({})), invocationTokens(inv({ input_tokens: 1500, incomplete_metrics: false }))])
+      .toEqual(['not reported', '1.5k tok']);
+  });
+});

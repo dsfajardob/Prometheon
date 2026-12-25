@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
+  CustomAgentKpi,
   AgentProfile,
   FlowTurnDef,
   FlowSubFlowBindingDef,
@@ -23,6 +24,8 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
+  NOT_REPORTED,
+  reportedTotal,
   specCheckWaits,
   parseStructuredCardsPayload,
   runningInvocationOf,
@@ -1061,8 +1064,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         ) : (
           <ul>
             {turn.agents.map((exec) => {
-              const totalTok =
-                exec.tokens.input_tokens + exec.tokens.output_tokens;
+              // What the CLI reported, when it was kept: a count it never reported reads so.
+              const reported = exec.reported_tokens;
+              const totalTok = reported == null
+                ? exec.tokens.input_tokens + exec.tokens.output_tokens
+                : reportedTotal(reported);
               return (
                 <li
                   key={`${exec.agent_name}-${exec.model_label}`}
@@ -1089,7 +1095,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                           : '—'}
                       </span>
                       {/* A model run never totals 0: none were reported, which is never shown as 0. */}
-                      <span>{totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
+                      <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
                     </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}
@@ -1122,7 +1128,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   </span>
                   <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
-                    <span>{`${formatTokensCompact(inv.input_tokens + inv.output_tokens)} tok`}</span>
+                    <InvocationKpis kpis={inv.custom_kpis ?? []} />
+                    <span>{invocationTokens(inv)}</span>
                     <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : asked ? 'Asked a question' : 'Failed'}</span>
                   </span>
                 </button>
@@ -1250,6 +1257,27 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** An invocation's tokens as its record holds them: none counted on an incomplete record were not reported. */
+export function invocationTokens(inv: InvocationRecord): string {
+  const total = inv.input_tokens + inv.output_tokens;
+  return total === 0 && inv.incomplete_metrics ? NOT_REPORTED : `${formatTokensCompact(total)} tok`;
+}
+
+/** The figures a custom agent reported for one invocation, as it named them. */
+export function InvocationKpis(props: { readonly kpis: readonly CustomAgentKpi[] }): ReactElement | null {
+  if (props.kpis.length === 0) return null;
+  return (
+    <span data-testid="turn-invocation-kpis" className="flex items-center gap-3">
+      {props.kpis.map((kpi) => (
+        <span key={kpi.label}>
+          <span className="text-muted-foreground">{kpi.label}</span>{' '}
+          <span className="text-foreground">{`${String(kpi.value)}${kpi.unit == null || kpi.unit === '' ? '' : ` ${kpi.unit}`}`}</span>
+        </span>
+      ))}
+    </span>
   );
 }
 

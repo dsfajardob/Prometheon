@@ -89,6 +89,13 @@ interface QuotaPresentation {
   readonly detail: string | undefined;
 }
 
+/** One invocation's own record: its time and tokens, "not reported" when an incomplete record counted none. */
+export function invocationFacts(inv: InvocationRecord): string {
+  const unreported = inv.incomplete_metrics && inv.input_tokens + inv.output_tokens === 0;
+  const tokens = unreported ? 'tokens not reported' : `${inv.input_tokens.toLocaleString('en-US')} in · ${inv.output_tokens.toLocaleString('en-US')} out`;
+  return `This run: ${(inv.duration_ms / 1000).toFixed(1)} s · ${tokens}`;
+}
+
 function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
   switch (tag) {
     case 'Start':
@@ -567,6 +574,11 @@ export function NodeInspectorDrawer(
               testId="inspector-token-chip"
             />
           </div>
+          {invocation != null ? (
+            <p data-testid="inspector-invocation-facts" className="text-xs tabular-nums text-muted-foreground">
+              {invocationFacts(invocation)}
+            </p>
+          ) : null}
 
           {runtime.status === 'Running' && runtime.guardWarning != null ? (
             <p data-testid="inspector-guard-warning" className="text-xs tabular-nums text-status-warning">

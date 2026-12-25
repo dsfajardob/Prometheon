@@ -1,9 +1,14 @@
-import { useContext, useMemo } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { InvocationRecord, Session } from '@prometheon/contracts';
+import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
 import {
+  type AgentUsageRow,
+  type UsageApiClient,
   buildRunPriceLookup,
   computeSessionUsage,
+  createUsageApiClient,
+  formatReported,
+  reportedTotal,
   useAgentRosterStore,
   useNavigationStore,
   useSessionStore,
@@ -18,11 +23,126 @@ import {
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
+import { resolveApiBaseUrl } from '../origin';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
 export interface UsageViewProps {
   readonly session: Session;
+  /** Reads the session's usage report; by default the daemon's, once a session client exists. */
+  readonly usageClient?: UsageApiClient | undefined;
+}
+
+/** The daemon's SQL usage report of the session, read again as the session changes. */
+function useUsageReport(client: UsageApiClient | null, sessionId: string, refreshKey: number): SessionUsageReport | null {
+  const [read, setRead] = useState<{ readonly refreshKey: number; readonly report: SessionUsageReport } | null>(null);
+  useEffect(() => {
+    if (client === null) return undefined;
+    let live = true;
+    client.sessionUsage(sessionId).then((report) => { if (live) setRead({ refreshKey, report }); }, () => undefined);
+    return (): void => { live = false; };
+  }, [client, sessionId, refreshKey]);
+  return read?.report.session_id === sessionId ? read.report : null;
+}
+
+const COLUMN_LABELS: Record<BoardColumn, string> = {
+  Backlog: 'Backlog', InProgress: 'In progress', ToTest: 'To test', HumanReview: 'Your review', Done: 'Done', Blocked: 'Blocked',
+};
+
+const tokensCell = (value: number | null | undefined): string => formatReported(value, formatTokensInteger);
+const cell = 'px-2.5 py-2 text-right';
+const head = 'px-2.5 py-2.5 text-right font-medium';
+
+interface TotalsTableProps {
+  readonly title: string;
+  readonly testId: string;
+  readonly rows: readonly UsageTotals[];
+  readonly label: (key: string | null | undefined) => string;
+  /** The client's priced row of a group, by its label (agents only). */
+  readonly priced?: ((label: string) => AgentUsageRow | undefined) | undefined;
+}
+
+/** One SQL breakdown: a count not reported reads so; a valid-output share is never made up. */
+function TotalsTable(props: TotalsTableProps): ReactElement | null {
+  const { rows, label, priced } = props;
+  if (rows.length === 0) return null;
+  return (
+    <section className="space-y-1" data-testid={props.testId}>
+      <SectionHeading title={props.title} count={rows.length} />
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="text-[11px] text-muted-foreground">
+              <th className="px-3 py-2.5 font-medium">Name</th>
+              <th className={head}>Runs</th>
+              <th className={head}>Input</th>
+              <th className={head}>Output</th>
+              <th className={head}>Cached</th>
+              <th className={head}>Time</th>
+              <th className={head}>Valid outputs</th>
+              <th className={head}>Limit hits</th>
+              {priced === undefined ? null : <><th className={head}>Billed</th><th className={head}>API-equ</th></>}
+            </tr>
+          </thead>
+          <tbody className="tabular-nums text-foreground">
+            {rows.map((row) => {
+              const name = label(row.key);
+              const price = priced?.(name);
+              return (
+                <tr key={row.key ?? ''} className="border-t border-border transition-colors hover:bg-accent/50">
+                  <td className="px-3 py-2 font-medium">{name}</td>
+                  <td className={cell}>{String(row.invocations)}</td>
+                  <td className={cell}>{tokensCell(row.tokens.input_tokens)}</td>
+                  <td className={cell}>{tokensCell(row.tokens.output_tokens)}</td>
+                  <td className={`${cell} text-secondary-foreground`}>{tokensCell(row.tokens.cached_tokens)}</td>
+                  <td className={cell}>{formatDurationCompact(row.duration_ms)}</td>
+                  <td className={cell}>{row.checked_outputs === 0 ? '—' : `${String(row.valid_outputs)} of ${String(row.checked_outputs)}`}</td>
+                  <td className={`${cell} text-muted-foreground`}>{row.limit_hits > 0 ? String(row.limit_hits) : '-'}</td>
+                  {priced === undefined ? null : (
+                    <>
+                      <td className={cell}>{price === undefined ? '—' : formatUsd(price.billedUsd)}</td>
+                      <td className={cell}>{price === undefined ? '—' : price.apiEquivalentUsd === null ? 'No price' : formatUsd(price.apiEquivalentUsd)}</td>
+                    </>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+interface SmallTableProps {
+  readonly title: string;
+  readonly testId: string;
+  readonly headings: readonly string[];
+  readonly rows: readonly (readonly [string, readonly string[]])[];
+}
+
+/** A plain table: a name, then figures. */
+function SmallTable(props: SmallTableProps): ReactElement | null {
+  if (props.rows.length === 0) return null;
+  return (
+    <section className="space-y-1" data-testid={props.testId}>
+      <SectionHeading title={props.title} count={props.rows.length} />
+      <table className="w-full border-collapse text-left text-xs">
+        <thead>
+          <tr className="text-[11px] text-muted-foreground">
+            {props.headings.map((h, i) => <th key={h} className={i === 0 ? 'px-3 py-2.5 font-medium' : head}>{h}</th>)}
+          </tr>
+        </thead>
+        <tbody className="tabular-nums text-foreground">
+          {props.rows.map(([key, cells]) => (
+            <tr key={key} className="border-t border-border">
+              {cells.map((c, i) => <td key={`${key}-${String(i)}`} className={i === 0 ? 'px-3 py-2 font-medium' : cell}>{c}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
 }
 
 export function UsageView(props: UsageViewProps): ReactElement {
@@ -50,9 +170,33 @@ export function UsageView(props: UsageViewProps): ReactElement {
     { input: 0, output: 0, ms: 0, cards: 0 },
   );
   const insideHint = inside.length === 0 ? '' : ` · ${String(inside.length)} inside`;
-  const inputTokens = usage.inputTokens + sum.input;
-  const outputTokens = usage.outputTokens + sum.output;
-  const totalTokens = inputTokens + outputTokens;
+  const storeClient = client;
+  const usageClient = useMemo(
+    () => props.usageClient ?? (storeClient == null ? null : createUsageApiClient(resolveApiBaseUrl())),
+    [props.usageClient, storeClient],
+  );
+  const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
+  // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
+  const reported = report?.totals.tokens;
+  const inputTokens = (reported === undefined ? usage.inputTokens : reported.input_tokens ?? null);
+  const outputTokens = (reported === undefined ? usage.outputTokens : reported.output_tokens ?? null);
+  const cachedTokens = reported === undefined ? usage.cachedTokens : reported.cached_tokens ?? null;
+  const ownTotal = reported === undefined ? usage.inputTokens + usage.outputTokens : reportedTotal(reported);
+  const addInside = (n: number | null, more: number): number | null => (n === null ? null : n + more);
+  const totalTokens = addInside(ownTotal, sum.input + sum.output);
+  const compact = (n: number | null): string => formatReported(n, formatTokensCompact);
+  const agentName = (id: string | null | undefined): string =>
+    id == null ? 'None' : (session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === id)?.agent_name ?? agents.find((a) => a.id === id)?.name ?? id);
+  const harnessName = (id: string | null | undefined): string =>
+    id == null ? 'None' : (harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id);
+  const turnName = (id: string | null | undefined): string =>
+    id == null ? 'Not in a turn' : (session.turns.find((t) => t.id === id)?.title ?? id);
+  const roundName = (key: string | null | undefined): string => (key == null ? 'No round' : `Round ${key.slice(key.lastIndexOf(':') + 1)}`);
+  const cardName = (id: string | null | undefined): string => {
+    const card = session.cards.find((c) => c.id === id);
+    return card === undefined ? (id ?? 'No card') : `${card.code} ${card.title}`;
+  };
+  const incompleteNames = [...new Set([...usage.incompleteAgentNames, ...(report?.incomplete_agents ?? []).map(agentName)])];
 
   return (
     <div
@@ -79,8 +223,8 @@ export function UsageView(props: UsageViewProps): ReactElement {
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile
             label="Tokens"
-            value={formatTokensCompact(totalTokens)}
-            hint={`${formatTokensCompact(inputTokens)} in · ${formatTokensCompact(outputTokens)} out · ${formatTokensCompact(usage.cachedTokens)} from cache${insideHint}`}
+            value={compact(totalTokens)}
+            hint={`${compact(addInside(inputTokens, sum.input))} in · ${compact(addInside(outputTokens, sum.output))} out · ${compact(cachedTokens)} from cache${insideHint}`}
             valueTestId="usage-total-tokens"
           />
           <StatTile
@@ -117,7 +261,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
         </div>
       </section>
 
-      {usage.incompleteAgentNames.length > 0 ? (
+      {incompleteNames.length > 0 ? (
         <div
           data-testid="usage-incomplete-warning"
           className="space-y-1 pt-1 text-xs"
@@ -126,7 +270,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
             This agent does not report all of its metrics. The totals shown may be incomplete.
           </p>
           <p className="text-muted-foreground">
-            {usage.incompleteAgentNames.join(', ')}
+            {incompleteNames.join(', ')}
           </p>
         </div>
       ) : null}
@@ -173,7 +317,38 @@ export function UsageView(props: UsageViewProps): ReactElement {
         </section>
       ) : null}
 
-      {/* Agents table */}
+      {report !== null ? (
+        <>
+          {report.by_agent.length === 0 ? (
+            <p className="text-[13px] text-muted-foreground">No agent usage recorded in this session yet.</p>
+          ) : null}
+          <TotalsTable
+            title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName}
+            priced={(name) => usage.agents.find((a) => a.agentName === name)}
+          />
+          <TotalsTable title="CLIs" testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
+          <TotalsTable title="Turns" testId="usage-by-turn" rows={report.by_turn} label={turnName} />
+          <TotalsTable title="Rounds" testId="usage-by-round" rows={report.by_round} label={roundName} />
+          <TotalsTable title="Cards that used the most" testId="usage-top-cards" rows={report.top_cards} label={cardName} />
+          <SmallTable
+            title="Who asked whom" testId="usage-consults" headings={['Asked by', 'Asked', 'Times', 'Input', 'Output']}
+            rows={report.consults.map((c) => [`${c.asker_agent_id}-${c.target_agent_id}`, [
+              agentName(c.asker_agent_id), agentName(c.target_agent_id), String(c.consults),
+              tokensCell(c.tokens.input_tokens), tokensCell(c.tokens.output_tokens),
+            ]] as const)}
+          />
+          <SmallTable
+            title="Time in each column" testId="usage-columns" headings={['Column', 'Time', 'Cards']}
+            rows={report.column_durations.map((c) => [c.column, [COLUMN_LABELS[c.column], formatDurationCompact(c.duration_ms), String(c.cards)]] as const)}
+          />
+          <SmallTable
+            title="Waiting for you" testId="usage-gate-waits" headings={['Decision', 'Waited', 'State']}
+            rows={report.gate_waits.map((g) => [g.gate_id, [
+              g.card_id == null ? turnName(g.turn_id) : cardName(g.card_id), formatDurationCompact(g.waited_ms), g.open ? 'Waiting' : 'Decided',
+            ]] as const)}
+          />
+        </>
+      ) : (
       <section className="space-y-1">
         <SectionHeading title="Agents" count={usage.agents.length} />
         <div className="overflow-x-auto">
@@ -276,6 +451,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
           </table>
         </div>
       </section>
+      )}
     </div>
   );
 }
