@@ -39,6 +39,7 @@ pub mod flow_context;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
+pub mod flow_tree_bundle;
 pub mod flow_validation;
 pub mod folder_rules;
 pub mod git_identity;
@@ -160,6 +161,10 @@ pub use flow_overview::build_flow_overview;
 pub use flow_portability::{
     collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
     quarantine_imported_flow, quarantine_imported_graph,
+};
+pub use flow_tree_bundle::{
+    BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,
+    plan_bundled_flow_import,
 };
 pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
 pub use folder_rules::{

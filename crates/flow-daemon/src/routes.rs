@@ -865,7 +865,27 @@ async fn get_flow_overview(
     let Some(graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
-    Ok(Json(flow_engine::build_flow_overview(&graph)))
+    // What the flow each flow step runs takes and returns, at the version it is pinned to.
+    let mut interfaces = BTreeMap::new();
+    for node in &graph.nodes {
+        if let flow_contracts::NodeKind::SubFlow {
+            flow_id,
+            pinned_version,
+            ..
+        } = &node.kind
+        {
+            let at = (flow_id.clone(), *pinned_version);
+            let flow = crate::flow_configs::load_flow_at(&state.db, &state.data_dir, &at).await?;
+            interfaces.insert(at, flow.and_then(|f| f.interface).map(|i| *i));
+        }
+    }
+    let interface_of = |id: &FlowId, at: Option<std::num::NonZeroU32>| {
+        interfaces.get(&(id.clone(), at)).cloned().flatten()
+    };
+    Ok(Json(flow_engine::build_flow_overview(
+        &graph,
+        &interface_of,
+    )))
 }
 
 async fn get_flow(
