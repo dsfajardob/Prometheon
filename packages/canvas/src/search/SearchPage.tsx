@@ -125,7 +125,7 @@ export function SearchPage(props: SearchPageProps): ReactElement {
       <section aria-label="Results" className="flex min-h-0 flex-1 flex-col gap-2">
         <SectionHeading title="Results" count={shown === null ? undefined : shown.hits.length} />
         {shown === null ? (
-          <p className="text-[13px] text-muted-foreground">Type a word to search.</p>
+          <p className="text-[13px] text-muted-foreground">{q.trim().length > 0 && error === null ? 'Searching…' : 'Type a word to search.'}</p>
         ) : shown.hits.length === 0 ? (
           <p className="text-[13px] text-muted-foreground" data-testid="search-no-results">Nothing matches these words.</p>
         ) : (
