@@ -2015,6 +2015,18 @@ pub(crate) async fn read_workspace_snapshot_meta(
     out
 }
 
+/// A second connection to the store at `path` holding its write lock (`BEGIN IMMEDIATE`) until
+/// it runs `COMMIT`: a writer outside the pool, for tests of what waits for it.
+#[cfg(test)]
+pub(crate) async fn hold_store_write_lock(
+    path: &Path,
+) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+    use sqlx::ConnectOptions as _;
+    let mut conn = SqliteConnectOptions::new().filename(path).connect().await?;
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await?;
+    Ok(conn)
+}
+
 #[cfg(test)]
 mod tests {
     use flow_contracts::{
