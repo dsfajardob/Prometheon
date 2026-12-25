@@ -801,6 +801,7 @@ mod tests {
             cached_input_tokens: Some(60),
             reasoning_tokens: Some(12),
             cost_usd: Some(0.0042),
+            not_reported: None,
         }));
         assert!(
             finish
@@ -882,6 +883,7 @@ mod tests {
                 cached_input_tokens: Some(60),
                 reasoning_tokens: Some(12),
                 cost_usd: Some(0.0042),
+                not_reported: None,
             }]
         );
     }

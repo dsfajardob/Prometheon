@@ -384,6 +384,7 @@ pub fn collect_types() -> Types {
         .register::<EnvChanges>()
         .register::<StreamSource>()
         .register::<UsageScope>()
+        .register::<crate::harness::UnreportedTokens>()
         .register::<HarnessStreamEvent>()
         .register::<HarnessCommandOutput>()
         .register::<LoginState>()

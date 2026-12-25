@@ -151,6 +151,7 @@ impl RecordFollower {
                 let note = HarnessTelemetryNote {
                     events: sent.events(),
                     partial: None,
+                    times: None,
                 };
                 // Only to the live channel: a line written into the log file beside the CLI's
                 // bytes could split one of its lines.

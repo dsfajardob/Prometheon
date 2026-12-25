@@ -473,6 +473,7 @@ impl Trace {
                 cached_input_tokens,
                 reasoning_tokens,
                 cost_usd,
+                ..
             } = event
             {
                 let entry = InvocationModelUsage {
