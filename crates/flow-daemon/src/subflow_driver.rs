@@ -24,6 +24,7 @@ use flow_contracts::{
     NodeKind, OutputEvidence, OutputKind, PortId, RunId, SUBFLOW_INPUT_MAX_CHARS, Session,
     SessionEvent, SessionFolderBinding, SessionId, SessionStatus, StoredEvent, SubFlowFolderAccess,
     SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus, now_utc_ms, ports,
+    session_runtime::PauseReason,
 };
 use flow_engine::{
     custom_turns::step_last_nodes,
@@ -47,7 +48,7 @@ use crate::{
     round_outputs::load_checked_round_samples,
     routes::AppState,
     session_driver::{git_text, session_folders},
-    sessions_routes::{ChildLaunch, launch_session, wake_driver},
+    sessions_routes::{ChildLaunch, launch_session, pause_with_parent, wake_driver},
     workspace_stores::WorkspaceStore,
 };
 
@@ -97,6 +98,11 @@ impl SubFlowRunner for RunSubFlows {
             }
         };
         if tree::subflow_terminal_action(child.status, None).is_none() {
+            // A pause of the parent that came while the child was started is held from here.
+            if let Some(reason) = parent_pause(&db, &parent_id).await? {
+                let hold = pause_with_parent(&driver.state, &store, &child.id, reason);
+                Box::pin(hold).await;
+            }
             wake_driver(&driver.state, &store, &child.id).await;
         }
         let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
@@ -411,10 +417,18 @@ async fn wait_settled(
 
 /// Whether the parent is pausing or paused for a reason: a pause drains its runs.
 async fn parent_pauses(db: &WorkspaceDb, parent_id: &SessionId) -> ContractResult<bool> {
+    Ok(parent_pause(db, parent_id).await?.is_some())
+}
+
+/// Why the parent is pausing or paused, when it is.
+async fn parent_pause(
+    db: &WorkspaceDb,
+    parent_id: &SessionId,
+) -> ContractResult<Option<PauseReason>> {
     let parent = db.get_session(parent_id, None).await.map_err(said)?;
-    Ok(parent.is_some_and(|p| {
-        matches!(p.status, SessionStatus::Pausing | SessionStatus::Paused)
-            && p.pause_reason.is_some()
+    Ok(parent.and_then(|p| {
+        let paused = matches!(p.status, SessionStatus::Pausing | SessionStatus::Paused);
+        p.pause_reason.filter(|_| paused)
     }))
 }
 

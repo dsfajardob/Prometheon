@@ -3105,6 +3105,28 @@ async fn control_session_moved(
     Ok(moved)
 }
 
+/// The pause of a session's parent reaching `child`, started inside it after the pause spread
+/// (the spread read the sessions inside before `child` was written): held with its parent, so
+/// the parent's resume lifts it.
+pub(crate) async fn pause_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+    reason: PauseReason,
+) {
+    let one = control_one(
+        state,
+        store,
+        child.clone(),
+        SessionControl::Pause,
+        reason,
+        true,
+    );
+    if let Err(err) = Box::pin(one).await {
+        tracing::warn!(session = %child, error = %err.0.detail, "not paused with its parent");
+    }
+}
+
 /// The stop of a session its own driver ended (its flow stopped it, at a gate or a limit, it
 /// completed, or its pass failed), spread as the control route's stop is. Its future is named
 /// `Send` here: the driver that awaits it is started by the wakes this spread makes.

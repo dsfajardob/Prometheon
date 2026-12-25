@@ -967,3 +967,52 @@ async fn deleting_a_top_session_stops_its_whole_tree_first_and_leaves_no_cli() -
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_pause_that_comes_while_the_child_is_started_holds_the_child() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let store = d.state().workspaces.open(&ws).await?;
+    let mut events = store.db().event_store().subscribe();
+    let top = start_session(&d, &project, "flw_top").await?;
+    // The pause comes as soon as the flow step starts, before its child is written.
+    loop {
+        let event = match tokio::time::timeout(Duration::from_secs(60), events.recv()).await? {
+            Ok(event) => event,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if let EventPayload::Run(flow_contracts::RunEvent::NodeStateChanged {
+            node_id,
+            status: flow_contracts::NodeRunStatus::Running,
+            ..
+        }) = &event.payload
+            && node_id.as_str() == "sub"
+        {
+            break;
+        }
+    }
+    assert_eq!(ask(&d, &top, "pause").await?, StatusCode::ACCEPTED);
+    let mut kids = Vec::new();
+    wait_for("the child", async || {
+        kids = started(&log(&d, &ws, &top).await?);
+        Ok(!kids.is_empty())
+    })
+    .await?;
+    let kid = kids.first().ok_or("no child")?.clone();
+    wait_for("the child held with its parent", async || {
+        let child = session(&d, kid.as_str()).await?;
+        let held = matches!(child["status"].as_str(), Some("Pausing" | "Paused"));
+        Ok(held && child["child_of"]["paused_with_parent"] == true)
+    })
+    .await?;
+    // Its agent finishes, the tree pauses, and the parent's resume lifts it.
+    std::fs::remove_file(root.join("hold"))?;
+    wait_status(&d, &top, "Paused").await?;
+    assert_eq!(session(&d, kid.as_str()).await?["status"], "Paused");
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Completed").await?;
+    d.shutdown().await;
+    Ok(())
+}
