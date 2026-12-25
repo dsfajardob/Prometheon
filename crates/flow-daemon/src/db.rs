@@ -3869,4 +3869,95 @@ mod tests {
         assert_eq!(tiles, 1);
         Ok(())
     }
+
+    /// The rows a store at `dev`'s step 53 holds in its own tables, one line each.
+    async fn rows_of_dev(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
+        Ok(sqlx::query_scalar(
+            "SELECT 'session ' || id || ' ' || COALESCE(top_session_id, '-') FROM sessions
+             UNION ALL SELECT 'folder ' || id || ' ' || junit_report_path || ' ' || preview_command
+                 FROM project_linked_folders
+             UNION ALL SELECT 'handover ' || child_session_id || ' ' || deterministic_note
+                 FROM handovers
+             UNION ALL SELECT 'measure ' || session_id || ' ' || top_session_id || ' ' || value
+                 FROM session_measures
+             ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await?)
+    }
+
+    /// EPC-015's steps (54 asset work, 55 asset collection) on a store `dev` left at step 53
+    /// with rows of its own: the store takes the new tables and column, keeps every row, and a
+    /// second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_53_from_dev_takes_the_epic_015_steps_and_keeps_its_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE asset_tries; DROP TABLE picture_requests; DROP TABLE asset_catalog;
+             ALTER TABLE project_linked_folders DROP COLUMN asset_rules_json;
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+                 VALUES ('ses_top', 'Completed', '{}', 1, 2);
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms,
+                 parent_session_id, top_session_id, parent_run_key, parent_attempt, depth)
+                 VALUES ('ses_kid', 'Completed', '{}', 1, 2, 'ses_top', 'ses_top', 'k', 1, 1);
+             INSERT INTO handovers (child_session_id, parent_session_id, top_session_id,
+                 parent_node_id, parent_round, parent_iteration, attempt, flow_id, status,
+                 values_json, deliveries_json, assets_json, deterministic_note, open_items_json,
+                 created_at_utc_ms)
+                 VALUES ('ses_kid', 'ses_top', 'ses_top', 'sub', 1, 1, 1, 'flw_kid', 'Completed',
+                 '{}', '[]', '[]', 'Done.', '[]', 2);
+             INSERT INTO session_measures (session_id, name, value_kind, value, ended_at_utc_ms,
+                 top_session_id) VALUES ('ses_kid', 'tokens', 'number', 12.0, 2, 'ses_top');
+             INSERT INTO project_linked_folders (id, path, label, is_primary_output, access,
+                 description, junit_report_path, preview_command)
+                 VALUES ('fld_app', '/w/app', 'app', 1, 'ReadWrite', '', 'out/junit.xml', 'serve');
+             PRAGMA user_version = 53",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let at_53 = store_shape(ws_db.pool()).await?;
+        let epic_015 = [
+            "asset_tries",
+            "picture_requests",
+            "asset_catalog",
+            "asset_rules_json",
+        ];
+        assert!(
+            at_53
+                .iter()
+                .all(|t| epic_015.iter().all(|n| !t.contains(n))),
+            "{at_53:?}"
+        );
+        let rows = rows_of_dev(ws_db.pool()).await?;
+        assert_eq!(rows.len(), 5);
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        let (asset_rows, rules): (i64, Option<String>) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM asset_tries) + (SELECT COUNT(*) FROM picture_requests)
+                    + (SELECT COUNT(*) FROM asset_catalog),
+                    (SELECT asset_rules_json FROM project_linked_folders WHERE id = 'fld_app')",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((asset_rows, rules), (0, None));
+        // A second pass over the upgraded store changes nothing.
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        Ok(())
+    }
 }
