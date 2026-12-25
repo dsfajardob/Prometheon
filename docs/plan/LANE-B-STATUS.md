@@ -3,7 +3,7 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`..`CALENDAR` on `dev`; `COMPARE` (+ fix `a13dd37e`) and `WALL` (`fb740631`) on `lane-b`; all 25 B5 tasks built; next: the H5 epic gate.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`..`CALENDAR` on `dev`; `COMPARE` (+ fix `a13dd37e`) and `WALL` (`fb740631`) on `lane-b`; all 25 B5 tasks built (WALL and the COMPARE fix ready for Line A review); next: B6 `SEARCH`.
 - **`FTR-PROJECTDASH` done** (on `dev`, workspace step **49**): tiles + session measures, dashboard/CSV/home-strip GETs, Dashboard tab + Home strip. Lines changed wait for EPC-006 CHANGES.
 - **`FTR-CALENDAR` done** (on `dev`): pure `activity_calendar`, calendar GETs, Home heatmap + table. Plan share empty (no stored CLI reading).
 - **`FTR-COMPARE` done** (3/3 + fix): `Session.settings_snapshot` by the run path's own resolution; pure `compare_sessions`; `GET /api/sessions/compare`; Compare page.
