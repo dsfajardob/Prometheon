@@ -36,7 +36,7 @@ use flow_contracts::{
     ConversationMode, CoordinatorCommand, CoordinatorCommandKind as Kind,
     CoordinatorForbiddenAction, CreateSessionCardRequest, FlowConfigFile, OutputContract,
     OverrideLayer, ProjectId, PromptPartOrigin, RunId, Session, SessionId, SessionNodeOverride,
-    StructuredCardDraft, ToolGrantSet, TurnStatus, generate_prefixed_ulid,
+    SessionPipelineResponse, StructuredCardDraft, ToolGrantSet, TurnStatus, generate_prefixed_ulid,
     harness::AdapterErrorClass as Class,
     session_runtime::{InvocationKind, InvocationPlan},
 };
@@ -60,6 +60,7 @@ use crate::{
     projects_routes::{build_project_from_parts, default_workspace_record},
     routes::AppState,
     session_driver::ReturnCardOutcome,
+    session_pipeline_routes::read_session_pipeline,
     sessions_routes::{
         MAX_CARD_COMMENT_CHARS, RequestedCardsError, add_requested_card_drafts, add_session_card,
         cards_step_session_eligible, check_card_text, find_session_store_for_write,
@@ -179,6 +180,10 @@ pub(crate) fn served(kind: Kind) -> bool {
 /// The most artifacts `session_state` lists: the newest ones.
 const STATE_ARTIFACTS_MAX: usize = 100;
 
+/// The most sessions inside the session `session_state` lists: the first ones, each after its
+/// parent.
+const STATE_INSIDE_MAX: usize = 100;
+
 /// The most changes one ticket's commands make; a read counts none.
 pub const CHANGES_MAX: u32 = 20;
 
@@ -248,7 +253,9 @@ pub fn coordinator_tools_router() -> Router<AppState> {
 /// What a command does, as its tool says.
 const fn description(kind: Kind) -> &'static str {
     match kind {
-        Kind::SessionState => "Read the session: status, turns, cards, what waits, artifacts.",
+        Kind::SessionState => {
+            "Read the session: status, turns, cards, what waits, artifacts, the sessions inside it."
+        }
         Kind::ReadArtifact => "Read one text artifact of this session by its session_state id.",
         Kind::PauseSession => "Pause the session as the user's Pause does.",
         Kind::ResumeSession => "Resume the paused session as the user's Resume does.",
@@ -492,13 +499,23 @@ async fn run(
     match command {
         CoordinatorCommand::SessionState => {
             let (store, session) = read_session(state, sid).await?;
+            let db = store.db();
             let filter = ArtifactFilter {
                 session_id: Some(sid.clone()),
                 ..ArtifactFilter::default()
             };
-            let artifacts = store.db().list_artifacts(&filter).await.map_err(in_words)?;
-            let state = session_state_json(&session, &artifacts);
-            Ok(Done::Read(reply(&state, false)))
+            let artifacts = db.list_artifacts(&filter).await.map_err(in_words)?;
+            let mut read = session_state_json(&session, &artifacts);
+            let children = db.child_session_ids(sid, false).await.map_err(in_words)?;
+            if !children.is_empty() {
+                let holds = state.session_drivers.held.undecided();
+                let pipeline = read_session_pipeline(db, &session, None, &holds).await;
+                let inside = inside_json(sid, &pipeline.map_err(in_words)?);
+                if let Some(map) = read.as_object_mut() {
+                    map.insert("inside".to_owned(), Value::Array(inside));
+                }
+            }
+            Ok(Done::Read(reply(&read, false)))
         }
         CoordinatorCommand::ReadArtifact { artifact_id } => read_artifact(state, sid, &artifact_id)
             .await
@@ -1070,6 +1087,39 @@ pub(crate) fn session_state_json(session: &Session, artifacts: &[ArtifactRecord]
         "waiting_for_you": { "turns": waiting, "blocked_cards": blocked },
         "artifacts": artifacts,
     })
+}
+
+/// The sessions inside `asked` of its tree's `pipeline`, each after its parent, at most
+/// [`STATE_INSIDE_MAX`]: the flow step that started it, where it stands in one line and what
+/// it handed back (its note fenced as data).
+fn inside_json(asked: &SessionId, pipeline: &SessionPipelineResponse) -> Vec<Value> {
+    let mut below = BTreeSet::from([asked]);
+    let mut inside = Vec::new();
+    for node in &pipeline.nodes {
+        let row = &node.session;
+        if !(row.parent_session_id.as_ref()).is_some_and(|parent| below.contains(parent)) {
+            continue;
+        }
+        below.insert(&row.session_id);
+        let handover = node.handover.as_ref().map(|h| {
+            json!({ "status": h.status, "reason": h.reason, "note": h.deterministic_note,
+                "open_items": h.open_items })
+        });
+        inside.push(json!({
+            "session_id": row.session_id,
+            "parent_session_id": row.parent_session_id,
+            "flow_step": row.parent_node_id,
+            "attempt": row.attempt,
+            "card_code": node.card_code,
+            "title": row.title,
+            "status": row.status,
+            "summary": node.summary,
+            "waiting_for_you": row.waiting_count,
+            "handover": handover,
+        }));
+    }
+    inside.truncate(STATE_INSIDE_MAX);
+    inside
 }
 
 /// The stored text of artifact `id` of session `sid` (no other session's), up to
