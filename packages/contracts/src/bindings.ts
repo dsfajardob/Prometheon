@@ -16,6 +16,55 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**
+ *  `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+ *  covering the first day of the month `N - 1` months back up to today.
+ */
+export type ActivityCalendarResponse = {
+	months: number,
+	offset_minutes: number,
+	from_day_iso: string,
+	to_day_iso: string,
+	days: ActivityDay[],
+};
+
+/**
+ *  One calendar day (local to the offset asked for). Days before the window's first day or
+ *  after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+ */
+export type ActivityDay = {
+	/**  `YYYY-MM-DD`. */
+	day_iso: string,
+	in_range: boolean,
+	/**  Sessions started that day. */
+	sessions: number,
+	/**  Cards delivered that day (taken-back deliveries count too: they were delivered). */
+	delivered_cards: number,
+	/**  Tokens of the runs started that day. */
+	tokens: number,
+	/**  The share of a plan's window the CLIs reported using; none when no CLI reported one. */
+	plan_share_used?: number | null,
+	levels: ActivityLevels,
+};
+
+/**  `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from. */
+export type ActivityDayDetail = {
+	day: ActivityDay,
+	sessions: ActivityDaySession[],
+};
+
+/**  One session behind a calendar day's numbers. */
+export type ActivityDaySession = {
+	session_id: SessionId,
+	title: string,
+	project_name: string,
+	status: SessionStatus,
+	/**  Whether the session started that day (it counts in `sessions`). */
+	started: boolean,
+	delivered_cards: number,
+	tokens: number,
+};
+
 /**  One row of "What happened". Derived from one stored event and never stored itself. */
 export type ActivityFeedItem = {
 	/**  Stable for the event it comes from, and unique across every workspace. */
@@ -49,6 +98,17 @@ export type ActivityKind =
  *  or a question answered by an agent or by its default.
  */
 "decided_for_you";
+
+/**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
+export type ActivityLevels = {
+	sessions: number,
+	delivered_cards: number,
+	tokens: number,
+	plan_share: number,
+};
+
+/**  What the Home activity calendar shades its days by. */
+export type ActivityMetric = "sessions" | "delivered_cards" | "tokens" | "plan_share";
 
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
