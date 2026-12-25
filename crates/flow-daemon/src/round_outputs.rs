@@ -7,6 +7,10 @@
 //! `<node_id>.json` for `Data`, `Verdict`, and `Cards`; `<node_id>.md` for `Text` (and textual
 //! `Code` / `Any`); no file for `Asset`. Key-shaped values are masked before a file is written.
 //! The workspace SQLite store remains the record of truth.
+//!
+//! A code step's value is also what it changed (CHANGES-04F): the newest change set of the step
+//! in the round, at its last node, gives `<last node id>.json` (summary, files, lines, commit)
+//! and that node's value in the round's flow context. A step that changed nothing has neither.
 
 use std::{
     borrow::Cow,
@@ -18,13 +22,13 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, CardExecutionState, EventPayload, FlowGraph, FlowTurnDef, FlowValue, NodeId, NodeKind,
-    NodeRunStatus, OutputContract, OutputKind, PortId, RunDetailsResponse, RunId, Session,
-    SessionEvent, SessionId, TurnId, WorkspacePaths, ports,
+    AgentId, CardExecutionState, ChangeSetRecord, EventPayload, FlowGraph, FlowTurnDef, FlowValue,
+    NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind, PortId, RunDetailsResponse, RunId,
+    Session, SessionEvent, SessionId, TurnId, WorkspacePaths, ports,
 };
 use flow_engine::{
     dashboard_pins::RoundOutputSample,
-    flow_context::node_contract,
+    flow_context::{changes_value, node_contract},
     mask_json_text, mask_secrets,
     output_checks::{is_result_envelope, verdict_approval},
     session_engine::state::PlannedTurn,
@@ -81,13 +85,15 @@ fn prepare_round_file_body(structured: bool, body: String) -> String {
 }
 
 /// Purely extracts and formats the round output files for every succeeded node of `details` that
-/// belongs to `step` (excluding `step.check_by`, `Asset` nodes, and structural nodes).
+/// belongs to `step` (excluding `step.check_by`, `Asset` nodes, and structural nodes). A code
+/// node that `changes` names as its last node also writes `<node_id>.json` with its value.
 #[must_use]
 pub fn extract_step_round_outputs(
     graph: &FlowGraph,
     step: &FlowTurnDef,
     work_contracts: &HashMap<NodeId, OutputContract>,
     agent_contracts: &BTreeMap<AgentId, OutputContract>,
+    changes: Option<&ChangeSetRecord>,
     details: &RunDetailsResponse,
 ) -> Vec<NodeRoundOutput> {
     let mut out: Vec<NodeRoundOutput> = Vec::new();
@@ -129,21 +135,36 @@ pub fn extract_step_round_outputs(
                 format_text_output(&snap.outputs)
             }
         };
-        let Some((structured, body)) = formatted else {
-            continue;
-        };
-        let item = NodeRoundOutput {
-            node_id: snap.node_id.clone(),
-            structured,
-            body: prepare_round_file_body(structured, body),
-        };
-        if let Some(existing) = out.iter_mut().find(|e| e.node_id == item.node_id) {
-            *existing = item;
-        } else {
-            out.push(item);
+        let changed = changes
+            .filter(|_| contract.kind() == OutputKind::Code)
+            .filter(|c| c.last_node_id.as_ref() == Some(&snap.node_id))
+            .and_then(|c| serde_json::to_value(changes_value(c, None)).ok())
+            .and_then(|value| pretty_json_line(&value));
+        for (structured, body) in formatted.into_iter().chain(changed) {
+            let item = NodeRoundOutput {
+                node_id: snap.node_id.clone(),
+                structured,
+                body: prepare_round_file_body(structured, body),
+            };
+            let same =
+                |e: &&mut NodeRoundOutput| e.node_id == item.node_id && e.structured == structured;
+            match out.iter_mut().find(same) {
+                Some(existing) => *existing = item,
+                None => out.push(item),
+            }
         }
     }
     out
+}
+
+/// The newest change set of `turn_id` in `round` that names the node giving the step's value.
+fn newest_change_set<'a>(
+    all: &'a [ChangeSetRecord],
+    turn_id: &TurnId,
+    round: u32,
+) -> Option<&'a ChangeSetRecord> {
+    (all.iter().rev())
+        .find(|c| &c.turn_id == turn_id && c.round == round && c.last_node_id.is_some())
 }
 
 fn pretty_json_line(value: &Value) -> Option<(bool, String)> {
@@ -447,8 +468,17 @@ pub async fn record_checked_step_outputs(ctx: StepRoundWrite<'_>) -> Result<Vec<
         None
     };
     let agents = fallback.as_ref().unwrap_or(ctx.known_agents);
-    let outputs =
-        extract_step_round_outputs(ctx.graph, ctx.step, &work_contracts, agents, ctx.details);
+    let all = ctx.store.db().list_change_sets(ctx.session_id).await;
+    let all = all.unwrap_or_default();
+    let changes = newest_change_set(&all, ctx.turn_id, round.get());
+    let outputs = extract_step_round_outputs(
+        ctx.graph,
+        ctx.step,
+        &work_contracts,
+        agents,
+        changes,
+        ctx.details,
+    );
     if outputs.is_empty() {
         return Ok(Vec::new());
     }
@@ -469,6 +499,8 @@ pub async fn record_checked_step_outputs(ctx: StepRoundWrite<'_>) -> Result<Vec<
 
 /// Loads the checked [`RoundOutputSample`]s of `round` in completion order strictly from the
 /// workspace SQLite store (never reading any file from `<workspace>/.prometheon/sessions/.../rounds`).
+/// The sample of a code node that its step's newest change set of the round names as its last
+/// node holds that change set's value, with what the node said as its text.
 pub async fn load_checked_round_samples(
     db: &WorkspaceDb,
     graph: &FlowGraph,
@@ -527,8 +559,10 @@ pub async fn load_checked_round_samples(
         )
     });
 
+    let change_sets = db.list_change_sets(&session.id).await?;
     let mut samples = Vec::new();
     for cp in cps {
+        let from = samples.len();
         let Some(run_id) = &cp.run_id else { continue };
         let Some(details) = db.get_run_details(run_id).await? else {
             continue;
@@ -553,6 +587,23 @@ pub async fn load_checked_round_samples(
             }) {
                 samples.push(sample);
             }
+        }
+        let Some(changes) = (cp.card_id.is_none())
+            .then(|| newest_change_set(&change_sets, &cp.turn_id, round.get()))
+            .flatten()
+        else {
+            continue;
+        };
+        let code = |s: &&mut RoundOutputSample| {
+            s.node_id == changes.last_node_id
+                && s.contract.as_ref().map(OutputContract::kind) == Some(OutputKind::Code)
+        };
+        if let Some(sample) = samples[from..].iter_mut().rev().find(code) {
+            let said = &sample.value;
+            let text = said
+                .as_str()
+                .map_or_else(|| said.to_string(), str::to_owned);
+            sample.value = serde_json::to_value(changes_value(changes, Some(text)))?;
         }
     }
     Ok(samples)
@@ -785,7 +836,7 @@ mod tests {
         ]);
 
         let extracted =
-            extract_step_round_outputs(&graph, step, &HashMap::new(), &agents, &details);
+            extract_step_round_outputs(&graph, step, &HashMap::new(), &agents, None, &details);
         let by_id: BTreeMap<&str, &NodeRoundOutput> =
             extracted.iter().map(|o| (o.node_id.as_str(), o)).collect();
 

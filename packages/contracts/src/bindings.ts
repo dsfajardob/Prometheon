@@ -1826,9 +1826,10 @@ export type ContextNodeValue =
  *  Code: what the node's newest change set put on the session branch. `summary` is the
  *  subject of its newest commit, `files` the paths it lists (at most
  *  `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
- *  ended at. A node that changed nothing has no value.
+ *  ended at. A node that changed nothing has no value. `text` is what the node said, so
+ *  `<node>.text` still reads it; `None` when it said nothing.
  */
-{ kind: "changes"; summary: string; files: string[]; lines: number; commit: string };
+{ kind: "changes"; summary: string; files: string[]; lines: number; commit: string; text?: string | null };
 
 /**
  *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
