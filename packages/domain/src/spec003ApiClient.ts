@@ -99,6 +99,8 @@ import type {
   SessionRoundRecord,
   SessionRoundsResponse,
   SessionStatus,
+  SessionPipelineNodeSummary,
+  SessionPipelineResponse,
   SessionTreeResponse,
   SessionTreeRow,
   SessionStop,
@@ -154,6 +156,7 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseHandoverRecord } from './handoversApiClient';
 import { knownWord, parseLiveToolCall } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
@@ -305,6 +308,8 @@ export interface Spec003ApiClient {
   listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
   /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
   getSessionTree?: (sessionId: SessionId) => Promise<SessionTreeResponse>;
+  /** The tree's frozen flows and where each of its sessions stands (`GET /api/sessions/{id}/pipeline`). */
+  getSessionPipeline?: (sessionId: SessionId) => Promise<SessionPipelineResponse>;
   /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202). */
   restartSubFlow?: (sessionId: SessionId, nodeId: NodeId) => Promise<void>;
   createSession(req: CreateSessionRequest): Promise<Session>;
@@ -2226,6 +2231,34 @@ export function parseSessionTreeResponse(value: unknown, field: string = 'Sessio
   };
 }
 
+/** One session of a tree as its pipeline draws it. */
+function parseSessionPipelineNode(value: unknown, field: string): SessionPipelineNodeSummary {
+  const rec = expectRecord(value, field);
+  const ids = (key: string): string[] => expectArray(rec[key], `${field}.${key}`).map((item, i) => expectString(item, `${field}.${key}[${String(i)}]`));
+  return {
+    session: parseSessionTreeRow(rec['session'], `${field}.session`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['current_turn_id'] === undefined ? {} : { current_turn_id: expectNullableString(rec['current_turn_id'], `${field}.current_turn_id`) }),
+    active_node_ids: ids('active_node_ids'),
+    waiting_node_ids: ids('waiting_node_ids'),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['handover'] === undefined ? {} : { handover: rec['handover'] === null ? null : parseHandoverRecord(rec['handover'], `${field}.handover`) }),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(rec['ended_at_utc_ms'] === undefined ? {} : { ended_at_utc_ms: expectNullableNumber(rec['ended_at_utc_ms'], `${field}.ended_at_utc_ms`) }),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/pipeline`: the flows the top session froze and each session of the tree. */
+export function parseSessionPipelineResponse(value: unknown, field: string = 'SessionPipelineResponse'): SessionPipelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    tree_flows: expectArray(rec['tree_flows'], `${field}.tree_flows`).map((item, i) => parseFrozenTreeFlow(item, `${field}.tree_flows[${String(i)}]`)),
+    nodes: expectArray(rec['nodes'], `${field}.nodes`).map((item, i) => parseSessionPipelineNode(item, `${field}.nodes[${String(i)}]`)),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2326,6 +2359,10 @@ export function createSpec003ApiClient(
         { method: 'GET' },
         (raw) => parseSessionTreeResponse(raw),
       );
+    },
+
+    getSessionPipeline(sessionId: SessionId): Promise<SessionPipelineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pipeline`, { method: 'GET' }, (raw) => parseSessionPipelineResponse(raw));
     },
 
     restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<void> {
