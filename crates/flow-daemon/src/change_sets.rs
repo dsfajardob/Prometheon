@@ -51,9 +51,9 @@ use crate::{
     storage_compat::create_private_dirs,
 };
 
-/// The diff of a change set: a file of more than 1,000 changed lines or 256 KiB of patch is
-/// listed with its counts only.
-const LIMITS: DiffLimits = DiffLimits {
+/// The diff of a change set (and of a card, CHANGES-06): a file of more than 1,000 changed lines
+/// or 256 KiB of patch is listed with its counts only.
+pub(crate) const LIMITS: DiffLimits = DiffLimits {
     large_file_changed_lines: 1_000,
     large_patch_bytes: 256 * 1024,
     max_diff_lines: CHANGE_SET_MAX_DIFF_LINES,
@@ -172,7 +172,13 @@ pub(crate) async fn record_change_set(
     if !stored? {
         return Ok(None);
     }
-    match tokio::time::timeout(limit, reanchor_step_comments(db, &record, repo)).await {
+    let step = CommentSubject::Step {
+        turn_id: &record.turn_id,
+        round: record.round,
+    };
+    let (folder, head) = (record.folder_id.as_str(), record.head_sha.as_str());
+    let reanchored = reanchor_and_store(db, sid, step, folder, repo, head);
+    match tokio::time::timeout(limit, reanchored).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             tracing::warn!(session = %sid, error = %err, "step comments not re-anchored")
@@ -189,24 +195,26 @@ pub(crate) async fn record_change_set(
     Ok(Some(record))
 }
 
-/// Moves each New-side comment of the step in `record`'s round and folder to where its quoted
-/// lines now stand at `record.head_sha`, or marks it line changed, and stores those that changed.
-/// A file Git cannot read (other than one gone, not a file or too large there) changes nothing.
-async fn reanchor_step_comments(
+/// Moves each New-side comment of `subject` (a step in a round, or a card) in `folder_id` to
+/// where its quoted lines now stand at `head`, or marks it line changed, and stores those that
+/// changed. A file Git cannot read (other than one gone, not a file or too large there) changes
+/// nothing.
+pub(crate) async fn reanchor_and_store(
     db: &WorkspaceDb,
-    record: &ChangeSetRecord,
+    session_id: &SessionId,
+    subject: CommentSubject<'_>,
+    folder_id: &str,
     repo: &Path,
+    head: &str,
 ) -> Result<(), DaemonError> {
-    let (turn_id, round) = (&record.turn_id, record.round);
-    let step = CommentSubject::Step { turn_id, round };
-    let comments = db.list_review_comments(&record.session_id, step).await?;
+    let comments = db.list_review_comments(session_id, subject).await?;
     let ours: Vec<ReviewComment> = (comments.into_iter())
-        .filter(|c| c.folder_id == record.folder_id && c.side == ReviewCommentSide::New)
+        .filter(|c| c.folder_id == folder_id && c.side == ReviewCommentSide::New)
         .collect();
     let paths: BTreeSet<&str> = ours.iter().map(|c| c.path.as_str()).collect();
     let mut files = BTreeMap::new();
     for path in paths {
-        match file_raw(repo, &record.head_sha, path).await {
+        match file_raw(repo, head, path).await {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
                 let lines = text.split_terminator('\n').map(str::to_owned).collect();
@@ -284,8 +292,7 @@ fn keep_diff(
     diff
 }
 
-/// Writes `diff` as the change set's file: under a temporary name, then renamed, and never
-/// through a link anywhere from `.prometheon` down to its `changes` folder.
+/// Writes `diff` as the change set's file ([`write_change_file`]).
 async fn write_diff(
     paths: &WorkspacePaths,
     sid: &SessionId,
@@ -293,15 +300,31 @@ async fn write_diff(
     diff: &CardDiffResponse,
 ) -> std::io::Result<PathBuf> {
     let bad = |why: &str| Error::new(ErrorKind::InvalidInput, why.to_owned());
-    let dir = paths
-        .session_changes_dir(sid)
-        .ok_or_else(|| bad("no folder"))?;
     let file = paths
         .session_change_file(sid, id)
         .ok_or_else(|| bad("no file"))?;
     let bytes = serde_json::to_vec(diff)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > CHANGE_SET_FILE_MAX_BYTES {
         return Err(bad("the diff is too large"));
+    }
+    write_change_file(paths, sid, &file, &bytes).await?;
+    Ok(file)
+}
+
+/// Writes `bytes` as `file` of the session's `changes` folder: under a temporary name, then
+/// renamed, and never through a link anywhere from `.prometheon` down to that folder.
+pub(crate) async fn write_change_file(
+    paths: &WorkspacePaths,
+    sid: &SessionId,
+    file: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let bad = |why: &str| Error::new(ErrorKind::InvalidInput, why.to_owned());
+    let dir = paths
+        .session_changes_dir(sid)
+        .ok_or_else(|| bad("no folder"))?;
+    if file.parent() != Some(dir.as_path()) {
+        return Err(bad("not in the folder"));
     }
     // `.prometheon` itself and every folder below it on the way.
     let below: Vec<&Path> = (dir.ancestors())
@@ -314,22 +337,22 @@ async fn write_diff(
     for at in &below {
         no_link(at).await?;
     }
-    let tmp = dir.join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut open = tokio::fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
     open.mode(0o600);
     let written = async {
         let mut out = open.open(&tmp).await?;
-        out.write_all(&bytes).await?;
+        out.write_all(bytes).await?;
         out.sync_all().await?;
-        tokio::fs::rename(&tmp, &file).await
+        tokio::fs::rename(&tmp, file).await
     };
     if let Err(err) = written.await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(err);
     }
-    Ok(file)
+    Ok(())
 }
 
 /// Refuses a link at `at`; a missing `at` is fine.

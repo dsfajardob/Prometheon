@@ -932,18 +932,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/change-sets/chs_none/diff", session.id),
             StatusCode::NOT_FOUND,
         ),
-        // An unknown card is answered before Git is read.
+        // An unknown card is answered before anything else is read; more lines of a file are a
+        // POST (CHANGES-06).
         (
             "/api/sessions/{id}/cards/{card_id}/diff",
             format!("/api/sessions/{}/cards/crd_none/diff", session.id),
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "/api/sessions/{id}/cards/{card_id}/diff/lines",
-            format!(
-                "/api/sessions/{}/cards/crd_none/diff/lines?path=a&commit=b&start=1",
-                session.id
-            ),
             StatusCode::NOT_FOUND,
         ),
         (

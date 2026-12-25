@@ -155,3 +155,23 @@ describe('spec003ApiClient review comments', () => {
     }
   });
 });
+
+describe('spec003ApiClient card diffs', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('reads a stored diff by GET, makes one not kept yet by POST once, and reads lines and one file by POST', async () => {
+    const diff = { base_sha: 'b', head_sha: 'h', since_last_review: false, from_saved_artifact: false, summary: { files: [], insertions: 0, deletions: 0 }, files: [] };
+    const notKept = { status: 409, title: 'Conflict', detail: "This card's diff is not kept yet: it is made with the card's next change.", fields: [{ field: 'diff', code: 'diff_not_kept', message: 'x' }] };
+    const asked: string[] = [];
+    const answers = [new Response(JSON.stringify(notKept), { status: 409 }), new Response(JSON.stringify(diff)), new Response(JSON.stringify(diff)), new Response(JSON.stringify({ path: 'a.txt', start_line: 1, lines: [] }))];
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
+      asked.push(`${init.method ?? ''} ${url.replace('http://127.0.0.1:1/api/sessions/ses_1/cards/crd_1', '')}`);
+      return Promise.resolve(answers.shift());
+    }));
+    const client = createSpec003ApiClient('http://127.0.0.1:1');
+    expect((await client.getCardDiff?.('ses_1', 'crd_1', { folder: null, sinceLastReview: false }))?.head_sha).toBe('h');
+    expect((await client.getCardDiff?.('ses_1', 'crd_1', { folder: null, sinceLastReview: true }))?.head_sha).toBe('h');
+    await client.getCardDiffLines?.('ses_1', 'crd_1', { folder: null, path: 'a.txt', commit: 'h' }, 1, 2);
+    expect(asked).toEqual(['GET /diff', 'POST /diff', 'GET /diff?since=last_review', 'POST /diff/lines?path=a.txt&commit=h&start=1&count=2']);
+  });
+});

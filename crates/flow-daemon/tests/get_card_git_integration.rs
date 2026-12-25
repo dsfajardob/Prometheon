@@ -211,6 +211,16 @@ async fn gets_start_nothing(
     let (_, changes) = send(d, Method::GET, &format!("{s}/change-sets"), Value::Null).await?;
     let change = changes["change_sets"][0]["record"]["id"].as_str();
     let change = change.ok_or(format!("no change set: {changes}"))?;
+    // K-1's diff, stored when its work was put on its branch, a picture of it and its comments,
+    // re-anchored then (CHANGES-06).
+    let k1 = (session["cards"].as_array().into_iter().flatten()).find(|c| c["code"] == "K-1");
+    let k1 = format!(
+        "{s}/cards/{}",
+        k1.and_then(|c| c["id"].as_str()).ok_or("no K-1")?
+    );
+    let (status, diff) = send(d, Method::GET, &format!("{k1}/diff"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let head = diff["head_sha"].as_str().ok_or("no head")?;
     for uri in [
         "/api/sessions".to_owned(),
         "/api/attention".to_owned(),
@@ -223,6 +233,9 @@ async fn gets_start_nothing(
         format!("{s}/change-sets?turn_id={turn}&round=1"),
         format!("{s}/change-sets/{change}/diff"),
         format!("{s}/turns/{turn}/comments?round=1"),
+        format!("{k1}/diff?since=last_review"),
+        format!("{k1}/diff/raw?path=k.png&commit={head}"),
+        format!("{k1}/comments"),
         format!("/api/projects/{pid}"),
         format!("/api/projects/{pid}/folders"),
         format!("/api/projects/{pid}/folders/{folder}/branches"),
@@ -232,6 +245,10 @@ async fn gets_start_nothing(
         let (status, body) = send(d, Method::GET, &uri, Value::Null).await?;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
     }
+    // More lines of a file are read from Git, by a POST only.
+    let lines = format!("{k1}/diff/lines?path=one.txt&commit={head}&start=1");
+    let (status, _) = send(d, Method::GET, &lines, Value::Null).await?;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let logged = std::fs::read_to_string(log).unwrap_or_default();
     assert!(logged.is_empty(), "a GET started git:\n{logged}");
     let (_, after) = send(d, Method::GET, &s, Value::Null).await?;
@@ -275,7 +292,10 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
     let cli = cli_dir.join("hermes");
     std::fs::write(
         &cli,
-        cards_script("echo one > one.txt", "echo two > two.txt"),
+        cards_script(
+            "echo one > one.txt; printf '\\211PNG\\015\\012\\032\\012\\000\\000' > k.png",
+            "echo two > two.txt",
+        ),
     )?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let out = std::process::Command::new(std::env::current_exe()?)
@@ -298,7 +318,7 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
 }
 
 /// The fake Hermes: plans K-1 and K-2 (writing `plan.md`, the plan step's change set), and runs
-/// `k1` / `k2` for each card.
+/// `k1` / `k2` for each card (in the child K-1 also draws the picture `k.png`).
 #[cfg(unix)]
 fn cards_script(k1: &str, k2: &str) -> String {
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
@@ -394,6 +414,18 @@ async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -
     assert_eq!(card_git(&done, "K-1"), (Some(k1.clone()), Some(0)));
     assert_eq!(card_git(&done, "K-2"), (Some(k2.clone()), Some(0)));
     assert!(card_git_events(&d, &ws, &sid).await?.is_empty());
+    // A comment on K-1's file: its list reads no Git (CHANGES-06).
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let comment = json!({"id": "cmt_get", "session_id": sid, "card_id": k1_id, "folder_id": project["linked_folders"][0]["id"],
+        "commit_sha": "abc", "path": "one.txt", "side": "New", "start_line": 1, "end_line": 1, "line_text": "one",
+        "body": "Look", "state": "Open", "anchor_status": "Anchored", "created_at_ms": 1, "updated_at_ms": 1});
+    store
+        .db()
+        .insert_review_comment(&serde_json::from_value(comment)?)
+        .await?;
+    drop(store);
 
     // One commit on K-2's branch that the session does not hold, made outside the app: a GET
     // keeps answering what is stored, and the session's next write (a delivery) stores it,
