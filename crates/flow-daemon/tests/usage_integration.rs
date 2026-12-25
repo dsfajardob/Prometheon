@@ -288,7 +288,11 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
         (3, top.totals.invocations)
     );
     let cards: UsageResponse = timed(&d, "/api/usage?group_by=card").await?;
-    assert!(cards.rest.is_none() && cards.groups.len() == 26, "{}", cards.groups.len());
+    assert!(
+        cards.rest.is_none() && cards.groups.len() == 26,
+        "{}",
+        cards.groups.len()
+    );
 
     let (status, body) = send(&d, Method::GET, "/api/usage?group_by=model", Value::Null).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
