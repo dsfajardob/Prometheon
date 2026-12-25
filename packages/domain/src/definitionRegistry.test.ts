@@ -461,8 +461,6 @@ const NON_CLI_PROFILE_AGENT_FILE_KEYS = [
   'definition_version', 'runtime_kind', 'source_path', 'approved_hash', 'recognized_framework',
   'custom_program_enabled', 'library_item_id', 'entry_rel_path', 'declared_env_names',
   'declared_timeout_secs', 'model_hint', 'declaration_hash', 'declared_inputs', 'declared_outputs',
-  // Read from the file, not yet kept on the profile (FILES-02 wires it).
-  'knowledge_enabled',
 ] as const satisfies readonly (keyof AgentConfigFile)[];
 
 type CliProfileAgentFile = Required<
@@ -502,6 +500,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     env_names: ['HOME', 'OPENAI_API_KEY'],
     sort_index: 4,
     brain_write: true,
+    knowledge_enabled: false,
     loop_guard: loopGuardOff,
     plugins: { plg_notes: pluginOverride },
     coordinator_commands: ['session_state', 'create_card'],

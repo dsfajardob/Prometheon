@@ -479,6 +479,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         icon_glyph: Some("cpu".to_owned()),
         icon_color: Some("#10b981".to_owned()),
         brain_write: false,
+        knowledge_enabled: None,
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: false,

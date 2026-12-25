@@ -577,6 +577,11 @@ export type AgentUiMetadata = {
 	icon_glyph?: string | null,
 	icon_color?: string | null,
 	brain_write: boolean,
+	/**
+	 *  The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
+	 *  of this agent's prompts. On when missing.
+	 */
+	knowledge_enabled?: boolean | null,
 	stop_on_repeat: boolean,
 	fallback_models: string[],
 	fallback_when_judging: boolean,
@@ -10919,7 +10924,7 @@ export type UpdateAgentProfileRequest = {
 	origin?: VersionOrigin | null,
 };
 
-/**  `PATCH /api/projects/{id}/context-files/{file}`: only the fields that are set change. */
+/**  `PATCH /api/context-files/{id}`: only the fields that are set change. */
 export type UpdateContextFileRequest = {
 	pinned?: boolean | null,
 	filename?: string | null,

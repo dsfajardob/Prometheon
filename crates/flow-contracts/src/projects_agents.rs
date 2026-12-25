@@ -408,7 +408,7 @@ pub struct ContextFileListResponse {
     pub include_specs_as_context: bool,
 }
 
-/// `PATCH /api/projects/{id}/context-files/{file}`: only the fields that are set change.
+/// `PATCH /api/context-files/{id}`: only the fields that are set change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateContextFileRequest {
@@ -966,6 +966,10 @@ pub struct AgentUiMetadata {
     pub icon_glyph: Option<String>,
     pub icon_color: Option<String>,
     pub brain_write: bool,
+    /// The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
+    /// of this agent's prompts. On when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
     pub stop_on_repeat: bool,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
