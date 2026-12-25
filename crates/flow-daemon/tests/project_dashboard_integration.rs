@@ -99,10 +99,19 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
         json!({"pin_name": "coverage", "pinned": true, "unit": "%"}),
     )
     .await?;
+    // A pin with a built-in measure's name keeps its own number (it shares no key with it).
+    json_of(
+        &d,
+        Method::PUT,
+        &format!("/api/sessions/{sid}/pins"),
+        json!({"pin_name": "tokens", "pinned": true}),
+    )
+    .await?;
     let store = d.state().workspaces.open(ws.path()).await?;
     sqlx::query(
         "INSERT INTO dashboard_points (session_id, round, pin_name, value_json, value_kind, unit, flow_version_id, recorded_at_utc_ms)
-         VALUES (?1, 1, 'coverage', '80', 'number', '%', NULL, 1)",
+         VALUES (?1, 1, 'coverage', '80', 'number', '%', NULL, 1),
+                (?1, 1, 'tokens', '7', 'number', NULL, NULL, 1)",
     )
     .bind(sid.as_str())
     .execute(store.db().pool())
@@ -137,6 +146,17 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
         "the removed pin's number is kept: {kept:?}"
     );
     assert!(kept.iter().any(|(n, _)| n == "succeeded"), "{kept:?}");
+    let tokens: Vec<(i64, f64)> = sqlx::query_as(
+        "SELECT from_pin, value FROM session_measures WHERE session_id = ?1 AND name = 'tokens' ORDER BY from_pin",
+    )
+    .bind(sid.as_str())
+    .fetch_all(store.db().pool())
+    .await?;
+    assert_eq!(
+        tokens,
+        [(0, 0.0), (1, 7.0)],
+        "the built-in tokens and the pin named tokens"
+    );
 
     // Earlier sessions of two flows, in another unit and another flow version.
     let ended: i64 = sqlx::query_scalar(
@@ -152,8 +172,8 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
     ];
     for (session, unit, flow, version, value) in rows {
         sqlx::query(
-            "INSERT INTO session_measures (session_id, name, value_kind, unit, flow_id, flow_version_id, trigger_id, value, ended_at_utc_ms)
-             VALUES (?1, 'coverage', 'number', ?2, ?3, ?4, NULL, ?5, ?6)",
+            "INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id, flow_version_id, trigger_id, value, ended_at_utc_ms)
+             VALUES (?1, 'coverage', 1, 'number', ?2, ?3, ?4, NULL, ?5, ?6)",
         )
         .bind(session)
         .bind(unit)
@@ -280,5 +300,21 @@ async fn the_dashboard_keeps_session_numbers_filters_splits_and_exports() -> Tes
     )?;
     assert_eq!(strip.days.len(), 30);
     assert_eq!(strip.sessions, 1, "only sessions with a kept outcome count");
+    assert_eq!(
+        strip.tokens, 0,
+        "a pin named tokens is not the runs' tokens"
+    );
+
+    // A Dashboard holds at most 24 tiles.
+    let tiles = format!("/api/projects/{pid}/dashboard/tiles");
+    let have = json_of(&d, Method::GET, &tiles, Value::Null).await?;
+    let have = have.as_array().map_or(0, Vec::len);
+    let tile =
+        json!({"title": "T", "source": {"kind": "measure", "measure": "tokens"}, "mode": "line"});
+    for _ in have..24 {
+        json_of(&d, Method::POST, &tiles, tile.clone()).await?;
+    }
+    let (status, _, _) = send(&d, Method::POST, &tiles, tile).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }

@@ -41,7 +41,7 @@ const MODES: readonly { readonly id: ProjectTileMode; readonly label: string }[]
 /** Series are told apart by their line pattern and label, never by color alone. */
 const DASHES = ['', '5 3', '1.5 3', '8 3 2 3'] as const;
 
-export type DashboardClient = Pick<Spec002ApiClient, 'getProjectDashboard' | 'createProjectTile' | 'updateProjectTile' | 'deleteProjectTile' | 'projectDashboardCsvUrl'>;
+export type DashboardClient = Pick<Spec002ApiClient, 'getProjectDashboard' | 'createProjectTile' | 'updateProjectTile' | 'deleteProjectTile' | 'downloadProjectDashboardCsv'>;
 
 export interface ProjectDashboardTabProps {
   readonly project: Project;
@@ -325,7 +325,11 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
   const flowOptions = [{ value: '', label: 'Every flow' }, ...(dashboard?.flows ?? []).map((f) => ({ value: f.id, label: f.label }))];
   const triggerOptions = [{ value: '', label: 'Any start' }, ...(dashboard?.triggers ?? []).map((t) => ({ value: t.id, label: t.label }))];
   const bucket = dashboard?.bucket ?? 'day';
-  const csvUrl = client.projectDashboardCsvUrl?.(project.id, filter);
+  const download = client.downloadProjectDashboardCsv;
+  const downloadCsv = (): void => {
+    if (download === undefined) return;
+    download(project.id, filter).then((blob) => { saveFile(blob, 'dashboard.csv'); }, () => { setError('The CSV could not be made.'); });
+  };
 
   return (
     <div data-testid="project-dashboard" className="space-y-4">
@@ -339,10 +343,10 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
           <NativeSelect id="dashboard-range" label="Time" testId="dashboard-filter-range" value={range} options={RANGES} onChange={pickRange} />
           <NativeSelect id="dashboard-bucket" label="By" testId="dashboard-filter-bucket" value={filter.bucket ?? 'day'} options={[{ value: 'day', label: 'Day' }, { value: 'week', label: 'Week' }]}
             onChange={(v) => { setFilter((f) => ({ ...f, bucket: v === 'week' ? 'week' : 'day' })); }} />
-          {csvUrl !== undefined ? (
-            <a data-testid="dashboard-csv" href={csvUrl} download className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          {download !== undefined ? (
+            <Button type="button" variant="ghost" size="sm" testId="dashboard-csv" onClick={downloadCsv}>
               <Download className="size-3.5" aria-hidden="true" />CSV
-            </a>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -370,4 +374,20 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
       </div>
     </div>
   );
+}
+
+/** Saves a file the daemon made; a window that cannot download files saves nothing. */
+function saveFile(blob: Blob, name: string): void {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
 }

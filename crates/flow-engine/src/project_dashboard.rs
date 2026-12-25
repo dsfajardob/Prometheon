@@ -107,9 +107,10 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
             out.push((ProjectMeasure::LinesChanged, Some("lines"), number(lines)));
         }
     }
-    let record = |name: String, kind, unit: Option<String>, value| SessionMeasureRecord {
+    let record = |name: String, from_pin, kind, unit: Option<String>, value| SessionMeasureRecord {
         session_id: session.id.clone(),
         name,
+        from_pin,
         value_kind: kind,
         unit,
         flow_id: session.flow_id.clone(),
@@ -123,6 +124,7 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
         .map(|(m, unit, v)| {
             record(
                 wire_name(&m),
+                false,
                 DashboardValueKind::Number,
                 unit.map(str::to_owned),
                 v,
@@ -142,6 +144,7 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
         if let Some(value) = pin_value(point) {
             records.push(record(
                 name.to_owned(),
+                true,
                 point.value_kind,
                 point.unit.clone(),
                 value,
@@ -214,19 +217,24 @@ fn summed(name: &str) -> bool {
     )
 }
 
-/// The series of `name` over the buckets: one per (value kind, unit, flow version), with a
-/// `null` point for every bucket that had no session.
+/// The series of `name` (a pin's when `from_pin`, else a built-in measure's) over the buckets:
+/// one per (value kind, unit, flow version), with a `null` point for every bucket that had no
+/// session.
 #[must_use]
 pub fn split_series(
     records: &[SessionMeasureRecord],
     name: &str,
+    from_pin: bool,
     starts: &[i64],
     bucket: DashboardBucket,
 ) -> Vec<DashboardSeries> {
     type Key = (String, Option<String>, Option<String>);
     let size = bucket_ms(bucket);
     let mut groups: BTreeMap<Key, (DashboardValueKind, Vec<(f64, u32)>)> = BTreeMap::new();
-    for r in records.iter().filter(|r| r.name == name) {
+    for r in records
+        .iter()
+        .filter(|r| r.name == name && r.from_pin == from_pin)
+    {
         let Some(first) = starts.first() else { break };
         let index = (r.ended_at_utc_ms - first).div_euclid(size);
         let Ok(index) = usize::try_from(index) else {
@@ -248,7 +256,7 @@ pub fn split_series(
             slot.1 += 1;
         }
     }
-    let mean = !summed(name);
+    let mean = from_pin || !summed(name);
     groups
         .into_iter()
         .map(|((_, unit, version), (kind, sums))| DashboardSeries {
@@ -278,11 +286,11 @@ pub fn tile_view(
     starts: &[i64],
     bucket: DashboardBucket,
 ) -> ProjectTileView {
-    let name = match &tile.source {
-        ProjectTileSource::Measure { measure } => wire_name(measure),
-        ProjectTileSource::Pin { pin_name } => pin_name.clone(),
+    let (name, from_pin) = match &tile.source {
+        ProjectTileSource::Measure { measure } => (wire_name(measure), false),
+        ProjectTileSource::Pin { pin_name } => (pin_name.clone(), true),
     };
-    let all = split_series(records, &name, starts, bucket);
+    let all = split_series(records, &name, from_pin, starts, bucket);
     let mut by_unit: BTreeMap<Option<String>, u32> = BTreeMap::new();
     for s in &all {
         let points: u32 = s.points.iter().map(|p| p.sessions).sum();
@@ -307,9 +315,14 @@ pub fn tile_view(
     }
 }
 
-/// One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line break.
+/// One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line break. A field
+/// a spreadsheet would read as a formula (starting with `=`, `+`, `-`, `@`, a tab or a carriage
+/// return) is kept as text: prefixed with `'` and quoted.
 fn csv_field(text: &str) -> String {
-    if text.contains([',', '"', '\n', '\r']) {
+    let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    if formula {
+        format!("\"'{}\"", text.replace('"', "\"\""))
+    } else if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
         text.to_owned()
@@ -357,6 +370,7 @@ mod tests {
         SessionMeasureRecord {
             session_id: SessionId::new(session),
             name: "coverage".to_owned(),
+            from_pin: true,
             value_kind: DashboardValueKind::Number,
             unit: unit.map(str::to_owned),
             flow_id: None,
@@ -396,7 +410,7 @@ mod tests {
             rec("s4", Some("lines"), "v2", 3, 1200.0),
             rec("s5", Some("%"), "v2", 4, 70.0),
         ];
-        let series = split_series(&records, "coverage", &starts, bucket);
+        let series = split_series(&records, "coverage", true, &starts, bucket);
         let keys: Vec<_> = series
             .iter()
             .map(|s| (s.unit.as_deref(), s.flow_version_id.as_deref()))
@@ -432,6 +446,10 @@ mod tests {
     fn counts_are_summed_and_the_csv_quotes_and_leaves_gaps_empty() {
         let mut a = rec("s1", None, "v1", 0, 2.0);
         a.name = "cards_done".to_owned();
+        a.from_pin = false;
+        let mut pin = a.clone();
+        pin.from_pin = true;
+        pin.value = 100.0;
         let mut b = a.clone();
         b.session_id = SessionId::new("s2");
         b.value = 3.0;
@@ -443,7 +461,7 @@ mod tests {
             },
             0,
         );
-        let series = split_series(&[a, b], "cards_done", &starts, bucket);
+        let series = split_series(&[a, b, pin], "cards_done", false, &starts, bucket);
         assert_eq!(
             series[0].points.iter().map(|p| p.value).collect::<Vec<_>>(),
             [Some(5.0), None]
@@ -547,5 +565,20 @@ mod tests {
             [Some(&3.0), Some(&5.0)]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_csv_cell_a_spreadsheet_would_run_is_kept_as_text() {
+        for (cell, kept) in [
+            ("=HYPERLINK(\"x\")", "\"'=HYPERLINK(\"\"x\"\")\""),
+            ("+1", "\"'+1\""),
+            ("-2", "\"'-2\""),
+            ("@SUM(A1)", "\"'@SUM(A1)\""),
+            ("\tx", "\"'\tx\""),
+            ("plain", "plain"),
+            ("a,b", "\"a,b\""),
+        ] {
+            assert_eq!(csv_field(cell), kept, "{cell:?}");
+        }
     }
 }

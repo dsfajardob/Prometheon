@@ -186,8 +186,8 @@ export interface Spec002ApiClient {
   acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
   /** The project's Dashboard for a filter (`GET /api/projects/{id}/dashboard`). */
   getProjectDashboard?: (projectId: ProjectId, filter: ProjectDashboardFilter) => Promise<ProjectDashboardResponse>;
-  /** Where the Dashboard's CSV for a filter downloads from (`GET /api/projects/{id}/dashboard/csv`). */
-  projectDashboardCsvUrl?: (projectId: ProjectId, filter: ProjectDashboardFilter) => string;
+  /** The Dashboard's CSV for a filter (`GET /api/projects/{id}/dashboard/csv`), fetched so the request carries its Origin. */
+  downloadProjectDashboardCsv?: (projectId: ProjectId, filter: ProjectDashboardFilter) => Promise<Blob>;
   createProjectTile?: (projectId: ProjectId, input: ProjectTileInput) => Promise<ProjectTileDef>;
   updateProjectTile?: (projectId: ProjectId, tileId: ProjectTileId, patch: ProjectTilePatch) => Promise<ProjectTileDef>;
   deleteProjectTile?: (projectId: ProjectId, tileId: ProjectTileId) => Promise<void>;
@@ -1374,8 +1374,10 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     getProjectDashboard(projectId, filter) {
       return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard${dashboardQuery(filter)}`, { method: 'GET' }, (raw) => parseProjectDashboardResponse(raw));
     },
-    projectDashboardCsvUrl(projectId, filter) {
-      return `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/csv${dashboardQuery(filter)}`;
+    async downloadProjectDashboardCsv(projectId, filter) {
+      const res = await fetch(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/csv${dashboardQuery(filter)}`, { method: 'GET' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The CSV could not be made (HTTP ${String(res.status)})`, []);
+      return res.blob();
     },
     createProjectTile(projectId, input) {
       return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/tiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, (raw) => parseProjectTileDef(raw, 'ProjectTileDef'));

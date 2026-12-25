@@ -13,6 +13,7 @@ CREATE INDEX IF NOT EXISTS idx_project_tiles_project ON project_tiles(project_id
 CREATE TABLE IF NOT EXISTS session_measures (
     session_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    from_pin INTEGER NOT NULL DEFAULT 0,
     value_kind TEXT NOT NULL,
     unit TEXT,
     flow_id TEXT,
@@ -20,6 +21,6 @@ CREATE TABLE IF NOT EXISTS session_measures (
     trigger_id TEXT,
     value REAL NOT NULL,
     ended_at_utc_ms INTEGER NOT NULL,
-    PRIMARY KEY (session_id, name)
+    PRIMARY KEY (session_id, from_pin, name)
 );
 CREATE INDEX IF NOT EXISTS idx_session_measures_ended ON session_measures(ended_at_utc_ms);
