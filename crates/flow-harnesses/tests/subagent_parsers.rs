@@ -926,7 +926,7 @@ mod antigravity {
             "../../../definitions/harnesses/Antigravity.json"
         ))
         .unwrap_or_else(|e| panic!("Antigravity.json: {e}"));
-        assert_eq!(file.checked_versions.as_deref(), Some("1.6.1"));
+        assert_eq!(file.checked_versions.as_deref(), Some("1.6.4"));
         assert!(file.sub_agent_token_accounting.is_none());
         assert!(README.contains("| `agy-first.stdout.jsonl` | agy 1.6.1 |"));
         assert!(AntigravityHarness.reports_sub_agents());

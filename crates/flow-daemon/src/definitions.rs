@@ -1155,7 +1155,7 @@ mod tests {
             let expected_version = match id {
                 "ClaudeCode" => Some("2.1.352"),
                 "Codex" => Some("0.177.1"),
-                "Antigravity" => Some("1.6.1"),
+                "Antigravity" => Some("1.6.4"),
                 "Pi" => Some("1.8.0"),
                 "OpenCode" => Some("2.6.5"),
                 _ => None,
