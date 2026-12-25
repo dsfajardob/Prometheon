@@ -1,8 +1,11 @@
 import type {
   AgentProfile,
+  BoardColumn,
   InvocationRecord,
   ModelPrice,
   NodeId,
+  NodeRunStatus,
+  ReplayFrame,
   Session,
   SessionCard,
   SessionId,
@@ -1121,4 +1124,74 @@ export function isWaitingToResume(
   work: Pick<SessionTurn, 'stopped_by'> | Pick<SessionCard, 'stopped_by'>,
 ): boolean {
   return session.status === 'Paused' && work.stopped_by !== undefined && work.stopped_by !== null;
+}
+
+// ── Replay of stored events ─────────────────────────────────────────────────────────────
+// The Replay view plays the session's stored frames back; nothing runs again.
+
+/** How much faster than real time a replay may play. */
+export const REPLAY_SPEEDS: readonly number[] = [1, 5, 20, 100];
+
+/** Where the session stood at one moment of a replay. */
+export interface ReplayFrameState {
+  /** How many frames had happened by then. */
+  readonly shown: number;
+  /** Each node's last state by then, by node id. */
+  readonly nodes: ReadonlyMap<string, NodeRunStatus>;
+  /** Each card's column by then, by card id. */
+  readonly cards: ReadonlyMap<string, BoardColumn>;
+  /** The values emitted by then, newest first. */
+  readonly values: readonly ReplayFrame[];
+  /** The one-line summaries of rounds whose events were pruned, reached by then. */
+  readonly roundLines: readonly ReplayFrame[];
+}
+
+/** The first and last moments of `frames`, `null` with no frame. */
+export function replayRange(frames: readonly ReplayFrame[]): { readonly startMs: number; readonly endMs: number } | null {
+  if (frames.length === 0) return null;
+  let startMs = Number.POSITIVE_INFINITY;
+  let endMs = Number.NEGATIVE_INFINITY;
+  for (const frame of frames) {
+    startMs = Math.min(startMs, frame.at_utc_ms);
+    endMs = Math.max(endMs, frame.at_utc_ms);
+  }
+  return { startMs, endMs };
+}
+
+/** The state after every frame up to `atMs`, in the order the frames were stored. */
+export function replayStateAt(frames: readonly ReplayFrame[], atMs: number): ReplayFrameState {
+  const nodes = new Map<string, NodeRunStatus>();
+  const cards = new Map<string, BoardColumn>();
+  const values: ReplayFrame[] = [];
+  const roundLines: ReplayFrame[] = [];
+  let shown = 0;
+  for (const frame of frames) {
+    if (frame.at_utc_ms > atMs) continue;
+    shown += 1;
+    switch (frame.kind) {
+      case 'NodeState':
+        if (frame.node_id != null && frame.node_status != null) nodes.set(frame.node_id, frame.node_status);
+        break;
+      case 'CardMoved':
+        if (frame.card_id != null && frame.column != null) cards.set(frame.card_id, frame.column);
+        break;
+      case 'ValueEmitted':
+        values.unshift(frame);
+        break;
+      case 'RoundLine':
+        roundLines.push(frame);
+        break;
+      case 'TurnStarted':
+      case 'TurnFinished':
+        break;
+      default:
+        frame.kind satisfies never;
+    }
+  }
+  return { shown, nodes, cards, values, roundLines };
+}
+
+/** The replay clock after `elapsedMs` of real time at `speed`, held at `endMs`. */
+export function advanceReplayClock(currentMs: number, elapsedMs: number, speed: number, endMs: number): number {
+  return Math.min(endMs, currentMs + Math.max(0, elapsedMs) * Math.max(1, speed));
 }
