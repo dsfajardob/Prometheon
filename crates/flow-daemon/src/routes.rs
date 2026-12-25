@@ -707,6 +707,7 @@ pub fn build_router(
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
+        .merge(crate::art_direction_routes::art_direction_router())
         .merge(crate::asset_templates::asset_templates_router())
         .merge(crate::picture_requests_routes::picture_requests_router())
         .merge(crate::asset_catalog_routes::asset_catalog_router())
