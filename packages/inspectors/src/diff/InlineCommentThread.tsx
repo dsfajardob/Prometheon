@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import type { ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { Button, Textarea } from '@prometheon/ui';
+import { formatMediaAnchor } from '@prometheon/contracts';
+import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
+import { Badge, Button, Textarea } from '@prometheon/ui';
 
 const MAX_COMMENT_BODY_CHARS = 4_000;
 const COUNT_SHOW_THRESHOLD = 3_600;
@@ -145,13 +146,17 @@ export interface InlineCommentThreadProps {
   readonly showQuote?: boolean | undefined;
   /** Show the file path in `font-mono` inside `<bdi>` (for comments whose path is not in the diff). */
   readonly showPath?: boolean | undefined;
+  /** Asset dimensions or duration used to enrich media anchor badges. */
+  readonly measures?: AssetMeasures | null | undefined;
+  /** Highlights the thread when its pin is selected on a media surface. */
+  readonly highlighted?: boolean | undefined;
   readonly onUpdate?: ((commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>) | undefined;
   readonly onDelete?: ((commentId: ReviewCommentId) => Promise<void>) | undefined;
 }
 
-/** One line-anchored (or line-changed) review comment with quiet state, optional developer answer, and actions. */
+/** One line-anchored (or line-changed / media-pinned) review comment with quiet state, optional developer answer, and actions. */
 export function InlineCommentThread(props: InlineCommentThreadProps): ReactElement {
-  const { comment, showQuote, showPath, onUpdate, onDelete } = props;
+  const { comment, showQuote, showPath, measures, highlighted, onUpdate, onDelete } = props;
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -167,6 +172,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   };
 
   const lineChanged = comment.anchor_status === 'LineChanged';
+  const mediaAnchorLabel = comment.media_anchor != null ? formatMediaAnchor(comment.media_anchor, measures) : null;
   const canResolve = comment.state === 'Open';
   const canReopen = comment.state === 'Resolved';
   const answer = comment.developer_answer != null && comment.developer_answer.trim().length > 0 ? comment.developer_answer : null;
@@ -174,14 +180,18 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   return (
     <div
       data-testid={`comment-thread-${comment.id}`}
-      className="my-1.5 whitespace-normal rounded-md border border-border bg-card px-3 py-2 font-sans text-xs text-card-foreground"
+      className={`my-1.5 whitespace-normal rounded-md border border-border bg-card px-3 py-2 font-sans text-xs text-card-foreground${highlighted === true ? ' ring-1 ring-ring' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {showPath === true ? (
           <span className="font-mono text-foreground"><bdi>{comment.path}</bdi></span>
         ) : null}
         <span data-testid={`comment-state-${comment.id}`} className="text-muted-foreground">{comment.state}</span>
-        {lineChanged ? (
+        {mediaAnchorLabel !== null ? (
+          <Badge tone="info" testId={`comment-media-anchor-${comment.id}`} title={mediaAnchorLabel} className="font-mono tabular-nums">
+            {mediaAnchorLabel}
+          </Badge>
+        ) : lineChanged ? (
           <span className="text-muted-foreground">on a line that changed</span>
         ) : (
           <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -240,7 +250,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
         ) : null}
       </div>
 
-      {lineChanged || showQuote === true ? (
+      {(lineChanged || showQuote === true) && comment.line_text.length > 0 ? (
         <pre
           data-testid={`comment-quote-${comment.id}`}
           className="mt-1.5 overflow-x-auto whitespace-pre rounded bg-muted px-2 py-1 font-mono text-[11px] leading-5 text-muted-foreground"
